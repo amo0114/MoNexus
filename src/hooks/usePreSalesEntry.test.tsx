@@ -207,4 +207,131 @@ describe('usePreSalesEntry P1-04 login returnTo & P0-01 session tagging', () => 
     expect(out.textContent).toContain('"returnTo":"/product/202"')
     expect(out.textContent).not.toContain('xboardAccountLinkId')
   })
+
+  it('exposes explicit loading/ready/error/idle states and avoids duplicate probes when PDP product hydrates after productId mount', async () => {
+    let resolveProbe!: (v: unknown) => void
+    preSalesApi.getPreSalesEntry.mockReturnValueOnce(new Promise((res) => { resolveProbe = res }))
+
+    function StatusHarness({
+      productId,
+      product,
+      enabled = true,
+    }: {
+      productId?: number
+      product?: { id: number; name: string; imageUrl: string | null; price: number } | null
+      enabled?: boolean
+    }) {
+      const ctrl = usePreSalesEntry({ productId, product, enabled })
+      return (
+        <div data-testid="entry-status">
+          {ctrl.status}|{String(ctrl.loading)}|{String(ctrl.available)}
+        </div>
+      )
+    }
+
+    const { rerender } = render(
+      <MemoryRouter initialEntries={['/product/202']}>
+        <Routes>
+          <Route path="/product/:id" element={<StatusHarness productId={202} product={null} enabled />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('loading|true|false')
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1)
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledWith({ productId: 202 })
+
+    // Product detail arrives while entry probe is still in flight: MUST keep same single probe!
+    rerender(
+      <MemoryRouter initialEntries={['/product/202']}>
+        <Routes>
+          <Route
+            path="/product/:id"
+            element={
+              <StatusHarness
+                productId={202}
+                product={{ id: 202, name: '商品202', imageUrl: null, price: 100 }}
+                enabled
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('loading|true|false')
+
+    resolveProbe({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    })
+
+    expect(await screen.findByText('ready|false|true')).toBeInTheDocument()
+
+    // Self-operated product disables probe -> synchronously idle without loading skeleton.
+    rerender(
+      <MemoryRouter initialEntries={['/product/202']}>
+        <Routes>
+          <Route path="/product/:id" element={<StatusHarness productId={202} product={null} enabled={false} />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('idle|false|false')
+
+    // Rejected probe transitions cleanly to error (not stuck loading).
+    preSalesApi.getPreSalesEntry.mockRejectedValueOnce(new Error('network'))
+    rerender(
+      <MemoryRouter initialEntries={['/product/202']}>
+        <Routes>
+          <Route path="/product/:id" element={<StatusHarness productId={303} product={null} enabled />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('loading|true|false')
+    expect(await screen.findByText('error|false|false')).toBeInTheDocument()
+
+    // P1-04: re-enabling after error (e.g. failed product load -> retry on same productId) MUST synchronously
+    // re-enter `loading` without leaking stale `error` (so MobilePurchaseBar never flashes 售后指引 -> 客服 AI).
+    let resolveRetry!: (v: unknown) => void
+    preSalesApi.getPreSalesEntry.mockReturnValueOnce(new Promise((res) => { resolveRetry = res }))
+    rerender(
+      <MemoryRouter initialEntries={['/product/303']}>
+        <Routes>
+          <Route path="/product/:id" element={<StatusHarness productId={303} product={null} enabled={false} />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('idle|false|false')
+
+    rerender(
+      <MemoryRouter initialEntries={['/product/303']}>
+        <Routes>
+          <Route path="/product/:id" element={<StatusHarness productId={303} product={null} enabled />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('loading|true|false')
+
+    resolveRetry({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    })
+    expect(await screen.findByText('ready|false|true')).toBeInTheDocument()
+  })
 })

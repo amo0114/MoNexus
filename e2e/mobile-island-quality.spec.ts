@@ -526,3 +526,225 @@ test('mobile pre-sales PDP upgrades Slot-1, keeps middle after-sales focus resto
   await expect(page.getByRole('button', { name: '发送验证邮件' })).toBeVisible()
   await expect(page.getByTestId('presales-email-gate')).toBeVisible()
 })
+
+test('mobile PDP cold open with delayed pre-sales entry never flashes 售后指引 before settling to 客服 AI', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  const merchantProduct = {
+    id: 42,
+    name: '冷打开客服入口稳定测试商品',
+    description: '验证冷打开商品详情页底部入口不先闪售后指引再跳客服 AI',
+    type: '数字商品',
+    price: 300,
+    stock: 10,
+    stockMode: 'limited',
+    sales: 5,
+    imageUrl: '',
+    merchant: { id: 88, name: '墨缘精选商家', verified: true },
+    offers: [{ id: 4201, name: '标准版', price: 300, stock: 10, stockMode: 'limited', status: 'active' }],
+    availability: { status: 'available' },
+  }
+
+  let releaseEntry!: () => void
+  const entryGate = new Promise<void>((resolve) => {
+    releaseEntry = resolve
+  })
+
+  await page.route('**/api/**', async (route) => {
+    const p = new URL(route.request().url()).pathname
+    if (!p.startsWith('/api/')) return route.fallback()
+    if (p === '/api/config/registry') return route.fulfill({ json: { productTypes: [], productCategories: [], capabilities: {} } })
+    if (p === '/api/announcements' || p === '/api/orders') return route.fulfill({ json: [] })
+    if (p === '/api/products/42') return route.fulfill({ json: merchantProduct })
+    if (p === '/api/products/42/reviews') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } })
+    if (p === '/api/product-templates') return route.fulfill({ json: { templates: [] } })
+    if (p === '/api/products/42/recommendations') return route.fulfill({ json: { items: [], tracking: null } })
+    if (p === '/api/pre-sales/entry') {
+      await entryGate
+      return route.fulfill({
+        json: {
+          available: true,
+          merchantId: 88,
+          merchantName: '墨缘精选商家',
+          serviceHoursText: '每日 09:00-23:00',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          requiresLogin: true,
+          requiresEmailVerification: false,
+          canStart: false,
+          existingConversationNo: null,
+        },
+      })
+    }
+    return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
+  })
+
+  await page.addInitScript(() => {
+    const win = window as unknown as { __slotSawAfterSales?: boolean }
+    win.__slotSawAfterSales = false
+    const observer = new MutationObserver(() => {
+      const bar = document.querySelector('[data-testid="mobile-buy-bar"]')
+      if (!bar) return
+      const supportSlot = bar.querySelector('[data-pdp-support]')
+      if (supportSlot || bar.textContent?.includes('售后')) {
+        win.__slotSawAfterSales = true
+      }
+    })
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+  })
+
+  await page.goto('/product/42')
+  const buyBar = page.getByTestId('mobile-buy-bar')
+  await expect(buyBar).toBeVisible()
+  await expect(buyBar.getByTestId('presales-entry-skeleton')).toBeVisible()
+  await expect(buyBar.locator('[data-pdp-support]')).toHaveCount(0)
+
+  releaseEntry()
+
+  const csBtn = buyBar.getByTestId('presales-entry-button')
+  await expect(csBtn).toBeVisible()
+  await expect(csBtn).toContainText('客服')
+  await expect(csBtn).toContainText('AI')
+  await expect(buyBar.getByTestId('presales-entry-skeleton')).toHaveCount(0)
+
+  const sawAfterSales = await page.evaluate(
+    () => (window as unknown as { __slotSawAfterSales?: boolean }).__slotSawAfterSales,
+  )
+  expect(sawAfterSales, 'mobile buy bar Slot-1 MUST NEVER render 售后指引 while probing').toBe(false)
+})
+
+test('P2-01: desktop and tablet PDP entry skeleton matches settled 客服 AI slot width with zero adjacent CTA shift', async ({ page }) => {
+  const merchantProduct = {
+    id: 42,
+    name: '桌面平板入口零位移测试商品',
+    description: '验证桌面与平板骨架切为客服 AI 按钮时相邻按钮不偏移',
+    type: '数字商品',
+    price: 300,
+    stock: 10,
+    stockMode: 'limited',
+    sales: 5,
+    imageUrl: '',
+    merchant: { id: 88, name: '墨缘精选商家', verified: true },
+    offers: [{ id: 4201, name: '标准版', price: 300, stock: 10, stockMode: 'limited', status: 'active' }],
+    availability: { status: 'available' },
+  }
+
+  for (const vp of [
+    { name: 'desktop', width: 1280, height: 800, ctaTestId: 'desktop-buy-cta' },
+    { name: 'tablet', width: 820, height: 900, ctaTestId: 'inflow-buy-cta' },
+  ] as const) {
+    let releaseEntry!: () => void
+    const entryGate = new Promise<void>((resolve) => {
+      releaseEntry = resolve
+    })
+
+    await page.setViewportSize({ width: vp.width, height: vp.height })
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+    await page.route('**/api/**', async (route) => {
+      const p = new URL(route.request().url()).pathname
+      if (!p.startsWith('/api/')) return route.fallback()
+      if (p === '/api/config/registry') return route.fulfill({ json: { productTypes: [], productCategories: [], capabilities: {} } })
+      if (p === '/api/announcements' || p === '/api/orders') return route.fulfill({ json: [] })
+      if (p === '/api/products/42') return route.fulfill({ json: merchantProduct })
+      if (p === '/api/products/42/reviews') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } })
+      if (p === '/api/product-templates') return route.fulfill({ json: { templates: [] } })
+      if (p === '/api/products/42/recommendations') return route.fulfill({ json: { items: [], tracking: null } })
+      if (p === '/api/pre-sales/entry') {
+        await entryGate
+        return route.fulfill({
+          json: {
+            available: true,
+            merchantId: 88,
+            merchantName: '墨缘精选商家',
+            serviceHoursText: '每日 09:00-23:00',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            requiresLogin: true,
+            requiresEmailVerification: false,
+            canStart: false,
+            existingConversationNo: null,
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
+    })
+
+    await page.goto('/product/42')
+    const skeleton = page.getByTestId('presales-entry-skeleton').first()
+    const cta = page.getByTestId(vp.ctaTestId)
+    await expect(skeleton).toBeVisible()
+    await expect(cta).toBeVisible()
+    const beforeCta = await cta.boundingBox()
+    const beforeSkel = await skeleton.boundingBox()
+    expect(beforeCta, `${vp.name}: CTA box before`).not.toBeNull()
+    expect(beforeSkel, `${vp.name}: skeleton box before`).not.toBeNull()
+
+    releaseEntry()
+
+    const csBtn = page.getByTestId('presales-entry-button').first()
+    await expect(csBtn).toBeVisible()
+    await expect(csBtn).toContainText('客服')
+    await expect(csBtn).toContainText('AI')
+    const afterCta = await cta.boundingBox()
+    const afterBtn = await csBtn.boundingBox()
+    expect(afterCta, `${vp.name}: CTA box after`).not.toBeNull()
+    expect(afterBtn, `${vp.name}: button box after`).not.toBeNull()
+
+    expect(Math.abs(beforeSkel!.width - afterBtn!.width), `${vp.name}: skeleton vs button width`).toBeLessThanOrEqual(1)
+    expect(Math.abs(beforeCta!.x - afterCta!.x), `${vp.name}: adjacent CTA x shift`).toBeLessThanOrEqual(1)
+  }
+
+  // R2-06: ShopPage existing-conversation button ("继续售前咨询") matches skeleton width with <= 1px shift.
+  let releaseShopEntry!: () => void
+  const shopEntryGate = new Promise<void>((resolve) => {
+    releaseShopEntry = resolve
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  await page.route('**/api/**', async (route) => {
+    const p = new URL(route.request().url()).pathname
+    if (!p.startsWith('/api/')) return route.fallback()
+    if (p === '/api/config/registry') return route.fulfill({ json: { productTypes: [], productCategories: [], capabilities: {} } })
+    if (p === '/api/announcements') return route.fulfill({ json: [] })
+    if (p === '/api/shops/88/products') {
+      return route.fulfill({
+        json: {
+          shop: { id: 88, name: '墨缘精选商家', description: '店铺页入口宽度稳定校验' },
+          items: [],
+          nextCursor: null,
+          hasMore: false,
+        },
+      })
+    }
+    if (p === '/api/pre-sales/entry') {
+      await shopEntryGate
+      return route.fulfill({
+        json: {
+          available: true,
+          merchantId: 88,
+          merchantName: '墨缘精选商家',
+          serviceHoursText: null,
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          requiresLogin: false,
+          requiresEmailVerification: false,
+          canStart: true,
+          existingConversationNo: 'MNPS-EXIST-SHOP-1',
+        },
+      })
+    }
+    return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
+  })
+  await page.goto('/shops/88')
+  const shopSkel = page.getByTestId('presales-entry-skeleton')
+  await expect(shopSkel).toBeVisible()
+  const shopSkelBox = await shopSkel.boundingBox()
+  expect(shopSkelBox, 'shop: skeleton box').not.toBeNull()
+  releaseShopEntry()
+  const shopBtn = page.getByTestId('presales-entry-button')
+  await expect(shopBtn).toBeVisible()
+  await expect(shopBtn).toHaveText('继续售前咨询')
+  const shopBtnBox = await shopBtn.boundingBox()
+  expect(shopBtnBox, 'shop: button box').not.toBeNull()
+  expect(Math.abs(shopSkelBox!.width - shopBtnBox!.width), 'R2-06: shop skeleton vs 继续售前咨询 width').toBeLessThanOrEqual(1)
+})

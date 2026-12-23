@@ -42,6 +42,11 @@
   /* primary 底色上的文字色：dark/soft 的 primary 偏浅，白字不达标，
      改用深色文字（4.92 / 6.40）；light 维持白字基线。 */
   --color-on-primary: #FFFFFF;
+  /* 聊天本人主色气泡与小字号操作令牌（四主题实测普通字号均 ≥4.9:1 AA）：
+     light 使用主色族 indigo-600 (#4F46E5) 避免 indigo-500 白字 4.47:1 不足。 */
+  --color-chat-mine-bg: #4F46E5;
+  --color-chat-mine-text: #FFFFFF;
+  --color-chat-action: #4F46E5;
 
   /* Spacing */
   --space-xs: 0.25rem;
@@ -187,6 +192,9 @@
 
   --color-points: #4ADE80;             /* green-400 — 深卡 10.21:1 */
   --color-on-primary: #1E293B;         /* slate-800 on indigo-400 — 4.92:1 */
+  --color-chat-mine-bg: #818CF8;       /* indigo-400 — on #0F172A 5.98:1 AA */
+  --color-chat-mine-text: #0F172A;
+  --color-chat-action: #818CF8;        /* on #0A0A14 6.60:1 / #161629 6.12:1 AA */
 
   /* Warning (amber family) — tuned for dark surfaces */
   --color-warning-bg: rgba(180, 83, 9, 0.18);  /* amber-700 @ ~18% */

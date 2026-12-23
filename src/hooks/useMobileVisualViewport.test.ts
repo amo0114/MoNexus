@@ -1,20 +1,22 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useMobileVisualViewport } from './useMobileVisualViewport'
+import { useMobileVisualViewport, useMobileVisualViewportRaw } from './useMobileVisualViewport'
 
 interface MockVisualViewport {
   height: number
   offsetTop: number
+  scale: number
   addEventListener: ReturnType<typeof vi.fn>
   removeEventListener: ReturnType<typeof vi.fn>
   dispatch: (type: 'resize' | 'scroll') => void
 }
 
-function createMockVisualViewport(height: number, offsetTop = 0): MockVisualViewport {
+function createMockVisualViewport(height: number, offsetTop = 0, scale = 1): MockVisualViewport {
   const listeners = new Map<string, Set<() => void>>()
   return {
     height,
     offsetTop,
+    scale,
     addEventListener: vi.fn((type: string, fn: () => void) => {
       if (!listeners.has(type)) listeners.set(type, new Set())
       listeners.get(type)!.add(fn)
@@ -137,5 +139,86 @@ describe('useMobileVisualViewport', () => {
     })
     expect(result.current.maxHeightPx).toBeLessThanOrEqual(80)
     expect(520 - result.current.bottomOffsetPx - result.current.maxHeightPx!).toBeGreaterThanOrEqual(20)
+  })
+
+  it('useMobileVisualViewportRaw reports raw height/offsetTop/scale, distinguishes pinch-zoom from keyboard, and detects Android resizes-content', () => {
+    mockMobileMatchMedia(true)
+    const vv = createMockVisualViewport(844, 0, 1)
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true, writable: true })
+
+    const { result } = renderHook(() => useMobileVisualViewportRaw(true))
+    expect(result.current).toMatchObject({
+      supported: true,
+      height: 844,
+      offsetTop: 0,
+      scale: 1,
+      pinchZoomed: false,
+      isShortViewport: false,
+      keyboardOpen: false,
+    })
+
+    // 2x pinch-zoom shrinks vv.height to 422 but MUST NOT trigger keyboardOpen.
+    act(() => {
+      vv.height = 422
+      vv.offsetTop = 60
+      vv.scale = 2
+      vv.dispatch('resize')
+    })
+    expect(result.current.pinchZoomed).toBe(true)
+    expect(result.current.keyboardOpen).toBe(false)
+    expect(result.current.scale).toBe(2)
+
+    // Back to scale=1 with iOS soft keyboard occlusion + scroll offsetTop.
+    act(() => {
+      vv.height = 460
+      vv.offsetTop = 80
+      vv.scale = 1
+      vv.dispatch('resize')
+    })
+    expect(result.current).toMatchObject({
+      supported: true,
+      height: 460,
+      offsetTop: 80,
+      scale: 1,
+      pinchZoomed: false,
+      isShortViewport: false,
+      keyboardOpen: true,
+    })
+
+    // Android resizes-content: layout innerHeight also shrinks alongside vv.height while textarea is focused.
+    const textarea = document.createElement('textarea')
+    document.body.appendChild(textarea)
+    try {
+      act(() => {
+        textarea.focus()
+        Object.defineProperty(window, 'innerHeight', { value: 460, configurable: true, writable: true })
+        vv.height = 460
+        vv.offsetTop = 0
+        vv.dispatch('resize')
+      })
+      expect(result.current.keyboardOpen).toBe(true)
+    } finally {
+      act(() => {
+        textarea.blur()
+      })
+      textarea.remove()
+    }
+  })
+
+  it('useMobileVisualViewportRaw marks short landscape viewports (< 500px) without keyboardOpen and degrades cleanly without visualViewport', () => {
+    mockMobileMatchMedia(true)
+    Object.defineProperty(window, 'innerHeight', { value: 375, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: undefined, configurable: true, writable: true })
+
+    const { result } = renderHook(() => useMobileVisualViewportRaw(true))
+    expect(result.current).toMatchObject({
+      supported: false,
+      height: null,
+      offsetTop: 0,
+      scale: 1,
+      pinchZoomed: false,
+      isShortViewport: true,
+      keyboardOpen: false,
+    })
   })
 })

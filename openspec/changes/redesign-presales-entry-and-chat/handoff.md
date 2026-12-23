@@ -25,3 +25,9 @@
 - `npm test -- --run`: **314 / 314 test files passed, 2780 / 2780 tests passed** (exit 0)
 - `npx playwright test --config=playwright.mobile-island.config.ts e2e/mobile-island-quality.spec.ts`: **17 / 17 passed** (exit 0)
 - `npx playwright test e2e/paid-customer-service.spec.ts` (`monexus_test`): **2 / 2 passed** (exit 0)
+
+## 终态记录（已合入并部署）
+
+- **状态**：已完成、已合入 `develop` 并随版本发布部署至生产。
+- **合入与发布记录**：PR #505 已合入 `develop`（merge commit `850c2aed`），并随 release PR #508（merge commit `2b977341`）发布上线。
+- **后续演进**：真机排查发现的移动端 iOS 键盘顶飞告知条、输入态布局压缩、消息真实发送态与冷打开商品详情页客服入口跳变已另立 OpenSpec 变更 `openspec/changes/fix-presales-mobile-keyboard-and-chat-ux/` 独立跟进。

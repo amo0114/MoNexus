@@ -1,6 +1,7 @@
 import { MessageCircle } from 'lucide-react'
 import { usePreSalesEntry, type SharedPreSalesEntryController } from '../../hooks/usePreSalesEntry'
 import type { PreSalesProductBrief } from '../../types/support'
+import { Skeleton } from '../ui/Skeleton'
 
 export interface PreSalesEntryTriggerProps {
   merchantId?: number
@@ -31,6 +32,33 @@ export default function PreSalesEntryTrigger({
   })
   const active = controller ?? internalController
 
+  if (active.loading) {
+    if (variant === 'card') {
+      return (
+        <div
+          role="status"
+          aria-label="正在加载客服入口"
+          aria-busy="true"
+          data-testid="presales-entry-skeleton"
+          className={`w-full h-[44px] rounded-xl ${className}`}
+        >
+          <Skeleton className="w-full h-full rounded-xl" />
+        </div>
+      )
+    }
+    return (
+      <div
+        role="status"
+        aria-label="正在加载客服入口"
+        aria-busy="true"
+        data-testid="presales-entry-skeleton"
+        className={`inline-block h-[40px] w-[132px] rounded-lg ${className}`}
+      >
+        <Skeleton className="w-full h-full rounded-lg" />
+      </div>
+    )
+  }
+
   if (!active.available || !active.entry) return null
 
   const label = active.resolvedConvNo ? '继续售前咨询' : '售前咨询'
@@ -59,7 +87,7 @@ export default function PreSalesEntryTrigger({
       type="button"
       onClick={active.openPreSales}
       data-testid="presales-entry-button"
-      className={`btn-secondary btn-sm inline-flex items-center gap-1.5 min-h-[40px] ${className}`}
+      className={`btn-secondary btn-sm inline-flex items-center justify-center gap-1.5 min-h-[40px] w-[132px] whitespace-nowrap ${className}`}
     >
       <MessageCircle className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
       <span>{label}</span>
