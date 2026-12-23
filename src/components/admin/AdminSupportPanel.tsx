@@ -620,7 +620,7 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
           <div
             ref={threadScrollRef}
             onScroll={handleThreadScroll}
-            className="max-h-[50dvh] sm:max-h-[420px] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5"
+            className="max-h-[min(48dvh,420px)] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5"
             data-testid="admin-support-message-list"
           >
             <div ref={threadContentRef}>

@@ -3634,6 +3634,7 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     expect(input.placeholder).toBe('提问（仅支持纯文本）')
     expect(input.className).toContain('whitespace-nowrap')
     expect(input.className).toContain('overflow-hidden')
+    expect(input.className).toContain('text-ellipsis')
     expect(input.className).toContain('placeholder:whitespace-nowrap')
     expect(input.className).toContain('placeholder:text-ellipsis')
     expect(input.style.height).toBe('44px')
@@ -3689,6 +3690,17 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
         roCallbacks.forEach((cb) => cb())
       })
       expect(listEl.scrollTop).toBe(1360)
+
+      // R1-01: even a small manual upward scroll (16px / 36px — well inside legacy 48px /read tolerance)
+      // MUST immediately disengage auto-follow and NEVER yank back down on content growth.
+      const smallUpTop = mockScrollHeight - mockClientHeight - 36
+      listEl.scrollTop = smallUpTop
+      fireEvent.scroll(listEl)
+      mockScrollHeight = 1440
+      act(() => {
+        roCallbacks.forEach((cb) => cb())
+      })
+      expect(listEl.scrollTop).toBe(smallUpTop)
 
       // Manual scroll UP into history -> subsequent resize MUST NOT yank user back down.
       listEl.scrollTop = 60

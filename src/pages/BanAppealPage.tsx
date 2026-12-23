@@ -228,7 +228,7 @@ function AppealProgress({ appeal, busy, loadAttachment, onSupplement, onWithdraw
         <div
           ref={threadScrollRef}
           onScroll={handleThreadScroll}
-          className="max-h-[55dvh] sm:max-h-[480px] overflow-y-auto overscroll-contain"
+          className="max-h-[min(52dvh,480px)] overflow-y-auto"
           data-testid="ban-appeal-message-list"
         >
           <div ref={threadContentRef}>

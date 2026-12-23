@@ -453,7 +453,7 @@ export default function SupportTicketPage() {
         <div
           ref={threadScrollRef}
           onScroll={handleThreadScroll}
-          className="max-h-[55dvh] sm:max-h-[520px] overflow-y-auto overscroll-contain p-4 sm:p-5"
+          className="max-h-[min(52dvh,480px)] sm:max-h-[520px] overflow-y-auto p-4 sm:p-5"
           data-testid="support-message-list"
         >
           <div ref={threadContentRef}>

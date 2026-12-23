@@ -139,10 +139,34 @@ describe('useChatBottomAnchor', () => {
     const el = screen.getByTestId('thread-scroll')
     expect(el.scrollTop).toBe(1200)
 
-    // User scrolls up into older history -> must NOT be yanked back down on resize or new messages.
+    // User scrolls up slightly (8px, 16px, 36px — even inside legacy 24px/48px thresholds)
+    // -> MUST disengage auto-follow immediately and NEVER yank back on content growth or new messages (R1-01).
+    for (const deltaUp of [8, 16, 36]) {
+      fireEvent.click(screen.getByTestId('force-bottom'))
+      expect(el.scrollTop).toBe(mockScrollHeight)
+      const targetTop = mockScrollHeight - mockClientHeight - deltaUp
+      el.scrollTop = targetTop
+      fireEvent.scroll(el)
+      mockScrollHeight += 120
+      act(() => {
+        resizeCallbacks.forEach((cb) => cb())
+      })
+      expect(el.scrollTop).toBe(targetTop)
+    }
+
+    // Re-anchoring only resumes when user scrolls all the way back to exact bottom (<= 2px).
+    el.scrollTop = mockScrollHeight - mockClientHeight
+    fireEvent.scroll(el)
+    mockScrollHeight += 100
+    act(() => {
+      resizeCallbacks.forEach((cb) => cb())
+    })
+    expect(el.scrollTop).toBe(mockScrollHeight)
+
+    // Large manual scroll up also stays put on resize and new items.
     el.scrollTop = 120
     fireEvent.scroll(el)
-    mockScrollHeight = 1500
+    mockScrollHeight += 140
     act(() => {
       resizeCallbacks.forEach((cb) => cb())
     })
@@ -153,11 +177,11 @@ describe('useChatBottomAnchor', () => {
 
     // Imperative scrollToBottom (e.g. after sending a reply) re-anchors to bottom.
     fireEvent.click(screen.getByTestId('force-bottom'))
-    expect(el.scrollTop).toBe(1500)
+    expect(el.scrollTop).toBe(mockScrollHeight)
 
     // Silent scroll-up before onScroll fires still yields instead of yanking back on resize.
     el.scrollTop = 80
-    mockScrollHeight = 1700
+    mockScrollHeight += 120
     act(() => {
       resizeCallbacks.forEach((cb) => cb())
     })
@@ -165,6 +189,6 @@ describe('useChatBottomAnchor', () => {
 
     // Switching scope to a different ticket/conversation anchors fresh at bottom.
     fireEvent.click(screen.getByTestId('switch-scope'))
-    expect(el.scrollTop).toBe(1700)
+    expect(el.scrollTop).toBe(mockScrollHeight)
   })
 })
