@@ -10,10 +10,10 @@
   - Round 6（`bc687fcb..564fcd0f`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（Round 5 原始 4 项均关闭，新增 1 P1 + 1 P2：`R6-01`、`R6-02`）。
   - Round 7（`bc687fcb..876d1db7`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（Round 6 原始 2 项均关闭，新增 2 P1 + 1 P2：`R7-01`~`R7-03`）。
   - Round 8（`bc687fcb..cc4b3c22`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（Round 7 全部 3 项关闭，0 P0 / 0 P1，仅余 1 P2：`R8-01` 移动售前 E2E 用例冷启动偶发超出默认 30s 超时）。
-  - Round 8 后 1 行 E2E 超时修复提交：`f585c72d`（零 `src/` 生产代码变动）；按 Owner 当次预授权直接进入 Astra Round 9 独立复审。
+  - Round 9（`bc687fcb..83f7c439`，独立只读 Astra `gpt-6.3-astra` high+priority）：**`APPROVE`**（0 P0 / 0 P1 / 0 P2；`R8-01` 冷启动默认 CLI 超时零重试 33.5s 实测关闭，零新增 Finding）。
 - 写入负责人: Neon 主线程（更新时间 2026-12-23）
 - 分支 / worktree: `fix/presales-mobile-keyboard-and-chat-ux` / `/root/projects/worktrees/presales-mobile-keyboard-and-chat-ux`
-- Base: `origin/develop@bc687fcbbc66ae375f8654063d6877f15f193180`；已验证代码 revision: `f585c72d854f2758cb3897e9a960cf163e8730a7`（`src/` 与 `995dc7b2` 完全一致，仅追加 1 行 E2E 超时设置；本文件随后单独提交，工作区干净）
+- Base: `origin/develop@bc687fcbbc66ae375f8654063d6877f15f193180`；Astra `APPROVE` 快照: `83f7c43998c2ee869e548a12be7c985e8a564dbc`（已验证测试/代码 revision `f585c72d`，`src/` 与 `995dc7b2` 完全一致；本文件仅追加 Round 9 `APPROVE` 终态记录，工作区干净）
 - 隔离资源: 独立 worktree（未改动主工作区 `/root/projects/MoNexus-new`）；纯前端范围，零后端 API/Prisma/迁移/CI 改动
 
 ## 已完成（附证据）
@@ -68,7 +68,6 @@
 
 ## 待完成
 
-- 完成独立 Astra Round 9 复审直至 `APPROVE`。
 - 推送分支并创建回 `develop` 的 PR（创建时携带 `run-e2e` 标签），逐项核对 GitHub Actions CI（含 CodeQL、全部后端 shard 与全量 E2E、以及任何 skipped 项说明）全绿后停下汇报 Owner 决定合入（不自行合并、不部署）。
 
 ## 已批准的设计决策
@@ -101,6 +100,9 @@
 - `e2e/paid-customer-service.spec.ts` 第 1 条全栈数据库用例（依赖后端与 `monexus_test` 数据库）、其余全栈 E2E 套件及后端 6 个 shard：本 PR 为纯前端变更，零后端/Prisma/迁移改动；创建 PR 时将附带 `run-e2e` 标签交由 GitHub Actions 完整执行并核对 `CI OK`（含 CodeQL）。
 - 真实物理 iOS Safari / Android WebView 软键盘实测：已通过 Chromium `visualViewport` 模拟覆盖 460px/80px 与 190px/170px 极短横屏场景，真机回归待发版后验证。
 
-## 下一步
+## 终态记录（Astra APPROVE，待 PR CI 全绿后提交 Owner 决裁合入）
 
-- 派发独立 Astra Round 9 只读代码审查，获 `APPROVE` 后推送分支并创建带 `run-e2e` 标签的 PR 至 `develop`，盯守全部 CI 检查通过后停下汇报 Owner。
+- **审查终态**：历经 Astra Round 1–9 独立只读复审，全部发现（含生产真机根因 iOS 键盘顶飞告知条、三档无振荡粘性预算、系统公告共存与命中测试、发送/延迟/分阶段收键盘滚动交接、逐条真实发送态与 R3b 幂等保活、四主题 AA 对比度、PDP 与店铺页冷打开入口零跳变及冷启动 E2E 超时）已全部根因修复并获 **Astra Round 9 `APPROVE`**（0 P0 / 0 P1 / 0 P2，快照 `83f7c439`）。
+- **关联欠账回写**：`openspec/changes/redesign-presales-entry-and-chat/handoff.md` 与 `openspec/changes/add-paid-customer-service-v1/handoff.md` 均已同 PR 补齐已合入部署终态段（未包含任何试点账号/额度等运营事实）。
+- **独立后续项**：售后工单页（`SupportTicketPage` / `SupportNewPage`）缺少与售前对等的 2D 可视区 AI 告知门禁，按范围约束单列为独立 P1 后续核查任务，本 PR 不硬套。
+- **下一步**：推送 `fix/presales-mobile-keyboard-and-chat-ux` 并创建带 `run-e2e` 标签的 PR 至 `develop`，盯守全部 GitHub Actions CI（含 CodeQL 与全量 E2E）通过后汇报 Owner 等待合入决定（不自行合并、不发版、不部署）。
