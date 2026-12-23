@@ -3340,7 +3340,7 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     }
   })
 
-  it('R5-01 + R5-02: drops sticky bars when extreme container height collides, and scrolls newly active scrollRef after post-send layout release', async () => {
+  it('R5-01 + R5-02 + R6-01 + R6-02: keeps tiered sticky disclosure under tight heights, hands off scroll position after post-send layout release AND delayed keyboard close, and preserves history scroll', async () => {
     const origMatchMedia = window.matchMedia
     const origVisualViewport = window.visualViewport
     const origInnerHeight = window.innerHeight
@@ -3349,7 +3349,7 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     const listeners = new Map<string, Set<() => void>>()
     const mockVv = {
       width: 320,
-      height: 280,
+      height: 279,
       offsetTop: 0,
       offsetLeft: 0,
       scale: 1,
@@ -3360,6 +3360,10 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       removeEventListener: vi.fn((type: string, fn: () => void) => {
         listeners.get(type)?.delete(fn)
       }),
+    }
+    const emitVv = (h: number) => {
+      mockVv.height = h
+      listeners.get('resize')?.forEach((fn) => fn())
     }
     const rafQueue: FrameRequestCallback[] = []
     Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true, writable: true })
@@ -3420,48 +3424,85 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       )
 
       const panel = await screen.findByTestId('presales-chat-panel')
-      const stickyTop = screen.getByTestId('presales-sticky-top')
+      const appbar = screen.getByTestId('presales-mobile-appbar')
+      const disclosureWrap = screen.getByTestId('presales-disclosure-wrap')
       const composerShell = screen.getByTestId('presales-composer-shell')
       const msgList = screen.getByTestId('presales-message-list')
 
-      // Part 1 (R5-01 defense-in-depth): extreme tight panel (110px < 71 + 73 + 8) drops sticky so bars never overlap.
-      let simulatedClientH = 110
-      let simulatedScrollH = 303
-      let simulatedListH = 0
+      // Part 1 (R6-01 tiered sticky budget):
+      // At 145px (30 + 35 + 41 = 106 <= 141) -> 'full' (AppBar + disclosure + composer all sticky).
+      // At 95px (106 > 91, 35 + 41 = 76 <= 93) -> 'disclosure-only' (AI disclosure + composer BOTH sticky!).
+      // At 70px (76 > 68) -> 'none' (physical floor drops sticky so Send is never covered).
+      let simulatedClientH = 95
+      let simulatedPanelScrollH = 1200
       let panelScrollTop = 900
       let listScrollTop = 0
       Object.defineProperty(panel, 'clientHeight', { get: () => simulatedClientH, configurable: true })
-      Object.defineProperty(panel, 'scrollHeight', { get: () => simulatedScrollH, configurable: true })
+      Object.defineProperty(panel, 'scrollHeight', { get: () => simulatedPanelScrollH, configurable: true })
       Object.defineProperty(panel, 'scrollTop', { get: () => panelScrollTop, set: (v) => { panelScrollTop = v }, configurable: true })
-      Object.defineProperty(stickyTop, 'offsetHeight', { get: () => 71, configurable: true })
-      Object.defineProperty(composerShell, 'offsetHeight', { get: () => 73, configurable: true })
-      Object.defineProperty(msgList, 'clientHeight', { get: () => simulatedListH, configurable: true })
+      Object.defineProperty(appbar, 'offsetHeight', { get: () => 30, configurable: true })
+      Object.defineProperty(disclosureWrap, 'offsetHeight', { get: () => 35, configurable: true })
+      Object.defineProperty(composerShell, 'offsetHeight', { get: () => 41, configurable: true })
+      Object.defineProperty(msgList, 'clientHeight', { get: () => 320, configurable: true })
       Object.defineProperty(msgList, 'scrollHeight', { get: () => 2400, configurable: true })
       Object.defineProperty(msgList, 'scrollTop', { get: () => listScrollTop, set: (v) => { listScrollTop = v }, configurable: true })
 
       fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: longDraft } })
-      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
-      await waitFor(() => expect(stickyTop.className).not.toContain('sticky'))
-      expect(composerShell.className).not.toContain('sticky')
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'disclosure-only'))
+      expect(disclosureWrap.className).toContain('sticky')
+      expect(composerShell.className).toContain('sticky')
 
-      // Part 2 (R5-02): recover to 280px (no sticky collision), send 1500-char draft so send clears draft & releases
-      // dynamic compact layout back to normal mode -> panel.scrollTop MUST reset to 0 and newly active msgList MUST scroll to bottom!
-      simulatedClientH = 280
-      simulatedScrollH = 280
-      simulatedListH = 60
+      // At 145px full sticky mode holds both AppBar + disclosure AND composer.
+      simulatedClientH = 145
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: `${longDraft}1` } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'full'))
+
+      // Part 2 (R6-02 delayed keyboard close after sending): send completes, drain all rAFs (simulating >2 frames elapsed),
+      // THEN close keyboard -> panel.scrollTop resets to 0 AND msgList restores bottom position (2400)!
+      simulatedClientH = 279
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: longDraft } })
       fireEvent.click(screen.getByTestId('presales-composer-send'))
       await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
-      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
-
       act(() => {
         while (rafQueue.length > 0) {
           const cb = rafQueue.shift()!
           cb(performance.now())
         }
       })
-
+      // Still at 279px (<280) after rAFs drained; now close keyboard well after 2 frames!
+      expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+      act(() => emitVv(568))
+      act(() => {
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
       expect(panelScrollTop).toBe(0)
       expect(listScrollTop).toBe(2400)
+
+      // Part 3 (R6-02 history preservation): reopen 279px keyboard, user scrolls UP to top of history (scrollTop=0),
+      // then closes keyboard -> msgList MUST preserve top history position (0), NOT yank back to 2400!
+      act(() => {
+        emitVv(279)
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
+      panelScrollTop = 0
+      fireEvent.scroll(panel)
+      act(() => emitVv(568))
+      act(() => {
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
+      expect(listScrollTop).toBe(0)
     } finally {
       Object.defineProperty(window, 'requestAnimationFrame', { value: origRaf, configurable: true, writable: true })
       Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })

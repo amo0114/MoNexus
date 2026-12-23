@@ -1164,6 +1164,133 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     await kbPage.evaluate(() => {
       document.documentElement.style.removeProperty('--safe-top')
     })
+
+    // R6-01: extreme short landscape keyboards with 1,500 chars (667x375 170px+safe-top:20px, 667x375 150px, 568x320 145px)
+    // scrolled to bottom MUST keep AI disclosure banner, AppBar, counter, AND Send simultaneously onscreen with ZERO overlap,
+    // and real Playwright click on Send MUST include aiDisclosureVersion="1.2"!
+    const r601Cases = [
+      { width: 667, height: 375, vvHeight: 170, safeTop: '20px', label: '667x375 vv=170 safeTop=20px' },
+      { width: 667, height: 375, vvHeight: 150, safeTop: '0px', label: '667x375 vv=150 safeTop=0px' },
+      { width: 568, height: 320, vvHeight: 145, safeTop: '0px', label: '568x320 vv=145 safeTop=0px' },
+    ]
+    for (const c of r601Cases) {
+      await kbFixture.clearReads()
+      kbFixture.setMessages(messages.slice(0, 8))
+      await kbPage.setViewportSize({ width: c.width, height: c.height })
+      await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+      await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+      await kbPage.evaluate(({ vh, st }) => {
+        document.documentElement.style.setProperty('--safe-top', st)
+        ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(vh, 0)
+      }, { vh: c.vvHeight, st: c.safeTop })
+      await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+
+      await kbPage.getByTestId('presales-composer-input').fill('极'.repeat(1500))
+      await expect(kbPage.getByTestId('presales-char-counter')).toHaveText('1500 / 2000')
+
+      await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+        el.dispatchEvent(new Event('scroll'))
+      })
+
+      const r601Geom = await kbPage.evaluate(() => {
+        const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+        const counter = document.querySelector('[data-testid="presales-char-counter"]')?.getBoundingClientRect()
+        const composerShell = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+        const sendEl = document.querySelector('[data-testid="presales-composer-send"]') as HTMLElement | null
+        const sendRect = sendEl?.getBoundingClientRect()
+        const hitCenter = sendRect
+          ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2)
+          : null
+        const vv = window.visualViewport!
+        return {
+          vvTop: vv.offsetTop,
+          vvBottom: vv.offsetTop + vv.height,
+          bannerTop: banner?.top ?? -1,
+          bannerBottom: banner?.bottom ?? -1,
+          counterTop: counter?.top ?? -1,
+          counterBottom: counter?.bottom ?? -1,
+          composerTop: composerShell?.top ?? -1,
+          composerBottom: composerShell?.bottom ?? -1,
+          sendHitIsSend: Boolean(sendEl && hitCenter && (hitCenter === sendEl || sendEl.contains(hitCenter))),
+        }
+      })
+      expect(r601Geom.bannerTop, `R6-01 (${c.label}): disclosure top >= vvTop after scroll`).toBeGreaterThanOrEqual(r601Geom.vvTop)
+      expect(r601Geom.bannerBottom, `R6-01 (${c.label}): disclosure bottom < composerTop (zero overlap)`).toBeLessThan(r601Geom.composerTop)
+      expect(r601Geom.counterTop, `R6-01 (${c.label}): counter top >= vvTop`).toBeGreaterThanOrEqual(r601Geom.vvTop)
+      expect(r601Geom.counterBottom, `R6-01 (${c.label}): counter bottom <= vvBottom`).toBeLessThanOrEqual(r601Geom.vvBottom)
+      expect(r601Geom.composerBottom, `R6-01 (${c.label}): composer bottom <= vvBottom`).toBeLessThanOrEqual(r601Geom.vvBottom)
+      expect(r601Geom.sendHitIsSend, `R6-01 (${c.label}): send center hit-test hits send`).toBe(true)
+
+      const beforeR601Send = kbFixture.sentPayloads.length
+      await kbPage.getByTestId('presales-composer-send').click()
+      await expect.poll(() => kbFixture.sentPayloads.length, { message: `R6-01 (${c.label}): real click sends POST` }).toBe(beforeR601Send + 1)
+      expect(kbFixture.sentPayloads[kbFixture.sentPayloads.length - 1].aiDisclosureVersion, `R6-01 (${c.label}): POST carries aiDisclosureVersion=1.2`).toBe('1.2')
+    }
+    await kbPage.evaluate(() => {
+      document.documentElement.style.removeProperty('--safe-top')
+    })
+
+    // R6-02: send short message at 320x568 vv=279px (8 messages), wait 300ms (>2 frames), then close keyboard ->
+    // newly sent message & bottom sentinel MUST remain at bottom of scrollRef (NOT jump back to top!);
+    // then reopen 279px, scroll UP to history top, close keyboard -> scrollRef MUST preserve top history position!
+    await kbFixture.clearReads()
+    kbFixture.setMessages(messages.slice(0, 8))
+    await kbPage.setViewportSize({ width: 320, height: 568 })
+    await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+    await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+    await kbPage.evaluate(() => {
+      ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(279, 0)
+    })
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+    await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await kbPage.getByTestId('presales-composer-input').fill('R6-02 延迟收起键盘保留底部位置')
+    const beforeR602Send = kbFixture.sentPayloads.length
+    await kbPage.getByTestId('presales-composer-send').click()
+    await expect.poll(() => kbFixture.sentPayloads.length).toBe(beforeR602Send + 1)
+    await expect(kbPage.getByText('R6-02 延迟收起键盘保留底部位置')).toBeVisible()
+    // Wait well past 2 animation frames before closing keyboard.
+    await kbPage.waitForTimeout(350)
+
+    await kbPage.evaluate(() => {
+      ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(568, 0)
+    })
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'false')
+    await kbPage.waitForTimeout(150)
+
+    const afterCloseAtBottom = await kbPage.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]')
+      const sentinel = document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect()
+      const composerShell = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+      return {
+        listScrollTop: list?.scrollTop ?? -1,
+        listMaxScroll: list ? Math.max(0, list.scrollHeight - list.clientHeight) : -1,
+        sentinelBottom: sentinel?.bottom ?? 9999,
+        composerTop: composerShell?.top ?? -1,
+      }
+    })
+    expect(afterCloseAtBottom.listMaxScroll - afterCloseAtBottom.listScrollTop, 'R6-02: scrollRef stays pinned to bottom after delayed keyboard close').toBeLessThanOrEqual(48)
+    expect(afterCloseAtBottom.sentinelBottom, 'R6-02: bottom sentinel remains visible above composer').toBeLessThanOrEqual(afterCloseAtBottom.composerTop + 2)
+
+    // Reopen 279px keyboard, scroll UP to history top, then close keyboard -> MUST keep history top!
+    await kbPage.evaluate(() => {
+      ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(279, 0)
+    })
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+    await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await kbPage.evaluate(() => {
+      ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(568, 0)
+    })
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'false')
+    await kbPage.waitForTimeout(150)
+    const afterCloseAtTop = await kbPage.evaluate(() => document.querySelector('[data-testid="presales-message-list"]')?.scrollTop ?? -1)
+    expect(afterCloseAtTop, 'R6-02: closing keyboard while scrolled up preserves user history position').toBeLessThanOrEqual(24)
   } finally {
     await kbCtx.close()
   }
