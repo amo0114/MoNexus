@@ -3809,7 +3809,7 @@ model SupportTicket {
   firstResponseDueAt DateTime
   firstRespondedAt      DateTime?
   lastActivityAt        DateTime  @default(now())
-  lastVisibleActivityAt DateTime  @default(now())
+  lastVisibleActivityAt DateTime  @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))
   resolvedAt            DateTime?
   closedAt           DateTime?
   closeReason        String? // requester_confirmed | requester_withdrawn | admin_closed | auto_after_resolved

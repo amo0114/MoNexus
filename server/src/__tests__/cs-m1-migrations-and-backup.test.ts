@@ -241,6 +241,8 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "citedKnowledgeItemIds",
           DROP COLUMN IF EXISTS "aiGenerationId";
         DROP INDEX IF EXISTS public."SupportTicketMessage_ticketId_visibility_id_idx";
+        DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_last_visible_activity_trg" ON public."SupportTicketMessage";
+        DROP FUNCTION IF EXISTS public.support_ticket_message_sync_last_visible_activity();
         DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_sender_type_trg" ON public."SupportTicketMessage";
         DROP FUNCTION IF EXISTS public.support_ticket_message_sync_sender_type();
         ALTER TABLE public."SupportTicket"
@@ -370,9 +372,11 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       }
 
       // Keep ALL M1 tables intact; remove ONLY post-M1 PR1/PR2 objects (ConversationReceiptState,
-      // SupportTicket.lastVisibleActivityAt, PR 2 indexes) + their migration rows.
+      // SupportTicket.lastVisibleActivityAt, sync trigger/function, PR 2 indexes) + their migration rows.
       await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c', `
         DROP TABLE public."ConversationReceiptState";
+        DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_last_visible_activity_trg" ON public."SupportTicketMessage";
+        DROP FUNCTION IF EXISTS public.support_ticket_message_sync_last_visible_activity();
         DROP INDEX IF EXISTS public."SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx";
         DROP INDEX IF EXISTS public."SupportTicketMessage_ticketId_visibility_id_idx";
         DROP INDEX IF EXISTS public."PreSalesConversation_buyerUserId_lastActivityAt_id_idx";
@@ -401,6 +405,12 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupportTicket' AND column_name='lastVisibleActivityAt')`,
         ),
       ).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'SupportTicketMessage_sync_last_visible_activity_trg' AND NOT tgisinternal)`,
+        ),
+      ).toBe('t')
 
       // v3 restore + post-restore migrate deploy.
       await restoreDatabase(m1Dump, [], { databaseUrl: dstUrl })
@@ -410,6 +420,12 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         await psqlScalar(
           dstUrlNoPass,
           `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupportTicket' AND column_name='lastVisibleActivityAt')`,
+        ),
+      ).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'SupportTicketMessage_sync_last_visible_activity_trg' AND NOT tgisinternal)`,
         ),
       ).toBe('t')
 

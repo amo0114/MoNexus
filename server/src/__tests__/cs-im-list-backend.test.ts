@@ -34,6 +34,29 @@ const ONE_PX_PNG = Buffer.from(
   'base64',
 )
 
+// P2-03: real Prisma query-event collector observing ALL SQL (both ORM calls and $queryRaw).
+let activeSqlQueries: string[] | null = null
+;(
+  prisma as unknown as {
+    $on: (event: 'query', cb: (e: { query: string; params: string }) => void) => void
+  }
+).$on('query', (event) => {
+  if (activeSqlQueries !== null) {
+    activeSqlQueries.push(event.query)
+  }
+})
+
+async function captureSqlQueries<T>(fn: () => Promise<T>): Promise<{ result: T; queries: string[] }> {
+  const bucket: string[] = []
+  activeSqlQueries = bucket
+  try {
+    const result = await fn()
+    return { result, queries: bucket }
+  } finally {
+    activeSqlQueries = null
+  }
+}
+
 beforeEach(() => {
   __setDeliveryStorageForTesting(new DeliveryMemoryStorage())
   config.notificationRealtime.enabled = true
@@ -450,8 +473,11 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
     const prod2b = await createTestProduct('第二款切换商品名称', 130, 5, ['p2b'], shop2.merchant.id)
 
     // --- Pre-sales 5 conversations covering every preview & readByCounterparty branch ---
-    // PS1: Buyer long message with emoji (>120 code points) READ by shop1 -> readByCounterparty: true
-    const longEmojiMsg = `${'你好🎉'.repeat(45)}尾巴`
+    // PS1: Buyer long message with emoji at code point 120 (P3-01: independent fixed expected string, zero surrogate split)
+    const boundaryPrefix = '甲'.repeat(119)
+    const longEmojiMsg = `${boundaryPrefix}🎉尾巴超长内容`
+    const expectedEmojiPreview = `${boundaryPrefix}🎉…`
+    expect(normalizePreviewText(`${'乙'.repeat(120)}🎉尾巴`)).toBe(`${'乙'.repeat(120)}…`)
     const ps1 = await api
       .post('/api/pre-sales')
       .set(buyer.h)
@@ -560,10 +586,12 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       kind: 'message',
       author: 'buyer',
       senderType: 'human',
-      preview: normalizePreviewText(longEmojiMsg),
+      preview: expectedEmojiPreview,
       hasAttachments: false,
     })
-    expect((byPsNo.get(ps1No)?.lastMessage as { preview: string }).preview.endsWith('…')).toBe(true)
+    const actualPs1Preview = (byPsNo.get(ps1No)?.lastMessage as { preview: string }).preview
+    expect(Array.from(actualPs1Preview)).toHaveLength(121)
+    expect(Buffer.from(actualPs1Preview, 'utf8').toString('utf8')).toBe(actualPs1Preview)
 
     expect(byPsNo.get(ps2No)?.readByCounterparty).toBeNull()
     expect(byPsNo.get(ps2No)?.lastMessage).toMatchObject({
@@ -836,28 +864,31 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       createdTicketIds.push(tkRow.id)
     }
 
-    // 1) Constant $queryRaw count (1 item vs 6 items) proves zero N+1 on BOTH list endpoints.
-    const spy = vi.spyOn(prisma, '$queryRaw')
-    spy.mockClear()
-    await api.get('/api/support/tickets?status=all&page=1&pageSize=1').set(buyer.h).expect(200)
-    const supportQueriesFor1 = spy.mock.calls.length
+    // 1) P2-03: count ALL real SQL queries via Prisma query event (catches both ORM calls like findFirst AND $queryRaw),
+    // and assert returned item counts (1 vs 6) + identical total SQL count (strictly zero N+1).
+    const sup1 = await captureSqlQueries(() =>
+      api.get('/api/support/tickets?status=all&page=1&pageSize=1').set(buyer.h).expect(200),
+    )
+    expect(sup1.result.body.items).toHaveLength(1)
 
-    spy.mockClear()
-    await api.get('/api/support/tickets?status=all&page=1&pageSize=6').set(buyer.h).expect(200)
-    const supportQueriesFor6 = spy.mock.calls.length
-    expect(supportQueriesFor6).toBe(supportQueriesFor1)
-    expect(supportQueriesFor6).toBeLessThanOrEqual(4)
+    const sup6 = await captureSqlQueries(() =>
+      api.get('/api/support/tickets?status=all&page=1&pageSize=6').set(buyer.h).expect(200),
+    )
+    expect(sup6.result.body.items).toHaveLength(6)
+    expect(sup6.queries.length).toBe(sup1.queries.length)
+    expect(sup6.queries.some((q) => /REPEATABLE READ/i.test(q))).toBe(true)
 
-    spy.mockClear()
-    await api.get('/api/pre-sales?status=all&page=1&pageSize=1').set(buyer.h).expect(200)
-    const preSalesQueriesFor1 = spy.mock.calls.length
+    const ps1Cap = await captureSqlQueries(() =>
+      api.get('/api/pre-sales?status=all&page=1&pageSize=1').set(buyer.h).expect(200),
+    )
+    expect(ps1Cap.result.body.items).toHaveLength(1)
 
-    spy.mockClear()
-    await api.get('/api/pre-sales?status=all&page=1&pageSize=6').set(buyer.h).expect(200)
-    const preSalesQueriesFor6 = spy.mock.calls.length
-    expect(preSalesQueriesFor6).toBe(preSalesQueriesFor1)
-    expect(preSalesQueriesFor6).toBeLessThanOrEqual(5)
-    spy.mockRestore()
+    const ps6Cap = await captureSqlQueries(() =>
+      api.get('/api/pre-sales?status=all&page=1&pageSize=6').set(buyer.h).expect(200),
+    )
+    expect(ps6Cap.result.body.items).toHaveLength(6)
+    expect(ps6Cap.queries.length).toBe(ps1Cap.queries.length)
+    expect(ps6Cap.queries.some((q) => /REPEATABLE READ/i.test(q))).toBe(true)
 
     // 2) Timezone immunity: SupportTicketMessage cutoff boundary works identically under non-UTC PG TimeZone.
     const cutoffTicketId = createdTicketIds[0]
@@ -919,6 +950,127 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       'SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx',
     ])
 
+    // 3b) P2-03: EXPLAIN (ANALYZE, FORMAT JSON) on the FULL actual parameterized production SQL
+    // (including EXISTS attachments, LEFT JOIN Product, and full verified ConversationReceiptState JOINs)
+    // WITHOUT forcing enable_seqscan = off for the LATERAL & receipt queries!
+    const [supportPreviewAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
+      EXPLAIN (ANALYZE, FORMAT JSON)
+      SELECT
+        m."ticketId",
+        m."id",
+        m."kind",
+        m."authorRole",
+        m."authorUserId",
+        m."senderType",
+        m."body",
+        (m."createdAt" AT TIME ZONE 'UTC') AS "createdAt",
+        EXISTS (
+          SELECT 1 FROM "SupportTicketAttachment" a WHERE a."messageId" = m."id"
+        ) AS "hasAttachments"
+      FROM unnest(${createdTicketIds}::int[]) AS req("ticketId")
+      CROSS JOIN LATERAL (
+        SELECT
+          sm."ticketId",
+          sm."id",
+          sm."kind",
+          sm."authorRole",
+          sm."authorUserId",
+          sm."senderType",
+          sm."body",
+          sm."createdAt"
+        FROM "SupportTicketMessage" sm
+        WHERE sm."ticketId" = req."ticketId"
+          AND sm."visibility" = 'public'
+        ORDER BY sm."id" DESC
+        LIMIT 1
+      ) m
+    `
+    const supportPreviewNodes = collectPlanNodes(supportPreviewAnalyze['QUERY PLAN'][0].Plan)
+    expect(supportPreviewNodes.some((n) => n.indexName === 'SupportTicketMessage_ticketId_visibility_id_idx')).toBe(true)
+    expect(supportPreviewNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
+
+    const [preSalesPreviewAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
+      EXPLAIN (ANALYZE, FORMAT JSON)
+      SELECT
+        m."conversationId",
+        m."id",
+        m."kind",
+        m."authorRole",
+        m."authorUserId",
+        m."senderType",
+        m."body",
+        m."createdAt",
+        p."name" AS "contextProductName"
+      FROM unnest(${createdPreSalesIds}::int[]) AS req("conversationId")
+      CROSS JOIN LATERAL (
+        SELECT
+          pm."conversationId",
+          pm."id",
+          pm."kind",
+          pm."authorRole",
+          pm."authorUserId",
+          pm."senderType",
+          pm."body",
+          pm."createdAt",
+          pm."contextProductIdSnapshot"
+        FROM "PreSalesMessage" pm
+        WHERE pm."conversationId" = req."conversationId"
+        ORDER BY pm."id" DESC
+        LIMIT 1
+      ) m
+      LEFT JOIN "Product" p ON p."id" = m."contextProductIdSnapshot"
+    `
+    const preSalesPreviewNodes = collectPlanNodes(preSalesPreviewAnalyze['QUERY PLAN'][0].Plan)
+    expect(preSalesPreviewNodes.some((n) => n.indexName === 'PreSalesMessage_conversationId_id_idx')).toBe(true)
+    expect(preSalesPreviewNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
+
+    const [supportReceiptJoinAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
+      EXPLAIN (ANALYZE, FORMAT JSON)
+      SELECT r."conversationId", r."lastViewedPublicMessageId"
+      FROM "ConversationReceiptState" r
+      INNER JOIN "SupportTicket" t
+        ON t."id" = r."conversationId"
+        AND t."channel" = 'merchant'
+      INNER JOIN "SupportTicketMessage" m
+        ON m."id" = r."lastViewedPublicMessageId"
+        AND m."ticketId" = t."id"
+      WHERE r."conversationType" = 'support'
+        AND r."readerSide" = 'merchant'
+        AND r."conversationId" = ANY(${createdTicketIds}::int[])
+        AND r."lastViewedPublicMessageId" > 0
+        AND m."kind" = 'message'
+        AND m."visibility" = 'public'
+        AND m."authorRole" = 'user'
+        AND m."senderType" = 'human'
+        AND m."authorUserId" = t."requesterUserId"
+        AND (m."createdAt" AT TIME ZONE 'UTC') >= ${CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT}::timestamptz
+    `
+    const supportReceiptNodes = collectPlanNodes(supportReceiptJoinAnalyze['QUERY PLAN'][0].Plan)
+    expect(supportReceiptNodes.some((n) => n.indexName === 'ConversationReceiptState_type_side_conv_key')).toBe(true)
+
+    const [preSalesReceiptJoinAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
+      EXPLAIN (ANALYZE, FORMAT JSON)
+      SELECT r."conversationId", r."lastViewedPublicMessageId"
+      FROM "ConversationReceiptState" r
+      INNER JOIN "PreSalesConversation" c
+        ON c."id" = r."conversationId"
+      INNER JOIN "PreSalesMessage" m
+        ON m."id" = r."lastViewedPublicMessageId"
+        AND m."conversationId" = c."id"
+      WHERE r."conversationType" = 'pre_sales'
+        AND r."readerSide" = 'merchant'
+        AND r."conversationId" = ANY(${createdPreSalesIds}::int[])
+        AND r."lastViewedPublicMessageId" > 0
+        AND m."kind" = 'message'
+        AND m."authorRole" = 'buyer'
+        AND m."senderType" = 'human'
+        AND m."authorUserId" = c."buyerUserId"
+        AND m."createdAt" >= ${CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT}::timestamptz
+    `
+    const preSalesReceiptNodes = collectPlanNodes(preSalesReceiptJoinAnalyze['QUERY PLAN'][0].Plan)
+    expect(preSalesReceiptNodes.some((n) => n.indexName === 'ConversationReceiptState_type_side_conv_key')).toBe(true)
+
+    // Verify list ordering indexes support index-ordered scans with zero Sort node.
     await prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('SET LOCAL enable_seqscan = off')
 
@@ -934,22 +1086,6 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       expect(ticketListNodes.some((n) => n.indexName === 'SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx')).toBe(true)
       expect(ticketListNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
 
-      const [supportPreviewExplain] = await tx.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
-        EXPLAIN (FORMAT JSON)
-        SELECT m."ticketId", m."id"
-        FROM unnest(${createdTicketIds}::int[]) AS req("ticketId")
-        CROSS JOIN LATERAL (
-          SELECT sm."ticketId", sm."id"
-          FROM "SupportTicketMessage" sm
-          WHERE sm."ticketId" = req."ticketId" AND sm."visibility" = 'public'
-          ORDER BY sm."id" DESC
-          LIMIT 1
-        ) m
-      `
-      const supportPreviewNodes = collectPlanNodes(supportPreviewExplain['QUERY PLAN'][0].Plan)
-      expect(supportPreviewNodes.some((n) => n.indexName === 'SupportTicketMessage_ticketId_visibility_id_idx')).toBe(true)
-      expect(supportPreviewNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
-
       const [preSalesListExplain] = await tx.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
         EXPLAIN (FORMAT JSON)
         SELECT "id", "conversationNo", "lastActivityAt"
@@ -961,38 +1097,6 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       const preSalesListNodes = collectPlanNodes(preSalesListExplain['QUERY PLAN'][0].Plan)
       expect(preSalesListNodes.some((n) => n.indexName === 'PreSalesConversation_buyerUserId_lastActivityAt_id_idx')).toBe(true)
       expect(preSalesListNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
-
-      const [preSalesPreviewExplain] = await tx.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
-        EXPLAIN (FORMAT JSON)
-        SELECT m."conversationId", m."id"
-        FROM unnest(${createdPreSalesIds}::int[]) AS req("conversationId")
-        CROSS JOIN LATERAL (
-          SELECT pm."conversationId", pm."id"
-          FROM "PreSalesMessage" pm
-          WHERE pm."conversationId" = req."conversationId"
-          ORDER BY pm."id" DESC
-          LIMIT 1
-        ) m
-      `
-      const preSalesPreviewNodes = collectPlanNodes(preSalesPreviewExplain['QUERY PLAN'][0].Plan)
-      expect(preSalesPreviewNodes.some((n) => n.indexName === 'PreSalesMessage_conversationId_id_idx')).toBe(true)
-      expect(preSalesPreviewNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
-
-      const [receiptJoinExplain] = await tx.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
-        EXPLAIN (FORMAT JSON)
-        SELECT r."conversationId", r."lastViewedPublicMessageId"
-        FROM "ConversationReceiptState" r
-        WHERE r."conversationType" = 'support'
-          AND r."readerSide" = 'merchant'
-          AND r."conversationId" = ANY(${createdTicketIds}::int[])
-          AND r."lastViewedPublicMessageId" > 0
-      `
-      const receiptJoinNodes = collectPlanNodes(receiptJoinExplain['QUERY PLAN'][0].Plan)
-      expect(
-        receiptJoinNodes.some(
-          (n) => n.indexName === 'ConversationReceiptState_type_side_conv_key',
-        ),
-      ).toBe(true)
     })
   })
 
@@ -1079,25 +1183,145 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       },
     })
 
-    // Execute the exact UPDATE statement from migration 20261224120000_add_support_ticket_last_visible_activity_at.
-    const migrationPath = pathMod.resolve(
+    // Execute the exact backfill migration SQL (20261224120200_backfill_support_ticket_last_visible_activity_at)
+    // while observing real pg_locks via a temporary BEFORE UPDATE trigger to prove ZERO AccessExclusiveLock (P2-02).
+    const backfillPath = pathMod.resolve(
       pathMod.dirname(fileURLToPath(import.meta.url)),
-      '../../prisma/migrations/20261224120000_add_support_ticket_last_visible_activity_at/migration.sql',
+      '../../prisma/migrations/20261224120200_backfill_support_ticket_last_visible_activity_at/migration.sql',
     )
-    const migrationSql = readFileSync(migrationPath, 'utf8')
-    const updateMatch = migrationSql.match(/UPDATE\s+"SupportTicket"[\s\S]*;/i)
-    expect(updateMatch).not.toBeNull()
-    await prisma.$executeRawUnsafe(updateMatch![0])
+    const backfillSql = readFileSync(backfillPath, 'utf8')
+    let observedLocks: string[] = []
+    try {
+      await prisma.$executeRawUnsafe(
+        'CREATE TABLE IF NOT EXISTS public._test_backfill_lock_audit (mode text NOT NULL);',
+      )
+      await prisma.$executeRawUnsafe('TRUNCATE public._test_backfill_lock_audit;')
+      await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION public._test_record_backfill_locks() RETURNS trigger AS $$
+        BEGIN
+          INSERT INTO public._test_backfill_lock_audit (mode)
+          SELECT DISTINCT mode
+          FROM pg_locks
+          WHERE pid = pg_backend_pid()
+            AND relation = 'public."SupportTicket"'::regclass
+            AND granted = true;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+      `)
+      await prisma.$executeRawUnsafe(
+        'DROP TRIGGER IF EXISTS _test_record_backfill_locks_trg ON public."SupportTicket";',
+      )
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER _test_record_backfill_locks_trg
+        BEFORE UPDATE ON public."SupportTicket"
+        FOR EACH STATEMENT
+        EXECUTE FUNCTION public._test_record_backfill_locks();
+      `)
+      await prisma.$executeRawUnsafe(backfillSql)
+      const lockRows = await prisma.$queryRawUnsafe<Array<{ mode: string }>>(
+        'SELECT DISTINCT mode FROM public._test_backfill_lock_audit ORDER BY mode',
+      )
+      observedLocks = lockRows.map((r) => r.mode)
+    } finally {
+      await prisma.$executeRawUnsafe(
+        'DROP TRIGGER IF EXISTS _test_record_backfill_locks_trg ON public."SupportTicket";',
+      )
+      await prisma.$executeRawUnsafe('DROP FUNCTION IF EXISTS public._test_record_backfill_locks();')
+      await prisma.$executeRawUnsafe('DROP TABLE IF EXISTS public._test_backfill_lock_audit;')
+    }
+    expect(observedLocks).toContain('RowExclusiveLock')
+    expect(observedLocks).not.toContain('AccessExclusiveLock')
 
     const afterBf1 = await prisma.supportTicket.findUniqueOrThrow({ where: { id: tWithInternal.id } })
     const afterBf2 = await prisma.supportTicket.findUniqueOrThrow({ where: { id: tNoPublic.id } })
     expect(afterBf1.lastVisibleActivityAt.toISOString()).toBe(tPublic.toISOString())
     expect(afterBf2.lastVisibleActivityAt.toISOString()).toBe(tCreated.toISOString())
 
+    // P1-01 rolling-deploy / rollback compatibility:
+    // 1) Legacy INSERT omitting lastVisibleActivityAt under Asia/Shanghai PG session stores exact UTC (no +8h drift).
+    const beforeUtcMs = Date.now()
+    const legacyTicketId = await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe("SET LOCAL TIME ZONE 'Asia/Shanghai'")
+      const [inserted] = await tx.$queryRaw<Array<{ id: number }>>`
+        INSERT INTO "SupportTicket" (
+          "ticketNo", "channel", "requesterUserId", "requesterRole",
+          "category", "subject", "firstResponseDueAt", "lastActivityAt",
+          "requestKey", "requestHash", "updatedAt"
+        )
+        VALUES (
+          ${`MNTK20261224-LEG${randomUUID().slice(0, 6).toUpperCase()}`},
+          'platform',
+          ${buyer.user.id},
+          'user',
+          'other',
+          '旧版本兼容创建测试',
+          NOW() + INTERVAL '24 hours',
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+          ${`leg-${randomUUID()}`},
+          ${'9'.repeat(64)},
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+        )
+        RETURNING "id"
+      `
+      return inserted.id
+    })
+    const afterUtcMs = Date.now()
+    const legacyCreatedRow = await prisma.supportTicket.findUniqueOrThrow({ where: { id: legacyTicketId } })
+    expect(legacyCreatedRow.lastVisibleActivityAt.getTime()).toBeGreaterThanOrEqual(beforeUtcMs - 5_000)
+    expect(legacyCreatedRow.lastVisibleActivityAt.getTime()).toBeLessThanOrEqual(afterUtcMs + 5_000)
+
+    // 2) Legacy public reply (inserts public message + updates ONLY lastActivityAt) advances lastVisibleActivityAt via trigger.
+    const tLegacyReply = new Date('2026-12-20T14:00:00.000Z')
+    const tLegacyInternal = new Date('2026-12-20T18:00:00.000Z')
+    await prisma.$transaction(async (tx) => {
+      await tx.supportTicketMessage.create({
+        data: {
+          ticketId: tWithInternal.id,
+          authorUserId: buyer.user.id,
+          authorRole: 'user',
+          senderType: 'human',
+          kind: 'message',
+          visibility: 'public',
+          body: '旧服务公开回复',
+          createdAt: tLegacyReply,
+        },
+      })
+      await tx.supportTicket.update({
+        where: { id: tWithInternal.id },
+        data: { lastActivityAt: tLegacyReply },
+      })
+    })
+    const afterLegacyPublic = await prisma.supportTicket.findUniqueOrThrow({ where: { id: tWithInternal.id } })
+    expect(afterLegacyPublic.lastVisibleActivityAt.toISOString()).toBe(tLegacyReply.toISOString())
+
+    // 3) Legacy internal note (inserts merchant_internal message + updates ONLY lastActivityAt) NEVER advances lastVisibleActivityAt.
+    await prisma.$transaction(async (tx) => {
+      await tx.supportTicketMessage.create({
+        data: {
+          ticketId: tWithInternal.id,
+          authorUserId: shop.user.id,
+          authorRole: 'merchant',
+          senderType: 'human',
+          kind: 'message',
+          visibility: 'merchant_internal',
+          body: '旧服务内部备注',
+          createdAt: tLegacyInternal,
+        },
+      })
+      await tx.supportTicket.update({
+        where: { id: tWithInternal.id },
+        data: { lastActivityAt: tLegacyInternal },
+      })
+    })
+    const afterLegacyInternal = await prisma.supportTicket.findUniqueOrThrow({ where: { id: tWithInternal.id } })
+    expect(afterLegacyInternal.lastVisibleActivityAt.toISOString()).toBe(tLegacyReply.toISOString())
+    expect(afterLegacyInternal.lastActivityAt.toISOString()).toBe(tLegacyInternal.toISOString())
+
     // Public order event (appendOrderEventToConversations) bumps lastVisibleActivityAt & appears in lastMessage.
     await prisma.$transaction((tx) => appendOrderEventToConversations(tx, orderId, 'disputed'))
     const afterOrderEvent = await prisma.supportTicket.findUniqueOrThrow({ where: { id: tWithInternal.id } })
-    expect(afterOrderEvent.lastVisibleActivityAt.getTime()).toBeGreaterThan(tPublic.getTime())
+    expect(afterOrderEvent.lastVisibleActivityAt.getTime()).toBeGreaterThan(tLegacyReply.getTime())
 
     // Auto-close cron bumps lastVisibleActivityAt & sets public closed_auto event preview.
     const resolvedAt = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000)
@@ -1118,5 +1342,209 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       author: 'system',
       preview: '已解决后 3 天无回复，工单已自动关闭',
     })
+  })
+
+  it('guarantees REPEATABLE READ snapshot consistency under concurrent replies (P1-02) and isolates ordinary pre-sales claim timestamp (P2-01)', async () => {
+    await setConfig('notificationEnabled', 1)
+    await setConfig('csPreSalesMode', 2)
+    await setConfig('csReadReceiptsEnabled', 1)
+
+    const admin = await verifiedSession('im-snap-admin@test.local', 'admin')
+    const shopA = await createVerifiedShop('im-snap-shopa@test.local', '快照测试店铺A')
+    const shopB = await createVerifiedShop('im-snap-shopb@test.local', '快照测试店铺B')
+    const staffA = await addShopStaff(shopA.h, 'im-snap-staffa@test.local')
+    const buyer = await verifiedSession('im-snap-buyer@test.local')
+
+    await provisionPreSalesShop(shopA.merchant.id, shopA.user.id, admin.user.id)
+    await provisionPreSalesShop(shopB.merchant.id, shopB.user.id, admin.user.id)
+
+    // --- P2-01: ordinary pre-sales claim MUST NOT advance buyer lastVisibleActivityAt or reorder list ---
+    const psOlder = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p201-old-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: shopA.merchant.id, body: '较早的售前咨询' })
+      .expect(201)
+    const psOlderNo = psOlder.body.conversationNo as string
+    const psOlderOriginalVisibleAt = psOlder.body.lastVisibleActivityAt as string
+
+    await new Promise((r) => setTimeout(r, 40))
+
+    const psNewer = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p201-new-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: shopB.merchant.id, body: '较新的售前咨询' })
+      .expect(201)
+    const psNewerNo = psNewer.body.conversationNo as string
+
+    await new Promise((r) => setTimeout(r, 40))
+
+    // Ordinary staff claim on psOlder writes NO PreSalesMessage -> buyer list order & timestamp MUST NOT change.
+    const claimed = await api
+      .post(`/api/merchant-support/pre-sales/${psOlderNo}/claim`)
+      .set(staffA.h)
+      .send({})
+      .expect(200)
+    expect(claimed.body.receptionStatus).toBe('human_active')
+    expect(claimed.body.claimedAt).not.toBeNull()
+
+    const psListAfterClaim = await api.get('/api/pre-sales?status=all').set(buyer.h).expect(200)
+    expect(psListAfterClaim.body.items.map((x: { conversationNo: string }) => x.conversationNo)).toEqual([
+      psNewerNo,
+      psOlderNo,
+    ])
+    const olderAfterClaim = psListAfterClaim.body.items[1]
+    expect(olderAfterClaim.lastVisibleActivityAt).toBe(psOlderOriginalVisibleAt)
+    expect(olderAfterClaim.lastActivityAt).toBe(psOlderOriginalVisibleAt)
+    expect(olderAfterClaim.lastMessage.preview).toBe('较早的售前咨询')
+
+    const psDetailAfterClaim = await api.get(`/api/pre-sales/${psOlderNo}`).set(buyer.h).expect(200)
+    expect(psDetailAfterClaim.body.lastVisibleActivityAt).toBe(psOlderOriginalVisibleAt)
+
+    await new Promise((r) => setTimeout(r, 40))
+
+    // Owner takeover DOES append a public `owner_takeover` event -> DOES advance lastVisibleActivityAt & preview.
+    await api
+      .post(`/api/merchant-support/pre-sales/${psOlderNo}/claim`)
+      .set(shopA.h)
+      .send({ takeover: true })
+      .expect(200)
+    const psListAfterTakeover = await api.get('/api/pre-sales?status=all').set(buyer.h).expect(200)
+    expect(psListAfterTakeover.body.items[0].conversationNo).toBe(psOlderNo)
+    expect(new Date(psListAfterTakeover.body.items[0].lastVisibleActivityAt).getTime()).toBeGreaterThan(
+      new Date(psOlderOriginalVisibleAt).getTime(),
+    )
+    expect(psListAfterTakeover.body.items[0].lastMessage).toMatchObject({
+      kind: 'event',
+      author: 'system',
+      preview: '店主已接管该售前会话',
+    })
+
+    // --- P1-02: controlled concurrent merchant reply BETWEEN main list query and LATERAL summaries ---
+    const { orderId } = await createMerchantOrder(buyer.user.id, shopA.merchant.id, 'SNAP')
+    const tkRes = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', `snap-tk-${randomUUID()}`)
+      .field('orderId', String(orderId))
+      .field('category', 'delivery')
+      .field('body', '并发快照测试初始售后消息')
+      .expect(201)
+    const snapTicketNo = tkRes.body.ticketNo as string
+    const snapTicketOriginalVisibleAt = tkRes.body.lastVisibleActivityAt as string
+
+    const origTx = prisma.$transaction.bind(prisma)
+    let injectedSupportReply = false
+    const supportSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedSupportReply) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                if (!injectedSupportReply) {
+                  injectedSupportReply = true
+                  // Commit a real merchant public reply AFTER findMany has already read `status='open'`!
+                  await api
+                    .post(`/api/merchant-support/tickets/${snapTicketNo}/messages`)
+                    .set(shopA.h)
+                    .set('Idempotency-Key', `snap-mrep-${randomUUID()}`)
+                    .field('body', '并发提交的商家公开回复')
+                    .field('internal', 'false')
+                    .expect(200)
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const concurrentSupportList = await api.get('/api/support/tickets?status=all').set(buyer.h).expect(200)
+    supportSpy.mockRestore()
+    expect(injectedSupportReply).toBe(true)
+
+    // Snapshot MUST be 100% mutually consistent (all pre-reply fields together, ZERO torn read):
+    const snapTicketItem = concurrentSupportList.body.items.find(
+      (x: { ticketNo: string }) => x.ticketNo === snapTicketNo,
+    )
+    expect(snapTicketItem.status).toBe('open')
+    expect(snapTicketItem.unreadCount).toBe(0)
+    expect(snapTicketItem.lastVisibleActivityAt).toBe(snapTicketOriginalVisibleAt)
+    expect(snapTicketItem.lastMessage.preview).toBe('并发快照测试初始售后消息')
+
+    // Subsequent read observes the committed merchant reply consistently across all fields:
+    const postSupportList = await api.get('/api/support/tickets?status=all').set(buyer.h).expect(200)
+    const postTicketItem = postSupportList.body.items.find(
+      (x: { ticketNo: string }) => x.ticketNo === snapTicketNo,
+    )
+    expect(postTicketItem.status).toBe('waiting_requester')
+    expect(postTicketItem.unreadCount).toBe(1)
+    expect(postTicketItem.lastMessage.preview).toBe('并发提交的商家公开回复')
+    expect(new Date(postTicketItem.lastVisibleActivityAt).getTime()).toBeGreaterThan(
+      new Date(snapTicketOriginalVisibleAt).getTime(),
+    )
+
+    // Same P1-02 controlled concurrent reply check on GET /api/pre-sales!
+    const psSnapOriginalVisibleAt = psNewer.body.lastVisibleActivityAt as string
+    let injectedPreSalesReply = false
+    let preSalesRawCount = 0
+    const preSalesSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedPreSalesReply) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                preSalesRawCount += 1
+                // Skip the first $queryRaw (readDbClockTimestamp); inject AFTER findMany before unread/summary!
+                if (preSalesRawCount === 2 && !injectedPreSalesReply) {
+                  injectedPreSalesReply = true
+                  await api
+                    .post(`/api/merchant-support/pre-sales/${psNewerNo}/messages`)
+                    .set(shopB.h)
+                    .set('Idempotency-Key', `snap-psrep-${randomUUID()}`)
+                    .send({ body: '并发提交的售前商家回复' })
+                    .expect(200)
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const concurrentPreSalesList = await api.get('/api/pre-sales?status=all').set(buyer.h).expect(200)
+    preSalesSpy.mockRestore()
+    expect(injectedPreSalesReply).toBe(true)
+
+    const snapPsItem = concurrentPreSalesList.body.items.find(
+      (x: { conversationNo: string }) => x.conversationNo === psNewerNo,
+    )
+    expect(snapPsItem.receptionStatus).toBe('unclaimed')
+    expect(snapPsItem.unreadCount).toBe(0)
+    expect(snapPsItem.lastVisibleActivityAt).toBe(psSnapOriginalVisibleAt)
+    expect(snapPsItem.lastMessage.preview).toBe('较新的售前咨询')
+
+    const postPreSalesList = await api.get('/api/pre-sales?status=all').set(buyer.h).expect(200)
+    const postPsItem = postPreSalesList.body.items.find(
+      (x: { conversationNo: string }) => x.conversationNo === psNewerNo,
+    )
+    expect(postPsItem.receptionStatus).toBe('human_active')
+    expect(postPsItem.unreadCount).toBe(1)
+    expect(postPsItem.lastMessage.preview).toBe('并发提交的售前商家回复')
   })
 })

@@ -2,6 +2,8 @@ import { Prisma, type SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
 import {
   loadSupportRequesterListSummariesBatch,
+  type ConversationListSummary,
+  type SupportLastMessagePreview,
 } from '../../lib/conversationListSummaries.js'
 import {
   countSupportUnreadByTicketIds,
@@ -132,28 +134,41 @@ export async function listMyTickets(userId: number, query: { status: 'active' | 
     requesterUserId: userId,
     ...(query.status === 'active' ? { status: { not: 'closed' } } : query.status === 'closed' ? { status: 'closed' } : {}),
   }
-  const [items, total, receiptsEnabled] = await Promise.all([
-    prisma.supportTicket.findMany({
-      where,
-      include: ORDER_SUMMARY,
-      orderBy: [{ lastVisibleActivityAt: 'desc' }, { id: 'desc' }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-    prisma.supportTicket.count({ where }),
-    getSystemConfigValue('csReadReceiptsEnabled'),
-  ])
-  if (items.length === 0) {
-    return { items: [], total, page, pageSize }
-  }
-  const [unreadMap, summaryMap] = await Promise.all([
-    countSupportUnreadByTicketIds(prisma, userId, 'buyer', items.map((t) => t.id)),
-    loadSupportRequesterListSummariesBatch(prisma, {
-      tickets: items,
-      receiptsEnabled: receiptsEnabled === 1,
-      receiptEffectiveAt: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
-    }),
-  ])
+  // P1-02: execute ticket rows, total, unread counts, summaries, and receipt lookups inside one
+  // REPEATABLE READ snapshot so concurrent merchant/admin replies never produce torn status/message/unread state.
+  const { items, total, unreadMap, summaryMap } = await prisma.$transaction(
+    async (tx) => {
+      const [items, total, receiptsEnabled] = await Promise.all([
+        tx.supportTicket.findMany({
+          where,
+          include: ORDER_SUMMARY,
+          orderBy: [{ lastVisibleActivityAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.supportTicket.count({ where }),
+        getSystemConfigValue('csReadReceiptsEnabled', tx),
+      ])
+      if (items.length === 0) {
+        return {
+          items,
+          total,
+          unreadMap: new Map<number, number>(),
+          summaryMap: new Map<number, ConversationListSummary<SupportLastMessagePreview>>(),
+        }
+      }
+      const [unreadMap, summaryMap] = await Promise.all([
+        countSupportUnreadByTicketIds(tx, userId, 'buyer', items.map((t) => t.id)),
+        loadSupportRequesterListSummariesBatch(tx, {
+          tickets: items,
+          receiptsEnabled: receiptsEnabled === 1,
+          receiptEffectiveAt: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+        }),
+      ])
+      return { items, total, unreadMap, summaryMap }
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+  )
   return {
     items: items.map((t) => {
       const summary = summaryMap.get(t.id)
