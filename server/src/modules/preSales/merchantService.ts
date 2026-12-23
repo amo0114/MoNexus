@@ -7,6 +7,7 @@ import {
 } from '../../lib/conversationReadState.js'
 import {
   lockAccountGovernanceSharedAsc,
+  lockCsReadReceiptsConfigShared,
   lockMerchantRowShared,
   lockMerchantStaffShared,
   lockPreSalesConversationForUpdate,
@@ -16,7 +17,7 @@ import { alreadyClaimed, conflict, forbidden, notFound } from '../../lib/httpErr
 import { csPreSalesEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
-import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
+import { emitCsSyncInTx, recordCsSyncMetrics, type PendingCsSyncMetric } from '../../lib/realtimeCsSync.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import {
@@ -501,8 +502,11 @@ export async function markMerchantPreSalesRead(
   requestedLastReadMessageId: number,
   requestedPublicReceiptMessageId?: number,
 ) {
-  return prisma.$transaction(async (tx) => {
-    // Canonical shared locks serialize against concurrent staff revocation / ban without blocking readers.
+  const { result, pendingMetrics } = await prisma.$transaction(async (tx) => {
+    const metrics: PendingCsSyncMetric[] = []
+    // Canonical shared locks (Slot 2 -> 3 -> 3.5 -> 4) serialize against kill-switch toggles
+    // and concurrent staff revocation / ban without blocking concurrent readers.
+    await lockCsReadReceiptsConfigShared(tx)
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
@@ -570,17 +574,24 @@ export async function markMerchantPreSalesRead(
     }
 
     if (saved.advanced) {
-      await emitCsSyncInTx(tx, member.userId, 'merchant', 'read_cursor')
+      await emitCsSyncInTx(tx, member.userId, 'merchant', 'read_cursor', { deferMetrics: metrics })
     }
     if (publicReceiptAdvanced) {
-      await emitCsSyncInTx(tx, conv.buyerUserId, 'buyer', 'read_receipt')
+      await emitCsSyncInTx(tx, conv.buyerUserId, 'buyer', 'read_receipt', { deferMetrics: metrics })
     }
 
     return {
-      conversationNo,
-      lastReadMessageId: saved.lastReadMessageId,
-      lastReadAt: saved.lastReadAt.toISOString(),
-      publicReceiptMessageId,
+      result: {
+        conversationNo,
+        lastReadMessageId: saved.lastReadMessageId,
+        lastReadAt: saved.lastReadAt.toISOString(),
+        publicReceiptMessageId,
+      },
+      pendingMetrics: metrics,
     }
   })
+
+  // Record metrics strictly after transaction commit so rollbacks never inflate counters (P2-01).
+  recordCsSyncMetrics(pendingMetrics)
+  return result
 }

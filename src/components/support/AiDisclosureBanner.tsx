@@ -66,7 +66,7 @@ export default function AiDisclosureBanner({
                 {compact || ultraCompact ? '第三方 AI 模型可辅助回复，详见' : '第三方 AI 模型可辅助生成客服回复，详见'}
                 {' '}
                 <Link
-                  to="/privacy"
+                  to={`/privacy?version=${encodeURIComponent(SUPPORTED_CS_AI_DISCLOSURE_VERSION)}`}
                   target="_blank"
                   rel="noreferrer"
                   className="whitespace-nowrap text-[var(--color-chat-action)] font-semibold underline underline-offset-2 decoration-1 hover:decoration-2"

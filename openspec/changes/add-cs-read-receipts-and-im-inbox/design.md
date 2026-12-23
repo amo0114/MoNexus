@@ -32,7 +32,7 @@ Per-user unread cursors are stored in `ConversationReadState(principalUserId, pa
 - Eligible target message rules (server-authoritative, exact PK match — NEVER clamped to latest message):
   - **Pre-sales (`pre_sales`)**: `PreSalesMessage` with `id = publicReceiptMessageId`, `conversationId = conv.id`, `kind = 'message'`, `authorRole = 'buyer'`, `senderType = 'human'`, `authorUserId = conv.buyerUserId`, `createdAt >= CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT`.
   - **After-sales (`support`)**: `SupportTicket` MUST have `channel = 'merchant'`; `SupportTicketMessage` with `id = publicReceiptMessageId`, `ticketId = ticket.id`, `kind = 'message'`, `visibility = 'public'`, `authorRole = 'user'`, `senderType = 'human'`, `authorUserId = ticket.requesterUserId`, `createdAt >= CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT`.
-- Staff removal/revocation NEVER revokes an already-committed shop-level receipt. Concurrent staff revocation is serialized via canonical shared locks: Slot 3 (`lockAccountGovernanceSharedAsc`) → Slot 3.5 (`lockMerchantStaffShared`) → Slot 4 (`lockMerchantRowShared`) → `assertActiveMerchantMemberReadInTx`.
+- Staff removal/revocation NEVER revokes an already-committed shop-level receipt. Concurrent kill-switch toggles and staff revocation are serialized via canonical shared locks: Slot 2 (`lockCsReadReceiptsConfigShared`) → Slot 3 (`lockAccountGovernanceSharedAsc`) → Slot 3.5 (`lockMerchantStaffShared`) → Slot 4 (`lockMerchantRowShared`) → `assertActiveMerchantMemberReadInTx`. Admin `csReadReceiptsEnabled` updates acquire Slot 2 (`lockCsReadReceiptsConfigExclusive`).
 
 ### D4: Independent `ConversationReceiptState` Storage & Atomic Monotonic Upsert
 ```prisma
@@ -58,7 +58,7 @@ model ConversationReceiptState {
   ```
   - Returns 1 row (`advanced = true`) ONLY when the stored ID strictly increases (`> 0` on initial insert, or `> previous` on update).
   - Returns 0 rows (`advanced = false`, zero heap write) on duplicate or lower IDs; caller reads existing row if needed and suppresses `cs.sync`.
-- When merchant `/read` strictly advances `ConversationReceiptState` (`advanced === true`), emit a single zero-body `cs.sync` to the buyer (`scope = 'buyer'`, `trigger = 'read_receipt'`) inside the same transaction via `emitCsSyncInTx` so the signal commits atomically with the receipt row (eliminating premature wakeups before commit).
+- When merchant `/read` strictly advances `ConversationReceiptState` (`advanced === true`), emit a single zero-body `cs.sync` to the buyer (`scope = 'buyer'`, `trigger = 'read_receipt'`) inside the same transaction via `emitCsSyncInTx(..., { deferMetrics })` so `pg_notify` commits atomically with the receipt row while `monexus_cs_sync_signals_total` increments only after commit succeeds (preventing rollback overcounting).
 - Self `cs.sync` (`trigger = 'read_cursor'`) is emitted ONLY when personal `ConversationReadState` strictly advances (`advanced === true`).
 
 ### D5: Public-Only Activity Isolation (`lastVisibleActivityAt`, PR 2)
@@ -67,10 +67,10 @@ model ConversationReceiptState {
 
 ### D6 & D7: Legal `privacy` v1.3 Decoupling, Cutoff & Runtime Kill-Switch
 - `server/src/modules/legal/documents.ts`:
-  - `CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION` remains `'1.2'` and `privacy` versions `1.0`, `1.1`, `1.2` remain byte-for-byte unchanged so existing AI consent hashes, buyer AI disclosure checks, and merchant knowledge publishing experience zero disruption.
+  - `CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION` remains `'1.2'` and `privacy` versions `1.0`, `1.1`, `1.2` remain byte-for-byte unchanged so existing AI consent hashes, buyer AI disclosure checks, and merchant knowledge publishing experience zero disruption. AI disclosure links (`AiDisclosureBanner`, `MerchantCsKnowledgeTab`) explicitly target `/privacy?version=1.2`, and `LegalDocumentPage` parses and isolates the `version` query parameter so pinned disclosures always display the exact consented text while `/privacy` shows the latest `v1.3`.
   - Append `privacy` `v1.3` (`updatedAt: '2026-12-23'`, `currentVersion: '1.3'`) clearly disclosing unidirectional shop-level read receipts, lack of staff identity/timestamp exposure, exclusion of platform tickets/AI/internal notes, historical cutoff, and platform kill-switch.
   - Export `CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT = new Date('2026-12-23T00:00:00+08:00')`.
-- Runtime kill-switch: `SystemConfig.csReadReceiptsEnabled` (`0/1` boolean switch, default `1`, group `'AI 辅助'`, exposed in `src/api/adminConfig.ts` and `src/components/admin/adminConfigMeta.ts` without modifying Docker or `.env` schemas).
+- Runtime kill-switch: `SystemConfig.csReadReceiptsEnabled` (`0/1` boolean switch, default `1`, group `'AI 辅助'`, exposed in `src/api/adminConfig.ts` and `src/components/admin/adminConfigMeta.ts` with `settingsManageAccessible: true` so `settings.manage`-only admins can toggle it without exposing `ai.manage`-gated panels/keys, and requiring zero Docker or `.env` modifications).
   - When `csReadReceiptsEnabled !== 1`: merchant `/read` does NOT write `ConversationReceiptState`, emits zero `read_receipt` `cs.sync`, returns `publicReceiptMessageId: null`; buyer detail returns `peerReadReceipt: null`; merchant detail returns `receiptEffectiveAt: null`; unread counts remain completely unaffected.
 
 ### D8–D10: Buyer Detail Projection, Merchant Dwell Gate, IM Rows & Unified Desktop Workspace (PR 1–PR 6)

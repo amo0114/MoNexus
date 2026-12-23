@@ -329,5 +329,92 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${dstDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
       await fsp.rm(tmpDir, { recursive: true, force: true })
     }
-  }, 120_000)
+  }, 240_000)
+
+  it('restores an M1-migrated backup missing only ConversationReceiptState cleanly without running the full pre-M1 drop preamble (P3-02)', async () => {
+    const baseUrl = new URL(process.env.DATABASE_URL!)
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12)
+    const srcDb = `monexus_test_rr_src_${suffix}`
+    const dstDb = `monexus_test_rr_dst_${suffix}`
+    const makeDbUrl = (dbName: string, includePass: boolean) => {
+      const next = new URL(baseUrl.toString())
+      next.pathname = `/${dbName}`
+      next.searchParams.delete('schema')
+      if (!includePass) next.password = ''
+      return next.toString()
+    }
+    const pgEnv = { ...process.env, ...(baseUrl.password ? { PGPASSWORD: decodeURIComponent(baseUrl.password) } : {}) }
+    const adminUrlNoPass = makeDbUrl('postgres', false)
+    const srcUrlNoPass = makeDbUrl(srcDb, false)
+    const dstUrlNoPass = makeDbUrl(dstDb, false)
+    const dstUrl = makeDbUrl(dstDb, true)
+    const tmpDir = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'monexus-rr-backup-'))
+    const psqlScalar = async (dbUrl: string, sql: string) =>
+      (await execFileAsync('psql', ['-X', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '--dbname', dbUrl, '-c', sql], { env: pgEnv })).stdout.trim()
+
+    try {
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${srcDb}"`], { env: pgEnv })
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${dstDb}"`], { env: pgEnv })
+
+      const baseSchemaSql = pathMod.join(tmpDir, 'schema.sql')
+      const baseMigrationsSql = pathMod.join(tmpDir, 'migrations.sql')
+      const testDbNoPass = makeDbUrl(baseUrl.pathname.replace(/^\//, ''), false)
+      await execFileAsync('pg_dump', ['--schema-only', '--no-owner', '--no-privileges', '--file', baseSchemaSql, '--dbname', testDbNoPass], { env: pgEnv })
+      await execFileAsync('pg_dump', ['--data-only', '--no-owner', '--no-privileges', '--table=public."_prisma_migrations"', '--file', baseMigrationsSql, '--dbname', testDbNoPass], { env: pgEnv })
+      for (const db of [srcUrlNoPass, dstUrlNoPass]) {
+        await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseSchemaSql], { env: pgEnv })
+        await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseMigrationsSql], { env: pgEnv })
+      }
+
+      // Keep ALL M1 tables intact; remove ONLY ConversationReceiptState + its migration row.
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c', `
+        DROP TABLE public."ConversationReceiptState";
+        DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261223120000_add_conversation_receipt_state';
+        INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
+        VALUES ('m1-pre-receipt-backup@test.local', 'hash-placeholder', 'M1PreReceipt', 'admin', 'active', NOW(), NOW());
+      `], { env: pgEnv })
+
+      const m1Dump = pathMod.join(tmpDir, 'm1-pre-receipt.dump')
+      await execFileAsync('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--file', m1Dump, '--dbname', srcUrlNoPass], { env: pgEnv })
+      const m1Toc = (await execFileAsync('pg_restore', ['--list', m1Dump], { env: pgEnv })).stdout
+      expect(archiveIncludesCustomerServiceTables(m1Toc)).toBe(true)
+
+      const prefix = legacyTargetOnlyDropPrefix(m1Toc)
+      expect(prefix).toBe('DROP TABLE IF EXISTS public."ConversationReceiptState";\n')
+
+      // Direct restore + post-restore migrate deploy recreates ConversationReceiptState cleanly.
+      await restoreDatabase(m1Dump, undefined, { databaseUrl: dstUrl })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'm1-pre-receipt-backup@test.local'`)).toBe('m1-pre-receipt-backup@test.local')
+      await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
+
+      // v3 restore + post-restore migrate deploy.
+      await restoreDatabase(m1Dump, [], { databaseUrl: dstUrl })
+      await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
+
+      // Mid-transaction failure rolls back atomically, preserving target ConversationReceiptState canary row.
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dstUrlNoPass, '-c', `
+        INSERT INTO public."ConversationReceiptState" ("conversationType", "conversationId", "readerSide", "lastViewedPublicMessageId", "updatedAt")
+        VALUES ('pre_sales', 424242, 'merchant', 99, NOW());
+      `], { env: pgEnv })
+      await expect(
+        restoreDatabase(m1Dump, [{
+          storedObjectId: 999999,
+          key: 'product-videos/v1/22222222-2222-4222-8222-222222222222/video.mp4',
+          archivePath: `video-objects/${'c'.repeat(64)}`,
+          mimeType: 'video/mp4',
+          size: 123,
+          sha256: 'd'.repeat(64),
+        }], { databaseUrl: dstUrl }),
+      ).rejects.toThrow()
+      expect(
+        await psqlScalar(dstUrlNoPass, `SELECT "lastViewedPublicMessageId" FROM public."ConversationReceiptState" WHERE "conversationId" = 424242`),
+      ).toBe('99')
+    } finally {
+      await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${srcDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${dstDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await fsp.rm(tmpDir, { recursive: true, force: true })
+    }
+  }, 180_000)
 })

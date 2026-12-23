@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { Client } from 'pg'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { config } from '../config/index.js'
+import { CS_PLATFORM_CONFIG_LOCK_CLASS } from '../lib/csLocks.js'
+import { csSyncSignalsTotal } from '../lib/metrics.js'
 import { prisma } from '../lib/prisma.js'
 import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
 import { DeliveryMemoryStorage } from '../lib/storage/deliveryMemory.js'
@@ -975,5 +977,252 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
     expect(privacyV12.body.version).toBe('1.2')
     expect(privacyLatest.body.contentHash).not.toBe(privacyV12.body.contentHash)
     expect(CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION).toBe('1.2')
+  })
+
+  it('serializes csReadReceiptsEnabled kill-switch toggles against in-flight merchant /read in both directions (P1-01)', async () => {
+    await setConfig('notificationEnabled', 1)
+    await setConfig('csPreSalesMode', 2)
+    await setConfig('csReadReceiptsEnabled', 1)
+
+    const admin = await verifiedSession('rr-race-admin@test.local', 'admin')
+    const shop = await createVerifiedShop('rr-race-owner@test.local', '并发开关测试店')
+    const staff = await addShopStaff(shop.h, 'rr-race-staff@test.local')
+    const buyer = await verifiedSession('rr-race-buyer@test.local')
+    await provisionPreSalesShop(shop.merchant.id, shop.user.id, admin.user.id)
+
+    const psRes = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `race-ps1-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: shop.merchant.id, body: '第一条并发开关测试消息' })
+      .expect(201)
+    const convNo = psRes.body.conversationNo as string
+    const psMsg1Id = psRes.body.messages[0].id as number
+
+    const psRes2 = await api
+      .post(`/api/pre-sales/${convNo}/messages`)
+      .set(buyer.h)
+      .set('Idempotency-Key', `race-ps2-${randomUUID()}`)
+      .send({ body: '第二条并发开关测试消息' })
+      .expect(200)
+    const psMsg2Id = psRes2.body.messages[psRes2.body.messages.length - 1].id as number
+
+    const { orderId } = await createMerchantOrder(buyer.user.id, shop.merchant.id)
+    const asRes = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', `race-as1-${randomUUID()}`)
+      .field('orderId', String(orderId))
+      .field('category', 'usage')
+      .field('body', '售后并发开关测试消息')
+      .expect(201)
+    const ticketNo = asRes.body.ticketNo as string
+    const asMsg1Id = asRes.body.messages[0].id as number
+
+    // Seed an existing pre-sales receipt row at psMsg1Id so Direction 1 can hold a real FOR UPDATE lock on it.
+    await api
+      .post(`/api/merchant-support/pre-sales/${convNo}/read`)
+      .set(staff.h)
+      .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id })
+      .expect(200)
+    const convRow = await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: convNo } })
+
+    const listener = await openCsSyncListener()
+    const blocker = new Client({ connectionString: process.env.DATABASE_URL })
+    await blocker.connect()
+    try {
+      const buyerSignal = serializeCsSyncPgPayload(buyer.user.id, 'buyer')
+
+      // Direction 1: merchant /read starts first (holds Slot 2 SH) and blocks on a real FOR UPDATE lock on the
+      // existing receipt row; concurrent admin disable MUST wait until merchant /read commits before returning 200.
+      await blocker.query('BEGIN')
+      await blocker.query(
+        `SELECT "id" FROM "ConversationReceiptState"
+         WHERE "conversationType" = 'pre_sales' AND "readerSide" = 'merchant' AND "conversationId" = $1
+         FOR UPDATE`,
+        [convRow.id],
+      )
+
+      const order: string[] = []
+      const merchantReadPromise = api
+        .post(`/api/merchant-support/pre-sales/${convNo}/read`)
+        .set(staff.h)
+        .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id })
+        .then((res) => {
+          order.push('merchant_committed')
+          return res
+        })
+
+      // Wait until the merchant tx is genuinely holding the Slot 2 shared advisory lock.
+      for (let i = 0; i < 40; i += 1) {
+        const lockCheck = await prisma.$queryRaw<Array<{ count: bigint }>>`
+          SELECT COUNT(*)::bigint AS count
+          FROM pg_locks
+          WHERE locktype = 'advisory'
+            AND classid = ${CS_PLATFORM_CONFIG_LOCK_CLASS}
+            AND objid = 2
+            AND mode = 'ShareLock'
+            AND granted = true
+        `
+        if (Number(lockCheck[0]?.count ?? 0) > 0) break
+        await new Promise((r) => setTimeout(r, 25))
+      }
+
+      let adminDone = false
+      const adminDisablePromise = api
+        .put('/api/admin/config/csReadReceiptsEnabled')
+        .set(admin.h)
+        .send({ value: 0 })
+        .then((res) => {
+          adminDone = true
+          order.push('admin_disabled')
+          return res
+        })
+
+      await new Promise((r) => setTimeout(r, 150))
+      expect(adminDone).toBe(false)
+
+      await blocker.query('COMMIT')
+      const [merchantRes, adminRes] = await Promise.all([merchantReadPromise, adminDisablePromise])
+      expect(merchantRes.status).toBe(200)
+      expect(adminRes.status).toBe(200)
+      // Admin disable MUST NOT return 200 before the earlier in-flight merchant read finished committing.
+      expect(order).toEqual(['merchant_committed', 'admin_disabled'])
+
+      // Drain signals emitted before admin returned 200, then verify zero post-disable signals or advancements.
+      await listener.flush(80)
+      listener.clear()
+      const postDisableAs = await api
+        .post(`/api/merchant-support/tickets/${ticketNo}/read`)
+        .set(staff.h)
+        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+        .expect(200)
+      expect(postDisableAs.body.publicReceiptMessageId).toBeNull()
+      expect((await listener.flush(80)).filter((p) => p === buyerSignal)).toHaveLength(0)
+
+      // Direction 2: missing SystemConfig row (default = 1) — admin disable acquires Slot 2 EX first;
+      // concurrent pre-sales & after-sales /read wait on Slot 2 SH and observe disabled=0 with zero receipt writes.
+      await prisma.systemConfig.deleteMany({ where: { key: 'csReadReceiptsEnabled' } })
+      await prisma.conversationReceiptState.deleteMany()
+      listener.clear()
+
+      await blocker.query('BEGIN')
+      await blocker.query(
+        'SELECT pg_advisory_xact_lock($1::int4, 2::int4)',
+        [CS_PLATFORM_CONFIG_LOCK_CLASS],
+      )
+      await blocker.query(
+        `INSERT INTO "SystemConfig" ("key", "value", "description", "updatedAt")
+         VALUES ('csReadReceiptsEnabled', 0, 'test-concurrent-disable', NOW())
+         ON CONFLICT ("key") DO UPDATE SET "value" = 0, "updatedAt" = NOW()`,
+      )
+
+      const psConcurrent = api
+        .post(`/api/merchant-support/pre-sales/${convNo}/read`)
+        .set(staff.h)
+        .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id })
+      const asConcurrent = api
+        .post(`/api/merchant-support/tickets/${ticketNo}/read`)
+        .set(staff.h)
+        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+
+      await new Promise((r) => setTimeout(r, 120))
+      await blocker.query('COMMIT')
+
+      const [psAfter, asAfter] = await Promise.all([psConcurrent, asConcurrent])
+      expect(psAfter.status).toBe(200)
+      expect(asAfter.status).toBe(200)
+      expect(psAfter.body.publicReceiptMessageId).toBeNull()
+      expect(asAfter.body.publicReceiptMessageId).toBeNull()
+      expect(await prisma.conversationReceiptState.count()).toBe(0)
+      expect((await listener.flush(80)).filter((p) => p === buyerSignal)).toHaveLength(0)
+    } finally {
+      await blocker.query('ROLLBACK').catch(() => {})
+      await blocker.end()
+      await listener.close()
+    }
+  })
+
+  it('does not increment monexus_cs_sync_signals_total when a merchant /read transaction rolls back at commit (P2-01)', async () => {
+    await setConfig('notificationEnabled', 1)
+    await setConfig('csPreSalesMode', 2)
+    await setConfig('csReadReceiptsEnabled', 1)
+
+    const admin = await verifiedSession('rr-rb-admin@test.local', 'admin')
+    const shop = await createVerifiedShop('rr-rb-owner@test.local', '回滚指标测试店')
+    const staff = await addShopStaff(shop.h, 'rr-rb-staff@test.local')
+    const buyer = await verifiedSession('rr-rb-buyer@test.local')
+    await provisionPreSalesShop(shop.merchant.id, shop.user.id, admin.user.id)
+
+    const psRes = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `rb-ps-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: shop.merchant.id, body: '回滚售前测试消息' })
+      .expect(201)
+    const convNo = psRes.body.conversationNo as string
+    const psMsg1Id = psRes.body.messages[0].id as number
+
+    const { orderId } = await createMerchantOrder(buyer.user.id, shop.merchant.id)
+    const asRes = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', `rb-as-${randomUUID()}`)
+      .field('orderId', String(orderId))
+      .field('category', 'usage')
+      .field('body', '回滚售后测试消息')
+      .expect(201)
+    const ticketNo = asRes.body.ticketNo as string
+    const asMsg1Id = asRes.body.messages[0].id as number
+
+    const readCounter = async (scope: string, trigger: string) => {
+      const metric = await csSyncSignalsTotal.get()
+      return metric.values.find((v) => v.labels.scope === scope && v.labels.trigger === trigger)?.value ?? 0
+    }
+
+    const beforeBuyerReceipt = await readCounter('buyer', 'read_receipt')
+    const beforeMerchantCursor = await readCounter('merchant', 'read_cursor')
+
+    const listener = await openCsSyncListener()
+    try {
+      // Deferred constraint trigger fails strictly at COMMIT time (after pg_notify has already executed inside tx).
+      await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION public.test_fail_receipt_commit() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'simulated_commit_rollback';
+        END;
+        $$ LANGUAGE plpgsql;
+      `)
+      await prisma.$executeRawUnsafe(`
+        CREATE CONSTRAINT TRIGGER test_fail_receipt_commit_trg
+        AFTER INSERT OR UPDATE ON public."ConversationReceiptState"
+        DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION public.test_fail_receipt_commit();
+      `)
+
+      const psFail = await api
+        .post(`/api/merchant-support/pre-sales/${convNo}/read`)
+        .set(staff.h)
+        .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id })
+      expect(psFail.status).toBe(500)
+
+      const asFail = await api
+        .post(`/api/merchant-support/tickets/${ticketNo}/read`)
+        .set(staff.h)
+        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+      expect(asFail.status).toBe(500)
+
+      expect(await prisma.conversationReceiptState.count()).toBe(0)
+      expect(await prisma.conversationReadState.count()).toBe(0)
+      expect(await listener.flush(80)).toHaveLength(0)
+      expect(await readCounter('buyer', 'read_receipt')).toBe(beforeBuyerReceipt)
+      expect(await readCounter('merchant', 'read_cursor')).toBe(beforeMerchantCursor)
+    } finally {
+      await prisma.$executeRawUnsafe(
+        'DROP TRIGGER IF EXISTS test_fail_receipt_commit_trg ON public."ConversationReceiptState";',
+      )
+      await prisma.$executeRawUnsafe('DROP FUNCTION IF EXISTS public.test_fail_receipt_commit();')
+      await listener.close()
+    }
   })
 })

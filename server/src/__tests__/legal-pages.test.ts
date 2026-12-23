@@ -142,8 +142,12 @@ describe('registry & public API', () => {
     expect(privacyV1!.contentHash).toBe(
       '75ce5f00520a10cfa706b0280f725dff884e33ccf1a8b618195fc318e9ba034e',
     )
-    expect(privacyV1!.contentHash).not.toBe(privacyV11!.contentHash)
-    expect(privacyV11!.contentHash).not.toBe(privacyV12!.contentHash)
+    expect(privacyV11!.contentHash).toBe(
+      '13fe7833740a8a8e453e2e842bbb3d2ac8532acd73053b2d98fc1c32df8be533',
+    )
+    expect(privacyV12!.contentHash).toBe(
+      '37900e1ce2007f790f6d7040685d080bb875905832bdf20cc90e93e4541cfff2',
+    )
     expect(privacyV12!.contentHash).not.toBe(privacyV13!.contentHash)
     // AI 告知锚点版本严格保持 1.2（与隐私政策 v1.3 已读回执说明解耦）。
     expect(CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION).toBe('1.2')

@@ -36,6 +36,21 @@ export async function lockPlatformAiConfigExclusive(tx: LockClient): Promise<voi
 }
 
 /**
+ * Slot 2 (shared): serialize merchant `/read` receipt advancement against
+ * concurrent `csReadReceiptsEnabled` kill-switch updates (including when the
+ * `SystemConfig` row does not exist yet and defaults to 1).
+ * Must be acquired BEFORE Slot 3 (`20260727`) / Slot 3.5 / Slot 4.
+ */
+export async function lockCsReadReceiptsConfigShared(tx: LockClient): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${CS_PLATFORM_CONFIG_LOCK_CLASS}::int4, 2::int4)`
+}
+
+/** Slot 2 (exclusive): held by admin `csReadReceiptsEnabled` system-config updates. */
+export async function lockCsReadReceiptsConfigExclusive(tx: LockClient): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CS_PLATFORM_CONFIG_LOCK_CLASS}::int4, 2::int4)`
+}
+
+/**
  * Slot 3 (shared): acquire account governance shared locks for a deduplicated set
  * of userIds in strictly ascending order to serialize against createBan/decideMerchant.
  */

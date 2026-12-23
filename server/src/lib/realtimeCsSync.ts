@@ -44,15 +44,30 @@ export function serializeCsSyncPgPayload(recipientUserId: number, scope: CsSyncS
 
 type CsSyncTxClient = Pick<Prisma.TransactionClient, '$queryRaw'> & Partial<Pick<Prisma.TransactionClient, 'systemConfig'>>
 
+export type PendingCsSyncMetric = {
+  scope: CsSyncScope
+  trigger: string
+}
+
+/** Record deferred `cs.sync` metrics strictly after the enclosing DB transaction commits. */
+export function recordCsSyncMetrics(metrics: readonly PendingCsSyncMetric[]): void {
+  for (const metric of metrics) {
+    csSyncSignalsTotal.inc(metric)
+  }
+}
+
 /**
  * Emit zero-body `cs.sync` pg_notify inside the caller's DB transaction so the
  * signal commits atomically with the business mutation or revocation.
+ * Pass `options.deferMetrics` to collect metric increments and flush them via
+ * `recordCsSyncMetrics` only after transaction commit (avoiding overcount on rollback).
  */
 export async function emitCsSyncInTx(
   tx: CsSyncTxClient,
   recipientUserIds: number | readonly number[],
   scope: CsSyncScope,
   trigger = 'business',
+  options?: { deferMetrics?: PendingCsSyncMetric[] },
 ): Promise<void> {
   if (!config.notificationRealtime.enabled) return
   if (tx.systemConfig) {
@@ -64,7 +79,11 @@ export async function emitCsSyncInTx(
   for (const recipientUserId of uniqueIds) {
     const payload = serializeCsSyncPgPayload(recipientUserId, scope)
     await tx.$queryRaw`SELECT pg_notify(${NOTIFICATION_REALTIME_CHANNEL}, ${payload})::text AS result`
-    csSyncSignalsTotal.inc({ scope, trigger })
+    if (options?.deferMetrics) {
+      options.deferMetrics.push({ scope, trigger })
+    } else {
+      csSyncSignalsTotal.inc({ scope, trigger })
+    }
   }
 }
 

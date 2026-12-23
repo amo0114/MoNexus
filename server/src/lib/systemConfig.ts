@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { config } from '../config/index.js'
 import { businessRegistry } from './businessRegistry.js'
+import { lockCsReadReceiptsConfigExclusive } from './csLocks.js'
 import { badRequest } from './httpError.js'
 import { prisma } from './prisma.js'
 import { MAX_CONFIGURABLE_PAGE_SIZE } from './paginationPolicy.js'
@@ -1089,6 +1090,12 @@ export async function updateSystemConfig(
       if (afterSales < preSales) {
         throw badRequest('单买家售后 AI 日限额（csAiBuyerDailyLimitAfterSales）不得低于售前日限额（csAiBuyerDailyLimitPreSales）')
       }
+    }
+
+    if (key === 'csReadReceiptsEnabled') {
+      // P1-01: serialize kill-switch toggles against in-flight merchant `/read` transactions (Slot 2 EX),
+      // covering the default-on case where no SystemConfig row exists yet.
+      await lockCsReadReceiptsConfigExclusive(tx)
     }
 
     const existing = await tx.systemConfig.findUnique({
