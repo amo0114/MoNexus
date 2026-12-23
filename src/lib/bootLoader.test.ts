@@ -428,30 +428,87 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     readyStateSpy.mockRestore()
   })
 
-  it('reportBootFailure works with new theme-boot.js, legacy cached theme-boot.js, and missing theme-boot.js', () => {
-    // Legacy theme-boot.js without hidden/reason support
-    const legacy = mountBootDom()
-    const legacyMarkFailed = vi.fn(() => {
-      legacy.bootEl.setAttribute('data-boot-state', 'failed')
+  it('reportBootFailure works with new theme-boot.js, legacy cached theme-boot.js, and missing theme-boot.js without duplicate state writes or reload listeners', () => {
+    const reloadSpy = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...origLocation,
+        href: origLocation.href,
+        origin: origLocation.origin,
+        reload: reloadSpy,
+      },
     })
-    window.__monexusBoot = { dismiss: vi.fn(), markFailed: legacyMarkFailed }
 
-    reportBootFailure('init')
-    expect(legacyMarkFailed).toHaveBeenCalledWith('init')
-    expect(legacy.bootEl.getAttribute('data-boot-state')).toBe('failed')
-    expect(legacy.bootEl.getAttribute('data-boot-failure-kind')).toBe('init')
-    expect(legacy.errEl.hasAttribute('hidden')).toBe(false)
-    expect(legacy.descEl.textContent).toBe(BOOT_FAILURE_MESSAGES.init)
-    legacy.bootEl.remove()
+    try {
+      // 1) New theme-boot.js: single failed state write + single reload click handler
+      const current = mountBootDom()
+      const currentSetAttrSpy = vi.spyOn(current.bootEl, 'setAttribute')
+      new Function(THEME_BOOT_SOURCE)()
 
-    // Missing theme-boot.js
-    delete window.__monexusBoot
-    const missing = mountBootDom()
-    reportBootFailure('css')
-    expect(missing.bootEl.getAttribute('data-boot-state')).toBe('failed')
-    expect(missing.bootEl.getAttribute('data-boot-failure-kind')).toBe('css')
-    expect(missing.errEl.hasAttribute('hidden')).toBe(false)
-    expect(missing.descEl.textContent).toBe(BOOT_FAILURE_MESSAGES.css)
+      reportBootFailure('init')
+      expect(current.bootEl.getAttribute('data-boot-state')).toBe('failed')
+      expect(current.bootEl.getAttribute('data-boot-failure-kind')).toBe('init')
+      expect(current.errEl.hasAttribute('hidden')).toBe(false)
+      expect(current.descEl.textContent).toBe(BOOT_FAILURE_MESSAGES.init)
+      expect(currentSetAttrSpy.mock.calls.filter(([k, v]) => k === 'data-boot-state' && v === 'failed')).toHaveLength(1)
+
+      current.reloadBtn.click()
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+
+      window.__monexusBoot?.dismiss()
+      current.bootEl.remove()
+      reloadSpy.mockClear()
+
+      // 2) Legacy theme-boot.js (has document-level click delegation, lacks hidden/reason support)
+      const legacy = mountBootDom()
+      const legacySetAttrSpy = vi.spyOn(legacy.bootEl, 'setAttribute')
+      const legacyDocClick = (ev: Event) => {
+        if ((ev.target as HTMLElement | null)?.closest?.('#app-boot-reload')) {
+          window.location.reload()
+        }
+      }
+      document.addEventListener('click', legacyDocClick)
+      const legacyMarkFailed = vi.fn(() => {
+        legacy.bootEl.setAttribute('data-boot-state', 'failed')
+      })
+      window.__monexusBoot = {
+        dismiss: () => document.removeEventListener('click', legacyDocClick),
+        markFailed: legacyMarkFailed,
+      }
+
+      reportBootFailure('init')
+      expect(legacyMarkFailed).toHaveBeenCalledWith('init')
+      expect(legacy.bootEl.getAttribute('data-boot-state')).toBe('failed')
+      expect(legacy.bootEl.getAttribute('data-boot-failure-kind')).toBe('init')
+      expect(legacy.errEl.hasAttribute('hidden')).toBe(false)
+      expect(legacy.descEl.textContent).toBe(BOOT_FAILURE_MESSAGES.init)
+      expect(legacySetAttrSpy.mock.calls.filter(([k, v]) => k === 'data-boot-state' && v === 'failed')).toHaveLength(1)
+
+      legacy.reloadBtn.click()
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+
+      window.__monexusBoot.dismiss()
+      legacy.bootEl.remove()
+      reloadSpy.mockClear()
+
+      // 3) Missing theme-boot.js: writes failed state once and wires fallback reload handler once
+      delete window.__monexusBoot
+      const missing = mountBootDom()
+      const missingSetAttrSpy = vi.spyOn(missing.bootEl, 'setAttribute')
+      reportBootFailure('css')
+      expect(missing.bootEl.getAttribute('data-boot-state')).toBe('failed')
+      expect(missing.bootEl.getAttribute('data-boot-failure-kind')).toBe('css')
+      expect(missing.errEl.hasAttribute('hidden')).toBe(false)
+      expect(missing.descEl.textContent).toBe(BOOT_FAILURE_MESSAGES.css)
+      expect(missingSetAttrSpy.mock.calls.filter(([k, v]) => k === 'data-boot-state' && v === 'failed')).toHaveLength(1)
+
+      missing.reloadBtn.click()
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
+    }
   })
 
   it('activates main app stylesheet directly via whenAppCssReady when theme-boot.js is missing or stale', async () => {

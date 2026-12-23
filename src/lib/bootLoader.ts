@@ -38,36 +38,55 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-function showFallbackBootFailure(reason: BootFailureReason = 'entry'): void {
+function showFallbackBootFailure(
+  reason: BootFailureReason = 'entry',
+  options?: { wireReload?: boolean },
+): void {
   if (typeof document === 'undefined') return
   const bootEl = document.getElementById(BOOT_ELEMENT_ID)
   if (bootEl) {
-    bootEl.setAttribute('data-boot-state', 'failed')
-    bootEl.setAttribute('data-boot-failure-kind', reason)
-    bootEl.setAttribute('role', 'alert')
-    bootEl.setAttribute('aria-label', '应用未能启动')
+    if (bootEl.getAttribute('data-boot-state') !== 'failed') {
+      bootEl.setAttribute('data-boot-state', 'failed')
+    }
+    if (bootEl.getAttribute('data-boot-failure-kind') !== reason) {
+      bootEl.setAttribute('data-boot-failure-kind', reason)
+    }
+    if (bootEl.getAttribute('role') !== 'alert') {
+      bootEl.setAttribute('role', 'alert')
+    }
+    if (bootEl.getAttribute('aria-label') !== '应用未能启动') {
+      bootEl.setAttribute('aria-label', '应用未能启动')
+    }
   }
   const errEl = document.getElementById('app-boot-error')
-  if (errEl) {
+  if (errEl && errEl.hasAttribute('hidden')) {
     errEl.removeAttribute('hidden')
   }
   const descEl = document.getElementById('app-boot-error-desc')
-  if (descEl) {
+  if (descEl && descEl.textContent !== BOOT_FAILURE_MESSAGES[reason]) {
     descEl.textContent = BOOT_FAILURE_MESSAGES[reason]
   }
-  const reloadBtn = document.getElementById('app-boot-reload')
-  if (reloadBtn && !(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired) {
-    ;(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired = true
-    reloadBtn.addEventListener('click', () => window.location.reload())
+  if (options?.wireReload !== false) {
+    const reloadBtn = document.getElementById('app-boot-reload')
+    if (reloadBtn && !(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired) {
+      ;(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired = true
+      reloadBtn.addEventListener('click', () => window.location.reload())
+    }
   }
 }
 
 export function reportBootFailure(reason: BootFailureReason = 'init'): void {
   if (typeof window === 'undefined') return
-  window.__monexusBoot?.markFailed?.(reason)
-  // Also sync native `hidden` & reason-specific copy in case a stale cached
-  // older theme-boot.js handled markFailed without un-hiding #app-boot-error.
-  showFallbackBootFailure(reason)
+  if (typeof window.__monexusBoot?.markFailed === 'function') {
+    window.__monexusBoot.markFailed(reason)
+    // Only fill in missing DOM fields (e.g. if a legacy cached theme-boot.js
+    // lacked `hidden`/reason handling). Do NOT wire a second reload click
+    // listener — both legacy and current theme-boot.js already delegate
+    // `#app-boot-reload` clicks at document level.
+    showFallbackBootFailure(reason, { wireReload: false })
+    return
+  }
+  showFallbackBootFailure(reason, { wireReload: true })
 }
 
 function isSameOriginHref(href: string): boolean {

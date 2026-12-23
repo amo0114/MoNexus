@@ -307,5 +307,40 @@ test.describe('Cold-start boot watchdog resilience under strict production CSP',
 
     const cssRecorder = await readBootRecorder(page)
     expect(cssRecorder.failedEvents.filter((e) => e.attr === 'data-boot-state')).toHaveLength(1)
+    expect(cssRecorder.failedEvents.filter((e) => e.attr === 'hidden')).toHaveLength(1)
+  })
+
+  test('init failure via main.tsx missing #root writes failed state once and reload click triggers exactly one navigation', async ({ page }) => {
+    await installBootMutationRecorder(page)
+
+    let documentRequests = 0
+    await page.route('**/', async (route) => {
+      const req = route.request()
+      if (req.resourceType() !== 'document') {
+        await route.continue()
+        return
+      }
+      documentRequests += 1
+      const res = await route.fetch()
+      const html = await res.text()
+      const withoutRoot = documentRequests === 1 ? html.replace('<div id="root"></div>', '') : html
+      await route.fulfill({ response: res, body: withoutRoot })
+    })
+
+    await page.goto('/', { waitUntil: 'load' })
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-state', 'failed')
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-failure-kind', 'init')
+    await expect(page.locator('#app-boot-error')).toBeVisible()
+    await expect(page.locator('#app-boot-error-desc')).toContainText('应用初始化异常')
+
+    const initRecorder = await readBootRecorder(page)
+    expect(initRecorder.failedEvents.filter((e) => e.attr === 'data-boot-state')).toHaveLength(1)
+    expect(initRecorder.failedEvents.filter((e) => e.attr === 'hidden')).toHaveLength(1)
+
+    // Clicking reload once must issue exactly one reload navigation (total document requests: 1 initial + 1 reload = 2)
+    await page.locator('#app-boot-reload').click()
+    await expect(page.locator('#app-boot')).toHaveCount(0)
+    await expect(page.locator('#root')).not.toBeEmpty()
+    expect(documentRequests).toBe(2)
   })
 })
