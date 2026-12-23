@@ -1,11 +1,20 @@
 const BOOT_ELEMENT_ID = 'app-boot'
 const FADE_DURATION_MS = 120
 
+export type BootFailureReason = 'entry' | 'css' | 'init'
+
+export const BOOT_FAILURE_MESSAGES: Record<BootFailureReason, string> = {
+  entry: '入口脚本加载失败，可能是网络波动或站点刚完成更新。',
+  css: '页面样式加载失败，可能是网络波动或站点刚完成更新。',
+  init: '应用初始化异常，请刷新页面重试。',
+}
+
 declare global {
   interface Window {
     __monexusBoot?: {
+      version?: number
       dismiss: () => void
-      markFailed?: () => void
+      markFailed?: (reason?: BootFailureReason) => void
       whenAppCssReady?: () => Promise<void>
     }
   }
@@ -30,19 +39,55 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-function showFallbackBootFailure(): void {
+function showFallbackBootFailure(
+  reason: BootFailureReason = 'entry',
+  options?: { wireReload?: boolean },
+): void {
   if (typeof document === 'undefined') return
   const bootEl = document.getElementById(BOOT_ELEMENT_ID)
   if (bootEl) {
-    bootEl.setAttribute('data-boot-state', 'failed')
-    bootEl.setAttribute('role', 'alert')
-    bootEl.setAttribute('aria-label', '应用未能启动')
+    if (bootEl.getAttribute('data-boot-state') !== 'failed') {
+      bootEl.setAttribute('data-boot-state', 'failed')
+    }
+    if (bootEl.getAttribute('data-boot-failure-kind') !== reason) {
+      bootEl.setAttribute('data-boot-failure-kind', reason)
+    }
+    if (bootEl.getAttribute('role') !== 'alert') {
+      bootEl.setAttribute('role', 'alert')
+    }
+    if (bootEl.getAttribute('aria-label') !== '应用未能启动') {
+      bootEl.setAttribute('aria-label', '应用未能启动')
+    }
   }
-  const reloadBtn = document.getElementById('app-boot-reload')
-  if (reloadBtn && !(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired) {
-    ;(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired = true
-    reloadBtn.addEventListener('click', () => window.location.reload())
+  const errEl = document.getElementById('app-boot-error')
+  if (errEl && errEl.hasAttribute('hidden')) {
+    errEl.removeAttribute('hidden')
   }
+  const descEl = document.getElementById('app-boot-error-desc')
+  if (descEl && descEl.textContent !== BOOT_FAILURE_MESSAGES[reason]) {
+    descEl.textContent = BOOT_FAILURE_MESSAGES[reason]
+  }
+  if (options?.wireReload !== false) {
+    const reloadBtn = document.getElementById('app-boot-reload')
+    if (reloadBtn && !(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired) {
+      ;(reloadBtn as HTMLElement & { __monexusReloadWired?: boolean }).__monexusReloadWired = true
+      reloadBtn.addEventListener('click', () => window.location.reload())
+    }
+  }
+}
+
+export function reportBootFailure(reason: BootFailureReason = 'init'): void {
+  if (typeof window === 'undefined') return
+  const boot = window.__monexusBoot
+  if (boot?.version === 2 && typeof boot.markFailed === 'function') {
+    boot.markFailed(reason)
+    return
+  }
+  // If a legacy cached theme-boot.js (without version: 2) is active, dismiss it
+  // first so its non-idempotent DOMContentLoaded failure callback, slow timer,
+  // and document-level reload delegation do not duplicate DOM writes or reloads.
+  boot?.dismiss?.()
+  showFallbackBootFailure(reason, { wireReload: true })
 }
 
 function isSameOriginHref(href: string): boolean {
@@ -96,8 +141,8 @@ function activateAppCssDirectly(): Promise<void> {
     // If the request already finished (e.g. 404 before main.tsx ran) or the
     // document already completed loading without populated CSS rules, surface
     // the static failure screen instead of mounting unstyled React.
-    if (document.readyState === 'complete' || hasCompletedResourceEntry(link)) {
-      showFallbackBootFailure()
+    if (document.readyState === 'complete' || hasCompletedResourceEntry(link) || (link.sheet && !hasPopulatedSheet(link))) {
+      showFallbackBootFailure('css')
       return new Promise(() => {})
     }
     pending.push(link)
@@ -119,7 +164,7 @@ function activateAppCssDirectly(): Promise<void> {
     const failBoot = () => {
       if (failed) return
       failed = true
-      showFallbackBootFailure()
+      showFallbackBootFailure('css')
     }
 
     for (const link of pending) {
