@@ -190,6 +190,21 @@ async function openCsSyncListener() {
   }
 }
 
+async function waitForCondition<T>(
+  probe: () => Promise<T>,
+  predicate: (value: T) => boolean,
+  timeoutMs = 3000,
+  intervalMs = 25,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  let lastValue = await probe()
+  while (!predicate(lastValue) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    lastValue = await probe()
+  }
+  return lastValue
+}
+
 async function createMerchantOrder(buyerUserId: number, merchantId: number) {
   const product = await createTestProduct('售后已读测试商品', 100, 3, ['k1', 'k2', 'k3'], merchantId)
   const order = await prisma.order.create({
@@ -1030,12 +1045,18 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
     const listener = await openCsSyncListener()
     const blocker = new Client({ connectionString: process.env.DATABASE_URL })
     await blocker.connect()
+    const pendingRequests: Array<Promise<unknown>> = []
     try {
       const buyerSignal = serializeCsSyncPgPayload(buyer.user.id, 'buyer')
 
       // Direction 1: merchant /read starts first (holds Slot 2 SH) and blocks on a real FOR UPDATE lock on the
-      // existing receipt row; concurrent admin disable MUST wait until merchant /read commits before returning 200.
+      // existing receipt row; concurrent real admin disable MUST queue on Slot 2 EX blocked by merchantTxPid
+      // until merchant /read commits.
       await blocker.query('BEGIN')
+      const { rows: blockerPidRows1 } = await blocker.query<{ pid: number }>(
+        'SELECT pg_backend_pid()::int4 AS pid',
+      )
+      const blockerPid1 = blockerPidRows1[0].pid
       await blocker.query(
         `SELECT "id" FROM "ConversationReceiptState"
          WHERE "conversationType" = 'pre_sales' AND "readerSide" = 'merchant' AND "conversationId" = $1
@@ -1043,30 +1064,38 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
         [convRow.id],
       )
 
-      const order: string[] = []
+      let merchantDone = false
       const merchantReadPromise = api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staff.h)
         .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id })
         .then((res) => {
-          order.push('merchant_committed')
+          merchantDone = true
           return res
         })
+      pendingRequests.push(merchantReadPromise)
 
-      // Wait until the merchant tx is genuinely holding the Slot 2 shared advisory lock.
-      for (let i = 0; i < 40; i += 1) {
-        const lockCheck = await prisma.$queryRaw<Array<{ count: bigint }>>`
-          SELECT COUNT(*)::bigint AS count
-          FROM pg_locks
-          WHERE locktype = 'advisory'
-            AND classid = ${CS_PLATFORM_CONFIG_LOCK_CLASS}
-            AND objid = 2
-            AND mode = 'ShareLock'
-            AND granted = true
-        `
-        if (Number(lockCheck[0]?.count ?? 0) > 0) break
-        await new Promise((r) => setTimeout(r, 25))
-      }
+      // Deterministically verify merchant tx holds Slot 2 SH in current_database() AND is blocked by blockerPid1.
+      const merchantLockPids = await waitForCondition(
+        async () => {
+          const rows = await prisma.$queryRaw<Array<{ pid: number }>>`
+            SELECT DISTINCT l.pid::int4 AS pid
+            FROM pg_locks l
+            WHERE l.locktype = 'advisory'
+              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND l.classid = ${CS_PLATFORM_CONFIG_LOCK_CLASS}::oid
+              AND l.objid = 2::oid
+              AND l.objsubid = 2
+              AND l.mode = 'ShareLock'
+              AND l.granted = true
+              AND ${blockerPid1}::int4 = ANY(pg_blocking_pids(l.pid))
+          `
+          return rows.map((r) => r.pid)
+        },
+        (pids) => pids.length === 1,
+      )
+      expect(merchantLockPids).toHaveLength(1)
+      const merchantTxPid = merchantLockPids[0]
 
       let adminDone = false
       const adminDisablePromise = api
@@ -1075,22 +1104,55 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
         .send({ value: 0 })
         .then((res) => {
           adminDone = true
-          order.push('admin_disabled')
           return res
         })
+      pendingRequests.push(adminDisablePromise)
 
-      await new Promise((r) => setTimeout(r, 150))
+      // Deterministically verify real admin PUT is queued on Slot 2 EX specifically blocked by merchantTxPid.
+      const adminWaitingPids = await waitForCondition(
+        async () => {
+          const rows = await prisma.$queryRaw<Array<{ pid: number }>>`
+            SELECT DISTINCT l.pid::int4 AS pid
+            FROM pg_locks l
+            WHERE l.locktype = 'advisory'
+              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND l.classid = ${CS_PLATFORM_CONFIG_LOCK_CLASS}::oid
+              AND l.objid = 2::oid
+              AND l.objsubid = 2
+              AND l.mode = 'ExclusiveLock'
+              AND l.granted = false
+              AND ${merchantTxPid}::int4 = ANY(pg_blocking_pids(l.pid))
+          `
+          return rows.map((r) => r.pid)
+        },
+        (pids) => pids.length === 1,
+      )
+      expect(adminWaitingPids).toHaveLength(1)
+      expect(merchantDone).toBe(false)
       expect(adminDone).toBe(false)
 
       await blocker.query('COMMIT')
       const [merchantRes, adminRes] = await Promise.all([merchantReadPromise, adminDisablePromise])
       expect(merchantRes.status).toBe(200)
+      expect(merchantRes.body.publicReceiptMessageId).toBe(psMsg2Id)
       expect(adminRes.status).toBe(200)
-      // Admin disable MUST NOT return 200 before the earlier in-flight merchant read finished committing.
-      expect(order).toEqual(['merchant_committed', 'admin_disabled'])
+      const persistedReceipt = await prisma.conversationReceiptState.findUniqueOrThrow({
+        where: {
+          conversationType_readerSide_conversationId: {
+            conversationType: 'pre_sales',
+            readerSide: 'merchant',
+            conversationId: convRow.id,
+          },
+        },
+      })
+      expect(persistedReceipt.lastViewedPublicMessageId).toBe(psMsg2Id)
+      const persistedSwitch = await prisma.systemConfig.findUniqueOrThrow({
+        where: { key: 'csReadReceiptsEnabled' },
+      })
+      expect(persistedSwitch.value).toBe(0)
 
-      // Drain signals emitted before admin returned 200, then verify zero post-disable signals or advancements.
-      await listener.flush(80)
+      // Drain the 1 signal emitted by the earlier committed in-flight read, then verify zero post-disable advances.
+      expect((await listener.flush(80)).filter((p) => p === buyerSignal)).toHaveLength(1)
       listener.clear()
       const postDisableAs = await api
         .post(`/api/merchant-support/tickets/${ticketNo}/read`)
@@ -1100,13 +1162,18 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       expect(postDisableAs.body.publicReceiptMessageId).toBeNull()
       expect((await listener.flush(80)).filter((p) => p === buyerSignal)).toHaveLength(0)
 
-      // Direction 2: missing SystemConfig row (default = 1) — admin disable acquires Slot 2 EX first;
-      // concurrent pre-sales & after-sales /read wait on Slot 2 SH and observe disabled=0 with zero receipt writes.
+      // Direction 2: missing SystemConfig row (default = 1) — admin disable holds Slot 2 EX first;
+      // dispatch BOTH pre-sales & after-sales /read BEFORE COMMIT, confirm both deterministically wait on Slot 2 SH
+      // blocked by blockerPid2, and after COMMIT both observe disabled=0 with zero receipt writes or signals.
       await prisma.systemConfig.deleteMany({ where: { key: 'csReadReceiptsEnabled' } })
       await prisma.conversationReceiptState.deleteMany()
       listener.clear()
 
       await blocker.query('BEGIN')
+      const { rows: blockerPidRows2 } = await blocker.query<{ pid: number }>(
+        'SELECT pg_backend_pid()::int4 AS pid',
+      )
+      const blockerPid2 = blockerPidRows2[0].pid
       await blocker.query(
         'SELECT pg_advisory_xact_lock($1::int4, 2::int4)',
         [CS_PLATFORM_CONFIG_LOCK_CLASS],
@@ -1117,19 +1184,52 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
          ON CONFLICT ("key") DO UPDATE SET "value" = 0, "updatedAt" = NOW()`,
       )
 
+      let psDone = false
+      let asDone = false
       const psConcurrent = api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staff.h)
         .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id })
+        .then((res) => {
+          psDone = true
+          return res
+        })
       const asConcurrent = api
         .post(`/api/merchant-support/tickets/${ticketNo}/read`)
         .set(staff.h)
         .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+        .then((res) => {
+          asDone = true
+          return res
+        })
+      const concurrentReads = Promise.all([psConcurrent, asConcurrent])
+      pendingRequests.push(concurrentReads)
 
-      await new Promise((r) => setTimeout(r, 120))
+      const waitingShareLockPids = await waitForCondition(
+        async () => {
+          const rows = await prisma.$queryRaw<Array<{ pid: number }>>`
+            SELECT DISTINCT l.pid::int4 AS pid
+            FROM pg_locks l
+            WHERE l.locktype = 'advisory'
+              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND l.classid = ${CS_PLATFORM_CONFIG_LOCK_CLASS}::oid
+              AND l.objid = 2::oid
+              AND l.objsubid = 2
+              AND l.mode = 'ShareLock'
+              AND l.granted = false
+              AND ${blockerPid2}::int4 = ANY(pg_blocking_pids(l.pid))
+          `
+          return rows.map((r) => r.pid)
+        },
+        (pids) => pids.length === 2,
+      )
+      expect(waitingShareLockPids).toHaveLength(2)
+      expect(psDone).toBe(false)
+      expect(asDone).toBe(false)
+
       await blocker.query('COMMIT')
 
-      const [psAfter, asAfter] = await Promise.all([psConcurrent, asConcurrent])
+      const [psAfter, asAfter] = await concurrentReads
       expect(psAfter.status).toBe(200)
       expect(asAfter.status).toBe(200)
       expect(psAfter.body.publicReceiptMessageId).toBeNull()
@@ -1138,6 +1238,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       expect((await listener.flush(80)).filter((p) => p === buyerSignal)).toHaveLength(0)
     } finally {
       await blocker.query('ROLLBACK').catch(() => {})
+      await Promise.allSettled(pendingRequests)
       await blocker.end()
       await listener.close()
     }
