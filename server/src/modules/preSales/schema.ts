@@ -83,3 +83,17 @@ export const markReadSchema = z
     lastReadMessageId: z.number().int().min(0),
   })
   .strict()
+
+export const merchantMarkReadSchema = z
+  .object({
+    lastReadMessageId: z.number().int().min(0),
+    publicReceiptMessageId: z.number().int().positive().optional(),
+  })
+  .strict()
+  .refine(
+    (data) => data.publicReceiptMessageId === undefined || data.publicReceiptMessageId <= data.lastReadMessageId,
+    {
+      path: ['publicReceiptMessageId'],
+      message: '已读回执消息编号不能大于已读游标',
+    },
+  )

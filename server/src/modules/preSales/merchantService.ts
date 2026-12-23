@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client'
 import {
   countPreSalesUnreadByConversationIds,
+  getPublicReceiptMessageId,
+  upsertPublicReceiptMonotonic,
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
 import {
@@ -14,7 +16,7 @@ import { alreadyClaimed, conflict, forbidden, notFound } from '../../lib/httpErr
 import { csPreSalesEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
-import { publishCsSyncBestEffort } from '../../lib/realtimeCsSync.js'
+import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import {
@@ -22,9 +24,11 @@ import {
   readPeriodGroupLogicalStatesBatch,
 } from '../customerServiceBilling/index.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
 import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
 import { NotificationDispatcher } from '../notifications/dispatcher.js'
 import {
+  assertActiveMerchantMemberReadInTx,
   assertActiveMerchantMemberWriteInTx,
   requireFreshMerchantMemberRead,
   type MerchantMember,
@@ -115,7 +119,7 @@ export async function getMerchantPreSales(
   if (!conv) throw notFound('售前会话不存在')
 
   const dbNow = await readDbClockTimestamp(prisma)
-  const [messages, logicalState, csConfig, unreadMap] = await Promise.all([
+  const [messages, logicalState, csConfig, unreadMap, receiptsEnabled] = await Promise.all([
     prisma.preSalesMessage.findMany({
       where: {
         conversationId: conv.id,
@@ -127,6 +131,7 @@ export async function getMerchantPreSales(
     readPeriodGroupLogicalState(prisma, conv.servicePeriodGroupId, dbNow),
     readMerchantCsConfig(prisma, member.merchantId),
     countPreSalesUnreadByConversationIds(prisma, member.userId, 'merchant', [conv.id]),
+    getSystemConfigValue('csReadReceiptsEnabled'),
   ])
 
   return serializeMerchantDetail(
@@ -135,6 +140,7 @@ export async function getMerchantPreSales(
     logicalState,
     csConfig.serviceHoursText,
     unreadMap.get(conv.id) ?? 0,
+    receiptsEnabled === 1 ? CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT.toISOString() : null,
   )
 }
 
@@ -493,30 +499,88 @@ export async function markMerchantPreSalesRead(
   member: MerchantMember,
   conversationNo: string,
   requestedLastReadMessageId: number,
+  requestedPublicReceiptMessageId?: number,
 ) {
-  const conv = await prisma.preSalesConversation.findFirst({
-    where: { conversationNo, ...memberPreSalesWhere(member) },
-    select: { id: true },
-  })
-  if (!conv) throw notFound('售前会话不存在')
+  return prisma.$transaction(async (tx) => {
+    // Canonical shared locks serialize against concurrent staff revocation / ban without blocking readers.
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    await assertActiveMerchantMemberReadInTx(tx, member)
 
-  const latest = await prisma.preSalesMessage.findFirst({
-    where: { conversationId: conv.id },
-    orderBy: { id: 'desc' },
-    select: { id: true },
+    const conv = await tx.preSalesConversation.findFirst({
+      where: { conversationNo, ...memberPreSalesWhere(member) },
+      select: { id: true, buyerUserId: true },
+    })
+    if (!conv) throw notFound('售前会话不存在')
+
+    const dbNow = await readDbClockTimestamp(tx)
+    const latest = await tx.preSalesMessage.findFirst({
+      where: { conversationId: conv.id },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    })
+    const clamped = Math.min(requestedLastReadMessageId, latest?.id ?? 0)
+    const saved = await upsertReadCursorMonotonic(tx, {
+      principalUserId: member.userId,
+      participantRole: 'merchant',
+      conversationType: 'pre_sales',
+      conversationId: conv.id,
+      clampedLastReadMessageId: clamped,
+      now: dbNow,
+    })
+
+    const receiptsEnabled = (await getSystemConfigValue('csReadReceiptsEnabled', tx)) === 1
+    let publicReceiptMessageId: number | null = null
+    let publicReceiptAdvanced = false
+
+    if (receiptsEnabled) {
+      if (
+        requestedPublicReceiptMessageId !== undefined
+        && requestedPublicReceiptMessageId <= saved.lastReadMessageId
+      ) {
+        // Exact target match only (never clamp to latest): must be a post-cutoff buyer human public message.
+        const eligibleTarget = await tx.preSalesMessage.findFirst({
+          where: {
+            id: requestedPublicReceiptMessageId,
+            conversationId: conv.id,
+            kind: 'message',
+            authorRole: 'buyer',
+            senderType: 'human',
+            authorUserId: conv.buyerUserId,
+            createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
+          },
+          select: { id: true },
+        })
+        if (eligibleTarget) {
+          const receipt = await upsertPublicReceiptMonotonic(tx, {
+            conversationType: 'pre_sales',
+            conversationId: conv.id,
+            targetMessageId: eligibleTarget.id,
+            now: dbNow,
+          })
+          publicReceiptMessageId = receipt.lastViewedPublicMessageId > 0 ? receipt.lastViewedPublicMessageId : null
+          publicReceiptAdvanced = receipt.advanced
+        } else {
+          publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'pre_sales', conv.id)
+        }
+      } else {
+        publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'pre_sales', conv.id)
+      }
+    }
+
+    if (saved.advanced) {
+      await emitCsSyncInTx(tx, member.userId, 'merchant', 'read_cursor')
+    }
+    if (publicReceiptAdvanced) {
+      await emitCsSyncInTx(tx, conv.buyerUserId, 'buyer', 'read_receipt')
+    }
+
+    return {
+      conversationNo,
+      lastReadMessageId: saved.lastReadMessageId,
+      lastReadAt: saved.lastReadAt.toISOString(),
+      publicReceiptMessageId,
+    }
   })
-  const clamped = Math.min(requestedLastReadMessageId, latest?.id ?? 0)
-  const saved = await upsertReadCursorMonotonic(prisma, {
-    principalUserId: member.userId,
-    participantRole: 'merchant',
-    conversationType: 'pre_sales',
-    conversationId: conv.id,
-    clampedLastReadMessageId: clamped,
-  })
-  await publishCsSyncBestEffort(member.userId, 'merchant', 'read_cursor')
-  return {
-    conversationNo,
-    lastReadMessageId: saved.lastReadMessageId,
-    lastReadAt: saved.lastReadAt.toISOString(),
-  }
 }

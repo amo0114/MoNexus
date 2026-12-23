@@ -113,6 +113,35 @@ export async function assertActiveMerchantMemberWriteInTx(tx: Tx, member: Mercha
 }
 
 /**
+ * Re-verify active shop membership, live ban status (member & owner), and
+ * `history.read` capability INSIDE an already-locked transaction (Slot 3 ->
+ * Slot 3.5 -> Slot 4 shared locks). Serializes merchant `/read` receipt
+ * advancement against concurrent `removeStaff` / `leaveShop` / `createBan`.
+ */
+export async function assertActiveMerchantMemberReadInTx(tx: Tx, member: MerchantMember): Promise<void> {
+  const merchant = await tx.merchant.findUnique({
+    where: { id: member.merchantId },
+    select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+  })
+  if (!merchant) throw forbidden('店铺不存在或不可操作')
+  if (member.memberRole === 'owner') {
+    if (merchant.userId !== member.userId) throw forbidden('你不再是该店铺的店主')
+  } else {
+    const activeStaff = await tx.merchantStaff.findFirst({
+      where: { merchantId: member.merchantId, userId: member.userId, status: 'active' },
+      select: { id: true },
+    })
+    if (!activeStaff) throw forbidden('你已不再是该店铺的在职客服')
+  }
+  if (await isAccountBanned(member.userId, tx)) throw forbidden('账号已被封禁')
+  const ownerBanned = merchant.userId === member.userId ? false : await isAccountBanned(merchant.userId, tx)
+  const capabilities = merchantCapabilities(merchant.status, ownerBanned, merchant.user.role)
+  if (!capabilities.includes('history.read')) {
+    throw forbidden('店铺当前不可访问客服会话')
+  }
+}
+
+/**
  * Re-verify live membership and read capability before reading post-commit details,
  * preventing a staff member revoked concurrently from reading details via stale `member`.
  */

@@ -86,6 +86,7 @@ export type AdminSystemConfigKey =
   | 'csAiMerchantBurnPercentOfEntitlement'
   | 'csAiMerchantBurnCooldownMin'
   | 'aiChatSendStoreFalse'
+  | 'csReadReceiptsEnabled'
   // 高级运维 (3)
   | 'refreshTokenMaxAgeDays'
   | 'defaultPageSize'

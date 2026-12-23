@@ -186,6 +186,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
     expect(emptyPrefix).toContain('DROP CONSTRAINT IF EXISTS "SupportTicketMessage_aiTaskId_fkey"')
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."CustomerServicePlan";')
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."AiModelChannelRegistry";')
+    expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."ConversationReceiptState";')
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesContextSwitchReceipt";'))
       .toBeLessThan(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesMessage";'))
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."CustomerServiceQuotaLedger";'))
@@ -271,6 +272,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP TABLE public."CustomerServiceOutageCompensation";
         DROP TABLE public."CustomerServiceAiTask";
         DROP TABLE public."PreSalesConversation";
+        DROP TABLE public."ConversationReceiptState";
         DROP TABLE public."ConversationReadState";
         DROP TABLE public."CustomerServiceEntitlement";
         DROP TABLE public."CustomerServicePurchaseOrder";
@@ -298,6 +300,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."CustomerServicePlan"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."PreSalesConversation"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."AiModelChannelRegistry"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
 
       // Path 2: v3 SQL restore (`videoObjects = []`) onto M1-migrated target DB + post-restore migrate deploy.
       await restoreDatabase(preM1Dump, [], { databaseUrl: dstUrl })

@@ -23,6 +23,7 @@ import {
   markReadSchema,
   merchantClaimSchema,
   merchantListQuerySchema,
+  merchantMarkReadSchema,
   merchantReplySchema,
 } from './schema.js'
 
@@ -118,7 +119,7 @@ merchantRouter.post('/:conversationNo/close', write, validate(params), merchantC
 merchantRouter.post(
   '/:conversationNo/read',
   read,
-  validate({ ...params, body: markReadSchema }),
+  validate({ ...params, body: merchantMarkReadSchema }),
   merchantController.markRead,
 )
 

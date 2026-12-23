@@ -3,6 +3,8 @@ import { aiCustomerServiceEnabled, getAiRuntimeConfig } from '../../lib/ai/runti
 import { businessNumber } from '../../lib/businessNumber.js'
 import {
   countPreSalesUnreadByConversationIds,
+  getPublicReceiptMessageId,
+  type PeerReadReceipt,
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
 import {
@@ -25,6 +27,7 @@ import {
 import { publishCsSyncBestEffort } from '../../lib/realtimeCsSync.js'
 import {
   getCsRolloutMode,
+  getSystemConfigValue,
   getSystemConfigValues,
   isRolloutModeCoveringMerchant,
 } from '../../lib/systemConfig.js'
@@ -36,7 +39,10 @@ import {
   readPeriodGroupLogicalStatesBatch,
 } from '../customerServiceBilling/index.js'
 import { enqueueCsAiTaskInTx, supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
-import { CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION } from '../legal/documents.js'
+import {
+  CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION,
+  CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+} from '../legal/documents.js'
 import {
   readMerchantCsConfig,
   readMerchantCsServiceHoursBatch,
@@ -341,7 +347,7 @@ export async function getBuyerConversation(
   if (!conv) throw notFound('售前会话不存在')
 
   const dbNow = await readDbClockTimestamp(prisma)
-  const [messages, logicalState, csConfig, unreadMap, runtime, merchantPilot, rolloutMode] = await Promise.all([
+  const [messages, logicalState, csConfig, unreadMap, runtime, merchantPilot, rolloutMode, receiptsEnabled] = await Promise.all([
     prisma.preSalesMessage.findMany({
       where: {
         conversationId: conv.id,
@@ -359,7 +365,31 @@ export async function getBuyerConversation(
       select: { userId: true, customerServiceAiPilot: true, status: true, user: { select: { role: true } } },
     }),
     getCsRolloutMode('csPreSalesMode'),
+    getSystemConfigValue('csReadReceiptsEnabled'),
   ])
+
+  let peerReadReceipt: PeerReadReceipt | null = null
+  if (receiptsEnabled === 1) {
+    const receiptMessageId = await getPublicReceiptMessageId(prisma, 'pre_sales', conv.id)
+    if (receiptMessageId !== null) {
+      // Defense-in-depth read check: stored watermark must point to an eligible post-cutoff buyer human message.
+      const verified = await prisma.preSalesMessage.findFirst({
+        where: {
+          id: receiptMessageId,
+          conversationId: conv.id,
+          kind: 'message',
+          authorRole: 'buyer',
+          senderType: 'human',
+          authorUserId: conv.buyerUserId,
+          createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
+        },
+        select: { id: true },
+      })
+      if (verified) {
+        peerReadReceipt = { lastReadMessageId: verified.id }
+      }
+    }
+  }
 
   const ownerBanned = merchantPilot ? await isAccountBanned(merchantPilot.userId) : true
 
@@ -386,6 +416,7 @@ export async function getBuyerConversation(
     csConfig.serviceHoursText,
     unreadMap.get(conv.id) ?? 0,
     aiEnabled,
+    peerReadReceipt,
   )
 }
 
@@ -1245,7 +1276,9 @@ export async function markBuyerPreSalesRead(
     conversationId: conv.id,
     clampedLastReadMessageId: clamped,
   })
-  await publishCsSyncBestEffort(buyerUserId, 'buyer', 'read_cursor')
+  if (saved.advanced) {
+    await publishCsSyncBestEffort(buyerUserId, 'buyer', 'read_cursor')
+  }
   return {
     conversationNo,
     lastReadMessageId: saved.lastReadMessageId,
