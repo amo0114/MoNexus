@@ -1,0 +1,257 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test, expect, type Page } from '@playwright/test'
+
+const PROD_CSP =
+  "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self' https:"
+
+const THEME_BOOT_JS = readFileSync(join(process.cwd(), 'public/theme-boot.js'), 'utf8')
+const BOOT_LOADER_CSS = readFileSync(join(process.cwd(), 'public/boot-loader.css'), 'utf8')
+
+async function installBootMutationRecorder(page: Page) {
+  await page.addInitScript(() => {
+    const failedEvents: Array<{ target: string; attr: string; value: string | null }> = []
+    ;(window as Window & { __bootFailedEvents?: typeof failedEvents }).__bootFailedEvents = failedEvents
+
+    const observeBoot = () => {
+      const bootEl = document.getElementById('app-boot')
+      if (!bootEl || (bootEl as HTMLElement & { __bootObserved?: boolean }).__bootObserved) return
+      ;(bootEl as HTMLElement & { __bootObserved?: boolean }).__bootObserved = true
+      if (bootEl.getAttribute('data-boot-state') === 'failed') {
+        failedEvents.push({ target: 'app-boot', attr: 'initial', value: 'failed' })
+      }
+      const errEl = document.getElementById('app-boot-error')
+      if (errEl && !errEl.hasAttribute('hidden')) {
+        failedEvents.push({ target: 'app-boot-error', attr: 'initial-hidden', value: null })
+      }
+      const attrObs = new MutationObserver((records) => {
+        for (const rec of records) {
+          const el = rec.target as HTMLElement
+          if (el.id === 'app-boot' && rec.attributeName === 'data-boot-state' && el.getAttribute('data-boot-state') === 'failed') {
+            failedEvents.push({ target: 'app-boot', attr: 'data-boot-state', value: 'failed' })
+          }
+          if (el.id === 'app-boot-error' && rec.attributeName === 'hidden' && !el.hasAttribute('hidden')) {
+            failedEvents.push({ target: 'app-boot-error', attr: 'hidden', value: null })
+          }
+        }
+      })
+      attrObs.observe(bootEl, { attributes: true, attributeFilter: ['data-boot-state'] })
+      if (errEl) {
+        attrObs.observe(errEl, { attributes: true, attributeFilter: ['hidden'] })
+      }
+    }
+
+    const rootObs = new MutationObserver(() => observeBoot())
+    rootObs.observe(document.documentElement, { childList: true, subtree: true })
+    document.addEventListener('DOMContentLoaded', observeBoot)
+  })
+}
+
+function buildProductionBootHarnessHtml(options: {
+  injectThirdPartyBeforeEntry?: boolean
+  injectThirdPartyAfterEntry?: boolean
+  entrySrc?: string
+  appCssHref?: string
+}) {
+  const beforeBeacon = options.injectThirdPartyBeforeEntry
+    ? '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/before-entry" crossorigin="anonymous"></script>'
+    : ''
+  const afterBeacon = options.injectThirdPartyAfterEntry
+    ? '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/after-entry" crossorigin="anonymous"></script>'
+    : ''
+  const entrySrc = options.entrySrc ?? '/assets/index-e2e.js'
+  const appCssHref = options.appCssHref ?? '/assets/index-e2e.css'
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>MoNexus Boot Harness</title>
+    <link rel="stylesheet" href="/assets/boot-loader-e2e.css" />
+    <script src="/assets/theme-boot-e2e.js"></script>
+    ${beforeBeacon}
+    <script type="module" crossorigin src="${entrySrc}" data-monexus-entry></script>
+    <link rel="stylesheet" media="print" data-monexus-app-css crossorigin href="${appCssHref}"><noscript><link rel="stylesheet" crossorigin href="${appCssHref}"></noscript>
+  </head>
+  <body>
+    <div id="app-boot" role="status" aria-label="正在启动应用" data-boot-state="loading">
+      <div class="boot-content">
+        <div id="app-boot-mark" class="boot-mark" aria-hidden="true"></div>
+        <div class="boot-spinner" aria-hidden="true"></div>
+        <p id="app-boot-text" class="boot-text boot-loading-copy">正在加载 MoNexus…</p>
+        <div id="app-boot-error" class="boot-error" hidden>
+          <p id="app-boot-error-title" class="boot-error-title">应用未能启动</p>
+          <p id="app-boot-error-desc" class="boot-text">入口脚本加载失败，可能是网络波动或站点刚完成更新。</p>
+          <button id="app-boot-reload" type="button" class="boot-reload-btn">刷新页面</button>
+        </div>
+      </div>
+    </div>
+    <div id="root"></div>
+    ${afterBeacon}
+  </body>
+</html>`
+}
+
+test.describe('Cold-start boot watchdog resilience under strict production CSP', () => {
+  test('CSP-blocked third-party module scripts (before & after entry, with delayed app CSS) cause zero failed flash and never deadlock whenAppCssReady', async ({ page }) => {
+    const cspErrors: string[] = []
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && msg.text().includes('Content Security Policy')) {
+        cspErrors.push(msg.text())
+      }
+    })
+
+    await installBootMutationRecorder(page)
+
+    await page.route('**/__boot-e2e-harness', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        headers: { 'Content-Security-Policy': PROD_CSP, 'Cache-Control': 'no-cache' },
+        body: buildProductionBootHarnessHtml({
+          injectThirdPartyBeforeEntry: true,
+          injectThirdPartyAfterEntry: true,
+        }),
+      })
+    })
+    await page.route('**/assets/boot-loader-e2e.css', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: BOOT_LOADER_CSS })
+    })
+    await page.route('**/assets/theme-boot-e2e.js', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: THEME_BOOT_JS })
+    })
+    await page.route('**/assets/index-e2e.css', async (route) => {
+      // Simulate low-priority media="print" stylesheet arriving AFTER entry script & beacon CSP errors
+      await new Promise((r) => setTimeout(r, 250))
+      await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: 'body { --app-ready: 1; }' })
+    })
+    await page.route('**/assets/index-e2e.js', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript; charset=utf-8',
+        body: `
+          window.__monexusBoot.whenAppCssReady().then(() => {
+            const root = document.getElementById('root');
+            root.innerHTML = '<main data-testid="boot-mounted-ok">Storefront Ready</main>';
+            window.__monexusBoot.dismiss();
+            document.getElementById('app-boot')?.remove();
+          });
+        `,
+      })
+    })
+
+    await page.goto('/__boot-e2e-harness', { waitUntil: 'networkidle' })
+    await expect(page.getByTestId('boot-mounted-ok')).toBeVisible()
+    await expect(page.locator('#app-boot')).toHaveCount(0)
+
+    // Verify CSP actually blocked both injected third-party module beacons
+    expect(cspErrors.length).toBeGreaterThanOrEqual(2)
+    // Verify MutationObserver recorded ZERO failed flashes across the entire boot timeline
+    const failedEvents = await page.evaluate(
+      () => (window as Window & { __bootFailedEvents?: unknown[] }).__bootFailedEvents ?? [],
+    )
+    expect(failedEvents).toEqual([])
+  })
+
+  test('real homepage cold boot ignores CSP-blocked third-party module beacon with zero boot failure flash', async ({ page }) => {
+    await installBootMutationRecorder(page)
+
+    await page.route('**/', async (route) => {
+      const req = route.request()
+      if (req.resourceType() !== 'document') {
+        await route.continue()
+        return
+      }
+      const res = await route.fetch()
+      const html = await res.text()
+      const injected = html.replace(
+        '</body>',
+        '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" crossorigin="anonymous"></script></body>',
+      )
+      await route.fulfill({
+        response: res,
+        headers: {
+          ...res.headers(),
+          'content-security-policy': "script-src 'self' 'unsafe-inline' http://localhost:5173 http://127.0.0.1:5173",
+        },
+        body: injected,
+      })
+    })
+
+    await page.goto('/', { waitUntil: 'networkidle' })
+    await expect(page.locator('#app-boot')).toHaveCount(0)
+    await expect(page.locator('#root')).not.toBeEmpty()
+
+    const failedEvents = await page.evaluate(
+      () => (window as Window & { __bootFailedEvents?: unknown[] }).__bootFailedEvents ?? [],
+    )
+    expect(failedEvents).toEqual([])
+  })
+
+  test('true entry script 404 and true main app CSS 404 show distinct failure copy and block unstyled mount', async ({ page }) => {
+    // 1) Entry script 404
+    await page.route('**/__boot-e2e-entry-404', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        headers: { 'Content-Security-Policy': PROD_CSP },
+        body: buildProductionBootHarnessHtml({ entrySrc: '/assets/index-missing.js' }),
+      })
+    })
+    await page.route('**/assets/boot-loader-e2e.css', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: BOOT_LOADER_CSS })
+    })
+    await page.route('**/assets/theme-boot-e2e.js', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: THEME_BOOT_JS })
+    })
+    await page.route('**/assets/index-e2e.css', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: 'body { --ok: 1; }' })
+    })
+    await page.route('**/assets/index-missing.js', async (route) => {
+      await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' })
+    })
+
+    await page.goto('/__boot-e2e-entry-404', { waitUntil: 'load' })
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-state', 'failed')
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-failure-kind', 'entry')
+    await expect(page.locator('#app-boot-error')).toBeVisible()
+    await expect(page.locator('#app-boot-error-desc')).toContainText('入口脚本加载失败')
+    await expect(page.locator('#app-boot-reload')).toBeVisible()
+    await expect(page.locator('#root')).toBeEmpty()
+
+    // 2) Main app CSS 404 (entry JS loads cleanly, yet CSS 404 blocks React mount)
+    await page.route('**/__boot-e2e-css-404', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        headers: { 'Content-Security-Policy': PROD_CSP },
+        body: buildProductionBootHarnessHtml({
+          entrySrc: '/assets/index-ok.js',
+          appCssHref: '/assets/index-missing.css',
+        }),
+      })
+    })
+    await page.route('**/assets/index-missing.css', async (route) => {
+      await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' })
+    })
+    await page.route('**/assets/index-ok.js', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript; charset=utf-8',
+        body: `
+          window.__monexusBoot.whenAppCssReady().then(() => {
+            document.getElementById('root').innerHTML = '<main data-testid="should-not-mount">FOUC</main>';
+          });
+        `,
+      })
+    })
+
+    await page.goto('/__boot-e2e-css-404', { waitUntil: 'load' })
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-state', 'failed')
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-failure-kind', 'css')
+    await expect(page.locator('#app-boot-error')).toBeVisible()
+    await expect(page.locator('#app-boot-error-desc')).toContainText('页面样式加载失败')
+    await expect(page.getByTestId('should-not-mount')).toHaveCount(0)
+    await expect(page.locator('#root')).toBeEmpty()
+  })
+})

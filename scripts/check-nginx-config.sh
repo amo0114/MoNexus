@@ -25,13 +25,23 @@ fi
 
 echo "[PASS] /uploads MIME-sniffing protection is configured"
 
-index_block="$(sed -n '/location = \/index.html {/,/^  }/p' "$config_file")"
-if ! grep -Fq 'add_header Cache-Control "no-cache";' <<< "$index_block"; then
-  echo "[ERROR] /index.html must be served with Cache-Control: no-cache" >&2
-  exit 1
-fi
+for revalidated in 'location = \/index.html {' 'location = \/theme-boot.js {' 'location = \/boot-loader.css {' 'location = \/sw.js {'; do
+  reval_block="$(sed -n "/${revalidated}/,/^  }/p" "$config_file")"
+  if [[ -z "$reval_block" ]]; then
+    echo "[ERROR] ${revalidated//\\/} block is missing" >&2
+    exit 1
+  fi
+  if ! grep -Fq 'add_header Cache-Control "no-cache";' <<< "$reval_block"; then
+    echo "[ERROR] ${revalidated//\\/} must be served with Cache-Control: no-cache" >&2
+    exit 1
+  fi
+  if ! grep -Fq 'try_files $uri =404;' <<< "$reval_block"; then
+    echo "[ERROR] ${revalidated//\\/} must return 404 (not SPA HTML) when missing" >&2
+    exit 1
+  fi
+done
 
-echo "[PASS] index.html is revalidated on every navigation"
+echo "[PASS] index.html, boot assets, and sw.js are revalidated on every navigation"
 
 # SEC-03: every location nginx serves itself carries the browser security
 # headers; /api locations leave them to helmet so they are not sent twice.
@@ -39,7 +49,7 @@ if ! grep -Fq "frame-ancestors 'none'" "$config_file"; then
   echo "[ERROR] Content-Security-Policy must set frame-ancestors 'none'" >&2
   exit 1
 fi
-for location in 'location \/ {' 'location = \/index.html {' 'location \/assets\/ {' 'location ~ \^\/uploads'; do
+for location in 'location \/ {' 'location = \/index.html {' 'location = \/theme-boot.js {' 'location = \/boot-loader.css {' 'location = \/sw.js {' 'location \/assets\/ {' 'location ~ \^\/uploads'; do
   block="$(sed -n "/${location}/,/^  }/p" "$config_file")"
   for header in Content-Security-Policy X-Frame-Options X-Content-Type-Options Referrer-Policy Cross-Origin-Opener-Policy; do
     if ! grep -Fq "add_header ${header} " <<< "$block"; then

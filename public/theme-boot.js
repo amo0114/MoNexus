@@ -70,8 +70,32 @@
   // even when localStorage is blocked.
   var dismissed = false;
   var failed = false;
+  var fatalBlocked = false;
+  var failureReason = 'entry';
   var slowTimer = null;
   var appCssWaiters = [];
+
+  var FAILURE_MESSAGES = {
+    entry: '入口脚本加载失败，可能是网络波动或站点刚完成更新。',
+    css: '页面样式加载失败，可能是网络波动或站点刚完成更新。',
+    init: '应用初始化异常，请刷新页面重试。',
+  };
+
+  function normalizeFailureReason(reason) {
+    if (reason === 'css' || reason === 'init' || reason === 'entry') return reason;
+    return 'entry';
+  }
+
+  function parseSameOriginUrl(url) {
+    if (!url || typeof url !== 'string') return null;
+    try {
+      var parsed = new URL(url, window.location.href);
+      if (parsed.origin !== window.location.origin) return null;
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
 
   function isSameOriginHref(href) {
     if (!href) return true;
@@ -108,7 +132,45 @@
     return pending;
   }
 
+  function applyBootFailureState() {
+    if (dismissed || !failed) return;
+    var bootEl = document.getElementById('app-boot');
+    if (bootEl) {
+      bootEl.setAttribute('data-boot-state', 'failed');
+      bootEl.setAttribute('data-boot-failure-kind', failureReason);
+      bootEl.setAttribute('role', 'alert');
+      bootEl.setAttribute('aria-label', '应用未能启动');
+    }
+    var errEl = document.getElementById('app-boot-error');
+    if (errEl) {
+      errEl.removeAttribute('hidden');
+    }
+    var descEl = document.getElementById('app-boot-error-desc');
+    if (descEl) {
+      descEl.textContent = FAILURE_MESSAGES[failureReason] || FAILURE_MESSAGES.entry;
+    }
+  }
+
+  function showBootFailure(reason, isFatalResource) {
+    if (dismissed) return;
+    var nextReason = normalizeFailureReason(reason);
+    if (isFatalResource) {
+      fatalBlocked = true;
+      appCssWaiters.length = 0;
+    }
+    if (!failed || (isFatalResource && failureReason === 'init')) {
+      failureReason = nextReason;
+    }
+    failed = true;
+    if (slowTimer !== null) {
+      clearTimeout(slowTimer);
+      slowTimer = null;
+    }
+    applyBootFailureState();
+  }
+
   function flushAppCssWaiters() {
+    if (dismissed || fatalBlocked) return;
     if (findPendingAppCssLinks().length > 0) return;
     var callbacks = appCssWaiters.splice(0, appCssWaiters.length);
     for (var i = 0; i < callbacks.length; i++) {
@@ -119,31 +181,33 @@
   }
 
   function onAppCssLoad(ev) {
-    var target = ev && ev.target;
-    if (target && target.tagName === 'LINK' && target.hasAttribute && target.hasAttribute('data-monexus-app-css')) {
-      target.media = 'all';
-      flushAppCssWaiters();
-    }
-  }
-
-  function applyBootFailureState() {
-    if (dismissed || !failed) return;
-    var bootEl = document.getElementById('app-boot');
-    if (bootEl) {
-      bootEl.setAttribute('data-boot-state', 'failed');
-      bootEl.setAttribute('role', 'alert');
-      bootEl.setAttribute('aria-label', '应用未能启动');
-    }
-  }
-
-  function showBootFailure() {
     if (dismissed) return;
-    failed = true;
-    if (slowTimer !== null) {
-      clearTimeout(slowTimer);
-      slowTimer = null;
+    var target = ev && ev.target;
+    if (!target || target.tagName !== 'LINK' || !target.hasAttribute || !target.hasAttribute('data-monexus-app-css')) {
+      return;
     }
-    applyBootFailureState();
+    if (target.sheet && !hasPopulatedSheet(target)) {
+      showBootFailure('css', true);
+      return;
+    }
+    target.media = 'all';
+    flushAppCssWaiters();
+  }
+
+  function onWindowLoad() {
+    if (dismissed || fatalBlocked) return;
+    var links = document.querySelectorAll('link[data-monexus-app-css]');
+    for (var i = 0; i < links.length; i++) {
+      var link = links[i];
+      if (link.media === 'all') continue;
+      if (hasPopulatedSheet(link)) {
+        link.media = 'all';
+      } else {
+        showBootFailure('css', true);
+        return;
+      }
+    }
+    flushAppCssWaiters();
   }
 
   // Delegate reload clicks at document level so the button works immediately even
@@ -157,57 +221,95 @@
   }
   document.addEventListener('click', onDocumentClick);
 
-  function isSameOriginModuleAsset(url) {
-    if (!url || typeof url !== 'string') return false;
-    try {
-      var parsed = new URL(url, window.location.origin);
-      if (parsed.origin !== window.location.origin) return false;
-      return parsed.pathname.indexOf('/assets/') === 0 || parsed.pathname.indexOf('/src/') === 0;
-    } catch (e) {
+  function isOwnedMarkedEntryScript(el) {
+    if (!el || el === window || el.tagName !== 'SCRIPT') return false;
+    if (!el.hasAttribute || !el.hasAttribute('data-monexus-entry')) return false;
+    var rawSrc = el.getAttribute('src') || el.src || '';
+    var parsed = parseSameOriginUrl(rawSrc);
+    if (!parsed) return false;
+    var scriptType = (el.getAttribute('type') || el.type || '').toLowerCase();
+    if (scriptType !== 'module') return false;
+    return parsed.pathname.indexOf('/assets/') === 0 || parsed.pathname === '/src/main.tsx';
+  }
+
+  function hasOwnedMarkedEntryScript() {
+    var marked = document.querySelectorAll('script[data-monexus-entry]');
+    for (var i = 0; i < marked.length; i++) {
+      if (isOwnedMarkedEntryScript(marked[i])) return true;
+    }
+    return false;
+  }
+
+  function isOwnedEntryScript(target) {
+    if (!target || target === window || target.tagName !== 'SCRIPT') return false;
+    if (isOwnedMarkedEntryScript(target)) return true;
+    // When the document already has an explicitly marked same-origin entry
+    // script, never fall back to heuristic matching for other module scripts.
+    if (hasOwnedMarkedEntryScript()) {
       return false;
     }
+    var rawSrc = (target.getAttribute && target.getAttribute('src')) || target.src || '';
+    var parsed = parseSameOriginUrl(rawSrc);
+    if (!parsed) return false;
+    var scriptType = ((target.getAttribute && target.getAttribute('type')) || target.type || '').toLowerCase();
+    if (scriptType !== 'module') return false;
+    // Backward compatibility with cached older production HTML (before
+    // data-monexus-entry existed) and dev HTML without the marker attribute.
+    return parsed.pathname === '/src/main.tsx' || /^\/assets\/index-[A-Za-z0-9_-]+\.js$/.test(parsed.pathname);
   }
 
-  // Capture-phase error listener covers:
-  // 1) Vite dev/prod module <script type="module"> load 404 / static dep 404
-  //    (Vite rewrites the entry <script> tag and drops custom ids in prod builds).
-  // 2) Main app stylesheet <link data-monexus-app-css> load 404.
-  // 3) Top-level entry module evaluation exceptions dispatched to window before React mounts.
-  function onPreBootError(ev) {
+  function isOwnedBootRuntimeUrl(filename) {
+    var parsed = parseSameOriginUrl(filename);
+    if (!parsed) return false;
+    var pathname = parsed.pathname;
+    if (pathname === '/theme-boot.js' || /^\/assets\/theme-boot-[A-Za-z0-9_-]+\.js$/.test(pathname)) {
+      return false;
+    }
+    return pathname.indexOf('/assets/') === 0 || pathname.indexOf('/src/') === 0;
+  }
+
+  // Capture-phase resource error listener on `document` handles ONLY:
+  // 1) MoNexus's own entry <script type="module" data-monexus-entry> (including
+  //    static dependency 404s that propagate to the entry script element).
+  // 2) MoNexus's main app stylesheet <link data-monexus-app-css>.
+  // Third-party injected module scripts (e.g. Cloudflare beacon blocked by CSP)
+  // and optional non-entry assets are strictly ignored.
+  function onResourceError(ev) {
     if (dismissed) return;
     var target = ev && ev.target;
-    if (target && target !== window && target.tagName === 'LINK') {
+    if (!target || target === window || target === document) return;
+    if (target.tagName === 'LINK') {
       if (target.hasAttribute && target.hasAttribute('data-monexus-app-css')) {
-        showBootFailure();
+        showBootFailure('css', true);
       }
       return;
     }
-    if (target && target !== window && target.tagName === 'SCRIPT') {
-      var scriptType = (target.getAttribute && target.getAttribute('type')) || target.type || '';
-      var scriptSrc = (target.getAttribute && target.getAttribute('src')) || target.src || '';
-      if (scriptType === 'module' || target.id === 'app-entry-script' || isSameOriginModuleAsset(scriptSrc)) {
-        showBootFailure();
-      }
-      return;
-    }
-    if (ev && (ev.error || ev.message)) {
-      if (!ev.filename || isSameOriginModuleAsset(ev.filename)) {
-        showBootFailure();
+    if (target.tagName === 'SCRIPT') {
+      if (isOwnedEntryScript(target)) {
+        showBootFailure('entry', true);
       }
     }
   }
 
-  function onPreBootRejection() {
-    if (dismissed) return;
-    showBootFailure();
+  // Bubble-phase runtime ErrorEvent listener on `window` handles top-level
+  // evaluation exceptions from MoNexus's own bundle before React mounts.
+  // Empty-filename ErrorEvents (cross-origin "Script error.", ResizeObserver,
+  // browser extensions) are ignored; async boot failures are caught explicitly
+  // on the main.tsx bootstrap promise chain instead of blanket unhandledrejection.
+  function onRuntimeError(ev) {
+    if (dismissed || !ev) return;
+    if (!(ev.error || ev.message)) return;
+    if (!ev.filename || !isOwnedBootRuntimeUrl(ev.filename)) return;
+    showBootFailure('init', false);
   }
 
-  // Per HTML spec, resource `load` events on <link>/<script> propagate through
-  // `document` in capture phase (skipping `window`), so listen on `document`.
+  // Per HTML spec, resource `load`/`error` events on <link>/<script> do not
+  // bubble; listening in capture phase on `document` catches each resource
+  // event exactly once, while `window` bubble handles runtime ErrorEvents.
   document.addEventListener('load', onAppCssLoad, true);
-  document.addEventListener('error', onPreBootError, true);
-  window.addEventListener('error', onPreBootError, true);
-  window.addEventListener('unhandledrejection', onPreBootRejection);
+  document.addEventListener('error', onResourceError, true);
+  window.addEventListener('error', onRuntimeError);
+  window.addEventListener('load', onWindowLoad);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
@@ -232,23 +334,38 @@
     dismiss: function () {
       if (dismissed) return;
       dismissed = true;
+      appCssWaiters.length = 0;
       document.removeEventListener('load', onAppCssLoad, true);
-      document.removeEventListener('error', onPreBootError, true);
-      window.removeEventListener('error', onPreBootError, true);
-      window.removeEventListener('unhandledrejection', onPreBootRejection);
+      document.removeEventListener('error', onResourceError, true);
+      window.removeEventListener('error', onRuntimeError);
+      window.removeEventListener('load', onWindowLoad);
       document.removeEventListener('click', onDocumentClick);
       if (slowTimer !== null) {
         clearTimeout(slowTimer);
         slowTimer = null;
       }
     },
-    markFailed: showBootFailure,
+    markFailed: function (reason) {
+      var normalized = normalizeFailureReason(reason);
+      showBootFailure(normalized, normalized === 'entry' || normalized === 'css');
+    },
     whenAppCssReady: function () {
-      if (failed) {
+      if (fatalBlocked) {
         return new Promise(function () {});
       }
-      if (findPendingAppCssLinks().length === 0) {
+      var pending = findPendingAppCssLinks();
+      if (pending.length === 0) {
         return Promise.resolve();
+      }
+      for (var i = 0; i < pending.length; i++) {
+        var link = pending[i];
+        if (
+          (link.sheet && !hasPopulatedSheet(link))
+          || document.readyState === 'complete'
+        ) {
+          showBootFailure('css', true);
+          return new Promise(function () {});
+        }
       }
       return new Promise(function (resolve) {
         appCssWaiters.push(resolve);
