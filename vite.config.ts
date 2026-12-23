@@ -37,6 +37,64 @@ function collectTransitiveStaticImports(
   return deps
 }
 
+function isHtmlTagBoundary(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '/' || ch === '>'
+}
+
+function replaceHtmlOpeningTags(
+  html: string,
+  tagName: 'link' | 'script',
+  transform: (fullTag: string, attrs: string) => string,
+): string {
+  const lowerTag = tagName.toLowerCase()
+  const out: string[] = []
+  let cursor = 0
+  let i = 0
+
+  while (i < html.length) {
+    if (html.startsWith('<!--', i)) {
+      const commentEnd = html.indexOf('-->', i + 4)
+      i = commentEnd === -1 ? html.length : commentEnd + 3
+      continue
+    }
+    if (html[i] !== '<') {
+      i += 1
+      continue
+    }
+    const nameStart = i + 1
+    const nameEnd = nameStart + lowerTag.length
+    if (html.slice(nameStart, nameEnd).toLowerCase() !== lowerTag || !isHtmlTagBoundary(html[nameEnd])) {
+      i += 1
+      continue
+    }
+    let quote: '"' | "'" | null = null
+    let j = nameEnd
+    while (j < html.length) {
+      const ch = html[j]
+      if (quote) {
+        if (ch === quote) quote = null
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '>') {
+        break
+      }
+      j += 1
+    }
+    if (j >= html.length) {
+      break
+    }
+    const tagEnd = j + 1
+    const fullTag = html.slice(i, tagEnd)
+    const attrs = html.slice(nameEnd, j)
+    out.push(html.slice(cursor, i), transform(fullTag, attrs))
+    cursor = tagEnd
+    i = tagEnd
+  }
+
+  out.push(html.slice(cursor))
+  return out.join('')
+}
+
 /**
  * Production HTML & cold-start boot asset hardening:
  * 1. Appends content-hash query versions (`/theme-boot.js?v=<8hex>` and
@@ -65,7 +123,7 @@ export function monexusBootHtmlPlugin(options?: { rootDir?: string }): Plugin {
       let next = html
 
       let bootCssHits = 0
-      next = next.replace(/<link\b([^>]*)>/g, (fullMatch, attrs: string) => {
+      next = replaceHtmlOpeningTags(next, 'link', (fullMatch, attrs) => {
         if (!/\brel="stylesheet"/.test(attrs) || !/\bhref="\/boot-loader\.css"/.test(attrs)) {
           return fullMatch
         }
@@ -77,12 +135,12 @@ export function monexusBootHtmlPlugin(options?: { rootDir?: string }): Plugin {
       }
 
       let themeBootHits = 0
-      next = next.replace(/<script\b([^>]*)><\/script>/g, (fullMatch, attrs: string) => {
+      next = replaceHtmlOpeningTags(next, 'script', (fullMatch, attrs) => {
         if (!/\bsrc="\/theme-boot\.js"/.test(attrs)) {
           return fullMatch
         }
         themeBootHits += 1
-        return `<script${attrs.replace(/\bsrc="\/theme-boot\.js"/, `src="/theme-boot.js?v=${themeBootHash}"`)}></script>`
+        return `<script${attrs.replace(/\bsrc="\/theme-boot\.js"/, `src="/theme-boot.js?v=${themeBootHash}"`)}>`
       })
       if (themeBootHits !== 1) {
         throw new Error(`[monexus-boot-html] Expected exactly 1 /theme-boot.js script, found ${themeBootHits}`)
@@ -99,13 +157,13 @@ export function monexusBootHtmlPlugin(options?: { rootDir?: string }): Plugin {
       const depsAttr = staticDeps.length > 0 ? ` data-monexus-boot-deps="${staticDeps.join(',')}"` : ''
 
       let entryTagHits = 0
-      next = next.replace(/<script\b([^>]*)><\/script>/g, (fullMatch, attrs: string) => {
+      next = replaceHtmlOpeningTags(next, 'script', (fullMatch, attrs) => {
         if (!/\btype="module"/.test(attrs)) return fullMatch
         const srcMatch = attrs.match(/\bsrc="([^"]+)"/)
         if (!srcMatch || srcMatch[1] !== expectedEntrySrc) return fullMatch
         entryTagHits += 1
         if (/\bdata-monexus-entry\b/.test(attrs)) return fullMatch
-        return `<script${attrs} data-monexus-entry${depsAttr}></script>`
+        return `<script${attrs} data-monexus-entry${depsAttr}>`
       })
       if (entryTagHits !== 1) {
         throw new Error(
@@ -114,7 +172,7 @@ export function monexusBootHtmlPlugin(options?: { rootDir?: string }): Plugin {
       }
 
       let appCssHits = 0
-      next = next.replace(/<link\b([^>]*)>/g, (fullMatch, attrs: string) => {
+      next = replaceHtmlOpeningTags(next, 'link', (fullMatch, attrs) => {
         if (!/\brel="stylesheet"/.test(attrs)) return fullMatch
         const hrefMatch = attrs.match(/\bhref="(\/assets\/[^"]+\.css)"/)
         if (!hrefMatch) return fullMatch

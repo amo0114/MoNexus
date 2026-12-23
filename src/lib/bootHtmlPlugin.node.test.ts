@@ -100,5 +100,26 @@ describe('monexusBootHtmlPlugin (production HTML transform contract)', () => {
         },
       }),
     ).toThrow(/Expected exactly 1 \/theme-boot\.js script/)
+
+    // Ignores commented-out tags and handles closing script tags with whitespace (</script >)
+    const edgeHtml = [
+      '<!DOCTYPE html><html><head>',
+      '<!-- <script src="/theme-boot.js"></script> <link rel="stylesheet" href="/boot-loader.css" /> -->',
+      '<link rel="stylesheet" href="/boot-loader.css" />',
+      '<script src="/theme-boot.js"></script >',
+      '<script type="module" crossorigin src="/assets/index-MainHash.js"></script >',
+      '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css">',
+      '</head><body><div id="root"></div></body></html>',
+    ].join('\n')
+    const edgeResult = transform(edgeHtml, {
+      bundle: {
+        'assets/index-MainHash.js': { type: 'chunk', isEntry: true, fileName: 'assets/index-MainHash.js' },
+      },
+    })
+    expect(edgeResult).toContain(`<!-- <script src="/theme-boot.js"></script> <link rel="stylesheet" href="/boot-loader.css" /> -->`)
+    expect(edgeResult).toContain(`<script src="/theme-boot.js?v=${expectedThemeHash}"></script >`)
+    expect(edgeResult).toContain(
+      '<script type="module" crossorigin src="/assets/index-MainHash.js" data-monexus-entry></script >',
+    )
   })
 })
