@@ -101,12 +101,18 @@ describe('monexusBootHtmlPlugin (production HTML transform contract)', () => {
       }),
     ).toThrow(/Expected exactly 1 \/theme-boot\.js script/)
 
-    // Ignores commented-out tags and handles closing script tags with whitespace (</script >)
+    // Ignores commented-out tags, tag-like text inside non-target attributes, data-src/noscript tags,
+    // and handles HTML form-feed whitespace (\f) and closing script tags with whitespace (</script >)
     const edgeHtml = [
       '<!DOCTYPE html><html><head>',
       '<!-- <script src="/theme-boot.js"></script> <link rel="stylesheet" href="/boot-loader.css" /> -->',
+      `<meta name="description" content='<script src="/theme-boot.js"></script><link rel="stylesheet" href="/boot-loader.css">'>`,
+      `<script title='foo src="/theme-boot.js"' src="/other.js"></script>`,
+      `<script>var fake = '<link rel="stylesheet" href="/boot-loader.css"><script src="/theme-boot.js">';</script>`,
+      '<script data-src="/theme-boot.js"></script>',
+      '<noscript><link rel="stylesheet" href="/assets/fallback-CssHash.css"></noscript>',
       '<link rel="stylesheet" href="/boot-loader.css" />',
-      '<script src="/theme-boot.js"></script >',
+      '<script\fsrc="/theme-boot.js"></script >',
       '<script type="module" crossorigin src="/assets/index-MainHash.js"></script >',
       '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css">',
       '</head><body><div id="root"></div></body></html>',
@@ -117,9 +123,31 @@ describe('monexusBootHtmlPlugin (production HTML transform contract)', () => {
       },
     })
     expect(edgeResult).toContain(`<!-- <script src="/theme-boot.js"></script> <link rel="stylesheet" href="/boot-loader.css" /> -->`)
-    expect(edgeResult).toContain(`<script src="/theme-boot.js?v=${expectedThemeHash}"></script >`)
+    expect(edgeResult).toContain(
+      `<meta name="description" content='<script src="/theme-boot.js"></script><link rel="stylesheet" href="/boot-loader.css">'>`,
+    )
+    expect(edgeResult).toContain('<script data-src="/theme-boot.js"></script>')
+    expect(edgeResult).toContain('<noscript><link rel="stylesheet" href="/assets/fallback-CssHash.css"></noscript>')
+    expect(edgeResult).toContain(`<script\fsrc="/theme-boot.js?v=${expectedThemeHash}"></script >`)
     expect(edgeResult).toContain(
       '<script type="module" crossorigin src="/assets/index-MainHash.js" data-monexus-entry></script >',
     )
+
+    // Rejects missing real boot script even when a non-target tag attribute contains a fake script tag
+    const onlyMetaHtml = [
+      '<!DOCTYPE html><html><head>',
+      `<meta name="description" content='<script src="/theme-boot.js"></script>'>`,
+      '<link rel="stylesheet" href="/boot-loader.css" />',
+      '<script type="module" crossorigin src="/assets/index-MainHash.js"></script>',
+      '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css">',
+      '</head><body><div id="root"></div></body></html>',
+    ].join('\n')
+    expect(() =>
+      transform(onlyMetaHtml, {
+        bundle: {
+          'assets/index-MainHash.js': { type: 'chunk', isEntry: true, fileName: 'assets/index-MainHash.js' },
+        },
+      }),
+    ).toThrow(/Expected exactly 1 \/theme-boot\.js script, found 0/)
   })
 })
