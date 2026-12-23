@@ -5,23 +5,32 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 
  * so even a small manual upward scroll (8px / 16px / 36px) immediately disengages
  * auto-follow instead of yanking the user back to the bottom on new messages (R1-01).
  */
-const AUTO_FOLLOW_BOTTOM_TOLERANCE_PX = 2
+export const AUTO_FOLLOW_BOTTOM_TOLERANCE_PX = 2
 
-interface ScrollMetrics {
+export interface ScrollMetrics {
   el: HTMLElement | null
   scrollTop: number
   scrollHeight: number
   clientHeight: number
 }
 
-const EMPTY_METRICS: ScrollMetrics = {
+export const EMPTY_SCROLL_METRICS: ScrollMetrics = {
   el: null,
   scrollTop: 0,
   scrollHeight: 0,
   clientHeight: 0,
 }
 
-function findScrollableOuterAncestor(el: HTMLElement): HTMLElement | null {
+export function isDocumentScrollElement(el: HTMLElement): boolean {
+  if (typeof document === 'undefined') return false
+  return (
+    el === document.scrollingElement
+    || el === document.documentElement
+    || el === document.body
+  )
+}
+
+export function findScrollableOuterAncestor(el: HTMLElement): HTMLElement | null {
   if (typeof window === 'undefined' || typeof document === 'undefined') return null
   let cur = el.parentElement
   while (cur && cur !== document.body && cur !== document.documentElement) {
@@ -32,6 +41,21 @@ function findScrollableOuterAncestor(el: HTMLElement): HTMLElement | null {
     cur = cur.parentElement
   }
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement
+}
+
+export function readOuterScrollMetrics(outerEl: HTMLElement, isDocScroll: boolean): ScrollMetrics {
+  const scrollTop = isDocScroll
+    ? (typeof window !== 'undefined' ? window.scrollY : outerEl.scrollTop)
+    : outerEl.scrollTop
+  const clientHeight = isDocScroll
+    ? (typeof window !== 'undefined' ? window.innerHeight : outerEl.clientHeight)
+    : outerEl.clientHeight
+  return {
+    el: outerEl,
+    scrollTop,
+    scrollHeight: outerEl.scrollHeight,
+    clientHeight,
+  }
 }
 
 function isTransformingAncestor(el: HTMLElement): boolean {
@@ -54,28 +78,26 @@ function getLastMessageElement(contentEl: HTMLElement | null): HTMLElement | nul
   return contentEl.lastElementChild as HTMLElement | null
 }
 
-/**
- * Minimally adjust the nearest outer scrollable container (`SideSheet` body or document)
- * so the bottom of the inner thread (latest message) sits genuinely inside the visible
- * clipping box and `visualViewport` without obscuring fixed chrome like `BottomTabBar` (R1-03).
- */
-function alignOuterViewportToLatest(
+function getLatestMessageVerticalBounds(
   innerEl: HTMLElement,
   contentEl: HTMLElement | null,
-  mode: 'initial' | 'keyboard_or_send',
-): void {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return
+): { targetTop: number; targetBottom: number } | null {
   const innerRect = innerEl.getBoundingClientRect()
-  if (innerRect.width <= 0 || innerRect.height <= 0) return
+  if (innerRect.width <= 0 || innerRect.height <= 0) return null
+  const lastItem = getLastMessageElement(contentEl)
+  const lastRect = lastItem?.getBoundingClientRect()
+  const targetBottom =
+    lastRect && lastRect.height > 0 ? Math.min(innerRect.bottom, lastRect.bottom) : innerRect.bottom
+  const targetTop =
+    lastRect && lastRect.height > 0 ? Math.max(innerRect.top, lastRect.top) : innerRect.top
+  return { targetTop, targetBottom }
+}
 
-  const outerEl = findScrollableOuterAncestor(innerEl)
-  if (!outerEl) return
-
-  const isDocScroll =
-    outerEl === document.scrollingElement
-    || outerEl === document.documentElement
-    || outerEl === document.body
-
+function getOuterVisibleBounds(
+  outerEl: HTMLElement,
+  isDocScroll: boolean,
+): { visibleTop: number; visibleBottom: number } | null {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null
   const vv = window.visualViewport
   const vvTop = vv && typeof vv.height === 'number' && vv.height > 0 && typeof vv.offsetTop === 'number'
     ? vv.offsetTop
@@ -87,7 +109,7 @@ function alignOuterViewportToLatest(
 
   if (!isDocScroll) {
     const outerRect = outerEl.getBoundingClientRect()
-    if (outerRect.height <= 0) return
+    if (outerRect.height <= 0) return null
     if (isTransformingAncestor(outerEl)) {
       // During mobile SideSheet translateY entrance animation, outerRect and innerRect
       // share the same transform offset, so comparing directly against outerRect cancels it out.
@@ -98,6 +120,20 @@ function alignOuterViewportToLatest(
       visibleBottom = Math.min(vvBottom, outerRect.bottom)
     }
   } else {
+    const nav = document.querySelector('nav') as HTMLElement | null
+    if (nav) {
+      const navStyle = window.getComputedStyle(nav)
+      const navRect = nav.getBoundingClientRect()
+      if (
+        (navStyle.position === 'sticky' || navStyle.position === 'fixed')
+        && navRect.height > 0
+        && navRect.top <= visibleTop + 1
+        && navRect.bottom > visibleTop
+        && navRect.bottom < visibleBottom - 40
+      ) {
+        visibleTop = Math.max(visibleTop, navRect.bottom)
+      }
+    }
     const tabBar = document.querySelector('[data-testid="bottom-tab-bar"]') as HTMLElement | null
     if (tabBar) {
       const tabStyle = window.getComputedStyle(tabBar)
@@ -113,38 +149,145 @@ function alignOuterViewportToLatest(
     }
   }
 
-  if (visibleBottom <= visibleTop) return
+  if (visibleBottom <= visibleTop) return null
+  return { visibleTop, visibleBottom }
+}
 
-  const lastItem = getLastMessageElement(contentEl)
-  const lastRect = lastItem?.getBoundingClientRect()
-  const targetBottom =
-    lastRect && lastRect.height > 0 ? Math.min(innerRect.bottom, lastRect.bottom) : innerRect.bottom
-  const targetTop =
-    lastRect && lastRect.height > 0 ? Math.max(innerRect.top, lastRect.top) : innerRect.top
-
-  const margin = 8
-  const desiredBottom = visibleBottom - margin
-  const desiredTop = visibleTop + margin
-
-  if (mode === 'keyboard_or_send') {
-    // Only adjust outer scroll on resize/send when the latest message is actually clipped below/above.
-    if (targetBottom > desiredBottom) {
-      const delta = Math.ceil(targetBottom - desiredBottom)
-      if (isDocScroll) window.scrollBy(0, delta)
-      else outerEl.scrollTop += delta
-    } else if (targetTop < desiredTop) {
-      const delta = Math.floor(targetTop - desiredTop)
-      if (isDocScroll) window.scrollBy(0, delta)
-      else outerEl.scrollTop += delta
+function scrollOuterTo(outerEl: HTMLElement, isDocScroll: boolean, nextTop: number): void {
+  if (isDocScroll && typeof window !== 'undefined') {
+    if (typeof window.scrollTo === 'function') {
+      try {
+        window.scrollTo({ top: nextTop, left: window.scrollX, behavior: 'instant' as ScrollBehavior })
+        return
+      } catch {
+        // Fallback for environments without ScrollToOptions support
+      }
     }
+    outerEl.scrollTop = nextTop
+  } else {
+    outerEl.scrollTop = nextTop
+  }
+}
+
+/**
+ * Reconcile user scroll intent on the outer scrollable container (`window` or `SideSheet` body),
+ * cleanly separating programmatic alignment & browser viewport-growth clamping from manual user
+ * scrolling (R2-01).
+ * - Any manual upward scroll immediately yields outer anchoring (`outerAnchoredRef = false`).
+ * - Manual downward scrolling re-engages outer anchoring ONLY when the latest message sits inside
+ *   the visible outer viewport (never fighting users scrolled past the thread to the reply box).
+ */
+export function reconcileOuterScrollIntent(
+  outerEl: HTMLElement,
+  isDocScroll: boolean,
+  innerEl: HTMLElement,
+  contentEl: HTMLElement | null,
+  outerAnchoredRef: { current: boolean },
+  lastOuterMetricsRef: { current: ScrollMetrics },
+): void {
+  const curr = readOuterScrollMetrics(outerEl, isDocScroll)
+  const prev = lastOuterMetricsRef.current
+
+  if (prev.el !== outerEl) {
+    lastOuterMetricsRef.current = curr
     return
   }
 
-  if (targetBottom > desiredBottom) {
-    const delta = Math.ceil(targetBottom - desiredBottom)
-    if (isDocScroll) window.scrollBy(0, delta)
-    else outerEl.scrollTop += delta
+  const maxBrowserClampDrop =
+    Math.max(0, curr.clientHeight - prev.clientHeight) + Math.max(0, prev.scrollHeight - curr.scrollHeight)
+  const movedUp = curr.scrollTop < prev.scrollTop - maxBrowserClampDrop - 1
+  const movedDown = curr.scrollTop > prev.scrollTop + 1
+
+  if (movedUp) {
+    outerAnchoredRef.current = false
+  } else if (movedDown) {
+    const bounds = getOuterVisibleBounds(outerEl, isDocScroll)
+    const msgBounds = getLatestMessageVerticalBounds(innerEl, contentEl)
+    if (bounds && msgBounds) {
+      outerAnchoredRef.current =
+        msgBounds.targetBottom <= bounds.visibleBottom + AUTO_FOLLOW_BOTTOM_TOLERANCE_PX
+        && msgBounds.targetTop >= bounds.visibleTop - AUTO_FOLLOW_BOTTOM_TOLERANCE_PX
+    }
   }
+
+  lastOuterMetricsRef.current = curr
+}
+
+/**
+ * Minimally adjust the nearest outer scrollable container (`SideSheet` body or document)
+ * so the bottom of the inner thread (latest message) sits genuinely inside the visible
+ * clipping box and `visualViewport` without obscuring fixed chrome like `BottomTabBar` (R1-03 / R2-02 / R2-03).
+ * Always syncs `lastOuterMetricsRef` afterwards so subsequent scroll events do not misclassify
+ * programmatic alignment as user scrolling.
+ */
+export function alignOuterViewportToLatest(
+  innerEl: HTMLElement,
+  contentEl: HTMLElement | null,
+  mode: 'initial' | 'anchored' | 'explicit_send',
+  lastOuterMetricsRef?: { current: ScrollMetrics },
+): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false
+  const outerEl = findScrollableOuterAncestor(innerEl)
+  if (!outerEl) return false
+  const isDocScroll = isDocumentScrollElement(outerEl)
+
+  const syncOuter = () => {
+    if (lastOuterMetricsRef) {
+      lastOuterMetricsRef.current = readOuterScrollMetrics(outerEl, isDocScroll)
+    }
+  }
+
+  const vv = window.visualViewport
+  if (vv && typeof vv.scale === 'number' && vv.scale > 1.05) {
+    syncOuter()
+    return false
+  }
+
+  const msgBounds = getLatestMessageVerticalBounds(innerEl, contentEl)
+  if (!msgBounds) {
+    syncOuter()
+    return false
+  }
+  const bounds = getOuterVisibleBounds(outerEl, isDocScroll)
+  if (!bounds) {
+    syncOuter()
+    return false
+  }
+
+  const outerClientHeight = isDocScroll ? window.innerHeight : outerEl.clientHeight
+  const maxOuterScroll = Math.max(0, outerEl.scrollHeight - outerClientHeight)
+  if (maxOuterScroll <= 0) {
+    syncOuter()
+    return false
+  }
+
+  const margin = 8
+  const desiredBottom = bounds.visibleBottom - margin
+  const desiredTop = bounds.visibleTop + margin
+  let delta = 0
+
+  if (msgBounds.targetBottom > desiredBottom) {
+    delta = Math.ceil(msgBounds.targetBottom - desiredBottom)
+  } else if (mode === 'explicit_send' && msgBounds.targetTop < desiredTop) {
+    delta = Math.floor(msgBounds.targetTop - desiredTop)
+  }
+
+  if (delta === 0) {
+    syncOuter()
+    return false
+  }
+
+  const beforeTop = isDocScroll ? window.scrollY : outerEl.scrollTop
+  const nextTop = Math.min(maxOuterScroll, Math.max(0, beforeTop + delta))
+  if (Math.abs(nextTop - beforeTop) < 0.5) {
+    syncOuter()
+    return false
+  }
+
+  scrollOuterTo(outerEl, isDocScroll, nextTop)
+  syncOuter()
+  const afterTop = isDocScroll ? window.scrollY : outerEl.scrollTop
+  return Math.abs(afterTop - beforeTop) > 0.5
 }
 
 export interface UseChatBottomAnchorOptions {
@@ -172,9 +315,9 @@ export interface UseChatBottomAnchorResult<
  * Anchors a single scrollable chat/ticket thread synchronously to the latest
  * message (bottom) before first paint (zero top-then-bottom flash), minimally
  * aligns its outer scroll container (`window` or `SideSheet` body) so the latest
- * message is genuinely visible on-screen, keeps it pinned across async content
- * or keyboard height changes while anchored, and immediately disengages on ANY
- * manual upward scroll (even 8–36px).
+ * message is genuinely visible on-screen, keeps it pinned across async content,
+ * short-list growth, or keyboard height changes while anchored, and immediately
+ * disengages on ANY manual upward scroll of either inner or outer scroll container.
  */
 export function useChatBottomAnchor<
   TScroll extends HTMLElement = HTMLDivElement,
@@ -190,14 +333,20 @@ export function useChatBottomAnchor<
   const activeScopeRef = useRef<string | null>(scopeKey)
   const initialAnchoredScopeRef = useRef<string | null>(null)
   const wasAtBottomRef = useRef(true)
-  const lastMetricsRef = useRef<ScrollMetrics>(EMPTY_METRICS)
+  const outerAnchoredRef = useRef(true)
+  const lastMetricsRef = useRef<ScrollMetrics>(EMPTY_SCROLL_METRICS)
+  const lastOuterMetricsRef = useRef<ScrollMetrics>(EMPTY_SCROLL_METRICS)
   const rafIdRef = useRef<number | null>(null)
+  const roRef = useRef<ResizeObserver | null>(null)
+  const observedTargetsRef = useRef<WeakSet<Element>>(new WeakSet())
 
   if (activeScopeRef.current !== scopeKey) {
     activeScopeRef.current = scopeKey
     initialAnchoredScopeRef.current = null
     wasAtBottomRef.current = true
-    lastMetricsRef.current = EMPTY_METRICS
+    outerAnchoredRef.current = true
+    lastMetricsRef.current = EMPTY_SCROLL_METRICS
+    lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
   }
 
   const syncMetrics = useCallback((el: HTMLElement) => {
@@ -221,7 +370,7 @@ export function useChatBottomAnchor<
     )
   }, [])
 
-  const pinIfAnchored = useCallback((alignOuter = false) => {
+  const pinIfAnchored = useCallback((mode: 'anchored' | 'explicit_send' = 'anchored') => {
     const el = scrollRef.current
     if (!el) return
     if (detectUserScrolledUp(el)) {
@@ -232,8 +381,24 @@ export function useChatBottomAnchor<
     if (!wasAtBottomRef.current) return
     el.scrollTop = el.scrollHeight
     syncMetrics(el)
-    if (alignOuter) {
-      alignOuterViewportToLatest(el, contentRef.current, 'keyboard_or_send')
+
+    const outerEl = findScrollableOuterAncestor(el)
+    if (!outerEl) return
+    const isDocScroll = isDocumentScrollElement(outerEl)
+    if (mode === 'explicit_send') {
+      outerAnchoredRef.current = true
+    } else {
+      reconcileOuterScrollIntent(
+        outerEl,
+        isDocScroll,
+        el,
+        contentRef.current,
+        outerAnchoredRef,
+        lastOuterMetricsRef,
+      )
+    }
+    if (outerAnchoredRef.current) {
+      alignOuterViewportToLatest(el, contentRef.current, mode, lastOuterMetricsRef)
     }
   }, [detectUserScrolledUp, syncMetrics])
 
@@ -270,11 +435,12 @@ export function useChatBottomAnchor<
   const scrollToBottom = useCallback(() => {
     const capturedScope = activeScopeRef.current
     wasAtBottomRef.current = true
+    outerAnchoredRef.current = true
     const el = scrollRef.current
     if (el) {
       el.scrollTop = el.scrollHeight
       syncMetrics(el)
-      alignOuterViewportToLatest(el, contentRef.current, 'keyboard_or_send')
+      alignOuterViewportToLatest(el, contentRef.current, 'explicit_send', lastOuterMetricsRef)
     }
     if (typeof requestAnimationFrame !== 'undefined') {
       if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current)
@@ -290,7 +456,20 @@ export function useChatBottomAnchor<
         }
         liveEl.scrollTop = liveEl.scrollHeight
         syncMetrics(liveEl)
-        alignOuterViewportToLatest(liveEl, contentRef.current, 'keyboard_or_send')
+        const outerEl = findScrollableOuterAncestor(liveEl)
+        if (outerEl) {
+          reconcileOuterScrollIntent(
+            outerEl,
+            isDocumentScrollElement(outerEl),
+            liveEl,
+            contentRef.current,
+            outerAnchoredRef,
+            lastOuterMetricsRef,
+          )
+          if (outerAnchoredRef.current) {
+            alignOuterViewportToLatest(liveEl, contentRef.current, 'explicit_send', lastOuterMetricsRef)
+          }
+        }
       })
     }
   }, [detectUserScrolledUp, syncMetrics])
@@ -304,39 +483,82 @@ export function useChatBottomAnchor<
     }
   }, [])
 
+  // Effect A: zero-flash initial landing + re-pinning on new items (including short-list natural growth, R2-02)
+  // while strictly honoring both inner and outer manual scroll-up yielding (R1-01 / R2-01).
   useLayoutEffect(() => {
     if (!enabled || !scopeKey) return
     const el = scrollRef.current
     if (!el) return
 
+    if (roRef.current) {
+      for (const target of [el, contentRef.current]) {
+        if (target && !observedTargetsRef.current.has(target)) {
+          observedTargetsRef.current.add(target)
+          roRef.current.observe(target)
+        }
+      }
+    }
+
     if (itemCount > 0 && initialAnchoredScopeRef.current !== scopeKey) {
       initialAnchoredScopeRef.current = scopeKey
       wasAtBottomRef.current = true
+      outerAnchoredRef.current = true
       el.scrollTop = el.scrollHeight
       syncMetrics(el)
-      alignOuterViewportToLatest(el, contentRef.current, 'initial')
+      alignOuterViewportToLatest(el, contentRef.current, 'initial', lastOuterMetricsRef)
     } else if (wasAtBottomRef.current) {
-      pinIfAnchored(false)
+      pinIfAnchored('anchored')
     }
+  }, [enabled, scopeKey, itemCount, lastItemKey, pinIfAnchored, syncMetrics])
+
+  // Effect B: persistent outer scroll intent listener, viewport resize listener, and ResizeObserver
+  // scoped strictly to `(enabled, scopeKey)` so new items never tear down & replay initial ResizeObserver callbacks (R2-01).
+  useLayoutEffect(() => {
+    if (!enabled || !scopeKey) return
+    const el = scrollRef.current
+    if (!el) return
 
     const outerEl = findScrollableOuterAncestor(el)
-    const isElementOuter = Boolean(
-      outerEl
-      && outerEl !== document.scrollingElement
-      && outerEl !== document.documentElement
-      && outerEl !== document.body,
-    )
+    const isDocScroll = outerEl ? isDocumentScrollElement(outerEl) : true
+    const isElementOuter = Boolean(outerEl && !isDocScroll)
+
+    if (outerEl && lastOuterMetricsRef.current.el !== outerEl) {
+      lastOuterMetricsRef.current = readOuterScrollMetrics(outerEl, isDocScroll)
+    }
+
+    const onOuterScroll = () => {
+      if (!outerEl || !scrollRef.current) return
+      reconcileOuterScrollIntent(
+        outerEl,
+        isDocScroll,
+        scrollRef.current,
+        contentRef.current,
+        outerAnchoredRef,
+        lastOuterMetricsRef,
+      )
+    }
+
+    const outerScrollTarget: Window | HTMLElement | null = isDocScroll
+      ? (typeof window !== 'undefined' ? window : null)
+      : outerEl
+    outerScrollTarget?.addEventListener('scroll', onOuterScroll, { passive: true })
+
+    const sheetSurface = isElementOuter ? outerEl?.closest('[data-sheet-surface="true"]') ?? null : null
+    const onSheetAnimationEnd = () => {
+      pinIfAnchored('anchored')
+    }
+    sheetSurface?.addEventListener('animationend', onSheetAnimationEnd)
 
     let resizeRaf: number | null = null
     const capturedScope = scopeKey
     const onViewportResize = () => {
-      pinIfAnchored(true)
+      pinIfAnchored('anchored')
       if (typeof requestAnimationFrame !== 'undefined') {
         if (resizeRaf !== null) cancelAnimationFrame(resizeRaf)
         resizeRaf = requestAnimationFrame(() => {
           resizeRaf = null
           if (activeScopeRef.current !== capturedScope) return
-          pinIfAnchored(true)
+          pinIfAnchored('anchored')
         })
       }
     }
@@ -347,29 +569,58 @@ export function useChatBottomAnchor<
     }
 
     let ro: ResizeObserver | null = null
+    const observedSizes = new WeakMap<Element, { width: number; height: number }>()
+    const observedTargets = new WeakSet<Element>()
+    observedTargetsRef.current = observedTargets
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver((entries) => {
-        const outerResized = Boolean(
-          isElementOuter && Array.isArray(entries) && entries.some((entry) => entry.target === outerEl),
-        )
-        pinIfAnchored(outerResized)
+        if (!Array.isArray(entries)) {
+          pinIfAnchored('anchored')
+          return
+        }
+        let anyChanged = false
+        for (const entry of entries) {
+          const target = entry.target
+          const rect = entry.contentRect
+          const w = rect ? rect.width : (target as HTMLElement).clientWidth
+          const h = rect ? rect.height : (target as HTMLElement).clientHeight
+          const prevSize = observedSizes.get(target)
+          observedSizes.set(target, { width: w, height: h })
+          // Skip the initial observation callback delivered immediately upon .observe() (R2-01).
+          if (!prevSize) continue
+          if (Math.abs(w - prevSize.width) > 0.1 || Math.abs(h - prevSize.height) > 0.1) {
+            anyChanged = true
+          }
+        }
+        if (anyChanged) {
+          pinIfAnchored('anchored')
+        }
       })
-      ro.observe(el)
-      if (contentRef.current) ro.observe(contentRef.current)
-      if (isElementOuter && outerEl) ro.observe(outerEl)
+      roRef.current = ro
+      for (const target of [el, contentRef.current, isElementOuter ? outerEl : null]) {
+        if (target && !observedTargets.has(target)) {
+          observedTargets.add(target)
+          ro.observe(target)
+        }
+      }
     }
 
     return () => {
       if (resizeRaf !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(resizeRaf)
       }
+      outerScrollTarget?.removeEventListener('scroll', onOuterScroll)
+      sheetSurface?.removeEventListener('animationend', onSheetAnimationEnd)
       if (typeof window !== 'undefined') {
         window.removeEventListener('resize', onViewportResize)
         vv?.removeEventListener('resize', onViewportResize)
       }
       ro?.disconnect()
+      if (roRef.current === ro) {
+        roRef.current = null
+      }
     }
-  }, [enabled, scopeKey, itemCount, lastItemKey, pinIfAnchored, syncMetrics])
+  }, [enabled, scopeKey, pinIfAnchored])
 
   return { scrollRef, contentRef, onScroll, scrollToBottom }
 }

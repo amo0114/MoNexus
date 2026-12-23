@@ -36,6 +36,16 @@ import {
 import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import {
+  alignOuterViewportToLatest,
+  AUTO_FOLLOW_BOTTOM_TOLERANCE_PX,
+  EMPTY_SCROLL_METRICS,
+  findScrollableOuterAncestor,
+  isDocumentScrollElement,
+  readOuterScrollMetrics,
+  reconcileOuterScrollIntent,
+  type ScrollMetrics,
+} from '../../hooks/useChatBottomAnchor'
+import {
   maxMessageIdOf,
   mergeMessagesById,
   resolveSubmittedAiDisclosureVersion,
@@ -458,7 +468,12 @@ export default function PreSalesChatPanel({
   ultraStickyModeRef.current = effectiveUltraStickyMode
   const pendingScrollToBottomRef = useRef(false)
   const wasAtBottomRef = useRef(false)
+  const outerAnchoredRef = useRef(true)
   const savedScrollRatioRef = useRef<number | null>(null)
+  const canAlignOuter = !isViewportLocked && !mobileViewport.pinchZoomed
+  const canAlignOuterRef = useRef(canAlignOuter)
+  canAlignOuterRef.current = canAlignOuter
+  const prevCanAlignOuterRef = useRef(canAlignOuter)
   const localSendSeqRef = useRef(0)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -484,6 +499,9 @@ export default function PreSalesChatPanel({
     scrollHeight: number
     clientHeight: number
   }>({ el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 })
+  const lastOuterMetricsRef = useRef<ScrollMetrics>(EMPTY_SCROLL_METRICS)
+  const threadRoRef = useRef<ResizeObserver | null>(null)
+  const threadObservedTargetsRef = useRef<WeakSet<Element>>(new WeakSet())
   const pendingHandoffSnapshotRef = useRef<{
     el: HTMLDivElement
     scrollTop: number
@@ -538,6 +556,8 @@ export default function PreSalesChatPanel({
     pendingBgSyncReasonRef.current = 'none'
     initialScrolledScopeRef.current = null
     lastScrollMetricsRef.current = { el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
+    outerAnchoredRef.current = true
+    lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
     pendingHandoffSnapshotRef.current = null
   }
 
@@ -598,9 +618,11 @@ export default function PreSalesChatPanel({
     setUltraStickyMode('full')
     pendingScrollToBottomRef.current = false
     wasAtBottomRef.current = false
+    outerAnchoredRef.current = true
     savedScrollRatioRef.current = null
     initialScrolledScopeRef.current = null
     lastScrollMetricsRef.current = { el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
+    lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
     pendingHandoffSnapshotRef.current = null
     setSwitchingProduct(false)
     setHandoffBusy(false)
@@ -1131,11 +1153,6 @@ export default function PreSalesChatPanel({
     }
   }, [])
 
-  // R1-01: keep auto-follow bottom re-entry tolerance strictly at 2px (subpixel DPR rounding only),
-  // completely decoupled from /read's 48px visibility check, so any manual upward scroll (8/16/36px)
-  // immediately yields and NEVER yanks the buyer back to bottom on incoming messages.
-  const AUTO_FOLLOW_BOTTOM_TOLERANCE_PX = 2
-
   const detectUserScrolledUp = useCallback((el: HTMLDivElement): boolean => {
     const prev = lastScrollMetricsRef.current
     if (prev.el !== el) return false
@@ -1147,6 +1164,32 @@ export default function PreSalesChatPanel({
       && maxScroll - el.scrollTop > AUTO_FOLLOW_BOTTOM_TOLERANCE_PX
     )
   }, [])
+
+  // R2-03 + R2-01: when the page uses outer document scrolling (short landscape degradation <500px
+  // or >=768px desktop/tablet without viewport lock), minimally align outer scroll so the latest
+  // message stays genuinely on-screen while yielding immediately whenever the buyer scrolls outer up.
+  const alignPreSalesOuterIfAnchored = useCallback((mode: 'initial' | 'anchored' | 'explicit_send') => {
+    if (!canAlignOuterRef.current) return
+    const el = getActiveScrollContainer()
+    if (!el) return
+    const outerEl = findScrollableOuterAncestor(el)
+    if (!outerEl) return
+    const isDocScroll = isDocumentScrollElement(outerEl)
+    if (mode === 'initial' || mode === 'explicit_send') {
+      outerAnchoredRef.current = true
+    } else {
+      reconcileOuterScrollIntent(
+        outerEl,
+        isDocScroll,
+        el,
+        messageListContentRef.current,
+        outerAnchoredRef,
+        lastOuterMetricsRef,
+      )
+    }
+    if (!outerAnchoredRef.current) return
+    alignOuterViewportToLatest(el, messageListContentRef.current, mode, lastOuterMetricsRef)
+  }, [getActiveScrollContainer])
 
   // R1-02: synchronously reconcile live scroll position from a pre-commit snapshot (before React
   // removes `overflow-y-auto` and zeros `scrollTop`) or live container so upward scrolls whose
@@ -1204,8 +1247,9 @@ export default function PreSalesChatPanel({
     el.scrollTop = el.scrollHeight
     savedScrollRatioRef.current = 1
     syncScrollMetrics(el)
+    alignPreSalesOuterIfAnchored('anchored')
     checkReadVisibilityRef.current()
-  }, [detectUserScrolledUp, getActiveScrollContainer, reconcileLiveScrollState, syncScrollMetrics])
+  }, [alignPreSalesOuterIfAnchored, detectUserScrolledUp, getActiveScrollContainer, reconcileLiveScrollState, syncScrollMetrics])
 
   // R1-02 + R6-02: read the outgoing container's live scroll metrics during render — BEFORE React
   // commits the className swap that removes `overflow-y-auto` and resets scrollTop to 0.
@@ -1333,33 +1377,42 @@ export default function PreSalesChatPanel({
       ? `${currentSessionKey ?? 'guest'}:${conversationNo}`
       : null
 
+  const hasRenderedMessageList = Boolean(detail && detail.messages.length > 0)
+
   // Zero-flash initial bottom positioning + continuous bottom-anchor stability across
-  // incoming messages, image/product-card/banner height shifts, and keyboard open/close
-  // (including R7-03 stepped close). Immediately yields whenever the buyer scrolls up.
+  // incoming messages, image/product-card/banner height shifts, landscape/desktop outer scroll (R2-03),
+  // and keyboard open/close (including R7-03 stepped close). Immediately yields on inner or outer scroll-up.
   useLayoutEffect(() => {
+    if (prevCanAlignOuterRef.current !== canAlignOuter) {
+      prevCanAlignOuterRef.current = canAlignOuter
+      lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
+      outerAnchoredRef.current = canAlignOuter ? wasAtBottomRef.current : true
+    }
+
     const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
     if (!el) return
+
+    if (threadRoRef.current) {
+      for (const target of [el, messageListContentRef.current, isUltraCompactKeyboard ? scrollRef.current : null]) {
+        if (target && !threadObservedTargetsRef.current.has(target)) {
+          threadObservedTargetsRef.current.add(target)
+          threadRoRef.current.observe(target)
+        }
+      }
+    }
 
     if (initialScrollScopeKey && detailMessageCount > 0 && initialScrolledScopeRef.current !== initialScrollScopeKey) {
       initialScrolledScopeRef.current = initialScrollScopeKey
       wasAtBottomRef.current = true
+      outerAnchoredRef.current = true
       savedScrollRatioRef.current = 1
       el.scrollTop = el.scrollHeight
       syncScrollMetrics(el)
+      alignPreSalesOuterIfAnchored('initial')
+      checkReadVisibilityRef.current()
     } else if (wasAtBottomRef.current) {
       pinActiveContainerIfAnchored()
     }
-
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => {
-      pinActiveContainerIfAnchored()
-    })
-    ro.observe(el)
-    if (messageListContentRef.current) ro.observe(messageListContentRef.current)
-    if (isUltraCompactKeyboard && scrollRef.current && scrollRef.current !== el) {
-      ro.observe(scrollRef.current)
-    }
-    return () => ro.disconnect()
   }, [
     initialScrollScopeKey,
     detailMessageCount,
@@ -1369,14 +1422,128 @@ export default function PreSalesChatPanel({
     mobileImmersive,
     keyboardOpen,
     isViewportLocked,
+    canAlignOuter,
     isUltraCompactKeyboard,
     mobileViewport.height,
     isProductExpanded,
     hasInlineProductBar,
     showSwitchProductCard,
     ultraStickyMode,
+    alignPreSalesOuterIfAnchored,
     pinActiveContainerIfAnchored,
     syncScrollMetrics,
+  ])
+
+  // Persistent ResizeObserver + outer scroll/resize intent listeners (not torn down on each new message,
+  // and skips initial ResizeObserver `.observe()` replay so outer scroll-up is never overridden, R2-01).
+  useLayoutEffect(() => {
+    const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
+    if (!el) return
+
+    let outerScrollTarget: Window | HTMLElement | null = null
+    let onOuterScroll: (() => void) | null = null
+    let onOuterResize: (() => void) | null = null
+    let outerResizeRaf: number | null = null
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null
+
+    if (canAlignOuter) {
+      const outerEl = findScrollableOuterAncestor(el)
+      if (outerEl) {
+        const isDocScroll = isDocumentScrollElement(outerEl)
+        if (lastOuterMetricsRef.current.el !== outerEl) {
+          lastOuterMetricsRef.current = readOuterScrollMetrics(outerEl, isDocScroll)
+        }
+        onOuterScroll = () => {
+          const liveInner = getActiveScrollContainer()
+          if (!liveInner) return
+          reconcileOuterScrollIntent(
+            outerEl,
+            isDocScroll,
+            liveInner,
+            messageListContentRef.current,
+            outerAnchoredRef,
+            lastOuterMetricsRef,
+          )
+        }
+        outerScrollTarget = isDocScroll ? (typeof window !== 'undefined' ? window : null) : outerEl
+        outerScrollTarget?.addEventListener('scroll', onOuterScroll, { passive: true })
+      }
+      onOuterResize = () => {
+        pinActiveContainerIfAnchored()
+        if (typeof requestAnimationFrame !== 'undefined') {
+          if (outerResizeRaf !== null) cancelAnimationFrame(outerResizeRaf)
+          outerResizeRaf = requestAnimationFrame(() => {
+            outerResizeRaf = null
+            if (!mountedRef.current) return
+            pinActiveContainerIfAnchored()
+          })
+        }
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('resize', onOuterResize, { passive: true })
+        vv?.addEventListener('resize', onOuterResize)
+      }
+    }
+
+    let ro: ResizeObserver | null = null
+    const observedSizes = new WeakMap<Element, { width: number; height: number }>()
+    const observedTargets = new WeakSet<Element>()
+    threadObservedTargetsRef.current = observedTargets
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver((entries) => {
+        if (!Array.isArray(entries)) {
+          pinActiveContainerIfAnchored()
+          return
+        }
+        let anyChanged = false
+        for (const entry of entries) {
+          const target = entry.target
+          const rect = entry.contentRect
+          const w = rect ? rect.width : (target as HTMLElement).clientWidth
+          const h = rect ? rect.height : (target as HTMLElement).clientHeight
+          const prevSize = observedSizes.get(target)
+          observedSizes.set(target, { width: w, height: h })
+          if (!prevSize) continue
+          if (Math.abs(w - prevSize.width) > 0.1 || Math.abs(h - prevSize.height) > 0.1) {
+            anyChanged = true
+          }
+        }
+        if (anyChanged) {
+          pinActiveContainerIfAnchored()
+        }
+      })
+      threadRoRef.current = ro
+      for (const target of [el, messageListContentRef.current, isUltraCompactKeyboard ? scrollRef.current : null]) {
+        if (target && !observedTargets.has(target)) {
+          observedTargets.add(target)
+          ro.observe(target)
+        }
+      }
+    }
+
+    return () => {
+      if (outerResizeRaf !== null && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(outerResizeRaf)
+      }
+      if (outerScrollTarget && onOuterScroll) {
+        outerScrollTarget.removeEventListener('scroll', onOuterScroll)
+      }
+      if (onOuterResize && typeof window !== 'undefined') {
+        window.removeEventListener('resize', onOuterResize)
+        vv?.removeEventListener('resize', onOuterResize)
+      }
+      ro?.disconnect()
+      if (threadRoRef.current === ro) {
+        threadRoRef.current = null
+      }
+    }
+  }, [
+    initialScrollScopeKey,
+    hasRenderedMessageList,
+    isUltraCompactKeyboard,
+    canAlignOuter,
+    getActiveScrollContainer,
+    pinActiveContainerIfAnchored,
   ])
 
   const recordActiveScrollPosition = useCallback(() => {
@@ -1416,10 +1583,12 @@ export default function PreSalesChatPanel({
     if (!el) return
     el.scrollTop = el.scrollHeight
     wasAtBottomRef.current = true
+    outerAnchoredRef.current = true
     savedScrollRatioRef.current = 1
     syncScrollMetrics(el)
+    alignPreSalesOuterIfAnchored('explicit_send')
     checkReadVisibilityRef.current()
-  }, [getActiveScrollContainer, syncScrollMetrics])
+  }, [alignPreSalesOuterIfAnchored, getActiveScrollContainer, syncScrollMetrics])
 
   const scrollThreadToBottom = useCallback(() => {
     pendingScrollToBottomRef.current = true

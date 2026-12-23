@@ -191,4 +191,275 @@ describe('useChatBottomAnchor', () => {
     fireEvent.click(screen.getByTestId('switch-scope'))
     expect(el.scrollTop).toBe(mockScrollHeight)
   })
+
+  it('R2-01: outer manual scroll-up yields across viewport resize, new items, and initial ResizeObserver callback; re-engages only when scrolled back into view or explicit send', () => {
+    type EntryCb = (entries: ResizeObserverEntry[]) => void
+    const roObservers: Array<{ cb: EntryCb; targets: Element[] }> = []
+    class SpecMockResizeObserver {
+      private readonly cb: EntryCb
+      private readonly targets: Element[] = []
+      constructor(cb: EntryCb) {
+        this.cb = cb
+        roObservers.push({ cb, targets: this.targets })
+      }
+      observe(target: Element) {
+        this.targets.push(target)
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = SpecMockResizeObserver as unknown as typeof ResizeObserver
+
+    const fakeVv = new EventTarget() as EventTarget & { height: number; offsetTop: number; scale: number }
+    fakeVv.height = 375
+    fakeVv.offsetTop = 0
+    fakeVv.scale = 1
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+    let outerScrollTop = 0
+    const outerClientHeight = 320
+    const outerScrollHeight = 900
+    const innerBaseTopInOuter = 260
+    const innerBoxHeight = 200
+
+    function OuterHarness() {
+      const [items, setItems] = useState([1, 2, 3])
+      const { scrollRef, contentRef, onScroll, scrollToBottom } = useChatBottomAnchor({
+        scopeKey: 'u1:SHEET-1',
+        itemCount: items.length,
+        lastItemKey: items[items.length - 1],
+      })
+      return (
+        <div
+          data-testid="outer-sheet"
+          style={{ overflowY: 'auto' }}
+        >
+          <div style={{ height: 260 }}>header</div>
+          <div ref={scrollRef} onScroll={onScroll} data-testid="thread-scroll">
+            <ul ref={contentRef as unknown as React.RefObject<HTMLUListElement>} data-testid="thread-content">
+              {items.map((id) => (
+                <li key={id} data-testid={`msg-${id}`}>msg-{id}</li>
+              ))}
+            </ul>
+          </div>
+          <button type="button" onClick={() => setItems((p) => [...p, p.length + 1])} data-testid="add-item">add</button>
+          <button type="button" onClick={scrollToBottom} data-testid="force-bottom">send</button>
+        </div>
+      )
+    }
+
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    const origScrollTopDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop')
+    const scrollTopStore = new WeakMap<HTMLElement, number>()
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const tid = this.getAttribute?.('data-testid')
+      if (tid === 'outer-sheet') {
+        return { x: 0, y: 20, top: 20, left: 0, right: 390, bottom: 20 + outerClientHeight, width: 390, height: outerClientHeight, toJSON: () => ({}) } as DOMRect
+      }
+      if (tid === 'thread-scroll') {
+        const top = 20 + innerBaseTopInOuter - outerScrollTop
+        return { x: 0, y: top, top, left: 0, right: 390, bottom: top + innerBoxHeight, width: 390, height: innerBoxHeight, toJSON: () => ({}) } as DOMRect
+      }
+      if (tid && tid.startsWith('msg-')) {
+        const listBottom = 20 + innerBaseTopInOuter - outerScrollTop + innerBoxHeight
+        return { x: 0, y: listBottom - 50, top: listBottom - 50, left: 0, right: 390, bottom: listBottom, width: 390, height: 50, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.getAttribute?.('data-testid') === 'outer-sheet') return outerScrollTop
+        return scrollTopStore.get(this) ?? 0
+      },
+      set(this: HTMLElement, value: number) {
+        if (this.getAttribute?.('data-testid') === 'outer-sheet') {
+          outerScrollTop = Math.max(0, Math.min(outerScrollHeight - outerClientHeight, value))
+        } else {
+          scrollTopStore.set(this, value)
+        }
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.getAttribute?.('data-testid') === 'outer-sheet') return outerScrollHeight
+        return mockScrollHeight
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.getAttribute?.('data-testid') === 'outer-sheet') return outerClientHeight
+        return mockClientHeight
+      },
+    })
+
+    try {
+      render(<OuterHarness />)
+      const outer = screen.getByTestId('outer-sheet')
+      // Initial mount aligns outer sheet so latest message sits inside outer [20..340] (-8px margin = 332).
+      // Before scroll: listBottom = 480 -> delta = 480 - 332 = 148.
+      expect(outerScrollTop).toBe(148)
+      const observerCountAfterMount = roObservers.length
+
+      // User scrolls outer UP to 0 to inspect header -> yields outer anchoring immediately.
+      outerScrollTop = 0
+      fireEvent.scroll(outer)
+
+      // Initial ResizeObserver callback delivered by browser on .observe() MUST NOT pull outer back down.
+      act(() => {
+        for (const obs of roObservers) {
+          obs.cb(obs.targets.map((target) => ({
+            target,
+            contentRect: { width: 390, height: target === outer ? outerClientHeight : innerBoxHeight } as DOMRectReadOnly,
+          } as ResizeObserverEntry)))
+        }
+      })
+      expect(outerScrollTop).toBe(0)
+
+      // Viewport height shrinks (375 -> 355) -> outer stays at 0!
+      fakeVv.height = 355
+      act(() => {
+        fakeVv.dispatchEvent(new Event('resize'))
+      })
+      expect(outerScrollTop).toBe(0)
+
+      // New item arrives -> ResizeObserver is NOT rebuilt, and outer stays at 0!
+      mockScrollHeight = 1360
+      fireEvent.click(screen.getByTestId('add-item'))
+      expect(roObservers.length).toBe(observerCountAfterMount)
+      expect(outerScrollTop).toBe(0)
+
+      // Real size change on content while outer is yielded -> outer still stays at 0!
+      act(() => {
+        for (const obs of roObservers) {
+          obs.cb(obs.targets.map((target) => ({
+            target,
+            contentRect: { width: 390, height: target === outer ? outerClientHeight : innerBoxHeight + 60 } as DOMRectReadOnly,
+          } as ResizeObserverEntry)))
+        }
+      })
+      expect(outerScrollTop).toBe(0)
+
+      // User scrolls outer DOWN past the thread (to reply box below; listBottom < visibleTop) -> stays yielded!
+      outerScrollTop = 480
+      fireEvent.scroll(outer)
+      fakeVv.height = 340
+      act(() => {
+        fakeVv.dispatchEvent(new Event('resize'))
+      })
+      expect(outerScrollTop).toBe(480)
+
+      // Explicit send (scrollToBottom) DOES re-engage outer and bring latest message back into view.
+      fireEvent.click(screen.getByTestId('force-bottom'))
+      expect(outerScrollTop).toBeLessThan(480)
+      expect(outerScrollTop).toBeGreaterThan(0)
+    } finally {
+      rectSpy.mockRestore()
+      if (origScrollTopDesc) Object.defineProperty(HTMLElement.prototype, 'scrollTop', origScrollTopDesc)
+      else delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop
+    }
+  })
+
+  it('R2-02: short document-scroll list natural growth (1 -> 2 items) re-aligns outer window while anchored', () => {
+    const fakeVv = new EventTarget() as EventTarget & { height: number; offsetTop: number; scale: number }
+    fakeVv.height = 568
+    fakeVv.offsetTop = 0
+    fakeVv.scale = 1
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+    const origInnerHeight = window.innerHeight
+    const origScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY')
+    const origScrollTo = window.scrollTo
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+
+    let currentScrollY = 0
+    let listHeight = 120
+    const listDocTop = 636 // 1st msg bottom = 756 -> initial scrollY = 756 - 560 = 196
+    const docScrollHeight = 1200
+
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 568 })
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    window.scrollTo = ((opts?: ScrollToOptions | number, y?: number) => {
+      const next = typeof opts === 'object' && opts !== null ? (opts.top ?? currentScrollY) : (typeof y === 'number' ? y : currentScrollY)
+      currentScrollY = Math.max(0, Math.min(docScrollHeight - 568, next))
+    }) as typeof window.scrollTo
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const tid = this.getAttribute?.('data-testid')
+      if (tid === 'thread-scroll') {
+        const top = listDocTop - currentScrollY
+        return { x: 0, y: top, top, left: 0, right: 320, bottom: top + listHeight, width: 320, height: listHeight, toJSON: () => ({}) } as DOMRect
+      }
+      if (tid && tid.startsWith('short-msg-')) {
+        const bottom = listDocTop - currentScrollY + listHeight
+        return { x: 0, y: bottom - 90, top: bottom - 90, left: 0, right: 320, bottom, width: 320, height: 90, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this === document.documentElement || this === document.body) return docScrollHeight
+        return listHeight
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this === document.documentElement || this === document.body) return 568
+        return listHeight
+      },
+    })
+
+    function ShortTicketHarness() {
+      const [items, setItems] = useState([1])
+      const { scrollRef, contentRef, onScroll } = useChatBottomAnchor({
+        scopeKey: 'u1:SHORT-1',
+        itemCount: items.length,
+        lastItemKey: items[items.length - 1],
+      })
+      return (
+        <div>
+          <div ref={scrollRef} onScroll={onScroll} data-testid="thread-scroll">
+            <ul ref={contentRef as unknown as React.RefObject<HTMLUListElement>}>
+              {items.map((id) => (
+                <li key={id} data-testid={`short-msg-${id}`}>msg-{id}</li>
+              ))}
+            </ul>
+          </div>
+          <button
+            type="button"
+            data-testid="append-msg"
+            onClick={() => {
+              listHeight = 232 // +112px growth pushes msg #2 bottom from 560 to 672 > 568
+              setItems((prev) => [...prev, prev.length + 1])
+            }}
+          >
+            append
+          </button>
+        </div>
+      )
+    }
+
+    try {
+      render(<ShortTicketHarness />)
+      expect(currentScrollY).toBe(196)
+      // New message arrives while user has NOT scrolled -> outer window advances so msg #2 sits <= 560!
+      fireEvent.click(screen.getByTestId('append-msg'))
+      expect(currentScrollY).toBe(308)
+      const msg2Bottom = listDocTop - currentScrollY + listHeight
+      expect(msg2Bottom).toBeLessThanOrEqual(560)
+    } finally {
+      rectSpy.mockRestore()
+      window.scrollTo = origScrollTo
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (origScrollYDesc) Object.defineProperty(window, 'scrollY', origScrollYDesc)
+      else delete (window as { scrollY?: number }).scrollY
+    }
+  })
 })
