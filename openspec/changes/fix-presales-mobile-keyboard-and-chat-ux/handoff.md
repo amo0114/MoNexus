@@ -9,10 +9,11 @@
   - Round 5（`bc687fcb..af56214d`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（Round 4 原始 2 项均关闭，新增 1 P1 + 3 P2：`R5-01`~`R5-04`）。
   - Round 6（`bc687fcb..564fcd0f`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（Round 5 原始 4 项均关闭，新增 1 P1 + 1 P2：`R6-01`、`R6-02`）。
   - Round 7（`bc687fcb..876d1db7`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（Round 6 原始 2 项均关闭，新增 2 P1 + 1 P2：`R7-01`~`R7-03`）。
-  - Round 7 后全部 3 项修复提交：`995dc7b2`（见下方修复清单）；按 Owner 当次预授权（「修复-复审循环到 Astra APPROVE 已授权，不逐轮等批」，`AGENTS.md` §1 优先级 1）直接进入 Astra Round 8 独立复审。
+  - Round 8（`bc687fcb..cc4b3c22`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（Round 7 全部 3 项关闭，0 P0 / 0 P1，仅余 1 P2：`R8-01` 移动售前 E2E 用例冷启动偶发超出默认 30s 超时）。
+  - Round 8 后 1 行 E2E 超时修复提交：`f585c72d`（零 `src/` 生产代码变动）；按 Owner 当次预授权直接进入 Astra Round 9 独立复审。
 - 写入负责人: Neon 主线程（更新时间 2026-12-23）
 - 分支 / worktree: `fix/presales-mobile-keyboard-and-chat-ux` / `/root/projects/worktrees/presales-mobile-keyboard-and-chat-ux`
-- Base: `origin/develop@bc687fcbbc66ae375f8654063d6877f15f193180`；已验证代码 revision: `995dc7b26cfa746d2d2dca2b4fd6cc30f4ea697f`（本文件仅追加 R7 审查记录与精确验证 SHA，不改任何生产代码或测试；工作区干净）
+- Base: `origin/develop@bc687fcbbc66ae375f8654063d6877f15f193180`；已验证代码 revision: `f585c72d854f2758cb3897e9a960cf163e8730a7`（`src/` 与 `995dc7b2` 完全一致，仅追加 1 行 E2E 超时设置；本文件随后单独提交，工作区干净）
 - 隔离资源: 独立 worktree（未改动主工作区 `/root/projects/MoNexus-new`）；纯前端范围，零后端 API/Prisma/迁移/CI 改动
 
 ## 已完成（附证据）
@@ -62,10 +63,12 @@
   - **`R7-01`（三档粘性预算 75–77px 临界高度无限振荡崩溃）**：`PreSalesChatPanel.tsx` 三档超紧凑模式统一告知条测量盒尺寸（固定 `px-2.5 py-0.5 border-b`、`stickyTopRef` 仅在无告知/宽限时带底边），移除 `ultraStickyMode` 的 effect 自依赖并用 `ultraStickyModeStateRef` 守卫杜绝冗余 `setState`；补 `PreSalesAndBuyerSync.test.tsx` 全三档（`70/95/145px`）断言与 `e2e/paid-customer-service.spec.ts` `95→79→78→77→76→75→76→77→78→95px` 双向零 `pageerror` 回归。
   - **`R7-02`（`disclosure-only` 在历史顶部 `scrollTop=0` 时告知条覆盖发送按钮致触摸无效）**：`disclosure-only` 档位通过 flex `order-1/2/3/4` 将粘性告知条置顶于 `y=0`、AppBar 置于正常流 `order-2`（无 z-index）、商品条/消息区 `order-3`、输入区 `order-4 sticky bottom-0 z-20`，消除顶部/中间/底部全部滚动位置的覆盖冲突；`e2e/paid-customer-service.spec.ts` 补 `667×375 vv=95px --safe-top:20px` 顶/中/底三位置中心命中测试与真实 `touchscreen.tap` 发送携 `aiDisclosureVersion: "1.2"` 回归。
   - **`R7-03`（分阶段收起键盘经 `<500px` 短屏降级后留 20px 裁剪差）**：在 `PreSalesChatPanel.tsx` 新增 `useLayoutEffect` 监听 `keyboardOpen` / `isViewportLocked` / `isUltraCompactKeyboard` / `mobileViewport.height`，为原先位于底部的买家（`wasAtBottomRef.current === true`）重新精准贴底并保留主动上翻历史的位置；`e2e/paid-customer-service.spec.ts` 补 `279→330→440→480→490→568`（每档 130ms）分阶段收起键盘精准贴底断言。
+- **Astra Round 8 唯一 P2 发现修复（`f585c72d`）**：
+  - **`R8-01`（移动售前 E2E 用例在冷启动默认 30s 超时边缘偶发超时）**：在 `e2e/paid-customer-service.spec.ts` 第 2 条用例内设置 `test.setTimeout(90_000)`（与同文件第 1 条用例一致，不改全局 Playwright 配置或 CI）；冷启动默认 CLI 超时零重试实跑通过（21.2s）。
 
 ## 待完成
 
-- 完成独立 Astra Round 8 复审直至 `APPROVE`。
+- 完成独立 Astra Round 9 复审直至 `APPROVE`。
 - 推送分支并创建回 `develop` 的 PR（创建时携带 `run-e2e` 标签），逐项核对 GitHub Actions CI（含 CodeQL、全部后端 shard 与全量 E2E、以及任何 skipped 项说明）全绿后停下汇报 Owner 决定合入（不自行合并、不部署）。
 
 ## 已批准的设计决策
@@ -79,19 +82,19 @@
 
 ## 验证记录
 
-以下全部本地检查均在提交 `995dc7b26cfa746d2d2dca2b4fd6cc30f4ea697f` 对应代码快照上严格以 `set -euo pipefail` 实跑通过：
+以下本地检查均严格以 `set -euo pipefail` 实跑通过（`f585c72d` 相对 `995dc7b2` 仅在 `e2e/paid-customer-service.spec.ts` 增加 1 行 `test.setTimeout(90_000)`，零 `src/` 改动）：
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `OPENSPEC_TELEMETRY=0 openspec validate fix-presales-mobile-keyboard-and-chat-ux --strict --no-interactive` | PASS（exit 0，valid） | `995dc7b2` |
-| `npm run build` (`tsc -b && vite build`) | PASS（exit 0，2685 modules） | `995dc7b2` |
-| `npm run lint` (`eslint src --max-warnings 65`) | PASS（exit 0，0 errors） | `995dc7b2` |
-| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | PASS（exit 0） | `995dc7b2` |
-| `npm test -- --run`（全量前端 Vitest，含 `tailwindVarOpacity.test.ts`、四主题真实色值+`primary-tint` 合成 AA 对比度及 `R4`~`R7` 单测） | PASS（exit 0，317/317 文件，2,812/2,812 用例） | `995dc7b2` |
-| `npx playwright test --config=playwright.mobile-island.config.ts e2e/mobile-island-quality.spec.ts` | PASS（exit 0，19/19 用例，含 PDP 延迟探测零跳变、桌面/平板 `<= 1px` 零位移与 `/shops/88`「继续售前咨询」`<= 1px` 零位移） | `995dc7b2` |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5189 npx playwright test e2e/paid-customer-service.spec.ts -g "mobile full-screen pre-sales chat" --repeat-each=2 --retries=0`（仅该文件第 2 条 route-mocked 浏览器用例，连续 2 轮零重试） | PASS（exit 0，2/2 零重试，含 7 视口、`P2-R2-01`、`P2-R3-01`、iOS 460/80px、190/170px 滚底顶栏、真实重要公告 + 170/190px、`279/280/320px` + `300px/safe-top:20px`、`R6-01` 170+20/150/145px、`R7-01` 75..95px 零报错、`R7-02` 95px+20px 顶/中/底真实触摸发送带 `1.2` 及 `R7-03` 分阶段收起精准贴底） | `995dc7b2` |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5189 npx playwright test e2e/product-gallery-interactions.spec.ts` | PASS（exit 0，12/12 用例） | `995dc7b2` |
-| `git diff --check` | PASS（exit 0） | `995dc7b2` |
+| `OPENSPEC_TELEMETRY=0 openspec validate fix-presales-mobile-keyboard-and-chat-ux --strict --no-interactive` | PASS（exit 0，valid） | `f585c72d` |
+| `npm run lint` (`eslint src --max-warnings 65`) | PASS（exit 0，0 errors） | `f585c72d` |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | PASS（exit 0） | `f585c72d` |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5190 npx playwright test e2e/paid-customer-service.spec.ts -g "mobile full-screen pre-sales chat" --retries=0 --reporter=list`（冷启动默认 CLI 超时） | PASS（exit 0，1/1，21.2s） | `f585c72d` |
+| `git diff --check` | PASS（exit 0） | `f585c72d` |
+| `npm run build` (`tsc -b && vite build`) | PASS（exit 0，2685 modules；`src/` 零变动） | `995dc7b2` |
+| `npm test -- --run`（全量前端 Vitest，含 `tailwindVarOpacity.test.ts`、四主题真实色值+`primary-tint` 合成 AA 对比度及 `R4`~`R7` 单测） | PASS（exit 0，317/317 文件，2,812/2,812 用例；`src/` 零变动） | `995dc7b2` |
+| `npx playwright test --config=playwright.mobile-island.config.ts e2e/mobile-island-quality.spec.ts` | PASS（exit 0，19/19 用例；`src/` 零变动） | `995dc7b2` |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5189 npx playwright test e2e/product-gallery-interactions.spec.ts` | PASS（exit 0，12/12 用例；`src/` 零变动） | `995dc7b2` |
 
 ## 未运行 / 无法验证
 
@@ -100,4 +103,4 @@
 
 ## 下一步
 
-- 派发独立 Astra Round 8 只读代码审查，获 `APPROVE` 后推送分支并创建带 `run-e2e` 标签的 PR 至 `develop`，盯守全部 CI 检查通过后停下汇报 Owner。
+- 派发独立 Astra Round 9 只读代码审查，获 `APPROVE` 后推送分支并创建带 `run-e2e` 标签的 PR 至 `develop`，盯守全部 CI 检查通过后停下汇报 Owner。
