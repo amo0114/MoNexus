@@ -43,6 +43,37 @@ export function findScrollableOuterAncestor(el: HTMLElement): HTMLElement | null
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement
 }
 
+export function measureObservedBox(target: Element, entry?: ResizeObserverEntry): { width: number; height: number } {
+  const rect = target.getBoundingClientRect()
+  if (rect.width > 0 || rect.height > 0) {
+    return { width: rect.width, height: rect.height }
+  }
+  if (entry?.contentRect) {
+    return { width: entry.contentRect.width, height: entry.contentRect.height }
+  }
+  return {
+    width: (target as HTMLElement).clientWidth ?? 0,
+    height: (target as HTMLElement).clientHeight ?? 0,
+  }
+}
+
+export function getExpectedMinScrollTop(
+  prev: ScrollMetrics,
+  currScrollHeight: number,
+  currClientHeight: number,
+): number {
+  // Exact browser clamping lower bound:
+  // - Final clamp: `currScrollHeight - currClientHeight`
+  // - Intermediate layout clamp when viewport height grows before width-reflow increases scrollHeight:
+  //   `prev.scrollHeight - currClientHeight`
+  // When `prev.scrollTop` is strictly below both (e.g. R3-02 below-fold shrink), zero clamp budget is granted.
+  return Math.min(
+    prev.scrollTop,
+    Math.max(0, currScrollHeight - currClientHeight),
+    Math.max(0, prev.scrollHeight - currClientHeight),
+  )
+}
+
 export function readOuterScrollMetrics(outerEl: HTMLElement, isDocScroll: boolean): ScrollMetrics {
   const scrollTop = isDocScroll
     ? (typeof window !== 'undefined' ? window.scrollY : outerEl.scrollTop)
@@ -193,9 +224,8 @@ export function reconcileOuterScrollIntent(
     return
   }
 
-  const maxBrowserClampDrop =
-    Math.max(0, curr.clientHeight - prev.clientHeight) + Math.max(0, prev.scrollHeight - curr.scrollHeight)
-  const movedUp = curr.scrollTop < prev.scrollTop - maxBrowserClampDrop - 1
+  const expectedMinScrollTop = getExpectedMinScrollTop(prev, curr.scrollHeight, curr.clientHeight)
+  const movedUp = curr.scrollTop < expectedMinScrollTop - 1
   const movedDown = curr.scrollTop > prev.scrollTop + 1
 
   if (movedUp) {
@@ -339,6 +369,7 @@ export function useChatBottomAnchor<
   const rafIdRef = useRef<number | null>(null)
   const roRef = useRef<ResizeObserver | null>(null)
   const observedTargetsRef = useRef<WeakSet<Element>>(new WeakSet())
+  const observedSizesRef = useRef<WeakMap<Element, { width: number; height: number }>>(new WeakMap())
 
   if (activeScopeRef.current !== scopeKey) {
     activeScopeRef.current = scopeKey
@@ -362,10 +393,9 @@ export function useChatBottomAnchor<
     const prev = lastMetricsRef.current
     if (prev.el !== el) return false
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
-    const maxBrowserClampDrop =
-      Math.max(0, el.clientHeight - prev.clientHeight) + Math.max(0, prev.scrollHeight - el.scrollHeight)
+    const expectedMinScrollTop = getExpectedMinScrollTop(prev, el.scrollHeight, el.clientHeight)
     return (
-      el.scrollTop < prev.scrollTop - maxBrowserClampDrop - 1
+      el.scrollTop < expectedMinScrollTop - 1
       && maxScroll - el.scrollTop > AUTO_FOLLOW_BOTTOM_TOLERANCE_PX
     )
   }, [])
@@ -408,11 +438,10 @@ export function useChatBottomAnchor<
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
     const distanceFromBottom = maxScroll - el.scrollTop
     const prev = lastMetricsRef.current
-    const maxBrowserClampDrop =
-      prev.el === el
-        ? Math.max(0, el.clientHeight - prev.clientHeight) + Math.max(0, prev.scrollHeight - el.scrollHeight)
-        : 0
-    const movedUp = prev.el === el && el.scrollTop < prev.scrollTop - maxBrowserClampDrop - 1
+    const expectedMinScrollTop = prev.el === el
+      ? getExpectedMinScrollTop(prev, el.scrollHeight, el.clientHeight)
+      : el.scrollTop
+    const movedUp = prev.el === el && el.scrollTop < expectedMinScrollTop - 1
 
     if (distanceFromBottom <= AUTO_FOLLOW_BOTTOM_TOLERANCE_PX) {
       wasAtBottomRef.current = true
@@ -494,6 +523,7 @@ export function useChatBottomAnchor<
       for (const target of [el, contentRef.current]) {
         if (target && !observedTargetsRef.current.has(target)) {
           observedTargetsRef.current.add(target)
+          observedSizesRef.current.set(target, measureObservedBox(target))
           roRef.current.observe(target)
         }
       }
@@ -571,6 +601,7 @@ export function useChatBottomAnchor<
     let ro: ResizeObserver | null = null
     const observedSizes = new WeakMap<Element, { width: number; height: number }>()
     const observedTargets = new WeakSet<Element>()
+    observedSizesRef.current = observedSizes
     observedTargetsRef.current = observedTargets
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver((entries) => {
@@ -581,25 +612,46 @@ export function useChatBottomAnchor<
         let anyChanged = false
         for (const entry of entries) {
           const target = entry.target
-          const rect = entry.contentRect
-          const w = rect ? rect.width : (target as HTMLElement).clientWidth
-          const h = rect ? rect.height : (target as HTMLElement).clientHeight
+          const nextSize = measureObservedBox(target, entry)
           const prevSize = observedSizes.get(target)
-          observedSizes.set(target, { width: w, height: h })
-          // Skip the initial observation callback delivered immediately upon .observe() (R2-01).
+          observedSizes.set(target, nextSize)
           if (!prevSize) continue
-          if (Math.abs(w - prevSize.width) > 0.1 || Math.abs(h - prevSize.height) > 0.1) {
+          if (Math.abs(nextSize.width - prevSize.width) > 0.1 || Math.abs(nextSize.height - prevSize.height) > 0.1) {
             anyChanged = true
           }
+        }
+        // R3-04: also catch inner scroll-geometry growth that occurred before the first RO delivery.
+        const liveEl = scrollRef.current
+        const prevInner = lastMetricsRef.current
+        if (
+          !anyChanged
+          && liveEl
+          && prevInner.el === liveEl
+          && (
+            Math.abs(liveEl.scrollHeight - prevInner.scrollHeight) > 0.5
+            || Math.abs(liveEl.clientHeight - prevInner.clientHeight) > 0.5
+          )
+        ) {
+          anyChanged = true
         }
         if (anyChanged) {
           pinIfAnchored('anchored')
         }
       })
       roRef.current = ro
-      for (const target of [el, contentRef.current, isElementOuter ? outerEl : null]) {
+      // R3-03 + R3-04: seed baseline sizes synchronously before .observe() and include
+      // outer layout flow container (document.body / #root or SideSheet content wrapper)
+      // so delayed banners or above-thread header shifts also trigger re-alignment while anchored.
+      const layoutFlowTargets: Array<Element | null> = isDocScroll
+        ? [
+            typeof document !== 'undefined' ? document.body : null,
+            typeof document !== 'undefined' ? document.getElementById('root') : null,
+          ]
+        : [outerEl, outerEl?.firstElementChild ?? null]
+      for (const target of [el, contentRef.current, ...layoutFlowTargets]) {
         if (target && !observedTargets.has(target)) {
           observedTargets.add(target)
+          observedSizes.set(target, measureObservedBox(target))
           ro.observe(target)
         }
       }

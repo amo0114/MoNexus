@@ -40,7 +40,9 @@ import {
   AUTO_FOLLOW_BOTTOM_TOLERANCE_PX,
   EMPTY_SCROLL_METRICS,
   findScrollableOuterAncestor,
+  getExpectedMinScrollTop,
   isDocumentScrollElement,
+  measureObservedBox,
   readOuterScrollMetrics,
   reconcileOuterScrollIntent,
   type ScrollMetrics,
@@ -502,6 +504,7 @@ export default function PreSalesChatPanel({
   const lastOuterMetricsRef = useRef<ScrollMetrics>(EMPTY_SCROLL_METRICS)
   const threadRoRef = useRef<ResizeObserver | null>(null)
   const threadObservedTargetsRef = useRef<WeakSet<Element>>(new WeakSet())
+  const threadObservedSizesRef = useRef<WeakMap<Element, { width: number; height: number }>>(new WeakMap())
   const pendingHandoffSnapshotRef = useRef<{
     el: HTMLDivElement
     scrollTop: number
@@ -1157,10 +1160,9 @@ export default function PreSalesChatPanel({
     const prev = lastScrollMetricsRef.current
     if (prev.el !== el) return false
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
-    const maxBrowserClampDrop =
-      Math.max(0, el.clientHeight - prev.clientHeight) + Math.max(0, prev.scrollHeight - el.scrollHeight)
+    const expectedMinScrollTop = getExpectedMinScrollTop(prev, el.scrollHeight, el.clientHeight)
     return (
-      el.scrollTop < prev.scrollTop - maxBrowserClampDrop - 1
+      el.scrollTop < expectedMinScrollTop - 1
       && maxScroll - el.scrollTop > AUTO_FOLLOW_BOTTOM_TOLERANCE_PX
     )
   }, [])
@@ -1204,10 +1206,10 @@ export default function PreSalesChatPanel({
     const maxScroll = Math.max(0, snapshot.scrollHeight - snapshot.clientHeight)
     const distanceFromBottom = maxScroll - snapshot.scrollTop
     const sameEl = prev.el === snapshot.el
-    const maxBrowserClampDrop = sameEl
-      ? Math.max(0, snapshot.clientHeight - prev.clientHeight) + Math.max(0, prev.scrollHeight - snapshot.scrollHeight)
-      : 0
-    const movedUp = sameEl && snapshot.scrollTop < prev.scrollTop - maxBrowserClampDrop - 1
+    const expectedMinScrollTop = sameEl
+      ? getExpectedMinScrollTop(prev, snapshot.scrollHeight, snapshot.clientHeight)
+      : snapshot.scrollTop
+    const movedUp = sameEl && snapshot.scrollTop < expectedMinScrollTop - 1
 
     if (distanceFromBottom <= AUTO_FOLLOW_BOTTOM_TOLERANCE_PX) {
       wasAtBottomRef.current = true
@@ -1385,8 +1387,9 @@ export default function PreSalesChatPanel({
   useLayoutEffect(() => {
     if (prevCanAlignOuterRef.current !== canAlignOuter) {
       prevCanAlignOuterRef.current = canAlignOuter
+      // R3-01: resample outer scroll metrics across viewport lock / pinch-zoom transitions
+      // WITHOUT overwriting `outerAnchoredRef.current`, preserving any prior outer scroll-up yield.
       lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
-      outerAnchoredRef.current = canAlignOuter ? wasAtBottomRef.current : true
     }
 
     const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
@@ -1396,6 +1399,7 @@ export default function PreSalesChatPanel({
       for (const target of [el, messageListContentRef.current, isUltraCompactKeyboard ? scrollRef.current : null]) {
         if (target && !threadObservedTargetsRef.current.has(target)) {
           threadObservedTargetsRef.current.add(target)
+          threadObservedSizesRef.current.set(target, measureObservedBox(target))
           threadRoRef.current.observe(target)
         }
       }
@@ -1488,6 +1492,7 @@ export default function PreSalesChatPanel({
     let ro: ResizeObserver | null = null
     const observedSizes = new WeakMap<Element, { width: number; height: number }>()
     const observedTargets = new WeakSet<Element>()
+    threadObservedSizesRef.current = observedSizes
     threadObservedTargetsRef.current = observedTargets
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver((entries) => {
@@ -1498,24 +1503,48 @@ export default function PreSalesChatPanel({
         let anyChanged = false
         for (const entry of entries) {
           const target = entry.target
-          const rect = entry.contentRect
-          const w = rect ? rect.width : (target as HTMLElement).clientWidth
-          const h = rect ? rect.height : (target as HTMLElement).clientHeight
+          const nextSize = measureObservedBox(target, entry)
           const prevSize = observedSizes.get(target)
-          observedSizes.set(target, { width: w, height: h })
+          observedSizes.set(target, nextSize)
           if (!prevSize) continue
-          if (Math.abs(w - prevSize.width) > 0.1 || Math.abs(h - prevSize.height) > 0.1) {
+          if (Math.abs(nextSize.width - prevSize.width) > 0.1 || Math.abs(nextSize.height - prevSize.height) > 0.1) {
             anyChanged = true
           }
+        }
+        // R3-04: also detect inner scroll-geometry growth that happened before the first RO delivery.
+        const liveEl = getActiveScrollContainer()
+        const prevInner = lastScrollMetricsRef.current
+        if (
+          !anyChanged
+          && liveEl
+          && prevInner.el === liveEl
+          && (
+            Math.abs(liveEl.scrollHeight - prevInner.scrollHeight) > 0.5
+            || Math.abs(liveEl.clientHeight - prevInner.clientHeight) > 0.5
+          )
+        ) {
+          anyChanged = true
         }
         if (anyChanged) {
           pinActiveContainerIfAnchored()
         }
       })
       threadRoRef.current = ro
-      for (const target of [el, messageListContentRef.current, isUltraCompactKeyboard ? scrollRef.current : null]) {
+      // R3-03 + R3-04: seed baseline sizes synchronously before .observe() and, in unlocked
+      // document-scroll layouts, also observe document.body / #root so delayed banners above
+      // `<main>` (e.g. AnnouncementBanner) keep the latest message on-screen while anchored.
+      const outerFlowTargets: Array<Element | null> = canAlignOuter && typeof document !== 'undefined'
+        ? [document.body, document.getElementById('root')]
+        : []
+      for (const target of [
+        el,
+        messageListContentRef.current,
+        isUltraCompactKeyboard ? scrollRef.current : null,
+        ...outerFlowTargets,
+      ]) {
         if (target && !observedTargets.has(target)) {
           observedTargets.add(target)
+          observedSizes.set(target, measureObservedBox(target))
           ro.observe(target)
         }
       }
@@ -1552,11 +1581,10 @@ export default function PreSalesChatPanel({
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
     const distanceFromBottom = maxScroll - el.scrollTop
     const prev = lastScrollMetricsRef.current
-    const maxBrowserClampDrop =
-      prev.el === el
-        ? Math.max(0, el.clientHeight - prev.clientHeight) + Math.max(0, prev.scrollHeight - el.scrollHeight)
-        : 0
-    const movedUp = prev.el === el && el.scrollTop < prev.scrollTop - maxBrowserClampDrop - 1
+    const expectedMinScrollTop = prev.el === el
+      ? getExpectedMinScrollTop(prev, el.scrollHeight, el.clientHeight)
+      : el.scrollTop
+    const movedUp = prev.el === el && el.scrollTop < expectedMinScrollTop - 1
 
     if (distanceFromBottom <= AUTO_FOLLOW_BOTTOM_TOLERANCE_PX) {
       wasAtBottomRef.current = true

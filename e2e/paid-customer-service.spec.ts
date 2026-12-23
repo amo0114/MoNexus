@@ -401,7 +401,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
 })
 
 test('mobile full-screen pre-sales chat preserves readable scrollable message pane and interactive composer across compact, landscape, long-hours, and product-switch viewports', async ({ page, browser }) => {
-  test.setTimeout(90_000)
+  test.setTimeout(120_000)
   const buyerProfile = {
     id: 4901,
     email: 'mobile-presales@test.local',
@@ -456,6 +456,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     const sentPayloads: Array<{ body?: string; aiDisclosureVersion?: string }> = []
     const readSubmissions: number[] = []
     let waitForDetailGate: (() => Promise<void>) | null = null
+    let waitForAnnouncementsGate: (() => Promise<void>) | null = null
 
     await targetPage.addInitScript(({ user, accessToken }) => {
       try {
@@ -484,7 +485,10 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
           },
         })
       }
-      if (path === '/api/announcements') return route.fulfill({ json: currentAnnouncements })
+      if (path === '/api/announcements') {
+        if (waitForAnnouncementsGate) await waitForAnnouncementsGate()
+        return route.fulfill({ json: currentAnnouncements })
+      }
       if (path === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
       if (path === '/api/notifications') return route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
       if (path === '/api/notifications/stream') return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'off' } } })
@@ -588,6 +592,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       setMessages: (m: typeof messages) => { currentMessages = m },
       setAnnouncements: (a: FixtureAnnouncement[]) => { currentAnnouncements = a },
       setWaitForDetailGate: (g: (() => Promise<void>) | null) => { waitForDetailGate = g },
+      setWaitForAnnouncementsGate: (g: (() => Promise<void>) | null) => { waitForAnnouncementsGate = g },
       getSentCount: () => sentCount,
       sentPayloads,
       readSubmissions,
@@ -670,14 +675,39 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
 
   const originUrl = new URL(page.url()).origin
 
-  // R2-03: Buyer pre-sales landscape / >=768px initial bottom landing with switch-product card
-  // MUST keep the latest message genuinely visible inside native Chromium visualViewport (568x320 & 844x390).
+  // R2-03 + R3-01 + R3-03: Buyer pre-sales landscape / >=768px initial bottom landing with switch-product card
+  // MUST keep the latest message genuinely visible inside native Chromium visualViewport (568x320, 667x375 & 844x390),
+  // stay visible when delayed /api/announcements mounts AnnouncementBanner above <main> (R3-03),
+  // AND preserve outer scroll-up yield across viewport-lock rotation & pinch-zoom transitions (R3-01).
   mainFixture.setHours('每日 09:00-23:00（北京时间）')
   mainFixture.setMessages(messages.slice(0, 8))
+  const r303Announcement: FixtureAnnouncement = {
+    id: 9303,
+    title: '系统维护公告',
+    content: '今晚将进行例行网络优化，期间客服通道保持在线，请放心咨询。',
+    audience: 'all',
+    priority: 100,
+    presentation: 'important',
+    maxImpressions: 5,
+    version: 1,
+    startsAt: '2026-12-20T00:00:00.000Z',
+    endsAt: null,
+    updatedAt: '2026-12-21T00:00:00.000Z',
+    readAt: null,
+    acknowledgedAt: null,
+  }
   for (const vp of [
-    { name: '568x320 landscape short-screen', width: 568, height: 320 },
-    { name: '844x390 landscape >=768px', width: 844, height: 390 },
+    { name: '568x320 landscape short-screen', width: 568, height: 320, rotateTo: { width: 320, height: 568 } as { width: number; height: number } | null },
+    { name: '667x375 landscape short-screen', width: 667, height: 375, rotateTo: null },
+    { name: '844x390 landscape >=768px', width: 844, height: 390, rotateTo: { width: 390, height: 844 } as { width: number; height: number } | null },
   ]) {
+    let releaseAnnouncements!: () => void
+    const announcementsGate = new Promise<void>((resolve) => {
+      releaseAnnouncements = resolve
+    })
+    mainFixture.setAnnouncements([r303Announcement])
+    mainFixture.setWaitForAnnouncementsGate(() => announcementsGate)
+
     await page.setViewportSize({ width: vp.width, height: vp.height })
     await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
     await page.evaluate(() => {
@@ -692,6 +722,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       const lastRect = msgs[msgs.length - 1]?.getBoundingClientRect()
       const vvH = window.visualViewport?.height ?? window.innerHeight
       return {
+        scrollY: window.scrollY,
         innerDist: list ? Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight) : 999,
         lastTop: lastRect?.top ?? -1,
         lastBottom: lastRect?.bottom ?? 9999,
@@ -701,6 +732,59 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     expect(landscapeGeom.innerDist, `R2-03 ${vp.name}: inner list at exact bottom`).toBeLessThanOrEqual(2)
     expect(landscapeGeom.lastTop, `R2-03 ${vp.name}: latest message top inside viewport`).toBeGreaterThanOrEqual(0)
     expect(landscapeGeom.lastBottom, `R2-03 ${vp.name}: latest message bottom inside real visualViewport`).toBeLessThanOrEqual(landscapeGeom.vvH + 1)
+
+    // R3-03: delayed /api/announcements mounts real AnnouncementBanner -> latest message MUST stay inside viewport!
+    releaseAnnouncements()
+    mainFixture.setWaitForAnnouncementsGate(null)
+    await expect(page.getByText('系统维护公告')).toBeVisible()
+    await expect.poll(
+      () => page.evaluate(() => {
+        const msgs = document.querySelectorAll('[data-testid="presales-message"]')
+        const lastRect = msgs[msgs.length - 1]?.getBoundingClientRect()
+        const vvH = window.visualViewport?.height ?? window.innerHeight
+        return (lastRect?.bottom ?? 9999) - vvH
+      }),
+      { message: `R3-03 ${vp.name}: delayed AnnouncementBanner keeps latest message inside real visualViewport` },
+    ).toBeLessThanOrEqual(1)
+
+    // R3-01: user wheels outer UP to scrollY=0 -> rotate into viewport lock and back -> outer yield MUST survive!
+    if (vp.rotateTo) {
+      await page.mouse.move(Math.floor(vp.width / 2), 60)
+      await page.mouse.wheel(0, -1200)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(2)
+      await page.setViewportSize(vp.rotateTo)
+      await page.waitForTimeout(80)
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.waitForTimeout(100)
+      const afterRotateY = await page.evaluate(() => window.scrollY)
+      expect(afterRotateY, `R3-01 ${vp.name}: outer scroll-up yield survives rotation through viewport lock`).toBeLessThanOrEqual(2)
+    }
+  }
+  mainFixture.setAnnouncements([])
+  mainFixture.setWaitForAnnouncementsGate(null)
+
+  // R3-01 pinch-zoom: 568x320 wheel outer UP to 0 -> scale 1 -> 1.5 -> 1 -> outer yield MUST survive!
+  {
+    const cdpMain = await page.context().newCDPSession(page)
+    try {
+      await page.setViewportSize({ width: 568, height: 320 })
+      await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+      await expect(page.getByTestId('presales-message').nth(7)).toBeAttached()
+      await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+      await page.waitForTimeout(80)
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+      await page.mouse.move(280, 60)
+      await page.mouse.wheel(0, -1200)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(2)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 })
+      await page.waitForTimeout(80)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+      await page.waitForTimeout(100)
+      expect(await page.evaluate(() => window.scrollY), 'R3-01 568x320: outer scroll-up yield survives 1 -> 1.5 -> 1 pinch-zoom').toBeLessThanOrEqual(2)
+    } finally {
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 }).catch(() => {})
+      await cdpMain.detach().catch(() => {})
+    }
   }
 
   // P2-R2-01 + R2-01 (Buyer Pre-Sales outer yield + R4 outer-viewport /read gate):
@@ -1671,6 +1755,20 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
             samples.support = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
           }
         }
+        try {
+          if (sessionStorage.getItem('__r304_grow_support_once') === '1') {
+            const msgs = document.querySelectorAll('[data-testid="support-message"]')
+            if (msgs.length >= 12) {
+              sessionStorage.removeItem('__r304_grow_support_once')
+              const extra = document.createElement('div')
+              extra.setAttribute('data-r304-injected', '1')
+              extra.textContent = 'R3-04 首次观察前即时追加文本，确保首次 ResizeObserver 回调绝不漏掉真实增高。'.repeat(3)
+              msgs[msgs.length - 1].appendChild(extra)
+            }
+          }
+        } catch {
+          // ignore
+        }
       }
       const installObserver = () => {
         if (!document.documentElement) return
@@ -2449,17 +2547,73 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
     expect(shortGrownGeom.lastTop, 'R2-02: msg #2 top inside viewport').toBeGreaterThanOrEqual(0)
     expect(shortGrownGeom.lastBottom, 'R2-02: msg #2 completely inside viewport after 1->2 growth').toBeLessThanOrEqual(shortGrownGeom.effectiveBottom + 1)
 
-    // R2-01 on Buyer After-sales: real wheel UP to top -> viewport shrinks 568->550 -> MUST stay at 0!
+    // R3-02 on Buyer After-sales: shrinking below-fold reply composer by 100px while scrollY << maxScroll
+    // MUST NOT swallow a subsequent small 16px wheel-up on outer scroll!
+    const beforeR302 = await page.evaluate(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement | null
+      if (ta) ta.style.height = '196px'
+      return {
+        scrollY: window.scrollY,
+        maxScroll: document.documentElement.scrollHeight - window.innerHeight,
+      }
+    })
+    await page.waitForTimeout(40)
+    await page.evaluate(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement | null
+      if (ta) ta.style.height = '96px'
+    })
+    await page.mouse.move(160, 120)
+    await page.mouse.wheel(0, -16)
+    await page.waitForTimeout(80)
+    const afterR302WheelY = await page.evaluate(() => window.scrollY)
+    expect(afterR302WheelY, 'R3-02: real wheel(-16) moved scrollY up').toBeLessThan(beforeR302.scrollY - 8)
+    await page.setViewportSize({ width: 320, height: 530 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(530, 0)
+    })
+    await page.waitForTimeout(100)
+    const afterR302ResizeY = await page.evaluate(() => window.scrollY)
+    expect(Math.abs(afterR302ResizeY - afterR302WheelY), 'R3-02: 16px outer scroll-up after reply-box shrink stays put across 568->530 resize').toBeLessThanOrEqual(2)
+
+    // R2-01 on Buyer After-sales: real wheel UP to top -> viewport shrinks 530->510 -> MUST stay at 0!
     await page.mouse.move(160, 120)
     await page.mouse.wheel(0, -1200)
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(2)
-    await page.setViewportSize({ width: 320, height: 550 })
+    await page.setViewportSize({ width: 320, height: 510 })
     await page.evaluate(() => {
-      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(550, 0)
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(510, 0)
     })
     await page.waitForTimeout(100)
     const buyerSupportYieldY = await page.evaluate(() => window.scrollY)
-    expect(buyerSupportYieldY, 'R2-01 Buyer After-sales: outer scroll-up stays at 0 across 568->550 resize').toBeLessThanOrEqual(2)
+    expect(buyerSupportYieldY, 'R2-01 Buyer After-sales: outer scroll-up stays at 0 across viewport resize').toBeLessThanOrEqual(2)
+
+    // R3-04 on Buyer After-sales: text growth injected right after initial DOM commit (BEFORE the very first
+    // ResizeObserver callback) MUST still be detected and re-pinned at both inner & outer levels!
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(568, 0)
+      sessionStorage.setItem('__r304_grow_support_once', '1')
+    })
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-message-list')).toBeVisible()
+    await page.waitForTimeout(120)
+    const r304Geom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="support-message-list"]') as HTMLElement
+      const msgs = document.querySelectorAll('[data-testid="support-message"]')
+      const lastRect = msgs[msgs.length - 1].getBoundingClientRect()
+      const tabBar = document.querySelector('[data-testid="bottom-tab-bar"]') as HTMLElement | null
+      const tabRect = tabBar && window.getComputedStyle(tabBar).position === 'fixed' ? tabBar.getBoundingClientRect() : null
+      const effectiveBottom = tabRect && tabRect.top < 568 ? tabRect.top : 568
+      return {
+        innerDist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+        lastBottom: lastRect.bottom,
+        effectiveBottom,
+        grew: Boolean(document.querySelector('[data-r304-injected="1"]')),
+      }
+    })
+    expect(r304Geom.grew, 'R3-04: pre-first-RO text growth was injected on commit').toBe(true)
+    expect(r304Geom.innerDist, 'R3-04: pre-first-RO growth stays pinned to inner bottom').toBeLessThanOrEqual(2)
+    expect(r304Geom.lastBottom, 'R3-04: pre-first-RO growth stays visible inside outer viewport').toBeLessThanOrEqual(r304Geom.effectiveBottom + 1)
 
     // Content growth inside ticket thread keeps bottom pinned; manual scroll-up yields cleanly.
     await page.setViewportSize({ width: 390, height: 844 })

@@ -462,4 +462,211 @@ describe('useChatBottomAnchor', () => {
       else delete (window as { scrollY?: number }).scrollY
     }
   })
+
+  it('R3-02: shrinking outer height below current viewport when prev.scrollTop <= newMaxScroll never swallows a small user scroll-up', () => {
+    const fakeVv = new EventTarget() as EventTarget & { height: number; offsetTop: number; scale: number }
+    fakeVv.height = 568
+    fakeVv.offsetTop = 0
+    fakeVv.scale = 1
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+    const origInnerHeight = window.innerHeight
+    const origScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY')
+    const origScrollTo = window.scrollTo
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+
+    let currentScrollY = 0
+    let docScrollHeight = 1543 // maxScroll = 975
+    const listDocTop = 748 // initial bottom = 948 -> initial scrollY = 948 - 560 = 388
+    const listHeight = 200
+
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 568 })
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    window.scrollTo = ((opts?: ScrollToOptions | number, y?: number) => {
+      const next = typeof opts === 'object' && opts !== null ? (opts.top ?? currentScrollY) : (typeof y === 'number' ? y : currentScrollY)
+      currentScrollY = Math.max(0, Math.min(docScrollHeight - window.innerHeight, next))
+    }) as typeof window.scrollTo
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const tid = this.getAttribute?.('data-testid')
+      if (tid === 'thread-scroll') {
+        const top = listDocTop - currentScrollY
+        return { x: 0, y: top, top, left: 0, right: 320, bottom: top + listHeight, width: 320, height: listHeight, toJSON: () => ({}) } as DOMRect
+      }
+      if (tid === 'r302-msg') {
+        const bottom = listDocTop - currentScrollY + listHeight
+        return { x: 0, y: bottom - 80, top: bottom - 80, left: 0, right: 320, bottom, width: 320, height: 80, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this === document.documentElement || this === document.body) return docScrollHeight
+        return listHeight
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this === document.documentElement || this === document.body) return window.innerHeight
+        return listHeight
+      },
+    })
+
+    function ClampHarness() {
+      const { scrollRef, contentRef, onScroll } = useChatBottomAnchor({
+        scopeKey: 'u1:R302',
+        itemCount: 1,
+        lastItemKey: 1,
+      })
+      return (
+        <div ref={scrollRef} onScroll={onScroll} data-testid="thread-scroll">
+          <ul ref={contentRef as unknown as React.RefObject<HTMLUListElement>}>
+            <li data-testid="r302-msg">msg-1</li>
+          </ul>
+        </div>
+      )
+    }
+
+    try {
+      render(<ClampHarness />)
+      expect(currentScrollY).toBe(388)
+
+      // Reply box below thread shrinks by 100px (maxScroll 975 -> 875), still far above scrollY=388.
+      docScrollHeight = 1443
+      // User wheels UP 16px (388 -> 372).
+      currentScrollY = 372
+      fireEvent.scroll(window)
+
+      // Viewport height shrinks 568 -> 530 -> MUST NOT snap back down!
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 530 })
+      fakeVv.height = 530
+      act(() => {
+        fakeVv.dispatchEvent(new Event('resize'))
+      })
+      expect(currentScrollY).toBe(372)
+    } finally {
+      rectSpy.mockRestore()
+      window.scrollTo = origScrollTo
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (origScrollYDesc) Object.defineProperty(window, 'scrollY', origScrollYDesc)
+      else delete (window as { scrollY?: number }).scrollY
+    }
+  })
+
+  it('R3-04: real growth occurring before the VERY FIRST ResizeObserver delivery is detected and re-pinned', () => {
+    type EntryCb = (entries: ResizeObserverEntry[]) => void
+    const roObservers: Array<{ cb: EntryCb; targets: Element[] }> = []
+    class FirstCallbackGrowthRO {
+      private readonly cb: EntryCb
+      private readonly targets: Element[] = []
+      constructor(cb: EntryCb) {
+        this.cb = cb
+        roObservers.push({ cb, targets: this.targets })
+      }
+      observe(target: Element) {
+        this.targets.push(target)
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = FirstCallbackGrowthRO as unknown as typeof ResizeObserver
+
+    const fakeVv = new EventTarget() as EventTarget & { height: number; offsetTop: number; scale: number }
+    fakeVv.height = 568
+    fakeVv.offsetTop = 0
+    fakeVv.scale = 1
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+    const origInnerHeight = window.innerHeight
+    const origScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY')
+    const origScrollTo = window.scrollTo
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+
+    let currentScrollY = 0
+    let contentHeight = 180
+    let innerScrollH = 180
+    const listDocTop = 580 // initial bottom = 760 -> scrollY = 200
+    const docScrollHeight = 1400
+
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 568 })
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    window.scrollTo = ((opts?: ScrollToOptions | number, y?: number) => {
+      const next = typeof opts === 'object' && opts !== null ? (opts.top ?? currentScrollY) : (typeof y === 'number' ? y : currentScrollY)
+      currentScrollY = Math.max(0, Math.min(docScrollHeight - 568, next))
+    }) as typeof window.scrollTo
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const tid = this.getAttribute?.('data-testid')
+      if (tid === 'thread-scroll' || tid === 'thread-content') {
+        const top = listDocTop - currentScrollY
+        return { x: 0, y: top, top, left: 0, right: 320, bottom: top + contentHeight, width: 320, height: contentHeight, toJSON: () => ({}) } as DOMRect
+      }
+      if (tid === 'r304-msg') {
+        const bottom = listDocTop - currentScrollY + contentHeight
+        return { x: 0, y: bottom - 80, top: bottom - 80, left: 0, right: 320, bottom, width: 320, height: 80, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this === document.documentElement || this === document.body) return docScrollHeight
+        return innerScrollH
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this === document.documentElement || this === document.body) return 568
+        return 180
+      },
+    })
+
+    function EarlyGrowthHarness() {
+      const { scrollRef, contentRef, onScroll } = useChatBottomAnchor({
+        scopeKey: 'u1:R304',
+        itemCount: 1,
+        lastItemKey: 1,
+      })
+      return (
+        <div ref={scrollRef} onScroll={onScroll} data-testid="thread-scroll">
+          <ul ref={contentRef as unknown as React.RefObject<HTMLUListElement>} data-testid="thread-content">
+            <li data-testid="r304-msg">msg-1</li>
+          </ul>
+        </div>
+      )
+    }
+
+    try {
+      render(<EarlyGrowthHarness />)
+      const scrollEl = screen.getByTestId('thread-scroll')
+      expect(scrollEl.scrollTop).toBe(180)
+      expect(currentScrollY).toBe(200)
+
+      // Content grows by +64px BEFORE the very first ResizeObserver callback fires!
+      contentHeight = 244
+      innerScrollH = 244
+      act(() => {
+        for (const obs of roObservers) {
+          obs.cb(obs.targets.map((target) => ({
+            target,
+            contentRect: { width: 320, height: contentHeight } as DOMRectReadOnly,
+          } as ResizeObserverEntry)))
+        }
+      })
+      // MUST NOT skip the first RO callback when real size/scrollHeight changed!
+      expect(scrollEl.scrollTop).toBe(244)
+      expect(currentScrollY).toBe(264)
+    } finally {
+      rectSpy.mockRestore()
+      window.scrollTo = origScrollTo
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (origScrollYDesc) Object.defineProperty(window, 'scrollY', origScrollYDesc)
+      else delete (window as { scrollY?: number }).scrollY
+    }
+  })
 })
