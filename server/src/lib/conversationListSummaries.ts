@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import { prisma } from './prisma.js'
 
 const MAX_PREVIEW_CODE_POINTS = 120
@@ -75,31 +75,11 @@ type RawPreSalesLatestRow = {
 }
 
 /**
- * Batch-load latest public message preview and derived `readByCounterparty` for a page
- * of buyer pre-sales conversations using at most 2 index-backed queries (zero N+1):
- * 1) `CROSS JOIN LATERAL (... ORDER BY id DESC LIMIT 1)` over `PreSalesMessage_conversationId_id_idx`
- * 2) Verified `ConversationReceiptState` batch join (skipped when kill-switch is off or no row has an eligible latest buyer message)
+ * Parameterized `Prisma.Sql` builders shared verbatim between production batch queries
+ * and `EXPLAIN (ANALYZE, FORMAT JSON)` regression tests (eliminates SQL drift / false positives).
  */
-export async function loadPreSalesBuyerListSummariesBatch(
-  db: ReadDb,
-  input: {
-    conversations: ReadonlyArray<{ id: number; buyerUserId: number }>
-    receiptsEnabled: boolean
-    receiptEffectiveAt: Date
-  },
-): Promise<Map<number, ConversationListSummary<PreSalesLastMessagePreview>>> {
-  const result = new Map<number, ConversationListSummary<PreSalesLastMessagePreview>>()
-  const convById = new Map<number, { id: number; buyerUserId: number }>()
-  for (const conv of input.conversations) {
-    if (Number.isSafeInteger(conv.id) && conv.id > 0 && !convById.has(conv.id)) {
-      convById.set(conv.id, conv)
-      result.set(conv.id, { lastMessage: null, readByCounterparty: null })
-    }
-  }
-  const ids = [...convById.keys()]
-  if (ids.length === 0) return result
-
-  const latestRows = await db.$queryRaw<RawPreSalesLatestRow[]>`
+export function buildPreSalesLatestMessagesQuery(ids: number[]): Prisma.Sql {
+  return Prisma.sql`
     SELECT
       m."conversationId",
       m."id",
@@ -129,6 +109,114 @@ export async function loadPreSalesBuyerListSummariesBatch(
     ) m
     LEFT JOIN "Product" p ON p."id" = m."contextProductIdSnapshot"
   `
+}
+
+export function buildPreSalesVerifiedReceiptsQuery(eligibleIds: number[], receiptEffectiveAt: Date): Prisma.Sql {
+  return Prisma.sql`
+    SELECT r."conversationId", r."lastViewedPublicMessageId"
+    FROM "ConversationReceiptState" r
+    INNER JOIN "PreSalesConversation" c
+      ON c."id" = r."conversationId"
+    INNER JOIN "PreSalesMessage" m
+      ON m."id" = r."lastViewedPublicMessageId"
+      AND m."conversationId" = c."id"
+    WHERE r."conversationType" = 'pre_sales'
+      AND r."readerSide" = 'merchant'
+      AND r."conversationId" = ANY(${eligibleIds}::int[])
+      AND r."lastViewedPublicMessageId" > 0
+      AND m."kind" = 'message'
+      AND m."authorRole" = 'buyer'
+      AND m."senderType" = 'human'
+      AND m."authorUserId" = c."buyerUserId"
+      AND m."createdAt" >= ${receiptEffectiveAt}::timestamptz
+  `
+}
+
+export function buildSupportLatestPublicMessagesQuery(ids: number[]): Prisma.Sql {
+  // `SupportTicketMessage.createdAt` is TIMESTAMP(3) storing UTC wall clock; tag explicitly via
+  // `AT TIME ZONE 'UTC'` so both returned dates and cutoff comparisons are immune to PG session TimeZone.
+  return Prisma.sql`
+    SELECT
+      m."ticketId",
+      m."id",
+      m."kind",
+      m."authorRole",
+      m."authorUserId",
+      m."senderType",
+      m."body",
+      (m."createdAt" AT TIME ZONE 'UTC') AS "createdAt",
+      EXISTS (
+        SELECT 1 FROM "SupportTicketAttachment" a WHERE a."messageId" = m."id"
+      ) AS "hasAttachments"
+    FROM unnest(${ids}::int[]) AS req("ticketId")
+    CROSS JOIN LATERAL (
+      SELECT
+        sm."ticketId",
+        sm."id",
+        sm."kind",
+        sm."authorRole",
+        sm."authorUserId",
+        sm."senderType",
+        sm."body",
+        sm."createdAt"
+      FROM "SupportTicketMessage" sm
+      WHERE sm."ticketId" = req."ticketId"
+        AND sm."visibility" = 'public'
+      ORDER BY sm."id" DESC
+      LIMIT 1
+    ) m
+  `
+}
+
+export function buildSupportVerifiedReceiptsQuery(eligibleIds: number[], receiptEffectiveAt: Date): Prisma.Sql {
+  return Prisma.sql`
+    SELECT r."conversationId", r."lastViewedPublicMessageId"
+    FROM "ConversationReceiptState" r
+    INNER JOIN "SupportTicket" t
+      ON t."id" = r."conversationId"
+      AND t."channel" = 'merchant'
+    INNER JOIN "SupportTicketMessage" m
+      ON m."id" = r."lastViewedPublicMessageId"
+      AND m."ticketId" = t."id"
+    WHERE r."conversationType" = 'support'
+      AND r."readerSide" = 'merchant'
+      AND r."conversationId" = ANY(${eligibleIds}::int[])
+      AND r."lastViewedPublicMessageId" > 0
+      AND m."kind" = 'message'
+      AND m."visibility" = 'public'
+      AND m."authorRole" = 'user'
+      AND m."senderType" = 'human'
+      AND m."authorUserId" = t."requesterUserId"
+      AND (m."createdAt" AT TIME ZONE 'UTC') >= ${receiptEffectiveAt}::timestamptz
+  `
+}
+
+/**
+ * Batch-load latest public message preview and derived `readByCounterparty` for a page
+ * of buyer pre-sales conversations using at most 2 index-backed queries (zero N+1):
+ * 1) `CROSS JOIN LATERAL (... ORDER BY id DESC LIMIT 1)` over `PreSalesMessage_conversationId_id_idx`
+ * 2) Verified `ConversationReceiptState` batch join (skipped when kill-switch is off or no row has an eligible latest buyer message)
+ */
+export async function loadPreSalesBuyerListSummariesBatch(
+  db: ReadDb,
+  input: {
+    conversations: ReadonlyArray<{ id: number; buyerUserId: number }>
+    receiptsEnabled: boolean
+    receiptEffectiveAt: Date
+  },
+): Promise<Map<number, ConversationListSummary<PreSalesLastMessagePreview>>> {
+  const result = new Map<number, ConversationListSummary<PreSalesLastMessagePreview>>()
+  const convById = new Map<number, { id: number; buyerUserId: number }>()
+  for (const conv of input.conversations) {
+    if (Number.isSafeInteger(conv.id) && conv.id > 0 && !convById.has(conv.id)) {
+      convById.set(conv.id, conv)
+      result.set(conv.id, { lastMessage: null, readByCounterparty: null })
+    }
+  }
+  const ids = [...convById.keys()]
+  if (ids.length === 0) return result
+
+  const latestRows = await db.$queryRaw<RawPreSalesLatestRow[]>(buildPreSalesLatestMessagesQuery(ids))
 
   const cutoffMs = input.receiptEffectiveAt.getTime()
   const eligibleLatestByConvId = new Map<number, number>()
@@ -187,24 +275,9 @@ export async function loadPreSalesBuyerListSummariesBatch(
   const eligibleIds = [...eligibleLatestByConvId.keys()]
   if (input.receiptsEnabled && eligibleIds.length > 0) {
     // Defense-in-depth batch join: stored watermark must point to an eligible post-cutoff buyer human message.
-    const verifiedReceipts = await db.$queryRaw<Array<{ conversationId: number; lastViewedPublicMessageId: number }>>`
-      SELECT r."conversationId", r."lastViewedPublicMessageId"
-      FROM "ConversationReceiptState" r
-      INNER JOIN "PreSalesConversation" c
-        ON c."id" = r."conversationId"
-      INNER JOIN "PreSalesMessage" m
-        ON m."id" = r."lastViewedPublicMessageId"
-        AND m."conversationId" = c."id"
-      WHERE r."conversationType" = 'pre_sales'
-        AND r."readerSide" = 'merchant'
-        AND r."conversationId" = ANY(${eligibleIds}::int[])
-        AND r."lastViewedPublicMessageId" > 0
-        AND m."kind" = 'message'
-        AND m."authorRole" = 'buyer'
-        AND m."senderType" = 'human'
-        AND m."authorUserId" = c."buyerUserId"
-        AND m."createdAt" >= ${input.receiptEffectiveAt}::timestamptz
-    `
+    const verifiedReceipts = await db.$queryRaw<Array<{ conversationId: number; lastViewedPublicMessageId: number }>>(
+      buildPreSalesVerifiedReceiptsQuery(eligibleIds, input.receiptEffectiveAt),
+    )
     for (const receipt of verifiedReceipts) {
       const convId = Number(receipt.conversationId)
       const latestId = eligibleLatestByConvId.get(convId)
@@ -257,39 +330,7 @@ export async function loadSupportRequesterListSummariesBatch(
   const ids = [...ticketById.keys()]
   if (ids.length === 0) return result
 
-  // `SupportTicketMessage.createdAt` is TIMESTAMP(3) storing UTC wall clock; tag explicitly via
-  // `AT TIME ZONE 'UTC'` so both returned dates and cutoff comparisons are immune to PG session TimeZone.
-  const latestRows = await db.$queryRaw<RawSupportLatestRow[]>`
-    SELECT
-      m."ticketId",
-      m."id",
-      m."kind",
-      m."authorRole",
-      m."authorUserId",
-      m."senderType",
-      m."body",
-      (m."createdAt" AT TIME ZONE 'UTC') AS "createdAt",
-      EXISTS (
-        SELECT 1 FROM "SupportTicketAttachment" a WHERE a."messageId" = m."id"
-      ) AS "hasAttachments"
-    FROM unnest(${ids}::int[]) AS req("ticketId")
-    CROSS JOIN LATERAL (
-      SELECT
-        sm."ticketId",
-        sm."id",
-        sm."kind",
-        sm."authorRole",
-        sm."authorUserId",
-        sm."senderType",
-        sm."body",
-        sm."createdAt"
-      FROM "SupportTicketMessage" sm
-      WHERE sm."ticketId" = req."ticketId"
-        AND sm."visibility" = 'public'
-      ORDER BY sm."id" DESC
-      LIMIT 1
-    ) m
-  `
+  const latestRows = await db.$queryRaw<RawSupportLatestRow[]>(buildSupportLatestPublicMessagesQuery(ids))
 
   const cutoffMs = input.receiptEffectiveAt.getTime()
   const eligibleLatestByTicketId = new Map<number, number>()
@@ -347,26 +388,9 @@ export async function loadSupportRequesterListSummariesBatch(
   const eligibleIds = [...eligibleLatestByTicketId.keys()]
   if (input.receiptsEnabled && eligibleIds.length > 0) {
     // Defense-in-depth batch join: platform tickets & rogue pointers can never yield `true`.
-    const verifiedReceipts = await db.$queryRaw<Array<{ conversationId: number; lastViewedPublicMessageId: number }>>`
-      SELECT r."conversationId", r."lastViewedPublicMessageId"
-      FROM "ConversationReceiptState" r
-      INNER JOIN "SupportTicket" t
-        ON t."id" = r."conversationId"
-        AND t."channel" = 'merchant'
-      INNER JOIN "SupportTicketMessage" m
-        ON m."id" = r."lastViewedPublicMessageId"
-        AND m."ticketId" = t."id"
-      WHERE r."conversationType" = 'support'
-        AND r."readerSide" = 'merchant'
-        AND r."conversationId" = ANY(${eligibleIds}::int[])
-        AND r."lastViewedPublicMessageId" > 0
-        AND m."kind" = 'message'
-        AND m."visibility" = 'public'
-        AND m."authorRole" = 'user'
-        AND m."senderType" = 'human'
-        AND m."authorUserId" = t."requesterUserId"
-        AND (m."createdAt" AT TIME ZONE 'UTC') >= ${input.receiptEffectiveAt}::timestamptz
-    `
+    const verifiedReceipts = await db.$queryRaw<Array<{ conversationId: number; lastViewedPublicMessageId: number }>>(
+      buildSupportVerifiedReceiptsQuery(eligibleIds, input.receiptEffectiveAt),
+    )
     for (const receipt of verifiedReceipts) {
       const ticketId = Number(receipt.conversationId)
       const latestId = eligibleLatestByTicketId.get(ticketId)

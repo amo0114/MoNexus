@@ -10,12 +10,24 @@ CREATE OR REPLACE FUNCTION public.support_ticket_message_sync_last_visible_activ
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
+DECLARE
+  v_current TIMESTAMP(3);
 BEGIN
   IF NEW."visibility" = 'public' THEN
-    UPDATE public."SupportTicket"
-    SET "lastVisibleActivityAt" = GREATEST("lastVisibleActivityAt", NEW."createdAt")
+    -- Lock the parent ticket row before comparing so concurrent backfill cannot
+    -- lower a stale column default past NEW."createdAt" under small clock skew.
+    SELECT "lastVisibleActivityAt"
+    INTO v_current
+    FROM public."SupportTicket"
     WHERE "id" = NEW."ticketId"
-      AND "lastVisibleActivityAt" < NEW."createdAt";
+    FOR NO KEY UPDATE;
+
+    IF FOUND AND v_current < NEW."createdAt" THEN
+      UPDATE public."SupportTicket"
+      SET "lastVisibleActivityAt" = NEW."createdAt"
+      WHERE "id" = NEW."ticketId"
+        AND "lastVisibleActivityAt" < NEW."createdAt";
+    END IF;
   END IF;
   RETURN NEW;
 END;

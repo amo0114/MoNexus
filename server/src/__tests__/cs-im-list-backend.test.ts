@@ -2,9 +2,15 @@ import { readFileSync } from 'node:fs'
 import pathMod from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
+import { Prisma } from '@prisma/client'
+import { Client } from 'pg'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config/index.js'
 import {
+  buildPreSalesLatestMessagesQuery,
+  buildPreSalesVerifiedReceiptsQuery,
+  buildSupportLatestPublicMessagesQuery,
+  buildSupportVerifiedReceiptsQuery,
   loadSupportRequesterListSummariesBatch,
   normalizePreviewText,
 } from '../lib/conversationListSummaries.js'
@@ -950,123 +956,37 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       'SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx',
     ])
 
-    // 3b) P2-03: EXPLAIN (ANALYZE, FORMAT JSON) on the FULL actual parameterized production SQL
-    // (including EXISTS attachments, LEFT JOIN Product, and full verified ConversationReceiptState JOINs)
-    // WITHOUT forcing enable_seqscan = off for the LATERAL & receipt queries!
-    const [supportPreviewAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
-      EXPLAIN (ANALYZE, FORMAT JSON)
-      SELECT
-        m."ticketId",
-        m."id",
-        m."kind",
-        m."authorRole",
-        m."authorUserId",
-        m."senderType",
-        m."body",
-        (m."createdAt" AT TIME ZONE 'UTC') AS "createdAt",
-        EXISTS (
-          SELECT 1 FROM "SupportTicketAttachment" a WHERE a."messageId" = m."id"
-        ) AS "hasAttachments"
-      FROM unnest(${createdTicketIds}::int[]) AS req("ticketId")
-      CROSS JOIN LATERAL (
-        SELECT
-          sm."ticketId",
-          sm."id",
-          sm."kind",
-          sm."authorRole",
-          sm."authorUserId",
-          sm."senderType",
-          sm."body",
-          sm."createdAt"
-        FROM "SupportTicketMessage" sm
-        WHERE sm."ticketId" = req."ticketId"
-          AND sm."visibility" = 'public'
-        ORDER BY sm."id" DESC
-        LIMIT 1
-      ) m
-    `
+    // 3b) P2-03 / R2-P2-02: EXPLAIN (ANALYZE, FORMAT JSON) directly on the SHARED production Prisma.Sql builders
+    // (zero copied SQL between production and tests, WITHOUT forcing enable_seqscan = off)!
+    const [supportPreviewAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>(
+      Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${buildSupportLatestPublicMessagesQuery(createdTicketIds)}`,
+    )
     const supportPreviewNodes = collectPlanNodes(supportPreviewAnalyze['QUERY PLAN'][0].Plan)
     expect(supportPreviewNodes.some((n) => n.indexName === 'SupportTicketMessage_ticketId_visibility_id_idx')).toBe(true)
     expect(supportPreviewNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
 
-    const [preSalesPreviewAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
-      EXPLAIN (ANALYZE, FORMAT JSON)
-      SELECT
-        m."conversationId",
-        m."id",
-        m."kind",
-        m."authorRole",
-        m."authorUserId",
-        m."senderType",
-        m."body",
-        m."createdAt",
-        p."name" AS "contextProductName"
-      FROM unnest(${createdPreSalesIds}::int[]) AS req("conversationId")
-      CROSS JOIN LATERAL (
-        SELECT
-          pm."conversationId",
-          pm."id",
-          pm."kind",
-          pm."authorRole",
-          pm."authorUserId",
-          pm."senderType",
-          pm."body",
-          pm."createdAt",
-          pm."contextProductIdSnapshot"
-        FROM "PreSalesMessage" pm
-        WHERE pm."conversationId" = req."conversationId"
-        ORDER BY pm."id" DESC
-        LIMIT 1
-      ) m
-      LEFT JOIN "Product" p ON p."id" = m."contextProductIdSnapshot"
-    `
+    const [preSalesPreviewAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>(
+      Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${buildPreSalesLatestMessagesQuery(createdPreSalesIds)}`,
+    )
     const preSalesPreviewNodes = collectPlanNodes(preSalesPreviewAnalyze['QUERY PLAN'][0].Plan)
     expect(preSalesPreviewNodes.some((n) => n.indexName === 'PreSalesMessage_conversationId_id_idx')).toBe(true)
     expect(preSalesPreviewNodes.some((n) => n.nodeType === 'Sort')).toBe(false)
 
-    const [supportReceiptJoinAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
-      EXPLAIN (ANALYZE, FORMAT JSON)
-      SELECT r."conversationId", r."lastViewedPublicMessageId"
-      FROM "ConversationReceiptState" r
-      INNER JOIN "SupportTicket" t
-        ON t."id" = r."conversationId"
-        AND t."channel" = 'merchant'
-      INNER JOIN "SupportTicketMessage" m
-        ON m."id" = r."lastViewedPublicMessageId"
-        AND m."ticketId" = t."id"
-      WHERE r."conversationType" = 'support'
-        AND r."readerSide" = 'merchant'
-        AND r."conversationId" = ANY(${createdTicketIds}::int[])
-        AND r."lastViewedPublicMessageId" > 0
-        AND m."kind" = 'message'
-        AND m."visibility" = 'public'
-        AND m."authorRole" = 'user'
-        AND m."senderType" = 'human'
-        AND m."authorUserId" = t."requesterUserId"
-        AND (m."createdAt" AT TIME ZONE 'UTC') >= ${CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT}::timestamptz
-    `
+    const [supportReceiptJoinAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>(
+      Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${buildSupportVerifiedReceiptsQuery(
+        createdTicketIds,
+        CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+      )}`,
+    )
     const supportReceiptNodes = collectPlanNodes(supportReceiptJoinAnalyze['QUERY PLAN'][0].Plan)
     expect(supportReceiptNodes.some((n) => n.indexName === 'ConversationReceiptState_type_side_conv_key')).toBe(true)
 
-    const [preSalesReceiptJoinAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>`
-      EXPLAIN (ANALYZE, FORMAT JSON)
-      SELECT r."conversationId", r."lastViewedPublicMessageId"
-      FROM "ConversationReceiptState" r
-      INNER JOIN "PreSalesConversation" c
-        ON c."id" = r."conversationId"
-      INNER JOIN "PreSalesMessage" m
-        ON m."id" = r."lastViewedPublicMessageId"
-        AND m."conversationId" = c."id"
-      WHERE r."conversationType" = 'pre_sales'
-        AND r."readerSide" = 'merchant'
-        AND r."conversationId" = ANY(${createdPreSalesIds}::int[])
-        AND r."lastViewedPublicMessageId" > 0
-        AND m."kind" = 'message'
-        AND m."authorRole" = 'buyer'
-        AND m."senderType" = 'human'
-        AND m."authorUserId" = c."buyerUserId"
-        AND m."createdAt" >= ${CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT}::timestamptz
-    `
+    const [preSalesReceiptJoinAnalyze] = await prisma.$queryRaw<Array<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>>(
+      Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${buildPreSalesVerifiedReceiptsQuery(
+        createdPreSalesIds,
+        CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+      )}`,
+    )
     const preSalesReceiptNodes = collectPlanNodes(preSalesReceiptJoinAnalyze['QUERY PLAN'][0].Plan)
     expect(preSalesReceiptNodes.some((n) => n.indexName === 'ConversationReceiptState_type_side_conv_key')).toBe(true)
 
@@ -1184,12 +1104,15 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
     })
 
     // Execute the exact backfill migration SQL (20261224120200_backfill_support_ticket_last_visible_activity_at)
+    // via a pg.Client (Simple Query Protocol, matching prisma migrate deploy autocommit DO $$ COMMIT behavior)
     // while observing real pg_locks via a temporary BEFORE UPDATE trigger to prove ZERO AccessExclusiveLock (P2-02).
     const backfillPath = pathMod.resolve(
       pathMod.dirname(fileURLToPath(import.meta.url)),
       '../../prisma/migrations/20261224120200_backfill_support_ticket_last_visible_activity_at/migration.sql',
     )
     const backfillSql = readFileSync(backfillPath, 'utf8')
+    const simplePg = new Client({ connectionString: process.env.DATABASE_URL })
+    await simplePg.connect()
     let observedLocks: string[] = []
     try {
       await prisma.$executeRawUnsafe(
@@ -1218,12 +1141,13 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
         FOR EACH STATEMENT
         EXECUTE FUNCTION public._test_record_backfill_locks();
       `)
-      await prisma.$executeRawUnsafe(backfillSql)
+      await simplePg.query(backfillSql)
       const lockRows = await prisma.$queryRawUnsafe<Array<{ mode: string }>>(
         'SELECT DISTINCT mode FROM public._test_backfill_lock_audit ORDER BY mode',
       )
       observedLocks = lockRows.map((r) => r.mode)
     } finally {
+      await simplePg.end()
       await prisma.$executeRawUnsafe(
         'DROP TRIGGER IF EXISTS _test_record_backfill_locks_trg ON public."SupportTicket";',
       )
@@ -1237,6 +1161,170 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
     const afterBf2 = await prisma.supportTicket.findUniqueOrThrow({ where: { id: tNoPublic.id } })
     expect(afterBf1.lastVisibleActivityAt.toISOString()).toBe(tPublic.toISOString())
     expect(afterBf2.lastVisibleActivityAt.toISOString()).toBe(tCreated.toISOString())
+
+    // R2-P1-01 + R2-P2-01:
+    // 1) R2-P1-01: Concurrent legacy public reply holds FOR UPDATE on ticket1 (in Batch 1), inserts a new
+    //    public message (trigger advances lastVisibleActivityAt), and commits while backfill is waiting on
+    //    that lock. Backfill's separate post-lock READ COMMITTED statement MUST see the new committed reply
+    //    and NEVER overwrite it back to the historical timestamp!
+    // 2) R2-P2-01: Two tickets at explicit IDs 100101 (Batch 1) and 101101 (Batch 2). While Batch 2 is
+    //    blocked on 101101, Batch 1 MUST have already committed so `FOR UPDATE NOWAIT` on 100101 succeeds
+    //    immediately (zero 55P03) and observes its committed backfilled value!
+    const batch1Id = 100101
+    const batch2Id = 101101
+    const tHist = new Date('2026-11-01T00:00:00.000Z')
+    const tStaleDefault = new Date('2026-12-23T22:00:00.000Z')
+    const tConcurrentPublic = new Date('2026-12-23T22:51:35.092Z')
+
+    await prisma.supportTicket.createMany({
+      data: [
+        {
+          id: batch1Id,
+          ticketNo: `MNTK20261224-B1${randomUUID().slice(0, 6).toUpperCase()}`,
+          channel: 'platform',
+          requesterUserId: buyer.user.id,
+          requesterRole: 'user',
+          category: 'other',
+          subject: '批次1并发回填工单',
+          firstResponseDueAt: new Date(tHist.getTime() + 86_400_000),
+          createdAt: tHist,
+          lastActivityAt: tHist,
+          lastVisibleActivityAt: tStaleDefault,
+          requestKey: `b1-${randomUUID()}`,
+          requestHash: 'a'.repeat(64),
+        },
+        {
+          id: batch2Id,
+          ticketNo: `MNTK20261224-B2${randomUUID().slice(0, 6).toUpperCase()}`,
+          channel: 'platform',
+          requesterUserId: buyer.user.id,
+          requesterRole: 'user',
+          category: 'other',
+          subject: '批次2跨批锁释放工单',
+          firstResponseDueAt: new Date(tHist.getTime() + 86_400_000),
+          createdAt: tHist,
+          lastActivityAt: tHist,
+          lastVisibleActivityAt: tStaleDefault,
+          requestKey: `b2-${randomUUID()}`,
+          requestHash: 'b'.repeat(64),
+        },
+      ],
+    })
+    await prisma.supportTicketMessage.createMany({
+      data: [
+        {
+          ticketId: batch1Id,
+          authorUserId: buyer.user.id,
+          authorRole: 'user',
+          senderType: 'human',
+          kind: 'message',
+          visibility: 'public',
+          body: '批次1历史公开消息',
+          createdAt: tHist,
+        },
+        {
+          ticketId: batch2Id,
+          authorUserId: buyer.user.id,
+          authorRole: 'user',
+          senderType: 'human',
+          kind: 'message',
+          visibility: 'public',
+          body: '批次2历史公开消息',
+          createdAt: tHist,
+        },
+      ],
+    })
+
+    const waitBlocked = async (waitingPid: number, blockerPid: number) => {
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const rows = await prisma.$queryRaw<Array<{ blocked: boolean }>>`
+          SELECT (${blockerPid}::int4 = ANY(pg_blocking_pids(${waitingPid}::int4))) AS blocked
+        `
+        if (rows[0]?.blocked) return true
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      return false
+    }
+
+    const legacyWriter = new Client({ connectionString: process.env.DATABASE_URL })
+    const batch2Blocker = new Client({ connectionString: process.env.DATABASE_URL })
+    const backfillRunner = new Client({ connectionString: process.env.DATABASE_URL })
+    const batch1Prober = new Client({ connectionString: process.env.DATABASE_URL })
+    await Promise.all([
+      legacyWriter.connect(),
+      batch2Blocker.connect(),
+      backfillRunner.connect(),
+      batch1Prober.connect(),
+    ])
+    let backfillPromise: Promise<unknown> | null = null
+    try {
+      const writerPid = (await legacyWriter.query<{ pid: number }>('SELECT pg_backend_pid()::int4 AS pid')).rows[0].pid
+      const blockerPid = (await batch2Blocker.query<{ pid: number }>('SELECT pg_backend_pid()::int4 AS pid')).rows[0].pid
+      const runnerPid = (await backfillRunner.query<{ pid: number }>('SELECT pg_backend_pid()::int4 AS pid')).rows[0].pid
+
+      // Hold FOR UPDATE on Batch 1 ticket (simulating in-flight legacy public reply) AND Batch 2 ticket (to pause Batch 2).
+      await legacyWriter.query('BEGIN')
+      await legacyWriter.query('SELECT "id" FROM public."SupportTicket" WHERE "id" = $1 FOR UPDATE', [batch1Id])
+      // Legacy public reply writes SupportTicketMessage (trigger advances lastVisibleActivityAt) + bumps only lastActivityAt.
+      await legacyWriter.query(
+        `INSERT INTO public."SupportTicketMessage" ("ticketId", "authorUserId", "authorRole", "senderType", "kind", "visibility", "body", "createdAt")
+         VALUES ($1, $2, 'user', 'human', 'message', 'public', '并发旧服务公开回复', ($3::timestamptz AT TIME ZONE 'UTC'))`,
+        [batch1Id, buyer.user.id, tConcurrentPublic.toISOString()],
+      )
+      await legacyWriter.query(
+        `UPDATE public."SupportTicket" SET "lastActivityAt" = ($2::timestamptz AT TIME ZONE 'UTC') WHERE "id" = $1`,
+        [batch1Id, tConcurrentPublic.toISOString()],
+      )
+
+      await batch2Blocker.query('BEGIN')
+      await batch2Blocker.query('SELECT "id" FROM public."SupportTicket" WHERE "id" = $1 FOR UPDATE', [batch2Id])
+
+      // Start the real backfill migration SQL; Batch 1 MUST block waiting on legacyWriter (writerPid).
+      backfillPromise = backfillRunner.query(backfillSql)
+      expect(await waitBlocked(runnerPid, writerPid)).toBe(true)
+
+      // Commit the concurrent legacy public reply! Batch 1 wakes up, computes fresh post-lock snapshot, and COMMITs!
+      await legacyWriter.query('COMMIT')
+
+      // Backfill now advances to Batch 2 and blocks waiting on batch2Blocker (blockerPid).
+      expect(await waitBlocked(runnerPid, blockerPid)).toBe(true)
+
+      // R2-P2-01 proof: WHILE Batch 2 is STILL blocked, Batch 1 row lock MUST ALREADY be released (NOWAIT succeeds!)
+      // AND R2-P1-01 proof: Batch 1's lastVisibleActivityAt MUST preserve tConcurrentPublic (NEVER overwritten to tHist!).
+      await batch1Prober.query('BEGIN')
+      const probeRes = await batch1Prober.query<{ id: number; visibleAt: Date }>(
+        `SELECT "id", ("lastVisibleActivityAt" AT TIME ZONE 'UTC') AS "visibleAt"
+         FROM public."SupportTicket"
+         WHERE "id" = $1
+         FOR UPDATE NOWAIT`,
+        [batch1Id],
+      )
+      await batch1Prober.query('ROLLBACK')
+      expect(probeRes.rows).toHaveLength(1)
+      expect(probeRes.rows[0].visibleAt.toISOString()).toBe(tConcurrentPublic.toISOString())
+
+      // Unblock Batch 2 and wait for backfill to finish completely.
+      await batch2Blocker.query('COMMIT')
+      await backfillPromise
+      backfillPromise = null
+
+      const finalBatch1 = await prisma.supportTicket.findUniqueOrThrow({ where: { id: batch1Id } })
+      const finalBatch2 = await prisma.supportTicket.findUniqueOrThrow({ where: { id: batch2Id } })
+      expect(finalBatch1.lastVisibleActivityAt.toISOString()).toBe(tConcurrentPublic.toISOString())
+      expect(finalBatch2.lastVisibleActivityAt.toISOString()).toBe(tHist.toISOString())
+    } finally {
+      await legacyWriter.query('ROLLBACK').catch(() => {})
+      await batch2Blocker.query('ROLLBACK').catch(() => {})
+      await batch1Prober.query('ROLLBACK').catch(() => {})
+      if (backfillPromise) await Promise.allSettled([backfillPromise])
+      await Promise.allSettled([
+        legacyWriter.end(),
+        batch2Blocker.end(),
+        backfillRunner.end(),
+        batch1Prober.end(),
+      ])
+    }
 
     // P1-01 rolling-deploy / rollback compatibility:
     // 1) Legacy INSERT omitting lastVisibleActivityAt under Asia/Shanghai PG session stores exact UTC (no +8h drift).
