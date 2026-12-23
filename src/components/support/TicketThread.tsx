@@ -171,7 +171,7 @@ export default function TicketThread({
                 <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
                   {item.noteLabel && <span className="font-semibold text-[var(--color-warning-text)]">{item.noteLabel} · </span>}
                   {item.isAi && (
-                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]" data-testid="ai-sender-badge">
+                    <span className={`inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold ${CHAT_ACTION_LINK_CLASS}`} data-testid="ai-sender-badge">
                       <Bot className="w-3 h-3" aria-hidden="true" />AI
                     </span>
                   )}

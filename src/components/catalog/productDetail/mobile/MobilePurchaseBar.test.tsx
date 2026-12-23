@@ -243,4 +243,66 @@ describe('MobilePurchaseBar Slot-1 customer service entry & swap guard', () => {
     expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
     expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
   })
+
+  it('R2-05: keeps settled presales Slot-1 visually frozen and disabled during temporary loading while support modal is open', () => {
+    const openPreSales = vi.fn()
+    const onOpenSupport = vi.fn()
+    const available = makeController({ openPreSales })
+    const reprobing = makeController({
+      entry: null,
+      status: 'loading',
+      loading: true,
+      available: false,
+      aiEnabled: false,
+      openPreSales,
+    })
+
+    const { rerender } = render(
+      <MobilePurchaseBar
+        {...baseProps}
+        onOpenSupport={onOpenSupport}
+        preSalesEntry={available}
+        supportModalOpen={false}
+      />,
+    )
+    expect(screen.getByTestId('presales-entry-button')).toBeEnabled()
+
+    // Mid-page button opens support modal while settled on presales.
+    rerender(
+      <MobilePurchaseBar
+        {...baseProps}
+        onOpenSupport={onOpenSupport}
+        preSalesEntry={available}
+        supportModalOpen={true}
+      />,
+    )
+    // Controller enters temporary loading re-probe while modal is still open -> stays presales visually (disabled, no skeleton flash!).
+    rerender(
+      <MobilePurchaseBar
+        {...baseProps}
+        onOpenSupport={onOpenSupport}
+        preSalesEntry={reprobing}
+        supportModalOpen={true}
+      />,
+    )
+    expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
+    const frozenBtn = screen.getByTestId('presales-entry-button')
+    expect(frozenBtn).toBeDisabled()
+    expect(frozenBtn).toHaveTextContent('客服')
+    expect(frozenBtn).toHaveTextContent('AI')
+    fireEvent.click(frozenBtn)
+    expect(openPreSales).not.toHaveBeenCalled()
+    expect(onOpenSupport).not.toHaveBeenCalled()
+
+    // Once re-probe finishes available again, button re-enables cleanly.
+    rerender(
+      <MobilePurchaseBar
+        {...baseProps}
+        onOpenSupport={onOpenSupport}
+        preSalesEntry={available}
+        supportModalOpen={false}
+      />,
+    )
+    expect(screen.getByTestId('presales-entry-button')).toBeEnabled()
+  })
 })

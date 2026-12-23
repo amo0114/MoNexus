@@ -345,9 +345,11 @@ export interface PreSalesChatPanelProps {
   /** Safe internal return path used by mobile immersive AppBar back button. */
   returnTo?: string
   returnLabel?: string
+  /** Optional same-session draft carried across `/pre-sales/new -> /pre-sales/:convNo` creation (R2-01). */
+  initialDraft?: string
   /** Hide inline product/switch bar on desktop `≥1024px` where `PreSalesRightRail` hosts the sole product cards. */
   hideInlineProductContext?: boolean
-  onConversationCreated?: (detail: PreSalesBuyerDetail) => void
+  onConversationCreated?: (detail: PreSalesBuyerDetail, preservedDraft?: string) => void
   onSyncSnapshotChange?: (snapshot: PreSalesPanelSyncSnapshot) => void
   /** Exposes the panel's single idempotent switch handler to the desktop right rail. */
   switchProductActionRef?: React.MutableRefObject<(() => void) | null>
@@ -379,6 +381,7 @@ export default function PreSalesChatPanel({
   mobileImmersive = false,
   returnTo = '/support?tab=pre-sales',
   returnLabel = '返回客服消息',
+  initialDraft = '',
   hideInlineProductContext = false,
   onConversationCreated,
   onSyncSnapshotChange,
@@ -399,7 +402,7 @@ export default function PreSalesChatPanel({
     message: string
     fatal: boolean
   } | null>(null)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(() => initialDraft)
   const [sending, setSending] = useState(false)
   const [localOutgoing, setLocalOutgoing] = useState<LocalOutgoingMessage | null>(null)
   const [manualProductCollapsed, setManualProductCollapsed] = useState(false)
@@ -432,9 +435,13 @@ export default function PreSalesChatPanel({
       ? 'min-h-0 overflow-hidden'
       : 'min-h-min'
   const prevKeyboardOpenRef = useRef(keyboardOpen)
+  const isUltraCompactKeyboardRef = useRef(isUltraCompactKeyboard)
+  isUltraCompactKeyboardRef.current = isUltraCompactKeyboard
   const localSendSeqRef = useRef(0)
   const draftRef = useRef(draft)
   draftRef.current = draft
+  const initialDraftRef = useRef(initialDraft)
+  const mountedDraftScopeRef = useRef<string | null>(null)
 
   const panelRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -530,7 +537,14 @@ export default function PreSalesChatPanel({
     switchIntent.current.reset()
     pendingUnknownSendRef.current = null
     lastAppliedPromptRef.current = null
-    setDraft('')
+    const draftScopeKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}`
+    if (mountedDraftScopeRef.current === null) {
+      mountedDraftScopeRef.current = draftScopeKey
+      setDraft(initialDraftRef.current)
+    } else {
+      mountedDraftScopeRef.current = draftScopeKey
+      setDraft('')
+    }
     sendingRef.current = false
     setSending(false)
     setLocalOutgoing(null)
@@ -652,13 +666,17 @@ export default function PreSalesChatPanel({
     return true
   }, [])
 
+  const getActiveScrollContainer = useCallback((): HTMLDivElement | null => {
+    return isUltraCompactKeyboardRef.current ? panelRef.current : scrollRef.current
+  }, [])
+
   const advanceReadCursorIfVisible = useCallback((targetNo: string, nextDetail: PreSalesBuyerDetail, reqSessionKey: string | null, reqVisitGen: number) => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const maxId = maxMessageIdOf(nextDetail.messages)
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
-    const el = scrollRef.current
-    // P2-01 + P2-R2-01: NEVER advance /read before the message list is mounted, scrolled near bottom,
-    // AND the bottom of the thread actually intersects the visible viewport (outer + inner scroll).
+    const el = getActiveScrollContainer()
+    // P2-01 + P2-R2-01 + R2-03: NEVER advance /read before the active scroll container is mounted,
+    // scrolled near bottom, AND the bottom of the thread actually intersects the visible viewport.
     if (!el || !isThreadBottomActuallyVisible(el)) return
     lastReadSentRef.current = maxId
     void markBuyerPreSalesRead(targetNo, maxId)
@@ -675,7 +693,7 @@ export default function PreSalesChatPanel({
         // Keep monotonic cursor conservative on transient failure; allow retry next sync.
         if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
       })
-  }, [isThreadBottomActuallyVisible, refreshSupportUnread])
+  }, [getActiveScrollContainer, isThreadBottomActuallyVisible, refreshSupportUnread])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
@@ -869,7 +887,7 @@ export default function PreSalesChatPanel({
       return
     }
     const checkAndAdvance = () => {
-      const el = scrollRef.current
+      const el = getActiveScrollContainer()
       if (!el) return
       if (isThreadBottomActuallyVisible(el)) {
         advanceReadCursorIfVisible(conversationNo, detail, currentSessionKey, visitGenRef.current)
@@ -903,7 +921,7 @@ export default function PreSalesChatPanel({
       vv?.removeEventListener('scroll', checkAndAdvance)
       observer?.disconnect()
     }
-  }, [detail, conversationNo, currentSessionKey, advanceReadCursorIfVisible, isThreadBottomActuallyVisible])
+  }, [detail, conversationNo, currentSessionKey, isUltraCompactKeyboard, advanceReadCursorIfVisible, getActiveScrollContainer, isThreadBottomActuallyVisible])
 
   const effectiveMerchantId = detail?.merchantId ?? merchantId
   const effectiveMerchantName = detail?.merchantName ?? merchantName ?? '店铺售前咨询'
@@ -1098,7 +1116,10 @@ export default function PreSalesChatPanel({
       }))
       scrollThreadToBottom()
     }
-    const markLocalUncertain = (errorMessage?: string, attemptedVersions?: Array<string | undefined>) => {
+    const markLocalUncertain = (
+      errorMessage?: string,
+      authoritativeAttemptedVersions?: Array<string | undefined>,
+    ) => {
       if (isAuthoritativelyClosed()) {
         setLocalOutgoing(null)
         return
@@ -1111,10 +1132,15 @@ export default function PreSalesChatPanel({
         errorMessage,
         priorMaxMessageId: localPriorMaxMessageId,
         contextProductIdSnapshot: localContextProductId,
-        attemptedDisclosureVersions: mergeAttemptedVersions(
-          prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
-          attemptedVersions ?? matchingPending?.attemptedDisclosureVersions,
-        ),
+        // R2-02: replace with authoritative attemptedDisclosureVersions from nextPending/matchingPending
+        // instead of merging prior `sending` attempts so deterministic 429 rejections never pollute dedupe.
+        attemptedDisclosureVersions: authoritativeAttemptedVersions
+          ? [...authoritativeAttemptedVersions]
+          : matchingPending
+            ? [...matchingPending.attemptedDisclosureVersions]
+            : prev && prev.body === body
+              ? [...prev.attemptedDisclosureVersions]
+              : [],
       }))
     }
     const markLocalFailed = (errorMessage?: string) => {
@@ -1223,12 +1249,17 @@ export default function PreSalesChatPanel({
           const existing = await getBuyerPreSales(entryRes.existingConversationNo)
           if (!owns()) return { outcome: 'failed' }
           if (matchesPendingCreatedConversation(existing, pendingSend)) {
+            const preservedDraft = draftRef.current.trim() === body ? '' : draftRef.current
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
             setLocalOutgoing(null)
             clearDraftIfMatching(body)
             setDetailState({ conversationNo: existing.conversationNo, sessionKey: reqSessionKey, detail: existing })
-            onConversationCreated?.(existing)
+            if (preservedDraft) {
+              onConversationCreated?.(existing, preservedDraft)
+            } else {
+              onConversationCreated?.(existing)
+            }
             showToast('上一条咨询已发送', 'info')
             void refreshSupportUnread()
             return { outcome: 'committed' }
@@ -1494,12 +1525,17 @@ export default function PreSalesChatPanel({
           key,
         )
         if (!owns()) return
+        const preservedDraft = draftRef.current.trim() === body ? '' : draftRef.current
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
         setLocalOutgoing(null)
         clearDraftIfMatching(body)
         setDetailState({ conversationNo: created.conversationNo, sessionKey: reqSessionKey, detail: created })
-        onConversationCreated?.(created)
+        if (preservedDraft) {
+          onConversationCreated?.(created, preservedDraft)
+        } else {
+          onConversationCreated?.(created)
+        }
         void refreshSupportUnread()
       } else {
         const key = replayIdempotencyKey ?? sendIntent.current.for({
@@ -1531,16 +1567,18 @@ export default function PreSalesChatPanel({
       }
     } catch (err) {
       if (!owns()) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      // R2-04: always handle fatal auth/404 eviction BEFORE checking authoritative closed state
+      // so a late 404/403/401 is never swallowed by a concurrent realtime `closed` transition.
+      if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'))
+        return
+      }
       if (isAuthoritativelyClosed()) {
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
         setLocalOutgoing(null)
-        return
-      }
-      const status = (err as { response?: { status?: number } })?.response?.status
-      const code = getApiErrorCode(err)
-      if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
-        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'))
         return
       }
 
@@ -1917,7 +1955,7 @@ export default function PreSalesChatPanel({
                   type="button"
                   disabled={sending}
                   onClick={() => setLocalOutgoing(null)}
-                  className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer disabled:opacity-50"
+                  className="text-[var(--color-text)] hover:underline underline-offset-2 cursor-pointer disabled:opacity-50"
                   data-testid="presales-local-send-dismiss"
                 >
                   取消
@@ -2341,7 +2379,7 @@ export default function PreSalesChatPanel({
             <div className="flex items-center gap-1 shrink-0">
               <Link
                 to={`/product/${displayProduct.id}`}
-                className={`inline-flex items-center gap-0.5 text-xs font-semibold text-[var(--color-primary)] hover:underline px-1.5 shrink-0 ${
+                className={`inline-flex items-center gap-0.5 text-xs font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline px-1.5 shrink-0 ${
                   mobileImmersive ? 'min-h-[34px]' : 'min-h-[40px]'
                 }`}
               >
@@ -2366,12 +2404,12 @@ export default function PreSalesChatPanel({
         ) : null
       )}
 
-      {/* Message Stream (sole vertical scroll region on normal/keyboard viewports; min-h-[225px] preserved on short-screen degradation; flows inside outer scroll on <280px landscape keyboard) */}
+      {/* Message Stream (sole vertical scroll region on normal/keyboard viewports; min-h-[225px] preserved on short-screen degradation; non-shrinking flow inside outer scroll on <280px landscape keyboard — R2-03) */}
       <div
         ref={scrollRef}
         className={
           isUltraCompactKeyboard
-            ? 'flex-1 basis-auto min-h-0 overflow-y-visible border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5'
+            ? 'grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5'
             : `flex-1 basis-0 ${
                 isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
               } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
@@ -2430,7 +2468,7 @@ export default function PreSalesChatPanel({
                             type="button"
                             disabled={sending}
                             onClick={() => handleApplyQuickPrompt(prompt)}
-                            className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-primary)] transition-colors cursor-pointer truncate disabled:opacity-50 disabled:cursor-not-allowed"
+                            className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-chat-action)] transition-colors cursor-pointer truncate disabled:opacity-50 disabled:cursor-not-allowed"
                             title={prompt}
                             data-testid="presales-quick-prompt-chip"
                           >
@@ -2510,7 +2548,7 @@ export default function PreSalesChatPanel({
                               </span>
                               <Link
                                 to={`/product/${m.contextProduct.id}`}
-                                className="inline-flex items-center gap-0.5 text-[var(--color-primary)] font-semibold hover:underline shrink-0"
+                                className={`inline-flex items-center gap-0.5 ${CHAT_ACTION_LINK_CLASS} font-semibold hover:underline shrink-0`}
                               >
                                 查看商品
                                 <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
@@ -2542,7 +2580,7 @@ export default function PreSalesChatPanel({
                       <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]" title={formatTime(m.createdAt)}>
                         {isAi && (
                           <span
-                            className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]"
+                            className={`inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold ${CHAT_ACTION_LINK_CLASS}`}
                             data-testid="ai-sender-badge"
                           >
                             <Bot className="w-3 h-3" aria-hidden="true" />AI
@@ -2610,7 +2648,7 @@ export default function PreSalesChatPanel({
         >
           <MailWarning className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>发起售前咨询前请先验证邮箱。</span>
-          <Link to="/profile" className="font-bold text-[var(--color-primary)] underline underline-offset-2 shrink-0">
+          <Link to="/profile" className={`font-bold ${CHAT_ACTION_LINK_CLASS} underline underline-offset-2 shrink-0`}>
             前往验证
           </Link>
         </div>

@@ -25,6 +25,7 @@ import ErrorState from '../ui/ErrorState'
 import SideSheet from '../ui/SideSheet'
 import { Skeleton } from '../ui/Skeleton'
 import {
+  CHAT_ACTION_LINK_CLASS,
   CHAT_BUBBLE_AI_MERCHANT_CLASS,
   CHAT_BUBBLE_BASE_CLASS,
   CHAT_BUBBLE_MINE_CLASS,
@@ -604,7 +605,7 @@ function PreSalesMerchantMessageItem({ message: m }: { message: PreSalesMerchant
         {isAi && <Bot className="w-3.5 h-3.5 text-[var(--color-primary)]" aria-hidden="true" />}
         <span className="font-medium text-[var(--color-text)]">{senderLabel}</span>
         {isAi && (
-          <span className="rounded bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]">
+          <span className={`rounded bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold ${CHAT_ACTION_LINK_CLASS}`}>
             AI 辅助回复
           </span>
         )}

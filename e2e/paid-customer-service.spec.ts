@@ -836,10 +836,15 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       aiDisclosureVersion: '1.2',
     })
 
-    // P1-06: ultra-short landscape soft-keyboard viewport (667x375 -> vv.height=170px & 190px),
-    // including expanded product card + multi-line composer input: disclosure banner AND composer
-    // MUST remain inside [vvTop, vvBottom] with zero clipping, and send still attaches aiDisclosureVersion="1.2".
+    // P1-06 + R2-03: ultra-short landscape soft-keyboard viewport (667x375 -> vv.height=170px & 190px),
+    // including expanded product card + multi-line composer input + long thread scrolling to bottom for /read:
+    // disclosure banner AND composer MUST remain inside [vvTop, vvBottom] with zero clipping,
+    // /read advances ONLY after scrolling the outer panel to bottom, and send attaches aiDisclosureVersion="1.2".
+    currentMessages = messages.slice(0, 6)
+    readSubmissions.length = 0
     await kbPage.setViewportSize({ width: 667, height: 375 })
+    await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
+    await expect(kbPage.getByTestId('presales-message').nth(5)).toBeAttached()
     for (const ultraHeight of [190, 170]) {
       await kbPage.evaluate((h) => {
         ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(h, 0)
@@ -876,6 +881,14 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       expect(ultraGeom.inputBottom, `P1-06 (${ultraHeight}px): composer input bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
       expect(ultraGeom.sendBottom, `P1-06 (${ultraHeight}px): send button bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
     }
+
+    // R2-03: scroll outer presales-chat-panel to bottom in 170px ultra-compact mode and verify /read advances!
+    readSubmissions.length = 0
+    await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await expect.poll(() => readSubmissions, { message: 'R2-03: ultra-compact panel scroll-to-bottom advances /read' }).toContain(6)
 
     const beforeUltraSend = sentPayloads.length
     await kbPage.getByTestId('presales-composer-send').click()

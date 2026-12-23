@@ -693,4 +693,58 @@ test('P2-01: desktop and tablet PDP entry skeleton matches settled 客服 AI slo
     expect(Math.abs(beforeSkel!.width - afterBtn!.width), `${vp.name}: skeleton vs button width`).toBeLessThanOrEqual(1)
     expect(Math.abs(beforeCta!.x - afterCta!.x), `${vp.name}: adjacent CTA x shift`).toBeLessThanOrEqual(1)
   }
+
+  // R2-06: ShopPage existing-conversation button ("继续售前咨询") matches skeleton width with <= 1px shift.
+  let releaseShopEntry!: () => void
+  const shopEntryGate = new Promise<void>((resolve) => {
+    releaseShopEntry = resolve
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  await page.route('**/api/**', async (route) => {
+    const p = new URL(route.request().url()).pathname
+    if (!p.startsWith('/api/')) return route.fallback()
+    if (p === '/api/config/registry') return route.fulfill({ json: { productTypes: [], productCategories: [], capabilities: {} } })
+    if (p === '/api/announcements') return route.fulfill({ json: [] })
+    if (p === '/api/shops/88/products') {
+      return route.fulfill({
+        json: {
+          shop: { id: 88, name: '墨缘精选商家', description: '店铺页入口宽度稳定校验' },
+          items: [],
+          nextCursor: null,
+          hasMore: false,
+        },
+      })
+    }
+    if (p === '/api/pre-sales/entry') {
+      await shopEntryGate
+      return route.fulfill({
+        json: {
+          available: true,
+          merchantId: 88,
+          merchantName: '墨缘精选商家',
+          serviceHoursText: null,
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          requiresLogin: false,
+          requiresEmailVerification: false,
+          canStart: true,
+          existingConversationNo: 'MNPS-EXIST-SHOP-1',
+        },
+      })
+    }
+    return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
+  })
+  await page.goto('/shops/88')
+  const shopSkel = page.getByTestId('presales-entry-skeleton')
+  await expect(shopSkel).toBeVisible()
+  const shopSkelBox = await shopSkel.boundingBox()
+  expect(shopSkelBox, 'shop: skeleton box').not.toBeNull()
+  releaseShopEntry()
+  const shopBtn = page.getByTestId('presales-entry-button')
+  await expect(shopBtn).toBeVisible()
+  await expect(shopBtn).toHaveText('继续售前咨询')
+  const shopBtnBox = await shopBtn.boundingBox()
+  expect(shopBtnBox, 'shop: button box').not.toBeNull()
+  expect(Math.abs(shopSkelBox!.width - shopBtnBox!.width), 'R2-06: shop skeleton vs 继续售前咨询 width').toBeLessThanOrEqual(1)
 })

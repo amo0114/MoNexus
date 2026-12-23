@@ -745,4 +745,99 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
       firstKey,
     ])
   })
+
+  it('R2-01: preserves newly edited composer draft across /pre-sales/new -> /pre-sales/:convNo creation after retry', async () => {
+    const createdConv = {
+      conversationNo: 'MNPS-CREATED-DRAFT-1',
+      merchantId: 10,
+      merchantName: '极光小店',
+      merchantStatus: 'active',
+      sourceType: 'shop',
+      initialProduct: null,
+      sourceProduct: null,
+      status: 'open',
+      storedStatus: 'open',
+      closeReason: null,
+      closedAt: null,
+      graceCloseAt: null,
+      receptionStatus: 'ai_replied',
+      serviceHoursText: null,
+      unreadCount: 0,
+      lastActivityAt: '2026-12-23T06:00:00Z',
+      createdAt: '2026-12-23T06:00:00Z',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      buyerMessageEpoch: 1,
+      messages: [
+        {
+          id: 1,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: null,
+          body: '首条消息A',
+          eventCode: null,
+          contextProductIdSnapshot: null,
+          contextProduct: null,
+          aiDisclosureVersion: '1.2',
+          knowledgeVersionId: null,
+          createdAt: '2026-12-23T06:00:00Z',
+        },
+      ],
+    }
+
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '极光小店',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    })
+    preSalesApi.createPreSalesConversation
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce(createdConv)
+    preSalesApi.getBuyerPreSales.mockResolvedValue(createdConv)
+
+    render(
+      <MemoryRouter initialEntries={['/pre-sales/new?merchantId=10']}>
+        <Routes>
+          <Route path="/pre-sales/new" element={<PreSalesPage />} />
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const banner = await screen.findByTestId('cs-ai-disclosure-banner')
+    vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 20, top: 20, left: 0, right: 320, bottom: 72, width: 320, height: 52, toJSON: () => ({}),
+    } as DOMRect)
+
+    const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '首条消息A' } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+    })
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('待确认·重试核对')
+    const firstKey = preSalesApi.createPreSalesConversation.mock.calls[0][1]
+
+    // User edits composer to draft B before clicking 重试核对 on message A.
+    fireEvent.change(input, { target: { value: 'draft B' } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('presales-local-send-retry'))
+    })
+
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1]).toEqual([
+      { sourceType: 'shop', merchantId: 10, body: '首条消息A', aiDisclosureVersion: '1.2' },
+      firstKey,
+    ])
+    // After navigating to /pre-sales/MNPS-CREATED-DRAFT-1 and remounting panelKey, draft B MUST survive!
+    await screen.findByText('首条消息A')
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('draft B')
+  })
 })

@@ -75,11 +75,15 @@ export default function MobilePurchaseBar({
   const [slotFocused, setSlotFocused] = useState(false)
   const [slotPressed, setSlotPressed] = useState(false)
   const [lockedMode, setLockedMode] = useState<SlotMode | null>(null)
+  const [frozenPresalesMeta, setFrozenPresalesMeta] = useState<{
+    aiEnabled: boolean
+    resolvedConvNo: string | null
+  } | null>(null)
   const [prevSupportModalOpen, setPrevSupportModalOpen] = useState(supportModalOpen)
   const [prevTargetMode, setPrevTargetMode] = useState<DisplaySlotMode>(targetMode)
 
   // Freeze any already-settled Slot-1 mode synchronously when supportModalOpen opens
-  // (including when opened from a mid-page support button without touching Slot-1 — P1-05),
+  // (including when opened from a mid-page support button without touching Slot-1 — P1-05 / R2-05),
   // while leaving initial loading skeletons unfrozen so they resolve directly to the final entry.
   if (supportModalOpen !== prevSupportModalOpen) {
     setPrevSupportModalOpen(supportModalOpen)
@@ -93,10 +97,17 @@ export default function MobilePurchaseBar({
               : null
         if (candidateToLock !== null) {
           setLockedMode(candidateToLock)
+          if (candidateToLock === 'presales') {
+            setFrozenPresalesMeta({
+              aiEnabled: Boolean(preSalesEntry?.aiEnabled),
+              resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+            })
+          }
         }
       }
     } else if (!slotFocused && !slotPressed && lockedMode !== null) {
       setLockedMode(null)
+      setFrozenPresalesMeta(null)
     }
   }
   if (targetMode !== prevTargetMode) {
@@ -154,20 +165,41 @@ export default function MobilePurchaseBar({
   useEffect(() => {
     if (!interactionActive && lockedMode !== null) {
       setLockedMode(null)
+      setFrozenPresalesMeta(null)
     }
   }, [interactionActive, lockedMode])
 
   // Synchronously follow targetMode when idle (so loading -> presales NEVER flashes 售后指引
   // for even 1 frame), while keeping a focused/pressed/modal-open settled button stable until
-  // interaction completes (P1-05). Never keep a dead presales slot if availability drops.
+  // interaction completes (P1-05 / R2-05). During temporary re-probe (`loading`) while locked on
+  // `presales`, keep the visual presales slot disabled so it never flashes skeleton or invokes a
+  // stale controller; release cleanly if eligibility definitively becomes unavailable (`support`).
   const displayMode: DisplaySlotMode =
-    interactionActive && lockedMode !== null && (lockedMode === 'support' || targetMode === 'presales')
+    interactionActive && lockedMode !== null && (
+      lockedMode === 'support'
+      || targetMode === 'presales'
+      || targetMode === 'loading'
+    )
       ? lockedMode
       : targetMode
+
+  const presalesTemporarilyReprobing = displayMode === 'presales' && !preSalesEntry?.available
+  const renderedPresalesAiEnabled = preSalesEntry?.available
+    ? preSalesEntry.aiEnabled
+    : Boolean(frozenPresalesMeta?.aiEnabled)
+  const renderedPresalesConvNo = preSalesEntry?.available
+    ? preSalesEntry.resolvedConvNo
+    : (frozenPresalesMeta?.resolvedConvNo ?? null)
 
   const handleSlotFocus = (renderedMode: SlotMode) => {
     setSlotFocused(true)
     setLockedMode((prev) => prev ?? renderedMode)
+    if (renderedMode === 'presales') {
+      setFrozenPresalesMeta((prev) => prev ?? {
+        aiEnabled: Boolean(preSalesEntry?.aiEnabled),
+        resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+      })
+    }
   }
 
   const handleSlotPointerDown = (renderedMode: SlotMode) => {
@@ -175,13 +207,21 @@ export default function MobilePurchaseBar({
     frozenModeRef.current = renderedMode
     setSlotPressed(true)
     setLockedMode((prev) => prev ?? renderedMode)
+    if (renderedMode === 'presales') {
+      setFrozenPresalesMeta((prev) => prev ?? {
+        aiEnabled: Boolean(preSalesEntry?.aiEnabled),
+        resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+      })
+    }
   }
 
   const handleSlotClick = (event: MouseEvent<HTMLButtonElement>, renderedMode: SlotMode) => {
     const effectiveMode = frozenModeRef.current ?? renderedMode
     finishPointerInteraction()
-    if (effectiveMode === 'presales' && preSalesEntry?.available) {
-      preSalesEntry.openPreSales()
+    if (effectiveMode === 'presales') {
+      if (preSalesEntry?.available) {
+        preSalesEntry.openPreSales()
+      }
       return
     }
     onOpenSupport(event)
@@ -206,20 +246,22 @@ export default function MobilePurchaseBar({
             <Skeleton className="w-[18px] h-[18px] rounded-full" />
             <Skeleton className="w-7 h-2.5 rounded" />
           </div>
-        ) : displayMode === 'presales' && preSalesEntry ? (
+        ) : displayMode === 'presales' && (preSalesEntry || frozenPresalesMeta) ? (
           <button
             type="button"
+            disabled={presalesTemporarilyReprobing}
+            aria-disabled={presalesTemporarilyReprobing || undefined}
             onClick={(e) => handleSlotClick(e, 'presales')}
             onFocus={() => handleSlotFocus('presales')}
             onBlur={() => setSlotFocused(false)}
             onPointerDown={() => handleSlotPointerDown('presales')}
-            aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
+            aria-label={renderedPresalesConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
             data-testid="presales-entry-button"
-            className="pm-bottom-icon-btn pm-bottom-slot-fixed pm-bottom-cs-btn"
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed pm-bottom-cs-btn disabled:opacity-60 disabled:pointer-events-none"
           >
             <span className="pm-bottom-cs-icon-wrap" aria-hidden="true">
               <MessageCircle size={18} />
-              {preSalesEntry.aiEnabled && <span className="pm-bottom-cs-ai-badge">AI</span>}
+              {renderedPresalesAiEnabled && <span className="pm-bottom-cs-ai-badge">AI</span>}
             </span>
             <span>客服</span>
           </button>

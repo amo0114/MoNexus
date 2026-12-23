@@ -26,6 +26,9 @@ interface PreSalesLocationState {
   canStart?: boolean
   returnTo?: string
   returnLabel?: string
+  /** Unsent composer draft preserved strictly across same-session `/new -> /:convNo` creation (R2-01). */
+  preservedDraft?: string
+  preservedDraftConversationNo?: string
 }
 
 const DEFAULT_RETURN = {
@@ -289,6 +292,13 @@ export default function PreSalesPage() {
   const blockingNewState = isNewEntryLoading || isNewEntryError || isNewEntryUnavailable || isNewRedirectingToExisting
   const showDesktopRail = isDesktopViewport && !fatalError && !blockingNewState && (!conversationNo || Boolean(detail))
   const panelKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}:${merchantId ?? ''}:${productId ?? ''}`
+  const preservedDraftForConversation =
+    conversationNo
+    && trustedLocState
+    && typeof trustedLocState.preservedDraft === 'string'
+    && trustedLocState.preservedDraftConversationNo === conversationNo
+      ? trustedLocState.preservedDraft
+      : ''
 
   const mobileFallbackBackBar = isMobileViewport ? (
     <header
@@ -396,16 +406,23 @@ export default function PreSalesPage() {
               mobileImmersive={isMobileViewport}
               returnTo={safeReturn.returnTo}
               returnLabel={safeReturn.returnLabel}
+              initialDraft={preservedDraftForConversation}
               hideInlineProductContext={isDesktopViewport}
               onSyncSnapshotChange={handleSyncSnapshotChange}
               switchProductActionRef={switchProductActionRef}
-              onConversationCreated={(created) => {
+              onConversationCreated={(created, preservedDraft) => {
                 navigate(`/pre-sales/${encodeURIComponent(created.conversationNo)}`, {
                   replace: true,
                   state: {
                     entrySessionKey: currentSessionKey,
                     returnTo: safeReturn.returnTo,
                     returnLabel: safeReturn.returnLabel,
+                    ...(preservedDraft
+                      ? {
+                          preservedDraft,
+                          preservedDraftConversationNo: created.conversationNo,
+                        }
+                      : {}),
                   },
                 })
               }}
