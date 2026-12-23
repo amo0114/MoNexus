@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom'
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { Heart, ShieldCheck, Info, Zap, SearchX, MessageCircle } from 'lucide-react'
 import PointCoin from '../components/ui/PointCoin'
+import { Skeleton } from '../components/ui/Skeleton'
 import ErrorState from '../components/ui/ErrorState'
 import StatusPage from '../components/ui/StatusPage'
 import { catalogApi, getPublicProductDetail } from '../api/catalog'
@@ -180,9 +181,13 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   )
 
   const preSalesEntry = usePreSalesEntry({
-    merchantId: product?.merchant?.id ?? undefined,
+    productId: routeProductId ?? undefined,
     product: preSalesProduct,
-    enabled: Boolean(product?.merchant?.id != null),
+    enabled:
+      routeProductId != null
+      && !loginRequired
+      && loadOutcome === 'ready'
+      && (product == null || product.merchant?.id != null),
   })
 
   const [reviews, setReviews] = useState<ReviewItem[]>([])
@@ -798,7 +803,17 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                 </div>
               </div>
 
-              {preSalesEntry.available && (
+              {preSalesEntry.loading ? (
+                <div
+                  role="status"
+                  aria-label="正在加载客服入口"
+                  aria-busy="true"
+                  data-testid="presales-entry-skeleton"
+                  className="h-[44px] w-[72px] shrink-0"
+                >
+                  <Skeleton className="w-full h-full rounded-xl" />
+                </div>
+              ) : preSalesEntry.available ? (
                 <button
                   type="button"
                   onClick={preSalesEntry.openPreSales}
@@ -814,7 +829,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                     </span>
                   )}
                 </button>
-              )}
+              ) : null}
               <ProductSupportButton onClick={openSupport} compact />
               <button
                 type="button"

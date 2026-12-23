@@ -17,6 +17,8 @@ function makeController(overrides: Partial<SharedPreSalesEntryController> = {}):
       canStart: true,
       existingConversationNo: null,
     },
+    status: 'ready',
+    loading: false,
     available: true,
     aiEnabled: true,
     resolvedConvNo: null,
@@ -139,5 +141,64 @@ describe('MobilePurchaseBar Slot-1 customer service entry & swap guard', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('renders a neutral fixed-width skeleton while probing and transitions directly to 客服 AI without flashing 售后指引', () => {
+    const loadingCtrl = makeController({
+      entry: null,
+      status: 'loading',
+      loading: true,
+      available: false,
+      aiEnabled: false,
+    })
+    const availableCtrl = makeController()
+
+    const { rerender } = render(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={false} />,
+    )
+
+    // Neutral placeholder during probe: NEVER shows 售后指引 or 客服 prematurely.
+    expect(screen.getByTestId('presales-entry-skeleton')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '客服与售后指引' })).toBeNull()
+    expect(screen.queryByText(/售后/)).toBeNull()
+    expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+
+    // Synchronously transitions directly from skeleton -> 客服 AI with zero intermediate 售后指引 render.
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={availableCtrl} supportModalOpen={false} />,
+    )
+    expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
+    expect(screen.queryByRole('button', { name: '客服与售后指引' })).toBeNull()
+    const csBtn = screen.getByTestId('presales-entry-button')
+    expect(csBtn).toHaveTextContent('客服')
+    expect(csBtn).toHaveTextContent('AI')
+  })
+
+  it('transitions cleanly from loading skeleton to 售后指引 when pre-sales is unavailable', () => {
+    const loadingCtrl = makeController({
+      entry: null,
+      status: 'loading',
+      loading: true,
+      available: false,
+      aiEnabled: false,
+    })
+    const unavailableCtrl = makeController({
+      entry: null,
+      status: 'ready',
+      loading: false,
+      available: false,
+      aiEnabled: false,
+    })
+
+    const { rerender } = render(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={false} />,
+    )
+    expect(screen.getByTestId('presales-entry-skeleton')).toBeInTheDocument()
+
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={unavailableCtrl} supportModalOpen={false} />,
+    )
+    expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
+    expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
   })
 })

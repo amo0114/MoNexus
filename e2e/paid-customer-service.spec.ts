@@ -432,6 +432,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   let currentHours = '每日 09:00-23:00（北京时间）'
   let currentMessages = messages
   let sentCount = 0
+  const sentPayloads: Array<{ body?: string; aiDisclosureVersion?: string }> = []
   const readSubmissions: number[] = []
   let waitForDetailGate: (() => Promise<void>) | null = null
 
@@ -515,7 +516,9 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       }
       if (path === `/api/pre-sales/${convNo}/messages` && req.method() === 'POST') {
         sentCount += 1
-        const body = (req.postDataJSON() as { body?: string })?.body ?? ''
+        const payload = (req.postDataJSON() as { body?: string; aiDisclosureVersion?: string }) ?? {}
+        sentPayloads.push(payload)
+        const body = payload.body ?? ''
         const nextMsg = {
           ...messages[0],
           id: 100 + sentCount,
@@ -744,5 +747,95 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   } finally {
     waitForDetailGate = null
     await mobileCtx.close()
+  }
+
+  // Mobile iOS keyboard visualViewport simulation: verify shell locks to visualViewport (offsetTop + height),
+  // AiDisclosureBanner stays genuinely visible inside visualViewport, product bar auto-collapses with restore entry,
+  // and sending a message includes aiDisclosureVersion="1.2".
+  currentHours = '每日 09:00-23:00（北京时间）'
+  currentMessages = messages.slice(0, 4)
+  const kbCtx = await browser.newContext({
+    baseURL: new URL(page.url()).origin,
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  })
+  try {
+    const kbPage = await kbCtx.newPage()
+    await kbPage.addInitScript(() => {
+      const listeners = new Map<string, Set<() => void>>()
+      const fakeVv = {
+        width: 390,
+        height: 844,
+        offsetTop: 0,
+        offsetLeft: 0,
+        pageTop: 0,
+        pageLeft: 0,
+        scale: 1,
+        addEventListener(type: string, fn: () => void) {
+          if (!listeners.has(type)) listeners.set(type, new Set())
+          listeners.get(type)!.add(fn)
+        },
+        removeEventListener(type: string, fn: () => void) {
+          listeners.get(type)?.delete(fn)
+        },
+      }
+      Object.defineProperty(window, 'visualViewport', {
+        configurable: true,
+        get: () => fakeVv,
+      })
+      ;(window as unknown as { __setFakeVisualViewport?: (h: number, top: number) => void }).__setFakeVisualViewport = (
+        h: number,
+        top: number,
+      ) => {
+        fakeVv.height = h
+        fakeVv.offsetTop = top
+        fakeVv.pageTop = top
+        listeners.get('resize')?.forEach((fn) => fn())
+        listeners.get('scroll')?.forEach((fn) => fn())
+      }
+    })
+    await installFixtureRoutes(kbPage)
+    await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
+    await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
+    await expect(kbPage.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
+
+    // Open soft keyboard with non-zero iOS visualViewport.offsetTop.
+    await kbPage.evaluate(() => {
+      ;(window as unknown as { __setFakeVisualViewport: (h: number, top: number) => void }).__setFakeVisualViewport(460, 80)
+    })
+
+    await expect(kbPage.getByTestId('presales-mobile-appbar')).toHaveAttribute('data-keyboard-compact', 'true')
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'true')
+    await expect(kbPage.getByTestId('presales-reception-badge')).toBeVisible()
+    await expect(kbPage.getByTestId('presales-product-bar-restore')).toBeVisible()
+    await expect(kbPage.getByTestId('presales-switch-product-card')).toHaveCount(0)
+
+    const kbGeom = await kbPage.evaluate(() => {
+      const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+      const input = document.querySelector('[data-testid="presales-composer-input"]')?.getBoundingClientRect()
+      const vv = window.visualViewport!
+      return {
+        vvTop: vv.offsetTop,
+        vvBottom: vv.offsetTop + vv.height,
+        bannerTop: banner?.top ?? -1,
+        bannerBottom: banner?.bottom ?? -1,
+        inputBottom: input?.bottom ?? -1,
+      }
+    })
+    expect(kbGeom.bannerTop, 'keyboard mode: AI disclosure top >= visualViewport.offsetTop').toBeGreaterThanOrEqual(kbGeom.vvTop)
+    expect(kbGeom.bannerBottom, 'keyboard mode: AI disclosure bottom <= visualViewport bottom').toBeLessThanOrEqual(kbGeom.vvBottom)
+    expect(kbGeom.inputBottom, 'keyboard mode: composer fits inside visualViewport').toBeLessThanOrEqual(kbGeom.vvBottom)
+
+    const beforeSent = sentPayloads.length
+    await kbPage.getByTestId('presales-composer-input').fill('iOS 键盘态真实发送')
+    await kbPage.getByTestId('presales-composer-send').click()
+    await expect.poll(() => sentPayloads.length).toBe(beforeSent + 1)
+    expect(sentPayloads[sentPayloads.length - 1]).toEqual({
+      body: 'iOS 键盘态真实发送',
+      aiDisclosureVersion: '1.2',
+    })
+  } finally {
+    await kbCtx.close()
   }
 })

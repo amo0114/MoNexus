@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { ChevronRight, Headphones, MessageCircle } from 'lucide-react'
 import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
+import { Skeleton } from '../../../ui/Skeleton'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
 import { shortfallText } from '../productDetailContent'
 
@@ -37,6 +38,7 @@ interface MobilePurchaseBarProps {
 }
 
 type SlotMode = 'support' | 'presales'
+type DisplaySlotMode = 'loading' | SlotMode
 
 /**
  * Fixed mobile purchase bar, portaled to document.body exactly as before.
@@ -65,10 +67,14 @@ export default function MobilePurchaseBar({
 }: MobilePurchaseBarProps) {
   const actionLabel = onViewRecentOrder ? '查看本次订单' : redeemLabel
   const showTopUp = !onViewRecentOrder && pointSummary != null && shortfall > 0
-  const targetPreSales = Boolean(preSalesEntry?.available)
+  const targetMode: DisplaySlotMode = preSalesEntry?.loading
+    ? 'loading'
+    : preSalesEntry?.available
+      ? 'presales'
+      : 'support'
   const [slotFocused, setSlotFocused] = useState(false)
   const [slotPressed, setSlotPressed] = useState(false)
-  const [committedPreSales, setCommittedPreSales] = useState(targetPreSales)
+  const [lockedMode, setLockedMode] = useState<SlotMode | null>(null)
 
   // Freeze the Slot-1 action from pointerdown through the subsequent click event,
   // and clear cleanly via window listeners if the pointer is released outside or cancelled (P1-05).
@@ -115,19 +121,33 @@ export default function MobilePurchaseBar({
 
   useEffect(() => () => clearReleaseTimer(), [clearReleaseTimer])
 
-  // Defer Slot-1 swap while user is actively focusing/pressing Slot-1 or while
-  // the support guidance dialog is open, preventing a click-target shift mid-interaction.
+  const interactionActive = slotFocused || slotPressed || supportModalOpen
+
+  // Release any held Slot-1 lock once interaction & modal have ended.
   useEffect(() => {
-    if (slotFocused || slotPressed || supportModalOpen) return
-    setCommittedPreSales(targetPreSales)
-  }, [targetPreSales, slotFocused, slotPressed, supportModalOpen])
+    if (!interactionActive && lockedMode !== null) {
+      setLockedMode(null)
+    }
+  }, [interactionActive, lockedMode])
 
-  const showPreSalesSlot = committedPreSales && targetPreSales && Boolean(preSalesEntry)
+  // Synchronously follow targetMode when idle (so loading -> presales NEVER flashes 售后指引
+  // for even 1 frame), while keeping a focused/pressed/modal-open settled button stable until
+  // interaction completes (P1-05). Never keep a dead presales slot if availability drops.
+  const displayMode: DisplaySlotMode =
+    interactionActive && lockedMode !== null && (lockedMode === 'support' || targetMode === 'presales')
+      ? lockedMode
+      : targetMode
 
-  const handleSlotPointerDown = () => {
+  const handleSlotFocus = (renderedMode: SlotMode) => {
+    setSlotFocused(true)
+    setLockedMode((prev) => prev ?? renderedMode)
+  }
+
+  const handleSlotPointerDown = (renderedMode: SlotMode) => {
     clearReleaseTimer()
-    frozenModeRef.current = showPreSalesSlot ? 'presales' : 'support'
+    frozenModeRef.current = renderedMode
     setSlotPressed(true)
+    setLockedMode((prev) => prev ?? renderedMode)
   }
 
   const handleSlotClick = (event: MouseEvent<HTMLButtonElement>, renderedMode: SlotMode) => {
@@ -148,13 +168,24 @@ export default function MobilePurchaseBar({
         </div>
       )}
       <div className="pm-bottom-actions">
-        {showPreSalesSlot && preSalesEntry ? (
+        {displayMode === 'loading' ? (
+          <div
+            role="status"
+            aria-label="正在加载客服入口"
+            aria-busy="true"
+            data-testid="presales-entry-skeleton"
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed pointer-events-none select-none"
+          >
+            <Skeleton className="w-[18px] h-[18px] rounded-full" />
+            <Skeleton className="w-7 h-2.5 rounded" />
+          </div>
+        ) : displayMode === 'presales' && preSalesEntry ? (
           <button
             type="button"
             onClick={(e) => handleSlotClick(e, 'presales')}
-            onFocus={() => setSlotFocused(true)}
+            onFocus={() => handleSlotFocus('presales')}
             onBlur={() => setSlotFocused(false)}
-            onPointerDown={handleSlotPointerDown}
+            onPointerDown={() => handleSlotPointerDown('presales')}
             aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
             data-testid="presales-entry-button"
             className="pm-bottom-icon-btn pm-bottom-slot-fixed pm-bottom-cs-btn"
@@ -169,9 +200,9 @@ export default function MobilePurchaseBar({
           <button
             type="button"
             onClick={(e) => handleSlotClick(e, 'support')}
-            onFocus={() => setSlotFocused(true)}
+            onFocus={() => handleSlotFocus('support')}
             onBlur={() => setSlotFocused(false)}
-            onPointerDown={handleSlotPointerDown}
+            onPointerDown={() => handleSlotPointerDown('support')}
             aria-label="客服与售后指引"
             data-pdp-support=""
             className="pm-bottom-icon-btn pm-bottom-slot-fixed"

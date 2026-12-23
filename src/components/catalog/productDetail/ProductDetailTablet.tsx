@@ -6,6 +6,7 @@ import ProductSupportButton, { type OpenSupport } from './ProductSupportButton'
 import type { SharedPreSalesEntryController } from '../../../hooks/usePreSalesEntry'
 import { publicSeller, ratingText } from './publicSeller'
 import PointCoin from '../../ui/PointCoin'
+import { Skeleton } from '../../ui/Skeleton'
 import type { ProductDetail as Product } from '../../../types/product'
 import type { ProductTemplateDefinition } from '../../../types/catalog'
 import { offerPeriodDetailNote } from '../../../utils/offerPeriodDisplay'
@@ -305,7 +306,17 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                 )}
 
                 <div className="flex items-center gap-2.5">
-                  {preSalesEntry?.available && (
+                  {preSalesEntry?.loading ? (
+                    <div
+                      role="status"
+                      aria-label="正在加载客服入口"
+                      aria-busy="true"
+                      data-testid="presales-entry-skeleton"
+                      className="h-[44px] w-[84px] shrink-0"
+                    >
+                      <Skeleton className="w-full h-full rounded-xl" />
+                    </div>
+                  ) : preSalesEntry?.available ? (
                     <button
                       type="button"
                       onClick={preSalesEntry.openPreSales}
@@ -321,7 +332,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                         </span>
                       )}
                     </button>
-                  )}
+                  ) : null}
                   <button
                     type="button"
                     onClick={onRedeem}

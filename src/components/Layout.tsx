@@ -17,6 +17,7 @@ import QuietIslandNotice from './QuietIslandNotice'
 import ActionIslandNotice from './ActionIslandNotice'
 import FeedbackIslandHost from './FeedbackIslandHost'
 import { useIsMobileViewport } from '../hooks/useMediaQuery'
+import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import { useAnnouncements } from '../hooks/useAnnouncements'
 import { NotificationRealtimeBridge } from './NotificationRealtimeBridge'
 import { useAppStore } from '../stores/appStore'
@@ -97,6 +98,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const totalBellUnread = announcements.unreadCount + notificationUnreadCount
   const isMobileViewport = useIsMobileViewport()
   const isMobilePreSalesImmersive = isMobileViewport && isPreSalesPage
+  const mobilePreSalesViewport = useMobileVisualViewportRaw(isMobilePreSalesImmersive)
+  // Lock mobile immersive pre-sales shell to visualViewport whenever not pinch-zoomed and
+  // either soft keyboard is open OR viewport is not a short landscape screen (<500px).
+  const isMobilePreSalesViewportLocked =
+    isMobilePreSalesImmersive
+    && !mobilePreSalesViewport.pinchZoomed
+    && (mobilePreSalesViewport.keyboardOpen || !mobilePreSalesViewport.isShortViewport)
   const { isScrolled, navCompact } = useNavbarScroll(isMobileViewport)
 
   // At the top of the mobile Store the inline search provides the entry.
@@ -204,12 +212,42 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     syncNavbarHeight()
   }, [chromeMode, syncNavbarHeight, isMobilePreSalesImmersive])
 
+  // Apply recoverable root-scroll lock strictly on locked mobile immersive /pre-sales/* routes.
+  // Never locks desktop, other routes, pinch-zoomed states, or short-screen degradation.
+  useLayoutEffect(() => {
+    if (!isMobilePreSalesViewportLocked || typeof document === 'undefined') return
+    document.documentElement.classList.add('presales-immersive-lock')
+    document.body.classList.add('presales-immersive-lock')
+    return () => {
+      document.documentElement.classList.remove('presales-immersive-lock')
+      document.body.classList.remove('presales-immersive-lock')
+    }
+  }, [isMobilePreSalesViewportLocked])
+
+  const shellStyle: React.CSSProperties = {
+    backgroundColor: 'var(--color-background)',
+    ...(isMobilePreSalesViewportLocked && mobilePreSalesViewport.supported && mobilePreSalesViewport.height !== null
+      ? {
+          top: `${mobilePreSalesViewport.offsetTop}px`,
+          height: `${mobilePreSalesViewport.height}px`,
+        }
+      : {}),
+  }
+
   return (
     <div
-      className={`md:bg-grid-pattern relative w-full flex flex-col overflow-x-clip ${
-        isPreSalesPage ? 'h-[100dvh] min-h-min' : 'min-h-[100dvh]'
+      data-presales-viewport-locked={isMobilePreSalesViewportLocked ? 'true' : undefined}
+      data-presales-keyboard-open={isMobilePreSalesImmersive && mobilePreSalesViewport.keyboardOpen ? 'true' : undefined}
+      className={`md:bg-grid-pattern w-full flex flex-col overflow-x-clip ${
+        isMobilePreSalesViewportLocked
+          ? mobilePreSalesViewport.supported && mobilePreSalesViewport.height !== null
+            ? 'fixed inset-x-0 overflow-hidden'
+            : 'fixed inset-0 h-[100dvh] overflow-hidden'
+          : isPreSalesPage
+            ? 'relative h-[100dvh] min-h-min'
+            : 'relative min-h-[100dvh]'
       } ${isProductDetailPage ? 'product-layout' : ''}`}
-      style={{ backgroundColor: 'var(--color-background)' }}
+      style={shellStyle}
     >
       <NotificationRealtimeBridge />
       {/* Decorative background — soft indigo glow */}
@@ -454,7 +492,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           自行收窄到 max-w-3xl，认证卡片 max-w-md。页面不再各自设 max-w-6xl 等。 */}
       <main className={`flex-grow ${
         isMobilePreSalesImmersive
-          ? 'max-w-none px-0 flex-1 min-h-min flex flex-col'
+          ? isMobilePreSalesViewportLocked
+            ? 'max-w-none px-0 flex-1 min-h-0 overflow-hidden flex flex-col'
+            : 'max-w-none px-0 flex-1 min-h-min flex flex-col'
           : isPreSalesPage
             ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'
             : isAdminPage

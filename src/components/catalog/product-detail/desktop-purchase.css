@@ -361,6 +361,11 @@
   .pd-actions[data-has-cs='true'] {
     grid-template-columns: auto auto minmax(0, 1fr);
   }
+  .pd-actions .pd-cs-skeleton {
+    height: 48px;
+    width: 88px;
+    border-radius: 8px;
+  }
   .pd-actions .pd-cs-btn {
     color: var(--color-primary);
     background: var(--color-primary-tint);

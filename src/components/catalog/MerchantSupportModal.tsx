@@ -107,7 +107,7 @@ export default function MerchantSupportModal({
                 查看常见问题
               </button>
             </div>
-            {seller.kind === 'merchant' && product && (!preSalesEntry || preSalesEntry.available) && (
+            {seller.kind === 'merchant' && product && (!preSalesEntry || preSalesEntry.loading || preSalesEntry.available) && (
               <section className="space-y-2">
                 <h3 className="font-semibold">售前咨询</h3>
                 <PreSalesEntryTrigger product={product} variant="card" controller={preSalesEntry} />

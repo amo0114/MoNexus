@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUpRight,
   Bot,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Loader2,
   Lock,
@@ -13,6 +16,7 @@ import {
   MessageSquareMore,
   MoreHorizontal,
   Package,
+  RotateCcw,
   Send,
   ShieldAlert,
   Store,
@@ -37,11 +41,24 @@ import {
   resolveSubmittedAiDisclosureVersion,
   useCsDegradedPolling,
 } from '../../hooks/useCsConversationSync'
+import { useMobileVisualViewportRaw } from '../../hooks/useMobileVisualViewport'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
 import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiDisclosureBanner'
+import {
+  CHAT_BUBBLE_BASE_CLASS,
+  CHAT_BUBBLE_MINE_CLASS,
+  CHAT_BUBBLE_THEIRS_CLASS,
+  CHAT_EVENT_ROW_CLASS,
+  CHAT_TIME_DIVIDER_CLASS,
+} from '../support/chatStyles'
+import {
+  computeChatTimeDividers,
+  formatChatDividerTime,
+  shouldShowChatTimeDivider,
+} from '../support/chatTimeline'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -57,6 +74,17 @@ import type { PreSalesCandidateProduct } from '../../hooks/usePreSalesEntry'
 import type { PreSalesBuyerDetail, PreSalesBuyerMessage } from '../../types/support'
 
 const PRE_SALES_BODY_MAX = 2000
+const PRE_SALES_MOBILE_COUNTER_THRESHOLD = 1500
+
+type LocalSendStatus = 'sending' | 'uncertain' | 'failed'
+
+interface LocalOutgoingMessage {
+  clientId: string
+  body: string
+  createdAt: string
+  status: LocalSendStatus
+  errorMessage?: string
+}
 
 /**
  * Owner-approved V1 static neutral quick-prompt chips for `/pre-sales/new`.
@@ -357,12 +385,25 @@ export default function PreSalesChatPanel({
   } | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [localOutgoing, setLocalOutgoing] = useState<LocalOutgoingMessage | null>(null)
+  const [manualProductCollapsed, setManualProductCollapsed] = useState(false)
+  const [expandedProductInKeyboard, setExpandedProductInKeyboard] = useState(false)
   const [switchingProduct, setSwitchingProduct] = useState(false)
   const [handoffBusy, setHandoffBusy] = useState(false)
   const [closeOpen, setCloseOpen] = useState(false)
   const [closeBusy, setCloseBusy] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [serviceInfoOpen, setServiceInfoOpen] = useState(false)
+
+  const mobileViewport = useMobileVisualViewportRaw(mobileImmersive)
+  const keyboardOpen = mobileImmersive && mobileViewport.keyboardOpen
+  const isViewportLocked =
+    mobileImmersive
+    && !mobileViewport.pinchZoomed
+    && (mobileViewport.keyboardOpen || !mobileViewport.isShortViewport)
+  const panelMinHeightClass = isViewportLocked ? 'min-h-0 overflow-hidden' : 'min-h-min'
+  const prevKeyboardOpenRef = useRef(keyboardOpen)
+  const localSendSeqRef = useRef(0)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
@@ -460,6 +501,9 @@ export default function PreSalesChatPanel({
     setDraft('')
     sendingRef.current = false
     setSending(false)
+    setLocalOutgoing(null)
+    setManualProductCollapsed(false)
+    setExpandedProductInKeyboard(false)
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -505,16 +549,26 @@ export default function PreSalesChatPanel({
     }
   }, [menuOpen])
 
+  // Auto-collapse inline product bar each time the soft keyboard transitions closed -> open
+  // so message area and AI disclosure stay roomy; preserve manual restore while keyboard stays open.
+  useEffect(() => {
+    if (keyboardOpen && !prevKeyboardOpenRef.current) {
+      setExpandedProductInKeyboard(false)
+      checkReadVisibilityRef.current()
+    }
+    prevKeyboardOpenRef.current = keyboardOpen
+  }, [keyboardOpen])
+
   // Auto-grow plain-text textarea smoothly within viewport-safe bounds.
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    const minH = mobileImmersive ? 44 : 68
-    const maxH = mobileImmersive ? 110 : 132
+    const minH = mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
+    const maxH = mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
     el.style.height = 'auto'
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
-  }, [draft, mobileImmersive])
+  }, [draft, mobileImmersive, keyboardOpen])
 
   const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
     visitGenRef.current += 1
@@ -529,6 +583,7 @@ export default function PreSalesChatPanel({
     pendingUnknownSendRef.current = null
     sendingRef.current = false
     setSending(false)
+    setLocalOutgoing(null)
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -849,7 +904,31 @@ export default function PreSalesChatPanel({
     && candidateBelongsToShop
     && detail.sourceProduct?.id !== candidateProduct.id,
   )
+  // First arrival on a new candidate product ALWAYS shows the full "发送此商品" bar first.
+  const switchCandidateId = showSwitchProductCard && candidateProduct ? candidateProduct.id : null
+  useEffect(() => {
+    if (switchCandidateId != null) {
+      setManualProductCollapsed(false)
+    }
+  }, [switchCandidateId])
+
+  useEffect(() => {
+    if (isClosed) {
+      setLocalOutgoing(null)
+    }
+  }, [isClosed])
+
   const displayProduct = detail ? detail.sourceProduct : candidateProduct
+  const isProductBarCollapsed = mobileImmersive && (
+    keyboardOpen ? !expandedProductInKeyboard : manualProductCollapsed
+  )
+  const scrollThreadToBottom = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (!el) return
+      el.scrollTop = el.scrollHeight
+    })
+  }, [])
   const canRequestHuman = Boolean(
     detail
     && detail.status === 'open'
@@ -889,9 +968,13 @@ export default function PreSalesChatPanel({
     })
   }, [sending, showToast])
 
-  async function handleSend() {
-    const body = draft.trim()
+  async function handleSend(overrideBody?: string) {
+    const sourceText = overrideBody !== undefined ? overrideBody : draft
+    const body = sourceText.trim()
     if (!body || sending || sendingRef.current) return
+    if (overrideBody !== undefined && draft !== overrideBody) {
+      setDraft(overrideBody)
+    }
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
     const targetNo = conversationNo
@@ -900,6 +983,34 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+
+    const beginLocalSending = () => {
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'sending',
+      }))
+      scrollThreadToBottom()
+    }
+    const markLocalUncertain = (errorMessage?: string) => {
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'uncertain',
+        errorMessage,
+      }))
+    }
+    const markLocalFailed = (errorMessage?: string) => {
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'failed',
+        errorMessage,
+      }))
+    }
 
     // R3 + P1-R2-02 + P1-R3-01..03 + P2-R3-01: verify AI disclosure banner 2D visibility AND
     // guard unknown-outcome retries against silent Idempotency-Key rotation, false delivery
@@ -963,14 +1074,16 @@ export default function PreSalesChatPanel({
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
             lastAppliedPromptRef.current = null
+            setLocalOutgoing(null)
             setDraft('')
-            showToast('上一条消息已送达', 'info')
+            showToast('上一条消息已发送', 'info')
             void refreshSupportUnread()
             return { outcome: 'committed' }
           }
           if (authoritative.status === 'closed') {
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
+            setLocalOutgoing(null)
             showToast('该售前会话已关闭，无法继续发送消息', 'error')
             return { outcome: 'closed' }
           }
@@ -1019,10 +1132,11 @@ export default function PreSalesChatPanel({
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
             lastAppliedPromptRef.current = null
+            setLocalOutgoing(null)
             setDraft('')
             setDetailState({ conversationNo: existing.conversationNo, sessionKey: reqSessionKey, detail: existing })
             onConversationCreated?.(existing)
-            showToast('上一条咨询已送达', 'info')
+            showToast('上一条咨询已发送', 'info')
             void refreshSupportUnread()
             return { outcome: 'committed' }
           }
@@ -1076,6 +1190,7 @@ export default function PreSalesChatPanel({
         reconcilingRef.current = true
         sendingRef.current = true
         setSending(true)
+        beginLocalSending()
         let rec: Awaited<ReturnType<typeof reconcilePendingSend>>
         try {
           rec = await reconcilePendingSend(matchingPending)
@@ -1095,6 +1210,7 @@ export default function PreSalesChatPanel({
           matchingPending.requiresReconcileBeforeReplay = true
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('暂无法核对发送结果')
           showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
           return
         }
@@ -1103,6 +1219,7 @@ export default function PreSalesChatPanel({
           matchingPending.requiresReconcileBeforeReplay = true
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('当前售前咨询资格不可用')
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
         }
@@ -1111,6 +1228,7 @@ export default function PreSalesChatPanel({
           matchingPending.requiresReconcileBeforeReplay = true
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('当前店铺已有进行中的售前会话')
           showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
           return
         }
@@ -1119,6 +1237,7 @@ export default function PreSalesChatPanel({
           // realtime invalidation/update; keep draft & K1 intact rather than POSTing on stale data.
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('会话状态已更新，请重试核对')
           showToast('会话状态已更新，请再次点击发送以确认', 'info')
           return
         }
@@ -1138,6 +1257,7 @@ export default function PreSalesChatPanel({
             if (liveDetail && liveDetail.conversationNo === targetNo && liveDetail.status === 'closed') {
               pendingUnknownSendRef.current = null
               sendIntent.current.reset()
+              setLocalOutgoing(null)
               sendingRef.current = false
               setSending(false)
               showToast('该售前会话已关闭，无法继续发送消息', 'error')
@@ -1150,6 +1270,7 @@ export default function PreSalesChatPanel({
             ) {
               sendingRef.current = false
               setSending(false)
+              markLocalUncertain('会话状态已更新，请重试核对')
               showToast('会话状态已更新，请再次点击发送以确认', 'info')
               return
             }
@@ -1171,6 +1292,7 @@ export default function PreSalesChatPanel({
           } else {
             sendingRef.current = false
             setSending(false)
+            markLocalUncertain('请查看顶部 AI 告知后重试核对')
             disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
             showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
             return
@@ -1185,6 +1307,7 @@ export default function PreSalesChatPanel({
               if (liveDetail.status === 'closed') {
                 pendingUnknownSendRef.current = null
                 sendIntent.current.reset()
+                setLocalOutgoing(null)
                 sendingRef.current = false
                 setSending(false)
                 showToast('该售前会话已关闭，无法继续发送消息', 'error')
@@ -1193,6 +1316,7 @@ export default function PreSalesChatPanel({
               if (resolveSubmittedAiDisclosureVersion(liveDetail.aiEnabled, liveDetail.aiDisclosureVersion ?? null)) {
                 sendingRef.current = false
                 setSending(false)
+                markLocalUncertain('请查看顶部 AI 告知后重试核对')
                 disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
                 showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
                 return
@@ -1205,6 +1329,7 @@ export default function PreSalesChatPanel({
             ) {
               sendingRef.current = false
               setSending(false)
+              markLocalUncertain('会话状态已更新，请重试核对')
               showToast('会话状态已更新，请再次点击发送以确认', 'info')
               return
             }
@@ -1228,9 +1353,11 @@ export default function PreSalesChatPanel({
 
     sendingRef.current = true
     setSending(true)
+    beginLocalSending()
     try {
       if (!targetNo) {
         if (!merchantId && !effectiveCreateProductId) {
+          setLocalOutgoing(null)
           showToast('缺少店铺或商品信息，无法发起咨询', 'error')
           return
         }
@@ -1257,6 +1384,7 @@ export default function PreSalesChatPanel({
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
         lastAppliedPromptRef.current = null
+        setLocalOutgoing(null)
         setDraft('')
         setDetailState({ conversationNo: created.conversationNo, sessionKey: reqSessionKey, detail: created })
         onConversationCreated?.(created)
@@ -1283,9 +1411,11 @@ export default function PreSalesChatPanel({
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
         lastAppliedPromptRef.current = null
+        setLocalOutgoing(null)
         setDraft('')
         const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: sendFetchSeq })
         if (hadNewer) triggerIncrementalSync()
+        scrollThreadToBottom()
         void refreshSupportUnread()
       }
     } catch (err) {
@@ -1344,25 +1474,33 @@ export default function PreSalesChatPanel({
         if (!owns()) return
         if (rec.outcome === 'committed' || rec.outcome === 'closed') return
         if (rec.outcome === 'unavailable') {
+          markLocalUncertain('当前售前咨询资格不可用')
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
         }
         if (rec.outcome === 'existing_mismatch') {
+          markLocalUncertain('当前店铺已有进行中的售前会话')
           showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
           return
         }
-        showToast('上一条发送结果存在冲突（可能已送达），请核对上方消息记录后再操作', 'info')
+        markLocalUncertain('发送结果存在冲突，请重试核对')
+        showToast('上一条发送结果存在冲突（可能已发送），请核对上方消息记录后再操作', 'info')
         return
       }
 
+      const errorMessage = getApiErrorMessage(err, '发送失败，请稍后重试')
       if (nextPending) {
         // P1-R3-01 + P2-R3-01: keep original pending intent (key & priorMaxMessageId) across
         // 429 / 408 / 5xx / network retries so no subsequent retry can silently rotate the key.
         pendingUnknownSendRef.current = nextPending
+        markLocalUncertain(errorMessage)
       } else if (status !== undefined && status >= 400 && status < 500) {
         pendingUnknownSendRef.current = null
+        markLocalFailed(errorMessage)
+      } else {
+        markLocalFailed(errorMessage)
       }
-      showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
+      showToast(errorMessage, 'error')
     } finally {
       if (owns()) {
         sendingRef.current = false
@@ -1467,9 +1605,14 @@ export default function PreSalesChatPanel({
     }
   }
 
+  const messageTimeDividers = useMemo(
+    () => (detail ? computeChatTimeDividers(detail.messages, (m) => m.createdAt) : []),
+    [detail],
+  )
+
   if (activeError) {
     return (
-      <div className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]" data-testid="presales-chat-error">
+      <div className={`flex flex-col flex-1 h-full ${panelMinHeightClass} bg-[var(--color-surface)]`} data-testid="presales-chat-error">
         {mobileImmersive && (
           <header
             className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
@@ -1504,7 +1647,7 @@ export default function PreSalesChatPanel({
 
   if (conversationNo && !detail) {
     return (
-      <div className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]" role="status" aria-label="正在加载售前咨询" data-testid="presales-chat-skeleton">
+      <div className={`flex flex-col flex-1 h-full ${panelMinHeightClass} bg-[var(--color-surface)]`} role="status" aria-label="正在加载售前咨询" data-testid="presales-chat-skeleton">
         {mobileImmersive && (
           <header
             className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
@@ -1533,31 +1676,167 @@ export default function PreSalesChatPanel({
 
   const showQuickPrompts = !detail && canStart && !requiresEmailVerification
   const serviceHoursDisplay = effectiveServiceHoursText || '店铺暂未填写营业时间'
+  const showLocalOutgoing = Boolean(
+    localOutgoing
+    && !(
+      detail
+      && pendingUnknownSendRef.current
+      && localOutgoing.status !== 'sending'
+      && detail.messages.some((m) => matchesPendingBuyerMessage(m, pendingUnknownSendRef.current!))
+    ),
+  )
+  const lastServerDividerAnchorIso = (() => {
+    if (!detail || detail.messages.length === 0) return null
+    for (let i = messageTimeDividers.length - 1; i >= 0; i -= 1) {
+      if (messageTimeDividers[i] !== null) return detail.messages[i].createdAt
+    }
+    return detail.messages[0].createdAt
+  })()
+  const showLocalOutgoingDivider = Boolean(
+    showLocalOutgoing
+    && localOutgoing
+    && shouldShowChatTimeDivider(lastServerDividerAnchorIso, localOutgoing.createdAt),
+  )
+
+  const handleCollapseProductBar = () => {
+    if (keyboardOpen) {
+      setExpandedProductInKeyboard(false)
+    } else {
+      setManualProductCollapsed(true)
+    }
+  }
+  const handleExpandProductBar = () => {
+    setManualProductCollapsed(false)
+    setExpandedProductInKeyboard(true)
+  }
+
+  const showCharCounter = !mobileImmersive || draft.length >= PRE_SALES_MOBILE_COUNTER_THRESHOLD
+  const showHumanSensitiveHint = !candidateDisclosureVersion && !(mobileImmersive && keyboardOpen)
+  const showComposerHelperRow = showHumanSensitiveHint || showCharCounter
+
+  const renderLocalOutgoingItem = (includeDivider: boolean) => {
+    if (!showLocalOutgoing || !localOutgoing) return null
+    const dividerLabel = includeDivider ? formatChatDividerTime(localOutgoing.createdAt) : null
+    return (
+      <Fragment key={localOutgoing.clientId}>
+        {dividerLabel && (
+          <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+            <time dateTime={localOutgoing.createdAt}>{dividerLabel}</time>
+          </li>
+        )}
+        <li
+          className={`flex flex-col gap-1 ${
+            mobileImmersive ? 'max-w-[88%]' : 'max-w-[82%]'
+          } self-end items-end`}
+          data-testid="presales-local-outgoing-message"
+          data-send-status={localOutgoing.status}
+        >
+          <span className="sr-only">我发送的消息</span>
+          <div
+            className={`${CHAT_BUBBLE_BASE_CLASS} ${CHAT_BUBBLE_MINE_CLASS} ${
+              mobileImmersive ? 'text-[15px] leading-[22px]' : 'text-sm leading-relaxed'
+            } ${localOutgoing.status === 'sending' ? 'opacity-90' : ''}`}
+          >
+            {localOutgoing.body}
+          </div>
+          <div className="inline-flex flex-wrap items-center justify-end gap-2 text-[11px] leading-4">
+            {localOutgoing.status === 'sending' ? (
+              <span
+                className="inline-flex items-center gap-1 text-[var(--color-text-muted)]"
+                role="status"
+                data-testid="presales-local-send-status"
+              >
+                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                发送中…
+              </span>
+            ) : localOutgoing.status === 'uncertain' ? (
+              <>
+                <span
+                  className="inline-flex items-center gap-1 font-medium text-[var(--color-warning-text)]"
+                  role="status"
+                  data-testid="presales-local-send-status"
+                >
+                  <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  待确认·重试核对
+                </span>
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void handleSend(localOutgoing.body)}
+                  className="inline-flex items-center gap-0.5 font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                  data-testid="presales-local-send-retry"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  重试核对
+                </button>
+              </>
+            ) : (
+              <>
+                <span
+                  className="inline-flex items-center gap-1 font-medium text-[var(--color-danger-text)]"
+                  role="alert"
+                  data-testid="presales-local-send-status"
+                >
+                  <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  发送失败
+                </span>
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void handleSend(localOutgoing.body)}
+                  className="inline-flex items-center gap-0.5 font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                  data-testid="presales-local-send-retry"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  重试
+                </button>
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => setLocalOutgoing(null)}
+                  className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer disabled:opacity-50"
+                  data-testid="presales-local-send-dismiss"
+                >
+                  取消
+                </button>
+              </>
+            )}
+          </div>
+        </li>
+      </Fragment>
+    )
+  }
 
   return (
     <div
-      className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]"
+      className={`flex flex-col flex-1 h-full ${panelMinHeightClass} bg-[var(--color-surface)]`}
       data-testid="presales-chat-panel"
+      data-keyboard-open={keyboardOpen ? 'true' : 'false'}
     >
       {/* Header: Mobile immersive AppBar (<768px) vs Desktop/Tablet card header */}
       {mobileImmersive ? (
         <header
-          className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-2.5 min-h-[72px] bg-[var(--color-surface)]"
-          style={{ paddingTop: 'calc(0.625rem + var(--safe-top))' }}
+          className={`shrink-0 flex items-center justify-between gap-1.5 px-2 bg-[var(--color-surface)] ${
+            keyboardOpen ? 'py-1 min-h-[44px]' : 'py-1.5 min-h-[52px]'
+          }`}
+          style={{ paddingTop: keyboardOpen ? 'calc(0.25rem + var(--safe-top))' : 'calc(0.375rem + var(--safe-top))' }}
           data-testid="presales-mobile-appbar"
+          data-keyboard-compact={keyboardOpen ? 'true' : 'false'}
         >
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <div className="flex items-center gap-1 min-w-0 flex-1">
             <Link
               to={returnTo}
               aria-label={returnLabel}
-              className="w-10 h-10 shrink-0 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+              className={`${
+                keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
+              } shrink-0 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]`}
               data-testid="presales-back-link"
             >
               <ArrowLeft className="w-5 h-5" aria-hidden="true" />
             </Link>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <h1 className="text-base font-bold leading-snug text-[var(--color-text)] truncate">
+                <h1 className={`${keyboardOpen ? 'text-sm' : 'text-[15px]'} font-bold leading-snug text-[var(--color-text)] truncate`}>
                   {effectiveMerchantName}
                 </h1>
                 {detail && detail.status === 'open' && (
@@ -1582,16 +1861,18 @@ export default function PreSalesChatPanel({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setServiceInfoOpen(true)}
-                className="mt-0.5 max-w-full inline-flex items-center gap-1 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] truncate cursor-pointer text-left"
-                data-testid="cs-service-hours"
-                title={serviceHoursDisplay}
-              >
-                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{serviceHoursDisplay}</span>
-              </button>
+              {!keyboardOpen && (
+                <button
+                  type="button"
+                  onClick={() => setServiceInfoOpen(true)}
+                  className="mt-0.5 max-w-full inline-flex items-center gap-1 text-[11px] leading-4 text-[var(--color-text-muted)] hover:text-[var(--color-text)] truncate cursor-pointer text-left"
+                  data-testid="cs-service-hours"
+                  title={serviceHoursDisplay}
+                >
+                  <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{serviceHoursDisplay}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1599,12 +1880,15 @@ export default function PreSalesChatPanel({
             {canRequestHuman && (
               <button
                 type="button"
-                className="btn-tonal min-h-[40px] !px-2.5 !py-2 text-xs shrink-0"
+                aria-label="转人工客服"
+                className={`btn-tonal shrink-0 ${
+                  keyboardOpen ? 'min-h-[32px] !px-2 !py-1 text-[11px]' : 'min-h-[36px] !px-2.5 !py-1.5 text-xs'
+                }`}
                 disabled={handoffBusy}
                 onClick={() => void handleHandoff()}
                 data-testid="presales-handoff-button"
               >
-                {handoffBusy ? '转接中…' : '转人工客服'}
+                {handoffBusy ? '转接中…' : keyboardOpen ? '转人工' : '转人工客服'}
               </button>
             )}
             <div className="relative" ref={menuWrapRef}>
@@ -1615,7 +1899,9 @@ export default function PreSalesChatPanel({
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
+                className={`${
+                  keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
+                } rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer`}
                 data-testid="presales-more-menu-trigger"
               >
                 <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
@@ -1746,9 +2032,9 @@ export default function PreSalesChatPanel({
         </header>
       )}
 
-      {/* Always-visible AI Disclosure Banner (main column, non-collapsible) OR Grace Notice */}
+      {/* Always-visible AI Disclosure Banner (main column, non-collapsible, never hidden in keyboard mode) OR Grace Notice */}
       {candidateDisclosureVersion ? (
-        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-2.5' : 'px-5 pb-4'}`}>
+        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-1.5' : 'px-5 pb-3.5'}`}>
           <AiDisclosureBanner
             aiEnabled={effectiveAiEnabled}
             aiDisclosureVersion={effectiveDisclosureVersion}
@@ -1760,10 +2046,10 @@ export default function PreSalesChatPanel({
           />
         </div>
       ) : isGrace ? (
-        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-2.5' : 'px-5 pb-4'}`}>
+        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-1.5' : 'px-5 pb-3.5'}`}>
           <div
             role="note"
-            className="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--color-warning-text)] flex items-start gap-2 leading-relaxed"
+            className="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3.5 py-2 text-xs text-[var(--color-warning-text)] flex items-start gap-2 leading-relaxed"
             data-testid="presales-grace-notice"
           >
             <Clock className="w-4 h-4 shrink-0 mt-0.5 text-[var(--color-warning-accent)]" aria-hidden="true" />
@@ -1776,95 +2062,162 @@ export default function PreSalesChatPanel({
       ) : null}
 
       {/* Inline single-row Product Context / Switch Card (Mobile, Tablet, or standalone panel without desktop rail) */}
-      {!hideInlineProductContext && (showSwitchProductCard && candidateProduct ? (
-        <div
-          className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 sm:px-5 py-2.5 min-h-[64px] flex items-center justify-between gap-2.5"
-          data-testid="presales-switch-product-card"
-        >
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="max-[339px]:hidden shrink-0">
-              {candidateProduct.imageUrl ? (
-                <img
-                  src={candidateProduct.imageUrl}
-                  alt={candidateProduct.name}
-                  className="w-[42px] h-[42px] rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]"
-                />
-              ) : (
-                <div className="w-[42px] h-[42px] rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-primary)]">
-                  <Package className="w-4 h-4" aria-hidden="true" />
+      {!hideInlineProductContext && ((showSwitchProductCard && candidateProduct) || displayProduct) && (
+        isProductBarCollapsed ? (
+          <div
+            className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1 min-h-[32px] flex items-center justify-between gap-2"
+            data-testid="presales-product-bar-restore"
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 text-xs">
+              <Package className="w-3.5 h-3.5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+              <span className="text-[var(--color-text-muted)] shrink-0">
+                {showSwitchProductCard ? '切换商品：' : detail ? '当前商品：' : '拟咨询：'}
+              </span>
+              <span className="font-medium text-[var(--color-text)] truncate">
+                {(showSwitchProductCard && candidateProduct ? candidateProduct : displayProduct)!.name}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleExpandProductBar}
+              aria-expanded="false"
+              className="inline-flex items-center gap-0.5 text-xs font-semibold text-[var(--color-primary)] hover:underline px-1.5 py-0.5 rounded shrink-0 cursor-pointer"
+              data-testid="presales-product-bar-expand"
+            >
+              <span>展开</span>
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : showSwitchProductCard && candidateProduct ? (
+          <div
+            className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2.5 min-h-[60px]'
+            }`}
+            data-testid="presales-switch-product-card"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="max-[339px]:hidden shrink-0">
+                {candidateProduct.imageUrl ? (
+                  <img
+                    src={candidateProduct.imageUrl}
+                    alt={candidateProduct.name}
+                    className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]`}
+                  />
+                ) : (
+                  <div className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-primary)]`}>
+                    <Package className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[11px] leading-tight">
+                  <span className="text-[var(--color-text-muted)] truncate">正在浏览同店另一款商品</span>
+                  <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
+                    {candidateProduct.price.toLocaleString('zh-CN')} 积分
+                  </span>
                 </div>
+                <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={candidateProduct.name}>
+                  {candidateProduct.name}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                className={`btn-primary text-xs shrink-0 ${
+                  mobileImmersive ? '!py-1.5 !px-2.5 min-h-[34px]' : '!py-2 !px-3 min-h-[40px]'
+                }`}
+                disabled={switchingProduct}
+                onClick={() => void handleSwitchProduct()}
+                data-testid="presales-switch-product-confirm"
+              >
+                {switchingProduct ? '发送中…' : '发送此商品'}
+              </button>
+              {mobileImmersive && (
+                <button
+                  type="button"
+                  onClick={handleCollapseProductBar}
+                  aria-label="收起商品卡片"
+                  aria-expanded="true"
+                  title="收起"
+                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-text-muted)] hover:bg-[var(--color-background)] hover:text-[var(--color-text)] cursor-pointer shrink-0"
+                  data-testid="presales-product-bar-collapse"
+                >
+                  <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                </button>
               )}
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11px] leading-tight">
-                <span className="text-[var(--color-text-muted)] truncate">正在浏览同店另一款商品</span>
-                <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
-                  {candidateProduct.price.toLocaleString('zh-CN')} 积分
-                </span>
+          </div>
+        ) : displayProduct ? (
+          <div
+            className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2 min-h-[56px]'
+            }`}
+            data-testid="presales-inline-product-bar"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="max-[339px]:hidden shrink-0">
+                {displayProduct.imageUrl ? (
+                  <img
+                    src={displayProduct.imageUrl}
+                    alt={displayProduct.name}
+                    className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]`}
+                  />
+                ) : (
+                  <div className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)]`}>
+                    <Package className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                )}
               </div>
-              <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={candidateProduct.name}>
-                {candidateProduct.name}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[11px] leading-tight">
+                  <span className="text-[var(--color-text-muted)] shrink-0">
+                    {detail ? '当前咨询商品' : '拟咨询商品'}
+                  </span>
+                  <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
+                    {displayProduct.price.toLocaleString('zh-CN')} 积分
+                  </span>
+                </div>
+                <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={displayProduct.name}>
+                  {displayProduct.name}
+                </div>
               </div>
             </div>
-          </div>
-          <button
-            type="button"
-            className="btn-primary !py-2 !px-3 text-xs min-h-[40px] shrink-0"
-            disabled={switchingProduct}
-            onClick={() => void handleSwitchProduct()}
-            data-testid="presales-switch-product-confirm"
-          >
-            {switchingProduct ? '发送中…' : '发送此商品'}
-          </button>
-        </div>
-      ) : displayProduct ? (
-        <div
-          className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 sm:px-5 py-2 min-h-[60px] flex items-center justify-between gap-2.5"
-          data-testid="presales-inline-product-bar"
-        >
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="max-[339px]:hidden shrink-0">
-              {displayProduct.imageUrl ? (
-                <img
-                  src={displayProduct.imageUrl}
-                  alt={displayProduct.name}
-                  className="w-[42px] h-[42px] rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]"
-                />
-              ) : (
-                <div className="w-[42px] h-[42px] rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)]">
-                  <Package className="w-4 h-4" aria-hidden="true" />
-                </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <Link
+                to={`/product/${displayProduct.id}`}
+                className={`inline-flex items-center gap-0.5 text-xs font-semibold text-[var(--color-primary)] hover:underline px-1.5 shrink-0 ${
+                  mobileImmersive ? 'min-h-[34px]' : 'min-h-[40px]'
+                }`}
+              >
+                <span>查看商品</span>
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+              {mobileImmersive && (
+                <button
+                  type="button"
+                  onClick={handleCollapseProductBar}
+                  aria-label="收起商品卡片"
+                  aria-expanded="true"
+                  title="收起"
+                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-text-muted)] hover:bg-[var(--color-background)] hover:text-[var(--color-text)] cursor-pointer shrink-0"
+                  data-testid="presales-product-bar-collapse"
+                >
+                  <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                </button>
               )}
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11px] leading-tight">
-                <span className="text-[var(--color-text-muted)] shrink-0">
-                  {detail ? '当前咨询商品' : '拟咨询商品'}
-                </span>
-                <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
-                  {displayProduct.price.toLocaleString('zh-CN')} 积分
-                </span>
-              </div>
-              <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={displayProduct.name}>
-                {displayProduct.name}
-              </div>
-            </div>
           </div>
-          <Link
-            to={`/product/${displayProduct.id}`}
-            className="inline-flex items-center gap-0.5 text-xs font-semibold text-[var(--color-primary)] hover:underline min-h-[40px] px-1.5 shrink-0"
-          >
-            <span>查看商品</span>
-            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </Link>
-        </div>
-      ) : null)}
+        ) : null
+      )}
 
-      {/* Message Stream (sole vertical scroll region on normal viewports) */}
+      {/* Message Stream (sole vertical scroll region on normal/keyboard viewports; min-h-[225px] preserved on short-screen degradation) */}
       <div
         ref={scrollRef}
-        className={`flex-1 basis-0 min-h-[225px] overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
-          mobileImmersive ? 'px-3.5 py-4' : 'px-5 py-5'
+        className={`flex-1 basis-0 ${
+          isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
+        } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
+          mobileImmersive ? 'px-3.5 py-3.5' : 'px-5 py-5'
         }`}
         onScroll={() => {
           checkReadVisibilityRef.current()
@@ -1872,171 +2225,207 @@ export default function PreSalesChatPanel({
         data-testid="presales-message-list"
       >
         {!detail || detail.messages.length === 0 ? (
-          <div className="h-full min-h-[190px] flex flex-col items-center justify-center text-center px-3 py-4">
-            {!detail && requiresEmailVerification ? (
-              <div className="max-w-xs space-y-1.5" data-testid="presales-email-gate-empty">
-                <p className="text-base font-bold text-[var(--color-text)]">验证邮箱后即可咨询</p>
-                <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  完成邮箱验证后，即可向 {effectiveMerchantName} 发送售前咨询。
-                </p>
-              </div>
-            ) : !detail && !canStart ? (
-              <div className="max-w-xs space-y-1.5" data-testid="presales-ineligible-empty">
-                <p className="text-base font-bold text-[var(--color-text)]">暂不可发起买家售前咨询</p>
-                <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  当前账号身份不可作为买家向该店铺发起售前咨询。
-                </p>
-              </div>
-            ) : (
-              <div className="max-w-md w-full flex flex-col items-center">
-                <div
-                  className={`${
-                    mobileImmersive ? 'w-14 h-14' : 'w-16 h-16'
-                  } rounded-[20px] bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] shadow-sm mb-3.5`}
-                  aria-hidden="true"
-                >
-                  <MessageSquareMore className="w-7 h-7" />
+          <div className={`min-h-full flex flex-col ${showLocalOutgoing ? 'justify-between gap-4' : 'items-center justify-center'} text-center px-3 py-3`}>
+            <div className="flex-1 flex flex-col items-center justify-center w-full">
+              {!detail && requiresEmailVerification ? (
+                <div className="max-w-xs space-y-1.5" data-testid="presales-email-gate-empty">
+                  <p className="text-base font-bold text-[var(--color-text)]">验证邮箱后即可咨询</p>
+                  <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
+                    完成邮箱验证后，即可向 {effectiveMerchantName} 发送售前咨询。
+                  </p>
                 </div>
-                <h2 className={`${mobileImmersive ? 'text-lg' : 'text-xl'} font-bold text-[var(--color-text)]`}>
-                  你好，想了解什么？
-                </h2>
-                <p className="mt-1 text-xs sm:text-sm text-[var(--color-text-muted)] leading-relaxed">
-                  向 {effectiveMerchantName} 发送第一条消息后，咨询才会开始。
-                </p>
-                {showQuickPrompts && (
-                  <div className="mt-5 w-full max-w-[380px] space-y-2.5" data-testid="presales-quick-prompts">
-                    <p className="text-[11px] text-[var(--color-text-muted)]">
-                      试试这样问 · 点击填入，可编辑后发送
-                    </p>
-                    <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
-                      {PRE_SALES_QUICK_PROMPTS.map((prompt) => (
-                        <button
-                          key={prompt}
-                          type="button"
-                          disabled={sending}
-                          onClick={() => handleApplyQuickPrompt(prompt)}
-                          className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-primary)] transition-colors cursor-pointer truncate disabled:opacity-50 disabled:cursor-not-allowed"
-                          title={prompt}
-                          data-testid="presales-quick-prompt-chip"
-                        >
-                          {prompt}
-                        </button>
-                      ))}
+              ) : !detail && !canStart ? (
+                <div className="max-w-xs space-y-1.5" data-testid="presales-ineligible-empty">
+                  <p className="text-base font-bold text-[var(--color-text)]">暂不可发起买家售前咨询</p>
+                  <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
+                    当前账号身份不可作为买家向该店铺发起售前咨询。
+                  </p>
+                </div>
+              ) : (
+                <div className="max-w-md w-full flex flex-col items-center">
+                  {!keyboardOpen && (
+                    <div
+                      className={`${
+                        mobileImmersive ? 'w-12 h-12 mb-2.5' : 'w-16 h-16 mb-3.5'
+                      } rounded-[20px] bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] shadow-sm`}
+                      aria-hidden="true"
+                    >
+                      <MessageSquareMore className={mobileImmersive ? 'w-6 h-6' : 'w-7 h-7'} />
                     </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                  <h2 className={`${mobileImmersive ? 'text-base' : 'text-xl'} font-bold text-[var(--color-text)]`}>
+                    你好，想了解什么？
+                  </h2>
+                  <p className="mt-1 text-xs sm:text-sm text-[var(--color-text-muted)] leading-relaxed">
+                    向 {effectiveMerchantName} 发送第一条消息后，咨询才会开始。
+                  </p>
+                  {showQuickPrompts && (
+                    <div className={`${keyboardOpen ? 'mt-3' : 'mt-4'} w-full max-w-[380px] space-y-2`} data-testid="presales-quick-prompts">
+                      <p className="text-[11px] text-[var(--color-text-muted)]">
+                        试试这样问 · 点击填入，可编辑后发送
+                      </p>
+                      <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
+                        {PRE_SALES_QUICK_PROMPTS.map((prompt) => (
+                          <button
+                            key={prompt}
+                            type="button"
+                            disabled={sending}
+                            onClick={() => handleApplyQuickPrompt(prompt)}
+                            className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-primary)] transition-colors cursor-pointer truncate disabled:opacity-50 disabled:cursor-not-allowed"
+                            title={prompt}
+                            data-testid="presales-quick-prompt-chip"
+                          >
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {showLocalOutgoing && (
+              <ol className="flex flex-col gap-3 w-full text-left" aria-label="发送中的消息">
+                {renderLocalOutgoingItem(true)}
+              </ol>
             )}
           </div>
         ) : (
-          <ol className="flex flex-col gap-4" aria-label="售前对话记录">
-            {detail.messages.map((m) => {
+          <ol className="flex flex-col gap-3.5" aria-label="售前对话记录">
+            {detail.messages.map((m, idx) => {
+              const dividerLabel = messageTimeDividers[idx] ?? null
+              const dividerNode = dividerLabel ? (
+                <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                  <time dateTime={m.createdAt}>{dividerLabel}</time>
+                </li>
+              ) : null
+
               if (m.kind === 'event') {
                 return (
-                  <li
-                    key={m.id}
-                    className="self-center text-xs text-[var(--color-text-muted)] text-center px-3 py-0.5"
-                    data-testid="presales-event"
-                  >
-                    {m.body} · {formatTime(m.createdAt)}
-                  </li>
+                  <Fragment key={m.id}>
+                    {dividerNode}
+                    <li
+                      className={CHAT_EVENT_ROW_CLASS}
+                      title={formatTime(m.createdAt)}
+                      data-testid="presales-event"
+                    >
+                      <span>{m.body}</span>
+                      <span className="sr-only">（{formatTime(m.createdAt)}）</span>
+                    </li>
+                  </Fragment>
                 )
               }
               if (m.kind === 'product_card') {
                 return (
-                  <li
-                    key={m.id}
-                    className="self-center w-full max-w-sm rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs shadow-sm"
-                    data-testid="presales-product-card-message"
-                  >
-                    <div className="text-[11px] text-[var(--color-text-muted)] mb-2">
-                      切换咨询商品 · {formatTime(m.createdAt)}
-                    </div>
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {m.contextProduct?.imageUrl ? (
-                        <img
-                          src={m.contextProduct.imageUrl}
-                          alt={m.contextProduct.name}
-                          className="w-11 h-11 rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-11 h-11 rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)] shrink-0">
-                          <Package className="w-4 h-4" aria-hidden="true" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-[var(--color-text)] truncate">
-                          {m.contextProduct?.name ?? m.body}
-                        </div>
-                        {m.contextProduct && (
-                          <div className="mt-1 flex items-center justify-between gap-2">
-                            <span className="text-[var(--color-points)] font-bold tabular-nums">
-                              {m.contextProduct.price.toLocaleString('zh-CN')} 积分
-                            </span>
-                            <Link
-                              to={`/product/${m.contextProduct.id}`}
-                              className="inline-flex items-center gap-0.5 text-[var(--color-primary)] font-semibold hover:underline shrink-0"
-                            >
-                              查看商品
-                              <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-                            </Link>
+                  <Fragment key={m.id}>
+                    {dividerNode}
+                    <li
+                      className="self-center w-full max-w-sm rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs shadow-sm"
+                      title={formatTime(m.createdAt)}
+                      data-testid="presales-product-card-message"
+                    >
+                      <div className="text-[11px] text-[var(--color-text-muted)] mb-2">
+                        切换咨询商品
+                        <span className="sr-only"> · {formatTime(m.createdAt)}</span>
+                      </div>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {m.contextProduct?.imageUrl ? (
+                          <img
+                            src={m.contextProduct.imageUrl}
+                            alt={m.contextProduct.name}
+                            className="w-11 h-11 rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)] shrink-0">
+                            <Package className="w-4 h-4" aria-hidden="true" />
                           </div>
                         )}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-[var(--color-text)] truncate">
+                            {m.contextProduct?.name ?? m.body}
+                          </div>
+                          {m.contextProduct && (
+                            <div className="mt-1 flex items-center justify-between gap-2">
+                              <span className="text-[var(--color-points)] font-bold tabular-nums">
+                                {m.contextProduct.price.toLocaleString('zh-CN')} 积分
+                              </span>
+                              <Link
+                                to={`/product/${m.contextProduct.id}`}
+                                className="inline-flex items-center gap-0.5 text-[var(--color-primary)] font-semibold hover:underline shrink-0"
+                              >
+                                查看商品
+                                <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                              </Link>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </li>
+                    </li>
+                  </Fragment>
                 )
               }
               const mine = m.author === 'buyer'
               const isAi = m.senderType === 'ai'
-              const label = mine
-                ? '我'
-                : m.authorDisplayName || (isAi ? `${detail.merchantName} · AI 客服` : `${detail.merchantName} · 客服`)
+              const peerLabel = m.authorDisplayName || (isAi ? `${detail.merchantName} · AI 客服` : `${detail.merchantName} · 客服`)
               return (
-                <li
-                  key={m.id}
-                  className={`flex flex-col gap-1.5 ${
-                    mobileImmersive ? 'max-w-[88%]' : 'max-w-[82%]'
-                  } ${mine ? 'self-end items-end' : 'self-start items-start'}`}
-                  data-testid="presales-message"
-                >
-                  <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-                    {isAi && (
-                      <span
-                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]"
-                        data-testid="ai-sender-badge"
-                      >
-                        <Bot className="w-3 h-3" aria-hidden="true" />AI
+                <Fragment key={m.id}>
+                  {dividerNode}
+                  <li
+                    className={`flex flex-col gap-1 ${
+                      mobileImmersive ? 'max-w-[88%]' : 'max-w-[82%]'
+                    } ${mine ? 'self-end items-end' : 'self-start items-start'}`}
+                    data-testid="presales-message"
+                    data-sender-side={mine ? 'mine' : 'theirs'}
+                  >
+                    {mine ? (
+                      <span className="sr-only">我发送于 {formatTime(m.createdAt)}</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]" title={formatTime(m.createdAt)}>
+                        {isAi && (
+                          <span
+                            className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]"
+                            data-testid="ai-sender-badge"
+                          >
+                            <Bot className="w-3 h-3" aria-hidden="true" />AI
+                          </span>
+                        )}
+                        <span>{peerLabel}</span>
+                        <span className="sr-only">发送于 {formatTime(m.createdAt)}</span>
                       </span>
                     )}
-                    <span>{label} · {formatTime(m.createdAt)}</span>
-                  </span>
-                  <div
-                    className={`rounded-2xl border px-3.5 py-2.5 ${
-                      mobileImmersive ? 'text-[15px] leading-[22px]' : 'text-sm leading-relaxed'
-                    } text-[var(--color-text)] whitespace-pre-wrap break-words ${
-                      mine
-                        ? 'bg-[var(--color-primary-tint)] border-[var(--color-primary-border-subtle)]'
-                        : 'bg-[var(--color-surface)] border-[var(--color-border)]'
-                    }`}
-                  >
-                    {m.body}
-                  </div>
-                  {isAi && canRequestHuman && (
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50 max-md:min-h-[40px]"
-                      disabled={handoffBusy}
-                      onClick={() => void handleHandoff()}
-                      data-testid="ai-reply-handoff-button"
+                    <div
+                      title={formatTime(m.createdAt)}
+                      className={`${CHAT_BUBBLE_BASE_CLASS} ${
+                        mobileImmersive ? 'text-[15px] leading-[22px]' : 'text-sm leading-relaxed'
+                      } ${mine ? CHAT_BUBBLE_MINE_CLASS : CHAT_BUBBLE_THEIRS_CLASS}`}
                     >
-                      <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                      未解决？转人工客服
-                    </button>
-                  )}
-                </li>
+                      {m.body}
+                    </div>
+                    {mine && (
+                      <span
+                        className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                        data-testid="presales-message-status"
+                      >
+                        已发送
+                      </span>
+                    )}
+                    {isAi && canRequestHuman && (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50 max-md:min-h-[40px]"
+                        disabled={handoffBusy}
+                        onClick={() => void handleHandoff()}
+                        data-testid="ai-reply-handoff-button"
+                      >
+                        <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        未解决？转人工客服
+                      </button>
+                    )}
+                  </li>
+                </Fragment>
               )
             })}
+            {renderLocalOutgoingItem(showLocalOutgoingDivider)}
           </ol>
         )}
         <div ref={bottomSentinelRef} aria-hidden="true" className="h-px w-full shrink-0" data-testid="presales-bottom-sentinel" />
@@ -2046,7 +2435,7 @@ export default function PreSalesChatPanel({
       {isClosed ? (
         <div
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3.5 flex items-center justify-center gap-1.5 text-xs text-[var(--color-text-muted)] ${
-            mobileImmersive ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
+            mobileImmersive && !keyboardOpen ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
           }`}
           data-testid="presales-closed-footer"
         >
@@ -2056,7 +2445,7 @@ export default function PreSalesChatPanel({
       ) : !detail && requiresEmailVerification ? (
         <div
           className={`shrink-0 border-t border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-4 py-3 text-xs text-[var(--color-warning-text)] flex items-center justify-center gap-2 ${
-            mobileImmersive ? 'pb-[calc(0.75rem+var(--safe-bottom))]' : ''
+            mobileImmersive && !keyboardOpen ? 'pb-[calc(0.75rem+var(--safe-bottom))]' : ''
           }`}
           data-testid="presales-email-gate"
         >
@@ -2069,7 +2458,7 @@ export default function PreSalesChatPanel({
       ) : !detail && !canStart ? (
         <div
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3.5 text-xs text-center text-[var(--color-text-muted)] flex items-center justify-center gap-1.5 ${
-            mobileImmersive ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
+            mobileImmersive && !keyboardOpen ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
           }`}
           data-testid="presales-ineligible-footer"
         >
@@ -2079,19 +2468,28 @@ export default function PreSalesChatPanel({
       ) : (
         <div
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col gap-1.5 ${
-            mobileImmersive ? 'px-3 pt-3 pb-[calc(0.625rem+var(--safe-bottom))]' : 'px-5 pt-4 pb-3.5'
+            mobileImmersive
+              ? keyboardOpen
+                ? 'px-3 pt-2 pb-2'
+                : 'px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]'
+              : 'px-5 pt-3.5 pb-3'
           }`}
+          data-testid="presales-composer-shell"
         >
           <div className="flex items-end gap-2 sm:gap-3">
             <textarea
               ref={textareaRef}
               rows={mobileImmersive ? 1 : 2}
               className={`input flex-1 resize-none ${
-                mobileImmersive ? 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]' : 'min-h-[68px] max-h-[132px] text-sm'
+                mobileImmersive
+                  ? keyboardOpen
+                    ? 'min-h-[40px] max-h-[88px] py-2 text-base leading-[22px]'
+                    : 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]'
+                  : 'min-h-[64px] max-h-[132px] text-sm'
               }`}
               value={draft}
               maxLength={PRE_SALES_BODY_MAX}
-              placeholder="输入你想咨询的问题…"
+              placeholder="输入你想咨询的问题（仅支持纯文本）…"
               aria-label="售前咨询消息"
               disabled={sending}
               onChange={(e) => {
@@ -2110,8 +2508,12 @@ export default function PreSalesChatPanel({
             />
             <button
               type="button"
-              className={`btn-primary min-h-[44px] !py-2.5 text-sm inline-flex items-center gap-1.5 shrink-0 ${
-                mobileImmersive ? '!px-3.5 min-w-[76px]' : '!px-4 min-w-[88px]'
+              className={`btn-primary text-sm inline-flex items-center gap-1.5 shrink-0 ${
+                mobileImmersive
+                  ? keyboardOpen
+                    ? 'min-h-[40px] !py-2 !px-3 min-w-[70px]'
+                    : 'min-h-[44px] !py-2.5 !px-3.5 min-w-[76px]'
+                  : 'min-h-[44px] !py-2.5 !px-4 min-w-[88px]'
               }`}
               disabled={!draft.trim() || sending}
               onClick={() => void handleSend()}
@@ -2121,16 +2523,28 @@ export default function PreSalesChatPanel({
               发送
             </button>
           </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[var(--color-text-muted)]">
-            <span className="truncate">仅支持纯文本，请勿发送密码或卡密</span>
-            <span
-              className={`tabular-nums shrink-0 ${
-                draft.length >= PRE_SALES_BODY_MAX - 200 ? 'text-[var(--color-warning-text)] font-semibold' : ''
-              }`}
+          {showComposerHelperRow && (
+            <div
+              className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[var(--color-text-muted)]"
+              data-testid="presales-composer-helper"
             >
-              {draft.length} / {PRE_SALES_BODY_MAX}
-            </span>
-          </div>
+              {showHumanSensitiveHint && (
+                <span className="truncate" data-testid="presales-human-sensitive-hint">
+                  请勿发送密码或卡密
+                </span>
+              )}
+              {showCharCounter && (
+                <span
+                  className={`tabular-nums shrink-0 ml-auto ${
+                    draft.length >= PRE_SALES_BODY_MAX - 200 ? 'text-[var(--color-warning-text)] font-semibold' : ''
+                  }`}
+                  data-testid="presales-char-counter"
+                >
+                  {draft.length} / {PRE_SALES_BODY_MAX}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 

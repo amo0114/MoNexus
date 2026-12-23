@@ -3,14 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
 
-const { apiGet, capture } = vi.hoisted(() => ({ apiGet: vi.fn(), capture: vi.fn() }))
+const { apiGet, capture, getPreSalesEntryMock } = vi.hoisted(() => ({
+  apiGet: vi.fn(),
+  capture: vi.fn(),
+  getPreSalesEntryMock: vi.fn(),
+}))
 
 vi.mock('../api/client', () => ({
   default: { get: apiGet, post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
 }))
 vi.mock('../lib/errorReporter', () => ({ captureException: capture }))
 vi.mock('../api/preSales', () => ({
-  getPreSalesEntry: vi.fn().mockResolvedValue({ available: false, reason: 'service_unavailable' }),
+  getPreSalesEntry: getPreSalesEntryMock,
 }))
 
 import ShopPage from './ShopPage'
@@ -80,6 +84,7 @@ const cardIds = () => within(screen.getByTestId('shop-products'))
 describe('ShopPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    getPreSalesEntryMock.mockResolvedValue({ available: false, reason: 'service_unavailable' })
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     useAuthStore.setState({ user: null, accessToken: null, isLoggedIn: false, authEpoch: 0 })
   })
@@ -221,5 +226,34 @@ describe('ShopPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
     await waitFor(() => expect(cardIds()).toEqual([7]))
     expect(calls().at(-1)).toEqual({ url: '/shops/5/products' })
+  })
+
+  it('probes pre-sales entry in parallel with shop products and renders a neutral skeleton until settled', async () => {
+    const entryDeferred = deferred<unknown>()
+    getPreSalesEntryMock.mockReturnValueOnce(entryDeferred.promise)
+    apiGet.mockResolvedValueOnce(page(5, [1]))
+
+    renderShop('/shops/5')
+    expect(getPreSalesEntryMock).toHaveBeenCalledWith({ merchantId: 5 })
+    expect(await screen.findByRole('heading', { name: '店铺5' })).toBeInTheDocument()
+    expect(screen.getByTestId('presales-entry-skeleton')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+
+    await act(async () => {
+      entryDeferred.resolve({
+        available: true,
+        merchantId: 5,
+        merchantName: '店铺5',
+        serviceHoursText: null,
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: null,
+      })
+    })
+    expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
+    expect(screen.getByTestId('presales-entry-button')).toHaveTextContent('售前咨询')
   })
 })

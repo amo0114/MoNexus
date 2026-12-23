@@ -526,3 +526,89 @@ test('mobile pre-sales PDP upgrades Slot-1, keeps middle after-sales focus resto
   await expect(page.getByRole('button', { name: '发送验证邮件' })).toBeVisible()
   await expect(page.getByTestId('presales-email-gate')).toBeVisible()
 })
+
+test('mobile PDP cold open with delayed pre-sales entry never flashes 售后指引 before settling to 客服 AI', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  const merchantProduct = {
+    id: 42,
+    name: '冷打开客服入口稳定测试商品',
+    description: '验证冷打开商品详情页底部入口不先闪售后指引再跳客服 AI',
+    type: '数字商品',
+    price: 300,
+    stock: 10,
+    stockMode: 'limited',
+    sales: 5,
+    imageUrl: '',
+    merchant: { id: 88, name: '墨缘精选商家', verified: true },
+    offers: [{ id: 4201, name: '标准版', price: 300, stock: 10, stockMode: 'limited', status: 'active' }],
+    availability: { status: 'available' },
+  }
+
+  let releaseEntry!: () => void
+  const entryGate = new Promise<void>((resolve) => {
+    releaseEntry = resolve
+  })
+
+  await page.route('**/api/**', async (route) => {
+    const p = new URL(route.request().url()).pathname
+    if (!p.startsWith('/api/')) return route.fallback()
+    if (p === '/api/config/registry') return route.fulfill({ json: { productTypes: [], productCategories: [], capabilities: {} } })
+    if (p === '/api/announcements' || p === '/api/orders') return route.fulfill({ json: [] })
+    if (p === '/api/products/42') return route.fulfill({ json: merchantProduct })
+    if (p === '/api/products/42/reviews') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } })
+    if (p === '/api/product-templates') return route.fulfill({ json: { templates: [] } })
+    if (p === '/api/products/42/recommendations') return route.fulfill({ json: { items: [], tracking: null } })
+    if (p === '/api/pre-sales/entry') {
+      await entryGate
+      return route.fulfill({
+        json: {
+          available: true,
+          merchantId: 88,
+          merchantName: '墨缘精选商家',
+          serviceHoursText: '每日 09:00-23:00',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          requiresLogin: true,
+          requiresEmailVerification: false,
+          canStart: false,
+          existingConversationNo: null,
+        },
+      })
+    }
+    return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
+  })
+
+  await page.addInitScript(() => {
+    const win = window as unknown as { __slotSawAfterSales?: boolean }
+    win.__slotSawAfterSales = false
+    const observer = new MutationObserver(() => {
+      const bar = document.querySelector('[data-testid="mobile-buy-bar"]')
+      if (!bar) return
+      const supportSlot = bar.querySelector('[data-pdp-support]')
+      if (supportSlot || bar.textContent?.includes('售后')) {
+        win.__slotSawAfterSales = true
+      }
+    })
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+  })
+
+  await page.goto('/product/42')
+  const buyBar = page.getByTestId('mobile-buy-bar')
+  await expect(buyBar).toBeVisible()
+  await expect(buyBar.getByTestId('presales-entry-skeleton')).toBeVisible()
+  await expect(buyBar.locator('[data-pdp-support]')).toHaveCount(0)
+
+  releaseEntry()
+
+  const csBtn = buyBar.getByTestId('presales-entry-button')
+  await expect(csBtn).toBeVisible()
+  await expect(csBtn).toContainText('客服')
+  await expect(csBtn).toContainText('AI')
+  await expect(buyBar.getByTestId('presales-entry-skeleton')).toHaveCount(0)
+
+  const sawAfterSales = await page.evaluate(
+    () => (window as unknown as { __slotSawAfterSales?: boolean }).__slotSawAfterSales,
+  )
+  expect(sawAfterSales, 'mobile buy bar Slot-1 MUST NEVER render 售后指引 while probing').toBe(false)
+})

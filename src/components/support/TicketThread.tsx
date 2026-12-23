@@ -1,6 +1,18 @@
+import { Fragment } from 'react'
 import { Bot, UserRoundCheck } from 'lucide-react'
 import type { AdminMessage, MemberMessage, RequesterMessage, TicketAttachment } from '../../types/support'
 import AttachmentThumb from './AttachmentThumb'
+import {
+  CHAT_BUBBLE_AI_MERCHANT_CLASS,
+  CHAT_BUBBLE_BASE_CLASS,
+  CHAT_BUBBLE_MERCHANT_NOTE_CLASS,
+  CHAT_BUBBLE_MINE_CLASS,
+  CHAT_BUBBLE_PLATFORM_NOTE_CLASS,
+  CHAT_BUBBLE_THEIRS_CLASS,
+  CHAT_EVENT_ROW_CLASS,
+  CHAT_TIME_DIVIDER_CLASS,
+} from './chatStyles'
+import { computeChatTimeDividers } from './chatTimeline'
 import { formatTime } from './supportLabels'
 
 export interface ThreadItem {
@@ -111,65 +123,91 @@ export default function TicketThread({
   handoffBusy?: boolean
   onRequestHuman?: () => void
 }) {
+  const timeDividers = computeChatTimeDividers(items, (item) => item.createdAt)
+
   return (
-    <ol className="flex flex-col gap-3" aria-label="工单对话">
-      {items.map((item) => {
+    <ol className="flex flex-col gap-2.5" aria-label="工单对话">
+      {items.map((item, idx) => {
+        const divider = timeDividers[idx]
         if (item.kind === 'event') {
           return (
-            <li key={item.id} className="self-center text-xs text-[var(--color-text-muted)] text-center px-3" data-testid="support-event">
-              {item.noteLabel && <span className="font-semibold">[内部] </span>}
-              {item.body} · {formatTime(item.createdAt)}
-            </li>
+            <Fragment key={item.id}>
+              {divider && (
+                <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                  <time dateTime={item.createdAt}>{divider}</time>
+                </li>
+              )}
+              <li className={CHAT_EVENT_ROW_CLASS} data-testid="support-event" title={formatTime(item.createdAt)}>
+                {item.noteLabel && <span className="font-semibold">[内部] </span>}
+                {item.body}
+                <span className="sr-only">（{formatTime(item.createdAt)}）</span>
+              </li>
+            </Fragment>
           )
         }
         // Platform and merchant notes get different colours so nobody mistakes whose note it is.
         const tone = item.noteLabel === '平台内部备注'
-          ? 'bg-[var(--color-warning-bg)] border-[var(--color-warning-border)]'
+          ? CHAT_BUBBLE_PLATFORM_NOTE_CLASS
           : item.noteLabel
-            ? 'bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] border-[color-mix(in_srgb,var(--color-cta)_35%,transparent)]'
+            ? CHAT_BUBBLE_MERCHANT_NOTE_CLASS
             : item.side === 'mine'
-              ? 'bg-[var(--color-primary-tint)] border-[var(--color-primary-border-subtle)]'
-              : 'bg-[var(--color-surface)] border-[var(--color-border)]'
+              ? item.isAi
+                ? CHAT_BUBBLE_AI_MERCHANT_CLASS
+                : CHAT_BUBBLE_MINE_CLASS
+              : CHAT_BUBBLE_THEIRS_CLASS
+        const hideSelfAuthor = item.side === 'mine' && !item.noteLabel && !item.isAi && item.authorLabel === '我'
         return (
-          <li key={item.id} className={`flex flex-col gap-1 max-w-[88%] ${item.side === 'mine' ? 'self-end items-end' : 'self-start items-start'}`} data-testid="support-message">
-            <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-              {item.noteLabel && <span className="font-semibold text-[var(--color-warning-text)]">{item.noteLabel} · </span>}
-              {item.isAi && (
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]" data-testid="ai-sender-badge">
-                  <Bot className="w-3 h-3" aria-hidden="true" />AI
+          <Fragment key={item.id}>
+            {divider && (
+              <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                <time dateTime={item.createdAt}>{divider}</time>
+              </li>
+            )}
+            <li className={`flex flex-col gap-1 max-w-[88%] ${item.side === 'mine' ? 'self-end items-end' : 'self-start items-start'}`} data-testid="support-message">
+              {hideSelfAuthor ? (
+                <span className="sr-only">我发送于 {formatTime(item.createdAt)}</span>
+              ) : (
+                <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
+                  {item.noteLabel && <span className="font-semibold text-[var(--color-warning-text)]">{item.noteLabel} · </span>}
+                  {item.isAi && (
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]" data-testid="ai-sender-badge">
+                      <Bot className="w-3 h-3" aria-hidden="true" />AI
+                    </span>
+                  )}
+                  <span>{item.authorLabel}</span>
+                  <span className="sr-only">发送于 {formatTime(item.createdAt)}</span>
                 </span>
               )}
-              <span>{item.authorLabel} · {formatTime(item.createdAt)}</span>
-            </span>
-            <div className={`rounded-2xl border px-3.5 py-2.5 text-sm text-[var(--color-text)] whitespace-pre-wrap break-words ${tone}`}>
-              {item.body}
-            </div>
-            {item.isAi && item.knowledgeVersionId != null && (
-              <div className="text-[11px] text-[var(--color-text-muted)]" data-testid="ai-knowledge-meta">
-                引用知识版本 #{item.knowledgeVersionId}
-                {item.citedKnowledgeItemIds && item.citedKnowledgeItemIds.length > 0
-                  ? ` · 条目 ${item.citedKnowledgeItemIds.join(', ')}`
-                  : ''}
+              <div className={`${CHAT_BUBBLE_BASE_CLASS} text-sm ${tone}`} title={formatTime(item.createdAt)}>
+                {item.body}
               </div>
-            )}
-            {item.isAi && showAiHandoff && onRequestHuman && (
-              <button
-                type="button"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
-                disabled={handoffBusy}
-                onClick={onRequestHuman}
-                data-testid="ai-reply-handoff-button"
-              >
-                <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                未解决？转人工客服
-              </button>
-            )}
-            {item.attachments.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {item.attachments.map((a) => <AttachmentThumb key={a.id} scope={scope} ticketNo={ticketNo} attachmentId={a.id} load={loadAttachment} />)}
-              </div>
-            )}
-          </li>
+              {item.isAi && item.knowledgeVersionId != null && (
+                <div className="text-[11px] text-[var(--color-text-muted)]" data-testid="ai-knowledge-meta">
+                  引用知识版本 #{item.knowledgeVersionId}
+                  {item.citedKnowledgeItemIds && item.citedKnowledgeItemIds.length > 0
+                    ? ` · 条目 ${item.citedKnowledgeItemIds.join(', ')}`
+                    : ''}
+                </div>
+              )}
+              {item.isAi && showAiHandoff && onRequestHuman && (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                  disabled={handoffBusy}
+                  onClick={onRequestHuman}
+                  data-testid="ai-reply-handoff-button"
+                >
+                  <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  未解决？转人工客服
+                </button>
+              )}
+              {item.attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {item.attachments.map((a) => <AttachmentThumb key={a.id} scope={scope} ticketNo={ticketNo} attachmentId={a.id} load={loadAttachment} />)}
+                </div>
+              )}
+            </li>
+          </Fragment>
         )
       })}
     </ol>

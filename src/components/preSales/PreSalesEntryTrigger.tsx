@@ -1,6 +1,7 @@
 import { MessageCircle } from 'lucide-react'
 import { usePreSalesEntry, type SharedPreSalesEntryController } from '../../hooks/usePreSalesEntry'
 import type { PreSalesProductBrief } from '../../types/support'
+import { Skeleton } from '../ui/Skeleton'
 
 export interface PreSalesEntryTriggerProps {
   merchantId?: number
@@ -30,6 +31,33 @@ export default function PreSalesEntryTrigger({
     enabled: !controller,
   })
   const active = controller ?? internalController
+
+  if (active.loading) {
+    if (variant === 'card') {
+      return (
+        <div
+          role="status"
+          aria-label="正在加载客服入口"
+          aria-busy="true"
+          data-testid="presales-entry-skeleton"
+          className={`w-full h-[44px] rounded-xl ${className}`}
+        >
+          <Skeleton className="w-full h-full rounded-xl" />
+        </div>
+      )
+    }
+    return (
+      <div
+        role="status"
+        aria-label="正在加载客服入口"
+        aria-busy="true"
+        data-testid="presales-entry-skeleton"
+        className={`inline-block h-[40px] w-[104px] rounded-lg ${className}`}
+      >
+        <Skeleton className="w-full h-full rounded-lg" />
+      </div>
+    )
+  }
 
   if (!active.available || !active.entry) return null
 

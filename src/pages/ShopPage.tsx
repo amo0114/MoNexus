@@ -6,6 +6,7 @@ import PreSalesEntryTrigger from '../components/preSales/PreSalesEntryTrigger'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
+import { usePreSalesEntry, type SharedPreSalesEntryController } from '../hooks/usePreSalesEntry'
 import { useShopProducts } from '../hooks/useShopProducts'
 import type { ShopProfile } from '../api/shops'
 import { formatPositiveRate } from '../domain/reviews'
@@ -55,7 +56,7 @@ function ShopDescription({ text }: { text: string }) {
   )
 }
 
-function ShopHeader({ shop }: { shop: ShopProfile }) {
+function ShopHeader({ shop, preSalesEntry }: { shop: ShopProfile; preSalesEntry: SharedPreSalesEntryController }) {
   return (
     <div className="flex items-start gap-3 min-w-0 flex-1">
       <div
@@ -98,9 +99,11 @@ function ShopHeader({ shop }: { shop: ShopProfile }) {
           ) : null}
         </div>
         {shop.description && <ShopDescription text={shop.description} />}
-        <div className="mt-2">
-          <PreSalesEntryTrigger merchantId={shop.id} />
-        </div>
+        {(preSalesEntry.loading || preSalesEntry.available) && (
+          <div className="mt-2">
+            <PreSalesEntryTrigger merchantId={shop.id} controller={preSalesEntry} />
+          </div>
+        )}
       </div>
     </div>
   )
@@ -214,6 +217,10 @@ function Unavailable() {
 
 function ShopListing({ merchantId, query, onApply }: { merchantId: number; query: string; onApply: (q: string) => void }) {
   const { state, loadMore, retry } = useShopProducts(merchantId, query)
+  const preSalesEntry = usePreSalesEntry({
+    merchantId,
+    enabled: state.status !== 'not_found',
+  })
   const searching = query.trim() !== ''
 
   if (state.status === 'not_found') return <Unavailable />
@@ -223,7 +230,7 @@ function ShopListing({ merchantId, query, onApply }: { merchantId: number; query
       <BackToStore />
       <header className="flex flex-col lg:flex-row lg:items-center gap-3 lg:gap-8 pb-4 md:pb-5 border-b border-[var(--color-border)]">
         {state.status === 'ready' ? (
-          <ShopHeader shop={state.shop} />
+          <ShopHeader shop={state.shop} preSalesEntry={preSalesEntry} />
         ) : (
           <div className="flex items-center gap-3 flex-1" aria-hidden="true">
             <Skeleton className="w-12 h-12 md:w-14 md:h-14 rounded-xl" />
