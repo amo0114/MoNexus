@@ -1,35 +1,37 @@
 # Handoff: `fix-presales-mobile-keyboard-and-chat-ux`
 
 - Spec / 契约: `openspec/changes/fix-presales-mobile-keyboard-and-chat-ux/`（`proposal.md`、`design.md`、`specs/presales-mobile-chat-ux/spec.md`、`tasks.md`）
-- 审查记录: 待提交独立 Astra 审查（`gpt-6.3-astra` high+priority）
+- 审查记录:
+  - Round 1（`bc687fcb..db030952`，独立只读 Astra `gpt-6.3-astra` high+priority）：`REQUEST_CHANGES`（0 P0 / 6 P1 / 2 P2 / 1 P3）。
+  - Round 1 后全部 9 项修复提交：`b7478c24`（见下方修复清单），进入 Astra Round 2 独立复审。
 - 写入负责人: Neon 主线程（更新时间 2026-12-23）
 - 分支 / worktree: `fix/presales-mobile-keyboard-and-chat-ux` / `/root/projects/worktrees/presales-mobile-keyboard-and-chat-ux`
-- Base: `origin/develop@bc687fcb`；已验证 revision: 待本地全量验证与提交后更新
+- Base: `origin/develop@bc687fcbbc66ae375f8654063d6877f15f193180`；已验证代码 revision: `b7478c2494aaafdf9cf75fe6ba2c92ea57f6d0f3`（本文件仅追加 R1 审查记录与精确验证 SHA，不改任何生产代码或测试；工作区干净）
 - 隔离资源: 独立 worktree（未改动主工作区 `/root/projects/MoNexus-new`）；纯前端范围，零后端 API/Prisma/迁移/CI 改动
 
 ## 已完成（附证据）
 
-- 严格按 OpenSpec 2.1.0 建档并通过 `openspec validate fix-presales-mobile-keyboard-and-chat-ux --strict --no-interactive`（4/4 artifacts complete）。
-- **四项公共抽象落地**：
-  1. `src/hooks/useMobileVisualViewport.ts`：新增底层 `measureMobileVisualViewport` / `useMobileVisualViewportRaw`（真实 `height`/`offsetTop`/`scale`/`pinchZoomed`/`isShortViewport`/`keyboardOpen`，区分双指缩放与 Android `resizes-content`），保留既有 `useMobileVisualViewport` 向后兼容。
-  2. `src/components/support/AiDisclosureBanner.tsx`：全变体为 `《隐私政策》v1.2` 添加 `whitespace-nowrap`，移除重复「转人工」引导，收紧 `compact` 变体为 2–3 行常驻紧凑展示。
-  3. `src/components/support/chatTimeline.ts`：新增严格基于 `Asia/Shanghai` 的居中时间分隔与 5 分钟合并工具（跨日强制分隔；绝不修改全局 `formatTime`）。
-  4. `src/components/support/chatStyles.ts`：抽取共享买家/对方/AI/内部备注气泡与居中时间分隔样式令牌（买家气泡使用主题已验对比度的 `--color-primary` / `--color-on-primary`，零 `var()` 透明度修饰）。
-- **P1 移动端 iOS 键盘顶飞修复与布局压缩**：
-  - `src/components/Layout.tsx` + `src/styles/20-base.css` + `src/pages/PreSalesPage.tsx`：仅在移动端售前沉浸路由按 `visualViewport` 锁定壳高与偏移（无 `visualViewport` 退 `100dvh`，双指缩放与横屏短屏降级自动解锁，离开路由/卸载完整清理 `.presales-immersive-lock`）；打通 `min-h-0` 收缩链，解除锁屏/键盘态消息区 `225px` 下限，键盘态移除重复底部安全区，确保 `AiDisclosureBanner` 真实可见且发送稳定携带 `aiDisclosureVersion`。
-  - `src/components/preSales/PreSalesChatPanel.tsx`：键盘态单行压缩顶栏（保留接待状态、告知条、紧凑转人工与「···」菜单）；商品条首次完整展示、键盘真占位自动收起并保留恢复入口、支持手动收起/恢复且绝不自动切换商品；实现纯前端真实逐条发送态（`发送中…` / `已发送` / `待确认·重试核对` 复用原 `K1` / `发送失败` 重试与取消，绝不展示无回执的「已送达」「已读」与伪造思考动画）；输入区减重（纯文本进 placeholder、AI 态去重复底部防敏警示、纯人工态保留短提示、移动端 `>= 1500` 字显计数、桌面保留实时计数、输入态隐藏辅助行但近上限仍提示）。
-- **P2 同类全站核查与统一**：
-  - `src/components/support/TicketThread.tsx` 与 `src/components/merchant/MerchantPreSalesSheet.tsx` 同步接入 `chatTimeline.ts` 与 `chatStyles.ts`；买家侧隐藏视觉 `我 ·`（保留 `sr-only`），商家/管理员/AI/内部备注保留发件人与审计标识。
-- **补充缺陷（2026-12-23 13:58 真机反馈）：商品详情页及全站客服入口稳定渲染**：
-  - 根因：PDP 串行等待商品详情返回后再发 `/api/pre-sales/entry`，且 `usePreSalesEntry` 缺少 `loading` 状态，探测期间 `MobilePurchaseBar` 默认渲染「售后指引」再跳变「客服 AI」。
-  - 修复：`usePreSalesEntry.ts` 新增 `productId` 并行探测与 `status`/`loading` 显式状态；`ProductDetailPage.tsx` 挂载即并行发单个 `?productId=` 探测（自营商品返回后同步退出不留骨架）；`MobilePurchaseBar.tsx` 探测中渲染固定 `48×44` 中性骨架并在空闲时同步切换至最终态（零 1 帧闪现「售后指引」，同时保留聚焦/按压/弹窗交互锁 `P1-05`）；`DesktopPurchasePanel.tsx`、`ProductDetailTablet.tsx`、平板滚动底栏、`PreSalesEntryTrigger.tsx`、`MerchantSupportModal.tsx` 与 `ShopPage.tsx` 全站同批统一并行探测与中性骨架。
-  - 全站其余入口核查：`OrderDetailModal.tsx`（`联系商家`/`联系平台`）、`NavbarActions.tsx` 与 `MobileNavDrawer.tsx`（`客服消息`/`店铺客服`）均为静态或随订单快照同步判定，无先错后对跳变。
-- **交接欠账回写**：同 PR 补齐 `redesign-presales-entry-and-chat/handoff.md` 与 `add-paid-customer-service-v1/handoff.md` 终态记录（未记录任何运营账号/额度事实）。
+- **OpenSpec 建档与初版实现（`db030952`）**：
+  - 严格按 OpenSpec 2.1.0 建档并通过 `openspec validate fix-presales-mobile-keyboard-and-chat-ux --strict --no-interactive`（4/4 artifacts complete）。
+  - 四项共享抽象：`useMobileVisualViewport.ts`（`measureMobileVisualViewport` / `useMobileVisualViewportRaw`，区分双指缩放与 Android `resizes-content`）、`AiDisclosureBanner.tsx`（全变体 `《隐私政策》v1.2` `whitespace-nowrap`、删重复「转人工」、紧凑 2–3 行变体）、`chatTimeline.ts`（`Asia/Shanghai` 业务日历 5 分钟合并与跨日强制分隔，不改全局 `formatTime`）、`chatStyles.ts`（共享气泡与分隔样式，零 `var()` 透明度修饰）。
+  - 移动端售前键盘顶飞修复、布局压缩与逐条真实发送态（`Layout.tsx`、`20-base.css`、`PreSalesPage.tsx`、`PreSalesChatPanel.tsx`）：仅移动沉浸 `/pre-sales/*` 锁可视区与可恢复 `.presales-immersive-lock`；键盘态压缩顶栏保留接待状态、告知条与「···」菜单；商品条首次完整、键盘真占位自动收起并支持手动收起/恢复且绝不自动切换；纯前端真实发送态（`发送中…` / `已发送` / `待确认·重试核对` / `发送失败`）；输入区减重。
+  - 全站同类对话统一（`TicketThread.tsx`、`MerchantPreSalesSheet.tsx`）与全站客服入口稳定渲染（`usePreSalesEntry.ts`、`ProductDetailPage.tsx`、`MobilePurchaseBar.tsx`、`DesktopPurchasePanel.tsx`、`ProductDetailTablet.tsx`、`MerchantSupportModal.tsx`、`PreSalesEntryTrigger.tsx`、`ShopPage.tsx`）；核查 `OrderDetailModal`、`NavbarActions`、`MobileNavDrawer` 均无跳变。
+  - 交接欠账回写：`redesign-presales-entry-and-chat/handoff.md` 与 `add-paid-customer-service-v1/handoff.md` 已补齐终态段（不含试点账号/额度等运营事实）。
+- **Astra Round 1 全部 9 项审查发现修复（`b7478c24`）**：
+  - **`P1-01`（被动同步先于 POST / 核对中重复气泡）**：`LocalOutgoingMessage` 完整记录发送前 `priorMaxMessageId`、`contextProductIdSnapshot` 与 `attemptedDisclosureVersions`，`showLocalOutgoing` 在 `sending` 与 `uncertain` 态统一执行严格渲染去重（保留原 `K1` 与显式 R3b 核对契约）；补齐先同步后返回回归单测。
+  - **`P1-02`（旧气泡重试覆盖新草稿）**：`handleSend(overrideBody)` 彻底分离旧消息重试载荷与当前编辑草稿（通过 `draftRef` 仅在草稿仍匹配本次发送正文时清空），确定性 4xx 编辑后显示「重试原文」，未知结果继续复用原 `K1`；补齐两种分支单测。
+  - **`P1-03`（会话关闭后迟到失败响应恢复重试）**：在 `commitDetailSnapshot`、`handleSend` 入口、异步结果写回与 `showLocalOutgoing` 渲染层统一检查权威 `closed` 终态，关闭后彻底禁止恢复可重试气泡或再发 POST；补齐关闭与超时交错单测。
+  - **`P1-04`（同商品失败后重试泄漏旧 `error` 引发跳变）**：`usePreSalesEntry` 在停用时清理旧态并在重新启用时同步递增 `probeEpoch`（另支持可选 `retryKey`，PDP 接入 `retryNonce`、`ShopPage` 排除 `error` 态），保证重试期间同步回到 `loading` 中性骨架并保留正常水合单次请求去重；补齐单测。
+  - **`P1-05`（从页面中部打开售后弹窗未锁定底栏已落定入口）**：`MobilePurchaseBar` 在 `supportModalOpen` 由 `false → true` 时同步冻结先前已落定模式（`support`/`presales`），同时保持首次 `loading` 骨架独立不被冻结；补齐中部触发单测。
+  - **`P1-06`（`667×375` 横屏极短键盘 `170–200px` 裁剪输入区）**：新增 `< 280px` 超紧凑横屏键盘态（`isUltraCompactKeyboard`），外层仍贴合 `visualViewport` 防顶飞，面板内启用可恢复滚动并使超紧凑 2 行 `AiDisclosureBanner` 顶部粘性、输入区底部粘性（同步收紧 JS textarea `34–56px` 高度上限）；补充 `667×375` 下 `190px` 与 `170px` 展开商品卡 + 三行输入的浏览器几何与 `aiDisclosureVersion: "1.2"` 上报 E2E。
+  - **`P2-01`（桌面/平板入口骨架与正式按钮宽不一致）**：统一 `DesktopPurchasePanel`（`116px × 48px`）、`ProductDetailTablet`（`112px × 44px`）、平板滚动底栏（`96px × 44px`）与 `PreSalesEntryTrigger`（`108px × 40px`）骨架与正式按钮外层槽位尺寸；补充桌面/平板 `getBoundingClientRect()` 零位移（`<= 1px`）E2E。
+  - **`P2-02`（主色气泡与小字号操作对比度不足）**：在 `10-tokens.css` / `80-themes.css` 为四套主题定义语义令牌 `--color-chat-mine-bg` / `--color-chat-mine-text` / `--color-chat-action`（实测 light `6.29:1`/`6.01:1`、dark `5.98:1`/`6.12:1`、soft `6.33:1`/`5.19:1`、ink `8.16:1`/`7.12:1`，全部 `>= 4.5:1` AA），移除发送中气泡 `opacity-90`，新增解析真实 CSS 色值的四主题 WCAG AA 对比度单测。
+  - **`P3-01`（交接记录绑定精确验证 SHA）**：本文件与下方验证表已绑定实际受测提交 `b7478c24`，清晰区分部分 E2E、全量前端单测与待 CI 执行项。
 
 ## 待完成
 
-- 完成全量本地验证（OpenSpec strict、build、lint、架构/迁移检查、全量 Vitest 单测、Playwright 移动端及售前 E2E）。
-- 完成独立 Astra 代码审查循环直至 `APPROVE`，开 PR 回 `develop`（带 `run-e2e` 标签）并核对全部 CI 检查项（含 CodeQL）全绿后汇报 Owner 停下。
+- 完成独立 Astra Round 2 复审（及必要时的修复循环）直至 `APPROVE`。
+- 推送分支并创建回 `develop` 的 PR（创建时携带 `run-e2e` 标签），逐项核对 GitHub Actions CI（含 CodeQL、全部后端 shard 与全量 E2E、以及任何 skipped 项说明）全绿后停下汇报 Owner 决定合入（不自行合并、不部署）。
 
 ## 已批准的设计决策
 
@@ -42,22 +44,25 @@
 
 ## 验证记录
 
+以下全部本地检查均在提交 `b7478c2494aaafdf9cf75fe6ba2c92ea57f6d0f3` 对应代码快照上严格以 `set -euo pipefail` 实跑通过：
+
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `OPENSPEC_TELEMETRY=0 openspec validate fix-presales-mobile-keyboard-and-chat-ux --strict --no-interactive` | PASS（exit 0，valid） | R1 待审查提交 |
-| `npm run build` (`tsc -b && vite build`) | PASS（exit 0，2685 modules） | R1 待审查提交 |
-| `npm run lint` | PASS（exit 0） | R1 待审查提交 |
-| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | PASS（exit 0） | R1 待审查提交 |
-| `npm test -- --run`（全量前端 Vitest，含 `tailwindVarOpacity.test.ts`） | PASS（exit 0，317/317 文件，2,799/2,799 用例） | R1 待审查提交 |
-| `npx playwright test --config=playwright.mobile-island.config.ts e2e/mobile-island-quality.spec.ts` | PASS（exit 0，18/18 用例，含冷打开 PDP 延迟探测零跳变） | R1 待审查提交 |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5189 npx playwright test e2e/paid-customer-service.spec.ts -g "mobile full-screen pre-sales chat"` | PASS（exit 0，1/1 用例，含 7 视口、`P2-R2-01`、`P2-R3-01` 与 iOS 键盘 `visualViewport` 告知/上报校验） | R1 待审查提交 |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5189 npx playwright test e2e/product-gallery-interactions.spec.ts` | PASS（exit 0，12/12 用例） | R1 待审查提交 |
-| `git diff --check` | PASS（exit 0） | R1 待审查提交 |
+| `OPENSPEC_TELEMETRY=0 openspec validate fix-presales-mobile-keyboard-and-chat-ux --strict --no-interactive` | PASS（exit 0，valid） | `b7478c24` |
+| `npm run build` (`tsc -b && vite build`) | PASS（exit 0，2685 modules） | `b7478c24` |
+| `npm run lint` (`eslint src --max-warnings 65`) | PASS（exit 0，0 errors） | `b7478c24` |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | PASS（exit 0） | `b7478c24` |
+| `npm test -- --run`（全量前端 Vitest，含 `tailwindVarOpacity.test.ts` 与四主题真实色值 AA 对比度单测） | PASS（exit 0，317/317 文件，2,804/2,804 用例） | `b7478c24` |
+| `npx playwright test --config=playwright.mobile-island.config.ts e2e/mobile-island-quality.spec.ts` | PASS（exit 0，19/19 用例，含 PDP 延迟探测零跳变与桌面/平板 `<= 1px` 零位移） | `b7478c24` |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5189 npx playwright test e2e/paid-customer-service.spec.ts -g "mobile full-screen pre-sales chat"`（仅该文件第 2 条 route-mocked 浏览器用例） | PASS（exit 0，1/1 用例，含 7 视口、`P2-R2-01`、`P2-R3-01`、iOS 460px/80px 键盘态与 `667×375` 190px/170px 极短键盘展开商品+三行输入几何及 `aiDisclosureVersion: "1.2"` 上报） | `b7478c24` |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5189 npx playwright test e2e/product-gallery-interactions.spec.ts` | PASS（exit 0，12/12 用例） | `b7478c24` |
+| `git diff --check` | PASS（exit 0） | `b7478c24` |
 
 ## 未运行 / 无法验证
 
-- `e2e/paid-customer-service.spec.ts` 第 1 条全栈数据库用例（依赖后端 + `monexus_test` 数据库）与后端 6 个 shard：本 PR 为纯前端改动，零后端/Prisma/迁移改动；创建 PR 时携带 `run-e2e` 标签，由 GitHub Actions CI 完整执行并逐项核对 `CI OK`（含 CodeQL）。
+- `e2e/paid-customer-service.spec.ts` 第 1 条全栈数据库用例（依赖后端与 `monexus_test` 数据库）、其余全栈 E2E 套件及后端 6 个 shard：本 PR 为纯前端变更，零后端/Prisma/迁移改动；创建 PR 时将附带 `run-e2e` 标签交由 GitHub Actions 完整执行并核对 `CI OK`（含 CodeQL）。
+- 真实物理 iOS Safari / Android WebView 软键盘实测：已通过 Chromium `visualViewport` 模拟覆盖 460px/80px 与 190px/170px 极短横屏场景，真机回归待发版后验证。
 
 ## 下一步
 
-- 提交 R1 快照并派发独立 Astra 代码审查（`gpt-6.3-astra` high+priority），修复复审至 `APPROVE` 后开带 `run-e2e` 标签的 PR 回 `develop`，等 CI 全绿后停下汇报 Owner。
+- 派发独立 Astra Round 2 只读代码审查，获 `APPROVE` 后推送分支并创建带 `run-e2e` 标签的 PR 至 `develop`，盯守全部 CI 检查通过后停下汇报 Owner。
