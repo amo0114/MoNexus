@@ -1,4 +1,8 @@
 import type { Prisma } from '@prisma/client'
+import type {
+  ConversationListSummary,
+  PreSalesLastMessagePreview,
+} from '../../lib/conversationListSummaries.js'
 import type { PeerReadReceipt } from '../../lib/conversationReadState.js'
 import { maskEmail } from '../../lib/email.js'
 import type { LogicalPeriodGroupState } from '../customerServiceBilling/index.js'
@@ -79,6 +83,7 @@ export function serializeBuyerListItem(
   logicalState: LogicalPeriodGroupState | null | undefined,
   serviceHoursText: string | null,
   unreadCount: number,
+  summary?: ConversationListSummary<PreSalesLastMessagePreview>,
 ) {
   const { effectiveStatus, effectiveGraceCloseAt } = resolveEffectiveStatus(conv, logicalState)
   return {
@@ -98,7 +103,14 @@ export function serializeBuyerListItem(
     serviceHoursText,
     unreadCount,
     lastActivityAt: conv.lastActivityAt,
+    lastVisibleActivityAt: conv.lastActivityAt,
     createdAt: conv.createdAt,
+    ...(summary !== undefined
+      ? {
+          lastMessage: summary.lastMessage,
+          readByCounterparty: summary.readByCounterparty,
+        }
+      : {}),
   }
 }
 

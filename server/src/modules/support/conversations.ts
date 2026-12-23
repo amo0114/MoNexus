@@ -23,7 +23,7 @@ import {
   normalizeSupportAiDisclosureVersion,
   notifySupport,
   readAfterSalesAiReadContext,
-  touchData,
+  touchVisibleData,
   type Tx,
 } from './core.js'
 import { merchantMemberIds, notifyMerchantSide } from './merchantMembers.js'
@@ -146,6 +146,7 @@ export async function createConversation(userId: number, input: CreateConversati
           subject: `订单 ${order.orderNo ?? `#${order.id}`}`,
           firstResponseDueAt: new Date(now.getTime() + FIRST_RESPONSE_MS),
           lastActivityAt: now,
+          lastVisibleActivityAt: now,
           createdAt: now,
           receptionStatus: 'unclaimed',
           buyerMessageEpoch: 1,
@@ -218,10 +219,17 @@ export async function escalateInTx(tx: Tx, ticket: SupportTicket, by: { role: 'u
   if (by.role === 'user' && !ticket.firstRespondedAt && ticket.firstResponseDueAt > now) {
     throw conflict('商家尚未回复，会话创建 24 小时后才能申请平台介入')
   }
-  const event = await appendEvent(tx, ticket.id, 'escalated', by.role === 'user' ? '买家已申请平台介入' : '商家已申请平台介入')
+  const event = await appendEvent(
+    tx,
+    ticket.id,
+    'escalated',
+    by.role === 'user' ? '买家已申请平台介入' : '商家已申请平台介入',
+    'public',
+    now,
+  )
   const updated = await tx.supportTicket.update({
     where: { id: ticket.id },
-    data: { ...touchData(now), escalatedAt: now, escalatedByRole: by.role },
+    data: { ...touchVisibleData(now), escalatedAt: now, escalatedByRole: by.role },
   })
   await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_escalation', now)
   if (by.role !== 'user')
@@ -269,14 +277,14 @@ export async function handoffAsRequester(userId: number, ticketNo: string) {
     await tx.supportTicket.update({
       where: { id: locked.id },
       data: {
-        ...touchData(now),
+        ...touchVisibleData(now),
         receptionStatus: 'waiting_human',
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
       },
     })
-    const event = await appendEvent(tx, locked.id, 'buyer_requested_human', '买家已申请转人工客服接待')
+    const event = await appendEvent(tx, locked.id, 'buyer_requested_human', '买家已申请转人工客服接待', 'public', now)
     await notifyMerchantSide(tx, locked, 'support.buyer_handoff_merchant', event.id, {
       actorUserId: userId,
       everyone: true,

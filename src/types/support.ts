@@ -10,6 +10,30 @@ export interface TicketAttachment {
   size: number
 }
 
+export interface SupportLastMessagePreview {
+  id: number
+  kind: 'message' | 'event'
+  author: 'requester' | 'merchant' | 'platform' | 'system'
+  senderType: SenderType
+  preview: string
+  hasAttachments: boolean
+  createdAt: string
+}
+
+export interface PreSalesLastMessagePreview {
+  id: number
+  kind: 'message' | 'event' | 'product_card'
+  author: 'buyer' | 'merchant' | 'system'
+  senderType: SenderType
+  preview: string
+  hasAttachments: false
+  createdAt: string
+}
+
+export interface PeerReadReceipt {
+  lastReadMessageId: number
+}
+
 export interface TicketSummary {
   ticketNo: string
   channel: string
@@ -18,8 +42,10 @@ export interface TicketSummary {
   subject: string
   status: TicketStatus
   order: { id: number; orderNo: string | null } | null
+  merchantName?: string | null
   createdAt: string
   lastActivityAt: string
+  lastVisibleActivityAt?: string
   resolvedAt: string | null
   autoCloseAt: string | null
   closedAt: string | null
@@ -30,6 +56,8 @@ export interface TicketSummary {
   firstRespondedAt: string | null
   receptionStatus?: ReceptionStatus
   unreadCount?: number
+  lastMessage?: SupportLastMessagePreview | null
+  readByCounterparty?: boolean | null
 }
 
 export interface RequesterMessage {
@@ -52,6 +80,7 @@ export interface RequesterTicket extends TicketSummary {
   aiEnabled?: boolean
   aiDisclosureVersion?: string | null
   serviceHoursText?: string | null
+  peerReadReceipt?: PeerReadReceipt | null
   messages: RequesterMessage[]
 }
 
@@ -188,6 +217,7 @@ export interface MemberMessage {
 }
 
 export interface MemberTicket extends MemberTicketSummary {
+  receiptEffectiveAt?: string | null
   messages: MemberMessage[]
 }
 
@@ -260,7 +290,10 @@ export interface PreSalesBuyerListItem {
   serviceHoursText: string | null
   unreadCount: number
   lastActivityAt: string
+  lastVisibleActivityAt?: string
   createdAt: string
+  lastMessage?: PreSalesLastMessagePreview | null
+  readByCounterparty?: boolean | null
 }
 
 export interface PreSalesBuyerMessage {
@@ -282,6 +315,7 @@ export interface PreSalesBuyerDetail extends PreSalesBuyerListItem {
   aiEnabled: boolean
   aiDisclosureVersion?: string | null
   buyerMessageEpoch: number
+  peerReadReceipt?: PeerReadReceipt | null
   messages: PreSalesBuyerMessage[]
 }
 
@@ -305,7 +339,10 @@ export interface PreSalesMerchantListItem {
   serviceHoursText: string | null
   unreadCount: number
   lastActivityAt: string
+  lastVisibleActivityAt?: string
   createdAt: string
+  lastMessage?: PreSalesLastMessagePreview | null
+  readByCounterparty?: boolean | null
 }
 
 export interface PreSalesMerchantMessage {
@@ -326,6 +363,7 @@ export interface PreSalesMerchantMessage {
 
 export interface PreSalesMerchantDetail extends PreSalesMerchantListItem {
   buyerMessageEpoch: number
+  receiptEffectiveAt?: string | null
   messages: PreSalesMerchantMessage[]
 }
 

@@ -97,12 +97,13 @@ export async function createAppeal(ctx: BanAppealContext, body: string, images: 
           accountBanId: banId,
           firstResponseDueAt: new Date(now.getTime() + FIRST_RESPONSE_MS),
           lastActivityAt: now,
+          lastVisibleActivityAt: now,
           requestKey,
           requestHash: hash,
         },
       })
       const message = await tx.supportTicketMessage.create({
-        data: { ticketId: ticket.id, authorUserId: userId, authorRole: 'user', kind: 'message', visibility: 'public', body },
+        data: { ticketId: ticket.id, authorUserId: userId, authorRole: 'user', kind: 'message', visibility: 'public', body, createdAt: now },
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
       return ticket.ticketNo

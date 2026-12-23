@@ -11,9 +11,9 @@
 
 ## 2. Phase 1 · PR 2 — IM List Backend (`feat/cs-im-list-backend`)
 
-- [ ] 2.1 Add `SupportTicket.lastVisibleActivityAt` column, backfill migration, and update public vs. internal write paths so internal notes/admin triage never bump buyer-visible activity
-- [ ] 2.2 Extend `GET /api/pre-sales` and `GET /api/support/tickets` with `merchantName`, `lastVisibleActivityAt`, single-batch public `lastMessage` previews, and batch `readByCounterparty` derivation
-- [ ] 2.3 Add backend integration tests for internal-note isolation, batch preview summaries, `readByCounterparty`, permissions, and `EXPLAIN` query plans
+- [x] 2.1 Add `SupportTicket.lastVisibleActivityAt` column, backfill migration, and update public vs. internal write paths so internal notes/admin triage never bump buyer-visible activity
+- [x] 2.2 Extend `GET /api/pre-sales` and `GET /api/support/tickets` with `merchantName`, `lastVisibleActivityAt`, single-batch public `lastMessage` previews, and batch `readByCounterparty` derivation
+- [x] 2.3 Add backend integration tests for internal-note isolation, batch preview summaries, `readByCounterparty`, permissions, and `EXPLAIN` query plans
 
 ## 3. Phase 1 · PR 3 — Read Receipts & IM List UI (`feat/cs-read-receipts-and-im-list-ui`)
 

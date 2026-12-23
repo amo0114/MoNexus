@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { aiCustomerServiceEnabled, getAiRuntimeConfig } from '../../lib/ai/runtimeConfig.js'
 import { businessNumber } from '../../lib/businessNumber.js'
+import { loadPreSalesBuyerListSummariesBatch } from '../../lib/conversationListSummaries.js'
 import {
   countPreSalesUnreadByConversationIds,
   getPublicReceiptMessageId,
@@ -303,7 +304,7 @@ export async function listBuyerConversations(
         : {}),
   }
 
-  const [rows, total] = await Promise.all([
+  const [rows, total, receiptsEnabled] = await Promise.all([
     prisma.preSalesConversation.findMany({
       where,
       include: PRE_SALES_CONVERSATION_INCLUDE,
@@ -312,12 +313,22 @@ export async function listBuyerConversations(
       take: pageSize,
     }),
     prisma.preSalesConversation.count({ where }),
+    getSystemConfigValue('csReadReceiptsEnabled'),
   ])
 
-  const [logicalStates, serviceHours, unreadCounts] = await Promise.all([
+  if (rows.length === 0) {
+    return { items: [], total, page, pageSize }
+  }
+
+  const [logicalStates, serviceHours, unreadCounts, summaryMap] = await Promise.all([
     readPeriodGroupLogicalStatesBatch(prisma, rows.map((r) => r.servicePeriodGroupId), dbNow),
     readMerchantCsServiceHoursBatch(prisma, rows.map((r) => r.merchantId)),
     countPreSalesUnreadByConversationIds(prisma, buyerUserId, 'buyer', rows.map((r) => r.id)),
+    loadPreSalesBuyerListSummariesBatch(prisma, {
+      conversations: rows,
+      receiptsEnabled: receiptsEnabled === 1,
+      receiptEffectiveAt: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+    }),
   ])
 
   return {
@@ -327,6 +338,7 @@ export async function listBuyerConversations(
         logicalStates.get(conv.servicePeriodGroupId),
         serviceHours.get(conv.merchantId) ?? null,
         unreadCounts.get(conv.id) ?? 0,
+        summaryMap.get(conv.id) ?? { lastMessage: null, readByCounterparty: null },
       ),
     ),
     total,

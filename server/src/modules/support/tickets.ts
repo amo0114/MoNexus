@@ -1,6 +1,9 @@
 import { Prisma, type SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
 import {
+  loadSupportRequesterListSummariesBatch,
+} from '../../lib/conversationListSummaries.js'
+import {
   countSupportUnreadByTicketIds,
   getPublicReceiptMessageId,
   type PeerReadReceipt,
@@ -29,7 +32,7 @@ import {
   normalizeSupportAiDisclosureVersion,
   notifySupport,
   readAfterSalesAiReadContext,
-  touchData,
+  touchVisibleData,
   type Tx,
 } from './core.js'
 import {
@@ -129,18 +132,41 @@ export async function listMyTickets(userId: number, query: { status: 'active' | 
     requesterUserId: userId,
     ...(query.status === 'active' ? { status: { not: 'closed' } } : query.status === 'closed' ? { status: 'closed' } : {}),
   }
-  const [items, total] = await Promise.all([
+  const [items, total, receiptsEnabled] = await Promise.all([
     prisma.supportTicket.findMany({
       where,
       include: ORDER_SUMMARY,
-      orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
+      orderBy: [{ lastVisibleActivityAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),
     prisma.supportTicket.count({ where }),
+    getSystemConfigValue('csReadReceiptsEnabled'),
   ])
-  const unreadMap = await countSupportUnreadByTicketIds(prisma, userId, 'buyer', items.map((t) => t.id))
-  return { items: items.map((t) => serializeRequesterListItem(t, unreadMap.get(t.id) ?? 0)), total, page, pageSize }
+  if (items.length === 0) {
+    return { items: [], total, page, pageSize }
+  }
+  const [unreadMap, summaryMap] = await Promise.all([
+    countSupportUnreadByTicketIds(prisma, userId, 'buyer', items.map((t) => t.id)),
+    loadSupportRequesterListSummariesBatch(prisma, {
+      tickets: items,
+      receiptsEnabled: receiptsEnabled === 1,
+      receiptEffectiveAt: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+    }),
+  ])
+  return {
+    items: items.map((t) => {
+      const summary = summaryMap.get(t.id)
+      return serializeRequesterListItem(t, {
+        unreadCount: unreadMap.get(t.id) ?? 0,
+        lastMessage: summary?.lastMessage ?? null,
+        readByCounterparty: summary?.readByCounterparty ?? null,
+      })
+    }),
+    total,
+    page,
+    pageSize,
+  }
 }
 
 async function resolveRequester(userId: number, input: CreateTicketInput) {
@@ -204,6 +230,7 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
           subject: input.subject,
           firstResponseDueAt: new Date(now.getTime() + FIRST_RESPONSE_MS),
           lastActivityAt: now,
+          lastVisibleActivityAt: now,
           requestKey,
           requestHash: hash,
         },
@@ -216,6 +243,7 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
           kind: 'message',
           visibility: 'public',
           body: input.body,
+          createdAt: now,
         },
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
@@ -341,7 +369,7 @@ export async function replyAsRequester(
 
       const updated = await tx.supportTicket.update({
         where: { id: locked.id },
-        data: { ...touchData(now), status: 'open', resolvedAt: null, ...receptionUpdate },
+        data: { ...touchVisibleData(now), status: 'open', resolvedAt: null, ...receptionUpdate },
       })
 
       let attachmentHandoffEventId: number | null = null
@@ -413,11 +441,13 @@ async function closeByRequester(userId: number, ticketNo: string, mode: 'confirm
       locked.id,
       mode === 'confirm' ? 'closed_confirmed' : 'closed_withdrawn',
       mode === 'confirm' ? '发起人确认问题已解决，工单已关闭' : '发起人撤回了工单',
+      'public',
+      now,
     )
     await tx.supportTicket.update({
       where: { id: locked.id },
       data: {
-        ...touchData(now),
+        ...touchVisibleData(now),
         status: 'closed',
         closedAt: now,
         closeReason: mode === 'confirm' ? 'requester_confirmed' : 'requester_withdrawn',
