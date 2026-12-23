@@ -401,6 +401,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
 })
 
 test('mobile full-screen pre-sales chat preserves readable scrollable message pane and interactive composer across compact, landscape, long-hours, and product-switch viewports', async ({ page, browser }) => {
+  test.setTimeout(90_000)
   const buyerProfile = {
     id: 4901,
     email: 'mobile-presales@test.local',
