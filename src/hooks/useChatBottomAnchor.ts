@@ -552,6 +552,14 @@ export function useChatBottomAnchor<
     const isDocScroll = outerEl ? isDocumentScrollElement(outerEl) : true
     const isElementOuter = Boolean(outerEl && !isDocScroll)
 
+    // R4-01: disable native CSS scroll anchoring on the managed outer scroll container while
+    // anchored by this hook so viewport rotation (e.g. 320x568 -> 568x320) cannot trigger a
+    // browser-initiated scrollTop drop that masquerades as manual user upward scrolling.
+    const prevOuterOverflowAnchor = outerEl ? outerEl.style.overflowAnchor : ''
+    if (outerEl) {
+      outerEl.style.overflowAnchor = 'none'
+    }
+
     if (outerEl && lastOuterMetricsRef.current.el !== outerEl) {
       lastOuterMetricsRef.current = readOuterScrollMetrics(outerEl, isDocScroll)
     }
@@ -660,6 +668,9 @@ export function useChatBottomAnchor<
     return () => {
       if (resizeRaf !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(resizeRaf)
+      }
+      if (outerEl) {
+        outerEl.style.overflowAnchor = prevOuterOverflowAnchor
       }
       outerScrollTarget?.removeEventListener('scroll', onOuterScroll)
       sheetSurface?.removeEventListener('animationend', onSheetAnimationEnd)

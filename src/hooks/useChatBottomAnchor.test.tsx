@@ -298,8 +298,10 @@ describe('useChatBottomAnchor', () => {
     })
 
     try {
-      render(<OuterHarness />)
+      const { unmount } = render(<OuterHarness />)
       const outer = screen.getByTestId('outer-sheet')
+      // R4-01: disables native CSS scroll anchoring on managed outer scroll container while mounted.
+      expect(outer.style.overflowAnchor).toBe('none')
       // Initial mount aligns outer sheet so latest message sits inside outer [20..340] (-8px margin = 332).
       // Before scroll: listBottom = 480 -> delta = 480 - 332 = 148.
       expect(outerScrollTop).toBe(148)
@@ -357,6 +359,10 @@ describe('useChatBottomAnchor', () => {
       fireEvent.click(screen.getByTestId('force-bottom'))
       expect(outerScrollTop).toBeLessThan(480)
       expect(outerScrollTop).toBeGreaterThan(0)
+
+      // R4-01 cleanup: restores original overflowAnchor on unmount.
+      unmount()
+      expect(outer.style.overflowAnchor).toBe('')
     } finally {
       rectSpy.mockRestore()
       if (origScrollTopDesc) Object.defineProperty(HTMLElement.prototype, 'scrollTop', origScrollTopDesc)

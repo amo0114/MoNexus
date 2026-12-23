@@ -763,7 +763,9 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   mainFixture.setAnnouncements([])
   mainFixture.setWaitForAnnouncementsGate(null)
 
-  // R3-01 pinch-zoom: 568x320 wheel outer UP to 0 -> scale 1 -> 1.5 -> 1 -> outer yield MUST survive!
+  // R3-01 & R4-02 pinch-zoom:
+  // 1) Scroll outer UP first, then scale 1 -> 1.5 -> 1 -> outer yield survives (R3-01).
+  // 2) Scale 1 -> 1.5 first, scroll outer UP DURING zoom, then exit 1.5 -> 1 -> outer yield survives (R4-02).
   {
     const cdpMain = await page.context().newCDPSession(page)
     try {
@@ -781,6 +783,22 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
       await page.waitForTimeout(100)
       expect(await page.evaluate(() => window.scrollY), 'R3-01 568x320: outer scroll-up yield survives 1 -> 1.5 -> 1 pinch-zoom').toBeLessThanOrEqual(2)
+
+      // R4-02 reverse order: fresh load at 568x320 -> zoom to 1.5 -> wheel outer UP during zoom -> exit zoom!
+      await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+      await expect(page.getByTestId('presales-message').nth(7)).toBeAttached()
+      await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+      await page.waitForTimeout(80)
+      const initialYBeforeZoom = await page.evaluate(() => window.scrollY)
+      expect(initialYBeforeZoom, 'R4-02: initial 568x320 aligned down').toBeGreaterThan(0)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 })
+      await page.waitForTimeout(80)
+      await page.mouse.move(280, 60)
+      await page.mouse.wheel(0, -1200)
+      await expect.poll(() => page.evaluate(() => window.scrollY), { message: 'R4-02: wheeled outer up during 1.5x zoom' }).toBeLessThanOrEqual(2)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+      await page.waitForTimeout(120)
+      expect(await page.evaluate(() => window.scrollY), 'R4-02 568x320: outer scroll-up DURING pinch-zoom stays at 0 after zoom exit').toBeLessThanOrEqual(2)
     } finally {
       await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 }).catch(() => {})
       await cdpMain.detach().catch(() => {})
@@ -2645,7 +2663,40 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
     const supportScrolledUpTop = await page.evaluate(() => document.querySelector('[data-testid="support-message-list"]')?.scrollTop ?? -1)
     expect(supportScrolledUpTop, 'After-sales: manual scroll-up stays at top when content grows').toBeLessThanOrEqual(10)
 
-    // 7. R1-03 + R1-01 + R1-06: Merchant pre-sales SideSheet on 667x375 landscape AND 390x844 keyboard (390px):
+    // 7. R4-01 + R1-03 + R1-01 + R1-06: Merchant pre-sales SideSheet:
+    // 7a. R4-01: portrait 320x568 (no user scroll) -> rotate directly to short landscape 568x320 ->
+    // native CSS scroll anchoring must NOT cause a phantom scrollTop drop that leaves latest msg clipped!
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(568, 0)
+    })
+    await page.goto(`/merchant-support?tab=pre-sales&preSales=${convNo}`)
+    await expect(page.getByTestId('merchant-presales-message-list')).toBeVisible()
+    await page.waitForTimeout(300)
+    await page.setViewportSize({ width: 568, height: 320 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(320, 0)
+    })
+    await page.waitForTimeout(150)
+    const r401SheetGeom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      const items = list.querySelectorAll('li')
+      const lastRect = items[items.length - 1].getBoundingClientRect()
+      const outer = list.parentElement!.parentElement as HTMLElement
+      const outerRect = outer.getBoundingClientRect()
+      return {
+        innerDist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+        lastTop: lastRect.top,
+        lastBottom: lastRect.bottom,
+        outerTop: outerRect.top,
+        outerBottom: outerRect.bottom,
+      }
+    })
+    expect(r401SheetGeom.innerDist, 'R4-01 Merchant SideSheet 320x568->568x320: inner stays at bottom').toBeLessThanOrEqual(2)
+    expect(r401SheetGeom.lastTop, 'R4-01 Merchant SideSheet 320x568->568x320: latest msg top >= outer top').toBeGreaterThanOrEqual(r401SheetGeom.outerTop - 1)
+    expect(r401SheetGeom.lastBottom, 'R4-01 Merchant SideSheet 320x568->568x320: latest msg stays completely inside 320px').toBeLessThanOrEqual(Math.min(320, r401SheetGeom.outerBottom) + 1)
+
+    // 7b. R1-03 + R1-01 + R1-06: Merchant pre-sales SideSheet on 667x375 landscape AND 390x844 keyboard (390px):
     // latest message genuinely visible inside SideSheet & visualViewport, 16px upward scroll yields,
     // and wheel scrolling down on inner list chains cleanly to outer SideSheet to reach the reply composer!
     await page.setViewportSize({ width: 667, height: 375 })

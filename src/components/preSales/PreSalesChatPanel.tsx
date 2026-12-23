@@ -472,10 +472,14 @@ export default function PreSalesChatPanel({
   const wasAtBottomRef = useRef(false)
   const outerAnchoredRef = useRef(true)
   const savedScrollRatioRef = useRef<number | null>(null)
+  // R4-02: separate outer scroll-intent tracking (`!isViewportLocked`, active even while pinched)
+  // from programmatic outer alignment (`!isViewportLocked && !pinchZoomed`, paused during zoom)
+  // so scrolling outer UP during pinch-zoom is recorded and never snapped back on zoom exit.
+  const canTrackOuterScroll = !isViewportLocked
   const canAlignOuter = !isViewportLocked && !mobileViewport.pinchZoomed
   const canAlignOuterRef = useRef(canAlignOuter)
   canAlignOuterRef.current = canAlignOuter
-  const prevCanAlignOuterRef = useRef(canAlignOuter)
+  const prevViewportLockedRef = useRef(isViewportLocked)
   const localSendSeqRef = useRef(0)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -1385,10 +1389,11 @@ export default function PreSalesChatPanel({
   // incoming messages, image/product-card/banner height shifts, landscape/desktop outer scroll (R2-03),
   // and keyboard open/close (including R7-03 stepped close). Immediately yields on inner or outer scroll-up.
   useLayoutEffect(() => {
-    if (prevCanAlignOuterRef.current !== canAlignOuter) {
-      prevCanAlignOuterRef.current = canAlignOuter
-      // R3-01: resample outer scroll metrics across viewport lock / pinch-zoom transitions
-      // WITHOUT overwriting `outerAnchoredRef.current`, preserving any prior outer scroll-up yield.
+    if (prevViewportLockedRef.current !== isViewportLocked) {
+      prevViewportLockedRef.current = isViewportLocked
+      // R3-01 + R4-02: resample outer scroll metrics ONLY across actual `overflow: hidden`
+      // viewport-lock transitions (never on pinch-zoom toggles where `window.scrollY` stays
+      // continuous), and NEVER overwrite `outerAnchoredRef.current`.
       lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
     }
 
@@ -1445,14 +1450,19 @@ export default function PreSalesChatPanel({
     if (!el) return
 
     let outerScrollTarget: Window | HTMLElement | null = null
+    let managedOuterEl: HTMLElement | null = null
+    let prevOuterOverflowAnchor = ''
     let onOuterScroll: (() => void) | null = null
     let onOuterResize: (() => void) | null = null
     let outerResizeRaf: number | null = null
     const vv = typeof window !== 'undefined' ? window.visualViewport : null
 
-    if (canAlignOuter) {
+    if (canTrackOuterScroll) {
       const outerEl = findScrollableOuterAncestor(el)
       if (outerEl) {
+        managedOuterEl = outerEl
+        prevOuterOverflowAnchor = outerEl.style.overflowAnchor
+        outerEl.style.overflowAnchor = 'none'
         const isDocScroll = isDocumentScrollElement(outerEl)
         if (lastOuterMetricsRef.current.el !== outerEl) {
           lastOuterMetricsRef.current = readOuterScrollMetrics(outerEl, isDocScroll)
@@ -1533,7 +1543,7 @@ export default function PreSalesChatPanel({
       // R3-03 + R3-04: seed baseline sizes synchronously before .observe() and, in unlocked
       // document-scroll layouts, also observe document.body / #root so delayed banners above
       // `<main>` (e.g. AnnouncementBanner) keep the latest message on-screen while anchored.
-      const outerFlowTargets: Array<Element | null> = canAlignOuter && typeof document !== 'undefined'
+      const outerFlowTargets: Array<Element | null> = canTrackOuterScroll && typeof document !== 'undefined'
         ? [document.body, document.getElementById('root')]
         : []
       for (const target of [
@@ -1554,6 +1564,9 @@ export default function PreSalesChatPanel({
       if (outerResizeRaf !== null && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(outerResizeRaf)
       }
+      if (managedOuterEl) {
+        managedOuterEl.style.overflowAnchor = prevOuterOverflowAnchor
+      }
       if (outerScrollTarget && onOuterScroll) {
         outerScrollTarget.removeEventListener('scroll', onOuterScroll)
       }
@@ -1570,7 +1583,7 @@ export default function PreSalesChatPanel({
     initialScrollScopeKey,
     hasRenderedMessageList,
     isUltraCompactKeyboard,
-    canAlignOuter,
+    canTrackOuterScroll,
     getActiveScrollContainer,
     pinActiveContainerIfAnchored,
   ])
