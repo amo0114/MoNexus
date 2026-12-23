@@ -43,20 +43,17 @@ function isAsciiAlpha(ch: string | undefined): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
-function isHtmlWhitespace(ch: string | undefined): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\f' || ch === '\r'
+function toAsciiLower(input: string): string {
+  let out = ''
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i)
+    out += code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : input[i]
+  }
+  return out
 }
 
-function isHtmlTagNameChar(ch: string | undefined): boolean {
-  if (!ch) return false
-  const code = ch.charCodeAt(0)
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    (code >= 48 && code <= 57) ||
-    ch === '-' ||
-    ch === ':'
-  )
+function isHtmlWhitespace(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\f' || ch === '\r'
 }
 
 function isHtmlTagBoundary(ch: string | undefined): boolean {
@@ -70,80 +67,111 @@ interface HtmlAttrToken {
   end: number
   valueStart: number
   valueEnd: number
+  quoted: boolean
 }
 
-function parseHtmlAttrs(attrs: string): HtmlAttrToken[] {
-  const result: HtmlAttrToken[] = []
-  let i = 0
-  while (i < attrs.length) {
-    while (i < attrs.length && (isHtmlWhitespace(attrs[i]) || attrs[i] === '/')) i += 1
-    if (i >= attrs.length) break
-    const start = i
-    while (i < attrs.length && !isHtmlWhitespace(attrs[i]) && attrs[i] !== '=' && attrs[i] !== '/') i += 1
-    const name = attrs.slice(start, i).toLowerCase()
-    if (!name) {
-      i += 1
+function scanHtmlTag(
+  html: string,
+  nameEnd: number,
+): { gt: number; attrs: HtmlAttrToken[] } | null {
+  const attrs: HtmlAttrToken[] = []
+  let pos = nameEnd
+
+  while (pos < html.length) {
+    while (pos < html.length && (isHtmlWhitespace(html[pos]) || html[pos] === '/')) {
+      pos += 1
+    }
+    if (pos >= html.length) return null
+    if (html[pos] === '>') {
+      return { gt: pos, attrs }
+    }
+
+    const attrStart = pos
+    // Per HTML5 §13.2.5.32, a leading '=' starts an attribute name rather than a separator.
+    if (html[pos] === '=') pos += 1
+    while (
+      pos < html.length &&
+      !isHtmlWhitespace(html[pos]) &&
+      html[pos] !== '=' &&
+      html[pos] !== '/' &&
+      html[pos] !== '>'
+    ) {
+      pos += 1
+    }
+    const name = toAsciiLower(html.slice(attrStart, pos))
+
+    let afterName = pos
+    while (afterName < html.length && isHtmlWhitespace(html[afterName])) {
+      afterName += 1
+    }
+    if (html[afterName] !== '=') {
+      attrs.push({
+        name,
+        value: null,
+        start: attrStart - nameEnd,
+        end: pos - nameEnd,
+        valueStart: pos - nameEnd,
+        valueEnd: pos - nameEnd,
+        quoted: false,
+      })
+      pos = afterName
       continue
     }
-    let afterName = i
-    while (afterName < attrs.length && isHtmlWhitespace(attrs[afterName])) afterName += 1
-    if (attrs[afterName] !== '=') {
-      result.push({ name, value: null, start, end: i, valueStart: i, valueEnd: i })
-      continue
-    }
+
     let valPos = afterName + 1
-    while (valPos < attrs.length && isHtmlWhitespace(attrs[valPos])) valPos += 1
-    const quote = attrs[valPos]
+    while (valPos < html.length && isHtmlWhitespace(html[valPos])) {
+      valPos += 1
+    }
+    const quote = html[valPos]
     if (quote === '"' || quote === "'") {
       const valueStart = valPos + 1
-      const closeIdx = attrs.indexOf(quote, valueStart)
-      const valueEnd = closeIdx === -1 ? attrs.length : closeIdx
-      const end = closeIdx === -1 ? attrs.length : closeIdx + 1
-      result.push({ name, value: attrs.slice(valueStart, valueEnd), start, end, valueStart, valueEnd })
-      i = end
+      const closeIdx = html.indexOf(quote, valueStart)
+      if (closeIdx === -1) return null
+      attrs.push({
+        name,
+        value: html.slice(valueStart, closeIdx),
+        start: attrStart - nameEnd,
+        end: closeIdx + 1 - nameEnd,
+        valueStart: valueStart - nameEnd,
+        valueEnd: closeIdx - nameEnd,
+        quoted: true,
+      })
+      pos = closeIdx + 1
     } else {
       const valueStart = valPos
-      while (valPos < attrs.length && !isHtmlWhitespace(attrs[valPos])) valPos += 1
-      result.push({
+      while (valPos < html.length && !isHtmlWhitespace(html[valPos]) && html[valPos] !== '>') {
+        valPos += 1
+      }
+      attrs.push({
         name,
-        value: attrs.slice(valueStart, valPos),
-        start,
-        end: valPos,
-        valueStart,
-        valueEnd: valPos,
+        value: html.slice(valueStart, valPos),
+        start: attrStart - nameEnd,
+        end: valPos - nameEnd,
+        valueStart: valueStart - nameEnd,
+        valueEnd: valPos - nameEnd,
+        quoted: false,
       })
-      i = valPos
+      pos = valPos
     }
   }
-  return result
+
+  return null
 }
 
-function findTagEnd(html: string, startIndex: number): number {
-  let quote: '"' | "'" | null = null
-  let j = startIndex
-  while (j < html.length) {
-    const ch = html[j]
-    if (quote) {
-      if (ch === quote) quote = null
-    } else if (ch === '"' || ch === "'") {
-      quote = ch
-    } else if (ch === '>') {
-      return j
-    }
-    j += 1
-  }
-  return -1
+function replaceHtmlAttrValue(attrs: string, attr: HtmlAttrToken, nextValue: string): string {
+  const replacement = attr.quoted ? nextValue : `"${nextValue}"`
+  return `${attrs.slice(0, attr.valueStart)}${replacement}${attrs.slice(attr.valueEnd)}`
 }
 
-function findRawTextCloseEnd(html: string, lowerHtml: string, fromIndex: number, rawTag: string): number {
-  const needle = `</${rawTag}`
+function findRawTextCloseEnd(html: string, fromIndex: number, rawTag: string): number {
   let pos = fromIndex
-  while (pos < lowerHtml.length) {
-    const idx = lowerHtml.indexOf(needle, pos)
+  while (pos < html.length) {
+    const idx = html.indexOf('</', pos)
     if (idx === -1) return html.length
-    const boundaryIdx = idx + needle.length
-    if (isHtmlTagBoundary(html[boundaryIdx])) {
-      const closeGt = html.indexOf('>', boundaryIdx)
+    const nameStart = idx + 2
+    const nameEnd = nameStart + rawTag.length
+    if (toAsciiLower(html.slice(nameStart, nameEnd)) === rawTag && isHtmlTagBoundary(html[nameEnd])) {
+      const closeGt = html.indexOf('>', nameEnd)
       return closeGt === -1 ? html.length : closeGt + 1
     }
     pos = idx + 2
@@ -156,8 +184,7 @@ function replaceHtmlOpeningTags(
   tagName: 'link' | 'script',
   transform: (fullTag: string, attrs: string, parsedAttrs: HtmlAttrToken[]) => string,
 ): string {
-  const lowerTag = tagName.toLowerCase()
-  const lowerHtml = html.toLowerCase()
+  const lowerTag = toAsciiLower(tagName)
   const out: string[] = []
   let cursor = 0
   let i = 0
@@ -183,31 +210,31 @@ function replaceHtmlOpeningTags(
       continue
     }
 
+    // Per HTML5 §13.2.5.8, tag names continue until whitespace, '/', or '>'.
     let nameEnd = i + 2
-    while (nameEnd < html.length && isHtmlTagNameChar(html[nameEnd])) {
+    while (nameEnd < html.length && !isHtmlTagBoundary(html[nameEnd])) {
       nameEnd += 1
     }
-    if (!isHtmlTagBoundary(html[nameEnd])) {
-      i += 1
-      continue
-    }
-
-    const openName = lowerHtml.slice(i + 1, nameEnd)
-    const gt = findTagEnd(html, nameEnd)
-    if (gt === -1) {
+    if (nameEnd >= html.length) {
       break
     }
-    const tagEnd = gt + 1
+
+    const openName = toAsciiLower(html.slice(i + 1, nameEnd))
+    const scanned = scanHtmlTag(html, nameEnd)
+    if (!scanned) {
+      break
+    }
+    const tagEnd = scanned.gt + 1
 
     if (openName === lowerTag) {
       const fullTag = html.slice(i, tagEnd)
-      const attrs = html.slice(nameEnd, gt)
-      out.push(html.slice(cursor, i), transform(fullTag, attrs, parseHtmlAttrs(attrs)))
+      const attrs = html.slice(nameEnd, scanned.gt)
+      out.push(html.slice(cursor, i), transform(fullTag, attrs, scanned.attrs))
       cursor = tagEnd
     }
 
     if (openName === 'script' || openName === 'style' || openName === 'noscript' || openName === 'textarea' || openName === 'title') {
-      i = findRawTextCloseEnd(html, lowerHtml, tagEnd, openName)
+      i = findRawTextCloseEnd(html, tagEnd, openName)
     } else {
       i = tagEnd
     }
@@ -252,7 +279,7 @@ export function monexusBootHtmlPlugin(options?: { rootDir?: string }): Plugin {
           return fullMatch
         }
         bootCssHits += 1
-        return `<link${attrs.slice(0, hrefAttr.valueStart)}/boot-loader.css?v=${bootCssHash}${attrs.slice(hrefAttr.valueEnd)}>`
+        return `<link${replaceHtmlAttrValue(attrs, hrefAttr, `/boot-loader.css?v=${bootCssHash}`)}>`
       })
       if (bootCssHits !== 1) {
         throw new Error(`[monexus-boot-html] Expected exactly 1 /boot-loader.css link, found ${bootCssHits}`)
@@ -265,7 +292,7 @@ export function monexusBootHtmlPlugin(options?: { rootDir?: string }): Plugin {
           return fullMatch
         }
         themeBootHits += 1
-        return `<script${attrs.slice(0, srcAttr.valueStart)}/theme-boot.js?v=${themeBootHash}${attrs.slice(srcAttr.valueEnd)}>`
+        return `<script${replaceHtmlAttrValue(attrs, srcAttr, `/theme-boot.js?v=${themeBootHash}`)}>`
       })
       if (themeBootHits !== 1) {
         throw new Error(`[monexus-boot-html] Expected exactly 1 /theme-boot.js script, found ${themeBootHits}`)
@@ -303,10 +330,14 @@ export function monexusBootHtmlPlugin(options?: { rootDir?: string }): Plugin {
         if (relAttr?.value !== 'stylesheet' || !hrefAttr?.value) return fullMatch
         if (!hrefAttr.value.startsWith('/assets/') || !hrefAttr.value.endsWith('.css')) return fullMatch
         appCssHits += 1
-        const before = attrs.slice(0, relAttr.start)
-        const after = attrs.slice(relAttr.end)
+        // Strip only a standalone trailing self-closing '/' outside parsed attribute values.
+        const lastAttrEnd = parsedAttrs.length > 0 ? parsedAttrs[parsedAttrs.length - 1].end : 0
+        const tail = attrs.slice(lastAttrEnd)
+        const attrsNoSelfClose = tail.trim() === '/' ? attrs.slice(0, lastAttrEnd) : attrs
+        const before = attrsNoSelfClose.slice(0, relAttr.start)
+        const after = attrsNoSelfClose.slice(relAttr.end)
         const joined = before.endsWith(' ') && after.startsWith(' ') ? before + after.slice(1) : before + after
-        const withoutRel = joined.replace(/\s*\/\s*$/, '').trim()
+        const withoutRel = joined.trim()
         const attrStr = withoutRel ? ` ${withoutRel}` : ''
         return `<link rel="stylesheet" media="print" data-monexus-app-css${attrStr}><noscript><link rel="stylesheet"${attrStr}></noscript>`
       })

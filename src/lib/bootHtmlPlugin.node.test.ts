@@ -101,20 +101,25 @@ describe('monexusBootHtmlPlugin (production HTML transform contract)', () => {
       }),
     ).toThrow(/Expected exactly 1 \/theme-boot\.js script/)
 
-    // Ignores commented-out tags, tag-like text inside non-target attributes, data-src/noscript tags,
-    // and handles HTML form-feed whitespace (\f) and closing script tags with whitespace (</script >)
+    // Ignores commented-out tags, tag-like text inside non-target/custom-element attributes,
+    // Unicode characters expanding under toLowerCase() (e.g. İ U+0130), unquoted apostrophes,
+    // data-src/noscript tags, and handles HTML form-feed (\f), unquoted trailing slashes, and </script >
     const edgeHtml = [
       '<!DOCTYPE html><html><head>',
+      '<title>İstanbul · MoNexus</title>',
       '<!-- <script src="/theme-boot.js"></script> <link rel="stylesheet" href="/boot-loader.css" /> -->',
       `<meta name="description" content='<script src="/theme-boot.js"></script><link rel="stylesheet" href="/boot-loader.css">'>`,
+      `<meta data-note=it's content="İ">`,
+      `<x-note.v2 data-msg='<script src="/theme-boot.js"></script>'></x-note.v2>`,
+      `<x-note_v2 data-msg='<script src="/theme-boot.js"></script>'></x-note_v2>`,
       `<script title='foo src="/theme-boot.js"' src="/other.js"></script>`,
       `<script>var fake = '<link rel="stylesheet" href="/boot-loader.css"><script src="/theme-boot.js">';</script>`,
       '<script data-src="/theme-boot.js"></script>',
       '<noscript><link rel="stylesheet" href="/assets/fallback-CssHash.css"></noscript>',
-      '<link rel="stylesheet" href="/boot-loader.css" />',
+      '<link rel="stylesheet" href=/boot-loader.css />',
       '<script\fsrc="/theme-boot.js"></script >',
       '<script type="module" crossorigin src="/assets/index-MainHash.js"></script >',
-      '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css">',
+      '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css" data-path=/dir/>',
       '</head><body><div id="root"></div></body></html>',
     ].join('\n')
     const edgeResult = transform(edgeHtml, {
@@ -122,28 +127,37 @@ describe('monexusBootHtmlPlugin (production HTML transform contract)', () => {
         'assets/index-MainHash.js': { type: 'chunk', isEntry: true, fileName: 'assets/index-MainHash.js' },
       },
     })
+    expect(edgeResult).toContain('<title>İstanbul · MoNexus</title>')
     expect(edgeResult).toContain(`<!-- <script src="/theme-boot.js"></script> <link rel="stylesheet" href="/boot-loader.css" /> -->`)
     expect(edgeResult).toContain(
       `<meta name="description" content='<script src="/theme-boot.js"></script><link rel="stylesheet" href="/boot-loader.css">'>`,
     )
+    expect(edgeResult).toContain(`<x-note.v2 data-msg='<script src="/theme-boot.js"></script>'></x-note.v2>`)
+    expect(edgeResult).toContain(`<x-note_v2 data-msg='<script src="/theme-boot.js"></script>'></x-note_v2>`)
     expect(edgeResult).toContain('<script data-src="/theme-boot.js"></script>')
     expect(edgeResult).toContain('<noscript><link rel="stylesheet" href="/assets/fallback-CssHash.css"></noscript>')
+    expect(edgeResult).toContain(`<link rel="stylesheet" href="/boot-loader.css?v=${expectedCssHash}" />`)
     expect(edgeResult).toContain(`<script\fsrc="/theme-boot.js?v=${expectedThemeHash}"></script >`)
     expect(edgeResult).toContain(
       '<script type="module" crossorigin src="/assets/index-MainHash.js" data-monexus-entry></script >',
     )
+    expect(edgeResult).toContain(
+      '<link rel="stylesheet" media="print" data-monexus-app-css crossorigin href="/assets/index-CssHash.css" data-path=/dir/>',
+    )
 
-    // Rejects missing real boot script even when a non-target tag attribute contains a fake script tag
-    const onlyMetaHtml = [
+    // Rejects missing real boot script even when a custom element or meta attribute contains a fake script tag
+    const onlyFakeAttrHtml = [
       '<!DOCTYPE html><html><head>',
+      `<title>İstanbul</title>`,
       `<meta name="description" content='<script src="/theme-boot.js"></script>'>`,
+      `<x-note.v2 data-msg='<script src="/theme-boot.js"></script>'></x-note.v2>`,
       '<link rel="stylesheet" href="/boot-loader.css" />',
       '<script type="module" crossorigin src="/assets/index-MainHash.js"></script>',
       '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css">',
       '</head><body><div id="root"></div></body></html>',
     ].join('\n')
     expect(() =>
-      transform(onlyMetaHtml, {
+      transform(onlyFakeAttrHtml, {
         bundle: {
           'assets/index-MainHash.js': { type: 'chunk', isEntry: true, fileName: 'assets/index-MainHash.js' },
         },
