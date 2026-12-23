@@ -420,15 +420,25 @@ export default function PreSalesChatPanel({
     mobileImmersive
     && !mobileViewport.pinchZoomed
     && (mobileViewport.keyboardOpen || !mobileViewport.isShortViewport)
-  // Ultra-short soft-keyboard viewports (e.g. 667x375 landscape with 170-200px visible height)
-  // keep the shell pinned to visualViewport while enabling recoverable internal scrolling with
-  // sticky disclosure + sticky composer so neither R3a disclosure nor the composer is ever clipped (P1-06).
-  const isUltraCompactKeyboard =
+  // Ultra-short or vertically overflowing soft-keyboard viewports (e.g. 667x375 landscape 170-190px,
+  // or 280-320px portrait with safe-top, expanded product card, and 1500+ char counter) keep the
+  // shell pinned to visualViewport while enabling recoverable internal scrolling with sticky
+  // AppBar + disclosure at top and sticky composer at bottom (P1-06 / R4-01 / R4-02).
+  const [compactKeyboardFallback, setCompactKeyboardFallback] = useState<{
+    triggerHeight: number
+    triggerProductExpanded: boolean
+    triggerHasHelperRow: boolean
+    triggerDraftLen: number
+  } | null>(null)
+  const baseUltraCompactKeyboard =
     mobileImmersive
     && keyboardOpen
     && mobileViewport.supported
     && mobileViewport.height !== null
     && mobileViewport.height < 280
+  const isUltraCompactKeyboard =
+    baseUltraCompactKeyboard
+    || (mobileImmersive && keyboardOpen && compactKeyboardFallback !== null)
   const panelMinHeightClass = isUltraCompactKeyboard
     ? 'min-h-0 overflow-y-auto'
     : isViewportLocked
@@ -443,9 +453,9 @@ export default function PreSalesChatPanel({
   const mountedDraftScopeRef = useRef<string | null>(null)
 
   const panelRef = useRef<HTMLDivElement>(null)
+  const stickyTopRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
-  const disclosureWrapRef = useRef<HTMLDivElement>(null)
   const disclosureBannerRef = useRef<HTMLDivElement>(null)
   const composerShellRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -552,6 +562,7 @@ export default function PreSalesChatPanel({
     setLocalOutgoing(null)
     setManualProductCollapsed(false)
     setExpandedProductInKeyboard(false)
+    setCompactKeyboardFallback(null)
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -611,8 +622,8 @@ export default function PreSalesChatPanel({
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    const minH = isUltraCompactKeyboard ? 34 : mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
-    const maxH = isUltraCompactKeyboard ? 56 : mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
+    const minH = isUltraCompactKeyboard ? 32 : mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
+    const maxH = isUltraCompactKeyboard ? 44 : mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
     el.style.height = 'auto'
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
@@ -665,14 +676,15 @@ export default function PreSalesChatPanel({
       // and all clipping ancestors so offscreen or horizontally panned-away threads never advance /read.
       if (!hasPositive2DViewportIntersection(sentinel, sentinelRect)) return false
       if (isUltraCompactKeyboardRef.current) {
-        // R3-02: in ultra-compact keyboard mode, exclude regions occluded by sticky top disclosure
-        // and sticky bottom composer so a sentinel hidden behind the sticky composer NEVER advances /read.
+        // R3-02 + R4-01: in ultra-compact keyboard mode, exclude regions occluded by the combined
+        // sticky top chrome (AppBar + disclosure/grace) and sticky bottom composer so an occluded
+        // sentinel NEVER advances /read.
         const vv = window.visualViewport
         const vvTop = vv && typeof vv.height === 'number' && vv.height > 0 && typeof vv.offsetTop === 'number' ? vv.offsetTop : 0
         const vvBottom = vvTop + (vv && typeof vv.height === 'number' && vv.height > 0 ? vv.height : window.innerHeight)
         let unobstructedTop = Math.max(scrollRect.top, vvTop)
         let unobstructedBottom = Math.min(scrollRect.bottom, vvBottom)
-        const topOverlayRect = disclosureWrapRef.current?.getBoundingClientRect()
+        const topOverlayRect = stickyTopRef.current?.getBoundingClientRect()
         if (topOverlayRect && topOverlayRect.height > 0 && topOverlayRect.bottom > unobstructedTop && topOverlayRect.top < unobstructedBottom) {
           unobstructedTop = Math.max(unobstructedTop, topOverlayRect.bottom)
         }
@@ -999,6 +1011,70 @@ export default function PreSalesChatPanel({
   const isProductBarCollapsed = mobileImmersive && (
     keyboardOpen ? !expandedProductInKeyboard : manualProductCollapsed
   )
+  const hasInlineProductBar = Boolean(
+    !hideInlineProductContext && ((showSwitchProductCard && candidateProduct) || displayProduct),
+  )
+  const isProductExpanded = hasInlineProductBar && !isProductBarCollapsed
+  const showCharCounter = !mobileImmersive || draft.length >= PRE_SALES_MOBILE_COUNTER_THRESHOLD
+  const showHumanSensitiveHint = !candidateDisclosureVersion && !(mobileImmersive && keyboardOpen)
+  const showComposerHelperRow = showHumanSensitiveHint || showCharCounter
+
+  // R4-02: dynamically switch to compact recoverable-scroll keyboard layout whenever normal
+  // locked keyboard mode clips the composer/counter or starves the message list (<28px), e.g.
+  // at 280-320px keyboard height with safe-top, expanded product card, and 1500+ char counter.
+  // Monotonic release prevents oscillation until keyboard closes or vertical budget improves.
+  useLayoutEffect(() => {
+    if (!mobileImmersive || !keyboardOpen) {
+      if (compactKeyboardFallback !== null) setCompactKeyboardFallback(null)
+      return
+    }
+    if (compactKeyboardFallback !== null) {
+      const currentH = mobileViewport.height
+      const heightGrew = currentH !== null && currentH >= compactKeyboardFallback.triggerHeight + 48
+      const productCollapsed = compactKeyboardFallback.triggerProductExpanded && !isProductExpanded
+      const helperHidden = compactKeyboardFallback.triggerHasHelperRow && !showComposerHelperRow
+      const draftCleared = compactKeyboardFallback.triggerDraftLen > 0 && draft.length === 0
+      if (heightGrew || productCollapsed || helperHidden || draftCleared) {
+        setCompactKeyboardFallback(null)
+      }
+      return
+    }
+    if (baseUltraCompactKeyboard) return
+
+    const checkOverflow = () => {
+      const panel = panelRef.current
+      if (!panel || panel.clientHeight <= 0) return
+      const list = scrollRef.current
+      const clipped = panel.scrollHeight > panel.clientHeight + 1
+      const messageStarved = Boolean(list && list.clientHeight < 28)
+      if (clipped || messageStarved) {
+        setCompactKeyboardFallback({
+          triggerHeight: mobileViewport.height ?? panel.clientHeight,
+          triggerProductExpanded: isProductExpanded,
+          triggerHasHelperRow: showComposerHelperRow,
+          triggerDraftLen: draft.length,
+        })
+      }
+    }
+
+    checkOverflow()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(checkOverflow)
+    if (panelRef.current) ro.observe(panelRef.current)
+    if (stickyTopRef.current) ro.observe(stickyTopRef.current)
+    if (composerShellRef.current) ro.observe(composerShellRef.current)
+    return () => ro.disconnect()
+  }, [
+    mobileImmersive,
+    keyboardOpen,
+    baseUltraCompactKeyboard,
+    compactKeyboardFallback,
+    mobileViewport.height,
+    isProductExpanded,
+    showComposerHelperRow,
+    draft.length,
+    detail,
+  ])
   const scrollThreadToBottom = useCallback(() => {
     requestAnimationFrame(() => {
       const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
@@ -1893,10 +1969,6 @@ export default function PreSalesChatPanel({
     setExpandedProductInKeyboard(true)
   }
 
-  const showCharCounter = !mobileImmersive || draft.length >= PRE_SALES_MOBILE_COUNTER_THRESHOLD
-  const showHumanSensitiveHint = !candidateDisclosureVersion && !(mobileImmersive && keyboardOpen)
-  const showComposerHelperRow = showHumanSensitiveHint || showCharCounter
-
   const renderLocalOutgoingItem = (includeDivider: boolean) => {
     if (!showLocalOutgoing || !localOutgoing) return null
     const dividerLabel = includeDivider ? formatChatDividerTime(localOutgoing.createdAt) : null
@@ -1999,26 +2071,34 @@ export default function PreSalesChatPanel({
       data-keyboard-open={keyboardOpen ? 'true' : 'false'}
       data-ultra-compact-keyboard={isUltraCompactKeyboard ? 'true' : 'false'}
     >
-      {/* Header: Mobile immersive AppBar (<768px) vs Desktop/Tablet card header */}
-      {mobileImmersive ? (
-        <header
-          className={`shrink-0 flex items-center justify-between gap-1.5 px-2 bg-[var(--color-surface)] ${
-            isUltraCompactKeyboard
-              ? 'py-0.5 min-h-[34px]'
-              : keyboardOpen
-                ? 'py-1 min-h-[44px]'
-                : 'py-1.5 min-h-[52px]'
-          }`}
-          style={{
-            paddingTop: isUltraCompactKeyboard
-              ? 'calc(0.125rem + var(--safe-top))'
-              : keyboardOpen
-                ? 'calc(0.25rem + var(--safe-top))'
-                : 'calc(0.375rem + var(--safe-top))',
-          }}
-          data-testid="presales-mobile-appbar"
-          data-keyboard-compact={keyboardOpen ? 'true' : 'false'}
-        >
+      {/* Sticky Top Chrome: AppBar + AI Disclosure / Grace Notice stay pinned together in ultra-compact keyboard mode (R4-01) */}
+      <div
+        ref={stickyTopRef}
+        className={`shrink-0 bg-[var(--color-surface)] ${
+          isUltraCompactKeyboard ? 'sticky top-0 z-30 border-b border-[var(--color-border)]' : ''
+        }`}
+        data-testid="presales-sticky-top"
+      >
+        {/* Header: Mobile immersive AppBar (<768px) vs Desktop/Tablet card header */}
+        {mobileImmersive ? (
+          <header
+            className={`shrink-0 flex items-center justify-between gap-1.5 px-2 bg-[var(--color-surface)] ${
+              isUltraCompactKeyboard
+                ? 'py-0 min-h-[32px]'
+                : keyboardOpen
+                  ? 'py-1 min-h-[44px]'
+                  : 'py-1.5 min-h-[52px]'
+            }`}
+            style={{
+              paddingTop: isUltraCompactKeyboard
+                ? 'var(--safe-top)'
+                : keyboardOpen
+                  ? 'calc(0.25rem + var(--safe-top))'
+                  : 'calc(0.375rem + var(--safe-top))',
+            }}
+            data-testid="presales-mobile-appbar"
+            data-keyboard-compact={keyboardOpen ? 'true' : 'false'}
+          >
           <div className="flex items-center gap-1 min-w-0 flex-1">
             <Link
               to={returnTo}
@@ -2103,12 +2183,12 @@ export default function PreSalesChatPanel({
                 <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
               </button>
               {menuOpen && (
-                <div
-                  role="menu"
-                  aria-label="售前咨询更多操作"
-                  className="absolute right-0 top-11 z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg"
-                  data-testid="presales-more-menu"
-                >
+                  <div
+                    role="menu"
+                    aria-label="售前咨询更多操作"
+                    className={`absolute right-0 ${isUltraCompactKeyboard ? 'top-9' : 'top-11'} z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg`}
+                    data-testid="presales-more-menu"
+                  >
                   <Link
                     role="menuitem"
                     to="/support?tab=pre-sales"
@@ -2231,10 +2311,9 @@ export default function PreSalesChatPanel({
       {/* Always-visible AI Disclosure Banner (main column, non-collapsible, never hidden in keyboard mode) OR Grace Notice */}
       {candidateDisclosureVersion ? (
         <div
-          ref={disclosureWrapRef}
           className={`shrink-0 ${
             isUltraCompactKeyboard
-              ? 'sticky top-0 z-20 bg-[var(--color-surface)] px-2.5 py-1 border-b border-[var(--color-border)]'
+              ? 'px-2.5 pb-1'
               : mobileImmersive
                 ? 'px-3 pb-1.5'
                 : 'px-5 pb-3.5'
@@ -2253,10 +2332,9 @@ export default function PreSalesChatPanel({
         </div>
       ) : isGrace ? (
         <div
-          ref={disclosureWrapRef}
           className={`shrink-0 ${
             isUltraCompactKeyboard
-              ? 'sticky top-0 z-20 bg-[var(--color-surface)] px-2.5 py-1 border-b border-[var(--color-border)]'
+              ? 'px-2.5 pb-1'
               : mobileImmersive
                 ? 'px-3 pb-1.5'
                 : 'px-5 pb-3.5'
@@ -2275,6 +2353,7 @@ export default function PreSalesChatPanel({
           </div>
         </div>
       ) : null}
+      </div>
 
       {/* Inline single-row Product Context / Switch Card (Mobile, Tablet, or standalone panel without desktop rail) */}
       {!hideInlineProductContext && ((showSwitchProductCard && candidateProduct) || displayProduct) && (
@@ -2691,7 +2770,7 @@ export default function PreSalesChatPanel({
           ref={composerShellRef}
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col ${
             isUltraCompactKeyboard
-              ? 'sticky bottom-0 z-20 gap-1 px-2.5 py-1.5'
+              ? 'sticky bottom-0 z-20 gap-1 px-2.5 py-1'
               : mobileImmersive
                 ? keyboardOpen
                   ? 'gap-1.5 px-3 pt-2 pb-2'
@@ -2706,7 +2785,7 @@ export default function PreSalesChatPanel({
               rows={mobileImmersive ? 1 : 2}
               className={`input flex-1 resize-none ${
                 isUltraCompactKeyboard
-                  ? 'min-h-[34px] max-h-[56px] py-1.5 text-sm leading-[18px]'
+                  ? 'min-h-[32px] max-h-[44px] py-1 text-sm leading-[18px]'
                   : mobileImmersive
                     ? keyboardOpen
                       ? 'min-h-[40px] max-h-[88px] py-2 text-base leading-[22px]'
@@ -2736,7 +2815,7 @@ export default function PreSalesChatPanel({
               type="button"
               className={`btn-primary text-sm inline-flex items-center gap-1.5 shrink-0 ${
                 isUltraCompactKeyboard
-                  ? 'min-h-[34px] !py-1 !px-3 min-w-[64px]'
+                  ? 'min-h-[32px] !py-1 !px-2.5 min-w-[60px]'
                   : mobileImmersive
                     ? keyboardOpen
                       ? 'min-h-[40px] !py-2 !px-3 min-w-[70px]'

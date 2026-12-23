@@ -46,7 +46,7 @@ export default function AiDisclosureBanner({
           ref={bannerRef}
           className={`rounded-xl border border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] text-[var(--color-text)] ${
             ultraCompact
-              ? 'px-2 py-1 text-[10.5px] leading-[14px]'
+              ? 'px-2 py-0.5 text-[10.5px] leading-[13.5px]'
               : compact
                 ? 'px-2.5 py-1.5 text-[11px] leading-[16px]'
                 : 'px-3.5 py-2.5 text-xs leading-relaxed'
@@ -54,7 +54,7 @@ export default function AiDisclosureBanner({
           role="note"
           data-testid="cs-ai-disclosure-banner"
         >
-          <div className={compact || ultraCompact ? 'space-y-0.5' : 'space-y-1'}>
+          <div className={ultraCompact ? 'space-y-0' : compact ? 'space-y-0.5' : 'space-y-1'}>
             <p className="flex items-start gap-1.5">
               <Bot
                 className={`shrink-0 text-[var(--color-primary)] ${

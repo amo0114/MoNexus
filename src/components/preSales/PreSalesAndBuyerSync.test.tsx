@@ -3184,8 +3184,8 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
         if (testId === 'presales-composer-shell') {
           return { top: 123, bottom: 170, left: 0, right: 667, width: 667, height: 47, x: 0, y: 123, toJSON: () => ({}) } as DOMRect
         }
-        if (this.querySelector?.('[data-testid="cs-ai-disclosure-banner"]') && this.parentElement?.getAttribute('data-testid') === 'presales-chat-panel') {
-          return { top: 0, bottom: 42, left: 0, right: 667, width: 667, height: 42, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+        if (testId === 'presales-sticky-top') {
+          return { top: 0, bottom: 70, left: 0, right: 667, width: 667, height: 70, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
         }
         if (testId === 'presales-bottom-sentinel') {
           return { top: sentinelY, bottom: sentinelY + 1, left: 0, right: 667, width: 667, height: 1, x: 0, y: sentinelY, toJSON: () => ({}) } as DOMRect
@@ -3204,6 +3204,12 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
 
         const panel = await screen.findByTestId('presales-chat-panel')
         expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+        // R4-01: sticky top chrome wraps BOTH compact mobile AppBar AND AI disclosure banner together.
+        const stickyTop = screen.getByTestId('presales-sticky-top')
+        expect(stickyTop.className).toContain('sticky')
+        expect(stickyTop.className).toContain('top-0')
+        expect(stickyTop.contains(screen.getByTestId('presales-mobile-appbar'))).toBe(true)
+        expect(stickyTop.contains(screen.getByTestId('cs-ai-disclosure-banner'))).toBe(true)
         const msgList = screen.getByTestId('presales-message-list')
 
         // Before scrolling outer panel to bottom (sentinel offscreen at y=520 > 170), /read MUST NOT fire.
@@ -3225,14 +3231,107 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
         fireEvent.scroll(panel)
         expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
 
-        // Scroll outer panel all the way to bottom so sentinel emerges above sticky composer (y=110 < 123) -> /read advances!
+        // R4-01: sentinel occluded behind combined sticky top chrome (AppBar + disclosure, y=0..70) -> /read stays blocked!
+        sentinelY = 55
+        fireEvent.scroll(panel)
+        expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+        // Scroll outer panel all the way to bottom so sentinel sits cleanly inside unobstructed [70, 123] -> /read advances!
         panelScrollTop = 430
-        sentinelY = 110
+        sentinelY = 100
         fireEvent.scroll(panel)
         await waitFor(() => expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2))
       } finally {
         rectSpy.mockRestore()
       }
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })
+      Object.defineProperty(window, 'visualViewport', { value: origVisualViewport, configurable: true, writable: true })
+      Object.defineProperty(window, 'matchMedia', { value: origMatchMedia, configurable: true, writable: true })
+    }
+  })
+
+  it('R4-02: dynamically engages compact recoverable-scroll keyboard layout when 280px keyboard overflows on 1500-char counter, and releases cleanly', async () => {
+    const origMatchMedia = window.matchMedia
+    const origVisualViewport = window.visualViewport
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    const listeners = new Map<string, Set<() => void>>()
+    const mockVv = {
+      width: 320,
+      height: 280,
+      offsetTop: 0,
+      offsetLeft: 0,
+      scale: 1,
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(fn)
+      }),
+      removeEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      }),
+    }
+    const emitVv = (h: number) => {
+      mockVv.height = h
+      listeners.get('resize')?.forEach((fn) => fn())
+    }
+    Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 568, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true, writable: true })
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+        </MemoryRouter>,
+      )
+
+      const panel = await screen.findByTestId('presales-chat-panel')
+      const msgList = screen.getByTestId('presales-message-list')
+      // Initially 280px >= 280px base threshold, not yet overflowing.
+      expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false')
+
+      // Simulate 280px panel clipping when 1,500-char counter renders (scrollHeight 303 > clientHeight 280).
+      let simulatedScrollHeight = 303
+      let simulatedListHeight = 0
+      Object.defineProperty(panel, 'clientHeight', { get: () => mockVv.height, configurable: true })
+      Object.defineProperty(panel, 'scrollHeight', { get: () => simulatedScrollHeight, configurable: true })
+      Object.defineProperty(msgList, 'clientHeight', { get: () => simulatedListHeight, configurable: true })
+
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '测'.repeat(1500) } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
+      expect(screen.getByTestId('presales-char-counter')).toHaveTextContent('1500 / 2000')
+      expect(screen.getByTestId('presales-sticky-top').className).toContain('sticky')
+
+      // Deleting below 1,500 chars when panel now fits releases the fallback cleanly without oscillation.
+      simulatedScrollHeight = 280
+      simulatedListHeight = 40
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '短文本' } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
+
+      // Closing keyboard also resets any active fallback.
+      simulatedScrollHeight = 303
+      simulatedListHeight = 0
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '测'.repeat(1500) } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
+      act(() => emitVv(568))
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
       Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })

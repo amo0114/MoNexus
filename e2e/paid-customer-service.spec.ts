@@ -836,15 +836,16 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       aiDisclosureVersion: '1.2',
     })
 
-    // P1-06 + R2-03: ultra-short landscape soft-keyboard viewport (667x375 -> vv.height=170px & 190px),
-    // including expanded product card + multi-line composer input + long thread scrolling to bottom for /read:
-    // disclosure banner AND composer MUST remain inside [vvTop, vvBottom] with zero clipping,
-    // /read advances ONLY after scrolling the outer panel to bottom, and send attaches aiDisclosureVersion="1.2".
-    currentMessages = messages.slice(0, 6)
+    // P1-06 + R2-03 + R3-02 + R4-01: ultra-short landscape soft-keyboard viewport (667x375 -> vv.height=170px & 190px),
+    // including expanded product card + multi-line composer input + 8-message thread scrolling to bottom:
+    // AppBar (back, reception status, more menu), disclosure banner, AND composer MUST stay inside [vvTop, vvBottom]
+    // even after scrolling to the bottom; /read stays blocked when sentinel is occluded behind sticky composer (40px from bottom)
+    // and advances to message 8 once scrolled to bottom; sending attaches aiDisclosureVersion="1.2".
+    currentMessages = messages.slice(0, 8)
     readSubmissions.length = 0
     await kbPage.setViewportSize({ width: 667, height: 375 })
     await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
-    await expect(kbPage.getByTestId('presales-message').nth(5)).toBeAttached()
+    await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
     for (const ultraHeight of [190, 170]) {
       await kbPage.evaluate((h) => {
         ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(h, 0)
@@ -859,43 +860,159 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       }
       await kbPage.getByTestId('presales-composer-input').fill(`第一行\n第二行\n第三行-${ultraHeight}`)
 
+      // Scroll outer panel all the way to bottom to verify sticky AppBar + disclosure + composer stay onscreen (R4-01).
+      await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+        el.dispatchEvent(new Event('scroll'))
+      })
+
       const ultraGeom = await kbPage.evaluate(() => {
+        const panel = document.querySelector('[data-testid="presales-chat-panel"]')
+        const appbar = document.querySelector('[data-testid="presales-mobile-appbar"]')?.getBoundingClientRect()
+        const back = document.querySelector('[data-testid="presales-back-link"]')?.getBoundingClientRect()
+        const reception = document.querySelector('[data-testid="presales-reception-badge"]')?.getBoundingClientRect()
+        const more = document.querySelector('[data-testid="presales-more-menu-trigger"]')?.getBoundingClientRect()
+        const stickyTop = document.querySelector('[data-testid="presales-sticky-top"]')?.getBoundingClientRect()
         const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+        const composerShell = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
         const input = document.querySelector('[data-testid="presales-composer-input"]')?.getBoundingClientRect()
         const send = document.querySelector('[data-testid="presales-composer-send"]')?.getBoundingClientRect()
         const vv = window.visualViewport!
         return {
+          scrollTop: panel?.scrollTop ?? 0,
           vvTop: vv.offsetTop,
           vvBottom: vv.offsetTop + vv.height,
+          appbarTop: appbar?.top ?? -1,
+          appbarBottom: appbar?.bottom ?? -1,
+          backTop: back?.top ?? -1,
+          backBottom: back?.bottom ?? -1,
+          receptionTop: reception?.top ?? -1,
+          receptionBottom: reception?.bottom ?? -1,
+          moreTop: more?.top ?? -1,
+          moreBottom: more?.bottom ?? -1,
+          stickyTopBottom: stickyTop?.bottom ?? -1,
           bannerTop: banner?.top ?? -1,
           bannerBottom: banner?.bottom ?? -1,
+          composerTop: composerShell?.top ?? -1,
           inputTop: input?.top ?? -1,
           inputBottom: input?.bottom ?? -1,
           sendTop: send?.top ?? -1,
           sendBottom: send?.bottom ?? -1,
         }
       })
+      expect(ultraGeom.scrollTop, `R4-01 (${ultraHeight}px): outer panel actually scrolled`).toBeGreaterThan(0)
+      expect(ultraGeom.appbarTop, `R4-01 (${ultraHeight}px): AppBar stays onscreen after scroll`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
+      expect(ultraGeom.appbarBottom, `R4-01 (${ultraHeight}px): AppBar bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
+      expect(ultraGeom.backTop, `R4-01 (${ultraHeight}px): back button stays onscreen`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
+      expect(ultraGeom.backBottom, `R4-01 (${ultraHeight}px): back button bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
+      expect(ultraGeom.receptionTop, `R4-01 (${ultraHeight}px): reception badge stays onscreen`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
+      expect(ultraGeom.receptionBottom, `R4-01 (${ultraHeight}px): reception badge bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
+      expect(ultraGeom.moreTop, `R4-01 (${ultraHeight}px): more menu button stays onscreen`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
+      expect(ultraGeom.moreBottom, `R4-01 (${ultraHeight}px): more menu button bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
       expect(ultraGeom.bannerTop, `P1-06 (${ultraHeight}px): disclosure top >= vvTop`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
       expect(ultraGeom.bannerBottom, `P1-06 (${ultraHeight}px): disclosure bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
+      expect(ultraGeom.stickyTopBottom, `R4-01 (${ultraHeight}px): unobstructed gap between sticky top and composer`).toBeLessThan(ultraGeom.composerTop)
       expect(ultraGeom.inputTop, `P1-06 (${ultraHeight}px): composer input top >= vvTop`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
       expect(ultraGeom.inputBottom, `P1-06 (${ultraHeight}px): composer input bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
       expect(ultraGeom.sendBottom, `P1-06 (${ultraHeight}px): send button bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
     }
 
-    // R2-03: scroll outer presales-chat-panel to bottom in 170px ultra-compact mode and verify /read advances!
+    // R2-03 + R3-02: fresh load at 170px -> 40px from bottom (sentinel occluded behind sticky composer) MUST NOT fire /read,
+    // then full scroll to bottom advances /read to message 8.
     readSubmissions.length = 0
+    await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
+    await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+    await kbPage.evaluate(() => {
+      ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(170, 0)
+    })
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+    await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 40)
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await kbPage.waitForTimeout(150)
+    expect(readSubmissions, 'R3-02 (170px): sentinel behind sticky composer MUST NOT advance /read').toEqual([])
     await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
       el.scrollTop = el.scrollHeight
       el.dispatchEvent(new Event('scroll'))
     })
-    await expect.poll(() => readSubmissions, { message: 'R2-03: ultra-compact panel scroll-to-bottom advances /read' }).toContain(6)
+    await expect.poll(() => readSubmissions, { message: 'R2-03: ultra-compact panel scroll-to-bottom advances /read' }).toContain(8)
 
+    await kbPage.getByTestId('presales-composer-input').fill('第一行\n第二行\n第三行-170')
     const beforeUltraSend = sentPayloads.length
     await kbPage.getByTestId('presales-composer-send').click()
     await expect.poll(() => sentPayloads.length).toBe(beforeUltraSend + 1)
     expect(sentPayloads[sentPayloads.length - 1]).toEqual({
       body: '第一行\n第二行\n第三行-170',
       aiDisclosureVersion: '1.2',
+    })
+
+    // R4-02: 279/280/320px at 320x568 and 300px with --safe-top: 20px at 375x667, expanded product card,
+    // 1,499 vs 1,500 chars: counter MUST stay hidden at 1,499 and render 100% unclipped inside [vvTop, vvBottom] at 1,500.
+    const r402Cases: Array<{ width: number; height: number; vvHeight: number; safeTop: string }> = [
+      { width: 320, height: 568, vvHeight: 279, safeTop: '0px' },
+      { width: 320, height: 568, vvHeight: 280, safeTop: '0px' },
+      { width: 320, height: 568, vvHeight: 320, safeTop: '0px' },
+      { width: 375, height: 667, vvHeight: 300, safeTop: '20px' },
+    ]
+    for (const c of r402Cases) {
+      await kbPage.setViewportSize({ width: c.width, height: c.height })
+      await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
+      await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
+      await kbPage.evaluate(({ vh, st }) => {
+        document.documentElement.style.setProperty('--safe-top', st)
+        ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(vh, 0)
+      }, { vh: c.vvHeight, st: c.safeTop })
+
+      const expandBtn = kbPage.getByTestId('presales-product-bar-expand')
+      if (await expandBtn.isVisible()) {
+        await expandBtn.click()
+        await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
+      }
+
+      // 1,499 chars: counter stays hidden on mobile, composer + AppBar + disclosure fit cleanly.
+      await kbPage.getByTestId('presales-composer-input').fill('字'.repeat(1499))
+      await expect(kbPage.getByTestId('presales-char-counter')).toHaveCount(0)
+
+      // 1,500 chars: counter appears and MUST remain 100% unclipped inside [vvTop, vvBottom].
+      await kbPage.getByTestId('presales-composer-input').fill('字'.repeat(1500))
+      await expect(kbPage.getByTestId('presales-char-counter')).toBeVisible()
+      await expect(kbPage.getByTestId('presales-char-counter')).toHaveText('1500 / 2000')
+
+      const geom = await kbPage.evaluate(() => {
+        const appbar = document.querySelector('[data-testid="presales-mobile-appbar"]')?.getBoundingClientRect()
+        const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+        const input = document.querySelector('[data-testid="presales-composer-input"]')?.getBoundingClientRect()
+        const send = document.querySelector('[data-testid="presales-composer-send"]')?.getBoundingClientRect()
+        const counter = document.querySelector('[data-testid="presales-char-counter"]')?.getBoundingClientRect()
+        const vv = window.visualViewport!
+        return {
+          vvTop: vv.offsetTop,
+          vvBottom: vv.offsetTop + vv.height,
+          appbarTop: appbar?.top ?? -1,
+          bannerTop: banner?.top ?? -1,
+          bannerBottom: banner?.bottom ?? -1,
+          inputTop: input?.top ?? -1,
+          inputBottom: input?.bottom ?? -1,
+          sendBottom: send?.bottom ?? -1,
+          counterTop: counter?.top ?? -1,
+          counterBottom: counter?.bottom ?? -1,
+          counterHeight: counter?.height ?? 0,
+        }
+      })
+      const label = `R4-02 (${c.width}x${c.height}, vv=${c.vvHeight}, safeTop=${c.safeTop})`
+      expect(geom.appbarTop, `${label}: AppBar top >= vvTop`).toBeGreaterThanOrEqual(geom.vvTop)
+      expect(geom.bannerTop, `${label}: disclosure top >= vvTop`).toBeGreaterThanOrEqual(geom.vvTop)
+      expect(geom.bannerBottom, `${label}: disclosure bottom <= vvBottom`).toBeLessThanOrEqual(geom.vvBottom)
+      expect(geom.inputTop, `${label}: input top >= vvTop`).toBeGreaterThanOrEqual(geom.vvTop)
+      expect(geom.inputBottom, `${label}: input bottom <= vvBottom`).toBeLessThanOrEqual(geom.vvBottom)
+      expect(geom.sendBottom, `${label}: send bottom <= vvBottom`).toBeLessThanOrEqual(geom.vvBottom)
+      expect(geom.counterHeight, `${label}: counter height > 0`).toBeGreaterThan(0)
+      expect(geom.counterTop, `${label}: counter top >= vvTop`).toBeGreaterThanOrEqual(geom.vvTop)
+      expect(geom.counterBottom, `${label}: counter bottom <= vvBottom (zero clipping)`).toBeLessThanOrEqual(geom.vvBottom)
+    }
+    await kbPage.evaluate(() => {
+      document.documentElement.style.removeProperty('--safe-top')
     })
   } finally {
     await kbCtx.close()
