@@ -17,8 +17,9 @@
 - **Verified Round 12 Code Commit SHA**: `73294d36f234cd3ef5bd1296bc4e56b290b93689` (fixed Round 12 HEAD `b3883b816dfcc7620b5c2b0cdab5bc40368abf79`)
 - **Verified Round 13 Code Commit SHA**: `67a357c8f31d6e8eab733fd19f49db0e6c63a806` (fixed Round 13 HEAD `497f02d88ce64e131a5723ce1e80403031db252a`)
 - **Verified Round 14 Code Commit SHA**: `c20cecf2c911a6bfba9e9560b9391d878f839af4` (fixed Round 14 HEAD `db3b1473c263d93e4886cc5e0b3e35953a9c4505`)
-- **Verified Round 15 Code Commit SHA**: `be31188c2d58d3e1668b1ea2798c0c3580d6bce8` (code `315107dc` + E2E alignment `be31188c`)
-- **Status**: Ready for Round 15 independent review (`Astra`)
+- **Verified Round 15 Code Commit SHA**: `be31188c2d58d3e1668b1ea2798c0c3580d6bce8` (code `315107dc` + E2E alignment `be31188c`; fixed Round 15 HEAD `a4f7620277864b719fc891ebda73da10059275c0`)
+- **Verified Round 16 Code Commit SHA**: `60cf92e11f96a02acf3da0686fbaf4e275f1d6b2`
+- **Status**: Ready for Round 16 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -189,9 +190,34 @@ Both original Round 11 findings (`R11-01` A/B & `R11-02` Variants 1/2), `46 -> 4
 | R14-01 | P1 | Background page 1 observing a higher unread peak (`42`) kept that peak only in batch-local `batchPeakUnread`, so concurrent manual pagination (with a subsequent navbar `41` commit, without navbar commit, or after bg page 2 failed 500) only compared against the rendered `41` snapshot and appended `#739` onto stale `#101`. Added `observedSnapshotPeakRef` scoped to `(sessionKey, queryKey, refreshEpoch)` (cleared on commit/switch/eviction/unmount), recorded immediately when any background `firstPage` or `nextPage` raises the peak; wired `getActiveObservedPeak()` into `isSnapshotInvalidatedByUnread()` (latching `snapshotInvalidationSeqRef` before request if a subsequent store commit dropped below the observed peak, aborting stale in-flight bg batches) AND folded it into `baselinePeakBeforePage`, `resolvedBaselinePeak`, and `latestEffectivePeak` inside `loadMoreInternal` so `42 -> 41` decreases are caught even without a 2nd navbar refresh. Preserves unchanged `46 -> 46` calibration (explicit E2E added) and strictly increasing arrival streams (`R4-02` / `R6-01`). Aligned legacy `R3-01` E2E (`47 -> 46`) to assert zero transient resurrection via `MutationObserver` and 40 fresh rows after top reconciliation. | `SupportPage.test.tsx` (`R15 R14-01 & R14-02` Sub-cases 1 & 2 with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R15` (`r1401_nav`, `r1401_nonav`, & `calib_46` with backend tuple cursors & live `MutationObserver`) + `Phase 2 PR 5 R4` (`R3-01` `MutationObserver`) |
 | R14-02 | P1 | When a pre-clicked manual page 3 was held while background page 1 (`40`) and background page 2 (`41`, `hasMore: false`) committed first, `reconciledInvalidationSeqRef` advanced and `latest.hasMore` became `false`, so the delayed manual page 3 silently exited `!sameRenderedSnapshot` leaving 40 rows with `#102` missing and the Load More button hidden. Added `snapshotHasUnfetchedTopArrival` on `ScopedInboxState` (true when `combinedSummary > firstPage.unreadSummary`); when `!combinedHasMore && hasUnfetchedTopArrival`, background commit immediately schedules a trailing top refresh preserving any active `loadMore`'s `loadedPages + 1` depth; and `loadMoreInternal` now captures `startInvalidationSeq` & `startLoadedPages`, triggering top reconciliation (`Math.max(latest.loadedPages, startLoadedPages + 1)`) whenever `latest.snapshotHasUnfetchedTopArrival` is true OR `!latest.hasMore && latest.loadedPages < startLoadedPages + 1` across an invalidation or arrival (preserving `R2 P1-03` cursor retry when `latest.hasMore === true` and `snapshotHasUnfetchedTopArrival === false`). | `SupportPage.test.tsx` (`R15 R14-01 & R14-02` Sub-case 3 for both `bgPage2Summary = 41` and `40` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R15` (`r1402_late_manual` verifying automatic 41 rows headed by `#102` with zero `#101 + #739` coexistence) |
 
+## Round 15 Review Closure (`REQUEST_CHANGES`: 2 P1 → Round 16 Fixes)
+
+`R14-01` (with & without 2nd navbar refresh, both 500 & 200 outcomes), `R14-02` (both `bgPage2Summary = 41` & `40`), `46 -> 46` calibration, `R3-01`, `R4-02` & `R6-01` 14-event arrival streams (`160 -> 174`), `R13-01`, `R12-01` A/B, and all `R11-01`–`R1-02` regressions were verified closed in Round 15; Round 16 resolves both new Round 15 findings (`R15-01`–`R15-02`):
+
+| Finding | Severity | Root Cause & Round 16 Fix (`60cf92e1`) | Regression Coverage |
+|---|---|---|---|
+| R15-01 | P1 | When Batch A observed peak `42` on page 1 and failed 500 on page 2, and Batch B subsequently observed `41` on page 1 for the same rendered epoch, `recordObservedPeakForRenderedSnapshot` merged `42` and `41` to `42` without recording the demonstrated cross-batch decrease, so a rebound to `42` let concurrent manual pagination append via the stale `#738` cursor. Updated `recordObservedPeakForRenderedSnapshot` to detect `sameEpoch && hasAnyUnreadDecrease(prev.peak, obs)` before merging and return `true`, setting `crossBatchPeakDecreased = true` inside `loadInbox` and feeding it into `hasDemonstratedBatchUnreadDecrease()` so Batch B immediately latches `snapshotInvalidationSeqRef` (while advancing its own `startInvalidationSeq` so Batch B itself can still commit cleanly) — closing both Batch B navbar `500` and `42` variants while keeping `46 -> 46` calibration and strictly increasing streams unaffected. | `SupportPage.test.tsx` (`R16 R15-01 & R15-02` both `fail500` & `return42` variants with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R16` (`r1501_nav500` & `r1501_nav42` with backend tuple cursors & live `MutationObserver`) |
+| R15-02 | P1 | When background commit left `hasMore: true` alongside `snapshotHasUnfetchedTopArrival: true` (`p1 = 41`, `p2 = 42`), a subsequent Load More click entered the normal cursor-append path instead of reconciling from the top, stranding `#102` once the final cursor page returned `hasMore: false`. Checked `current.snapshotHasUnfetchedTopArrival` directly at `loadMoreInternal` entry to trigger top reconciliation covering `current.loadedPages + 1` (without unnecessarily bumping `snapshotInvalidationSeqRef` when not decrease-invalidated), and also guarded the normal manual-append path (`manualHasUnfetchedTopArrival`) so cursor exhaustion (`!next.hasMore`) on an unread-count increase top-reconciles instead of dropping a top-of-list arrival (and propagates `snapshotHasUnfetchedTopArrival` when `next.hasMore` remains true). | `SupportPage.test.tsx` (`R16 R15-01 & R15-02` Sub-case 2 verifying Call 5 has zero cursor & renders 42 rows headed by `#102`), Chromium E2E `Phase 2 PR 5 R16` (`r1502_postclick` verifying zero cursor & 42 rows `#102..#740`) |
+
 ## Verification Ledger
 
-### Bound to Round 15 Code SHA `be31188c2d58d3e1668b1ea2798c0c3580d6bce8` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 16 Code SHA `60cf92e11f96a02acf3da0686fbaf4e275f1d6b2` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..60cf92e1` | 0 | Clean |
+| `git diff --exit-code origin/develop..60cf92e1 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,899/2,899 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (23.0s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **42/42 passed** (14 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 15 Code SHA `be31188c2d58d3e1668b1ea2798c0c3580d6bce8` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
