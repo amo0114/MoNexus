@@ -4396,12 +4396,24 @@ test('Phase 2 PR 5 R4: stale background page cannot resurrect read rows, 4+ disp
       return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
     })
 
-    // 1) R3-01: Held stale background page 2 cannot resurrect read conversation 25 after newer manual loadMore!
+    // 1) R3-01: Held stale background page 2 (containing read row 25, summary=47) cannot resurrect row 25!
+    //    Because bg page 1 observed peak 47 and manual page 2 observes 46 (47 -> 46 decrease, R14-01),
+    //    manual pagination defers unsafe append onto page 1 and reconciles cleanly from top once held
+    //    bg page 2 settles -> ZERO transient or final resurrection of row 25, 40 fresh rows with #470!
     scenario = 'r301'
     r301State = 'initial'
     await page.goto('/support?unreadOnly=true')
     await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
-    await page.evaluate(() => window.scrollTo({ top: 500, behavior: 'auto' }))
+    await page.evaluate(() => {
+      window.scrollTo({ top: 500, behavior: 'auto' })
+      const w = window as unknown as { __r301Saw125?: boolean; __r301Obs?: MutationObserver }
+      w.__r301Saw125 = false
+      w.__r301Obs?.disconnect()
+      w.__r301Obs = new MutationObserver(() => {
+        if (document.querySelector('[data-inbox-key="support:125"]')) w.__r301Saw125 = true
+      })
+      w.__r301Obs.observe(document.body, { childList: true, subtree: true })
+    })
 
     r301State = 'bg_hold'
     await page.evaluate(() => {
@@ -4410,16 +4422,23 @@ test('Phase 2 PR 5 R4: stale background page cannot resurrect read rows, 4+ disp
     })
     await expect.poll(() => releaseHeldBgPage2 !== null).toBe(true)
 
-    // Manual loadMore fetches fresh page 2 (excluding row 25, badge=46)
+    // Manual loadMore observes 46 (< bg peak 47) -> refuses unsafe pre-reconciliation append!
     await page.getByTestId('support-inbox-load-more').click()
-    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+    await page.waitForTimeout(80)
     await expect(page.locator('[data-inbox-key="support:125"]')).toHaveCount(0)
 
-    // Release delayed stale bg page 2 -> MUST discard stale batch & revalidate freshly without row 25!
+    // Release delayed stale bg page 2 -> MUST discard stale batch & revalidate freshly to 40 rows without row 25!
     releaseHeldBgPage2!()
     await expect(page.locator('[data-inbox-key="support:470"]')).toBeAttached({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
     await expect(page.locator('[data-inbox-key="support:125"]')).toHaveCount(0)
     await expect(page.getByTestId('support-all-unread')).toHaveText('46')
+    const r301Saw125 = await page.evaluate(() => {
+      const w = window as unknown as { __r301Saw125?: boolean; __r301Obs?: MutationObserver }
+      w.__r301Obs?.disconnect()
+      return Boolean(w.__r301Saw125)
+    })
+    expect(r301Saw125, 'R3-01: read row 25 must NEVER be transiently resurrected').toBe(false)
 
     // 2) R3-02a: Rows 9..12 (4 top visible rows!) marked read + 1 arrival -> row 14 stays within <= 1.5px AND pill shows!
     scenario = 'r302_remove4'
@@ -7713,11 +7732,13 @@ test('Phase 2 PR 5 R15: in-flight background peak 42 guards concurrent manual pa
   const ds42Both = [row102, row101, ...base40]
   const ds40AfterRead = [...base40]
   const ds41Fresh = [row102, ...base40]
+  const ds46Calib = Array.from({ length: 46 }, (_, i) => makeRow(800 + i, `R15校准项 ${i}`, baseTs - i * 60_000))
 
-  let mode: 'r1401_nav' | 'r1401_nonav' | 'r1402_late_manual' = 'r1401_nav'
-  let stage: 'init' | 'bg_p1' | 'hold_bg_p2' | 'fresh' | 'hold_manual_p3' = 'init'
+  let mode: 'r1401_nav' | 'r1401_nonav' | 'r1402_late_manual' | 'calib_46' = 'r1401_nav'
+  let stage: 'init' | 'bg_p1' | 'hold_bg_p2' | 'fresh' | 'hold_manual_p3' | 'hold_bg_p1' = 'init'
   let holdNav40 = false
   let releaseNav40: (() => void) | null = null
+  let releaseBgP1Calib: (() => void) | null = null
   let releaseBgP2: (() => void) | null = null
   let releaseManualP3: (() => void) | null = null
   let r1401NavSawCursor738 = false
@@ -7749,14 +7770,30 @@ test('Phase 2 PR 5 R15: in-flight background peak 42 guards concurrent manual pa
             json: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
           })
         }
+        const total = mode === 'calib_46' ? 46 : 41
         return route.fulfill({
-          json: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+          json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total },
         })
       }
       if (p === '/api/support/inbox' && req.method() === 'GET') {
         const cursor = url.searchParams.get('cursor')
         const limit = Number(url.searchParams.get('limit') ?? '20')
         const decoded = decodeBackendCursor(cursor)
+
+        if (mode === 'calib_46') {
+          if (stage === 'hold_bg_p1' && !cursor) {
+            stage = 'fresh'
+            await new Promise<void>((res) => {
+              releaseBgP1Calib = res
+            })
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds46Calib, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+            },
+          })
+        }
 
         if (stage === 'init') {
           return route.fulfill({
@@ -7983,8 +8020,40 @@ test('Phase 2 PR 5 R15: in-flight background peak 42 guards concurrent manual pa
       return Boolean(w.__r1402BadMix)
     })
     expect(r1402BadMix, 'R14-02: stale #101 must NEVER coexist with #739').toBe(false)
+
+    // 3) 46 -> 46 unchanged calibration: manual pagination commits 40 rows IMMEDIATELY while bg page 1
+    //    is held, and subsequent reconciliation retains all 40 rows!
+    mode = 'calib_46'
+    stage = 'init'
+    releaseBgP1Calib = null
+    const initSum3 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSum3,
+      expect(page.locator('[data-inbox-key]')).toHaveCount(20),
+    ])
+
+    stage = 'hold_bg_p1'
+    const calibNav = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await calibNav
+    await expect.poll(() => releaseBgP1Calib !== null).toBe(true)
+
+    // Manual Load More commits 40 rows IMMEDIATELY while bg page 1 is still held!
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40, { timeout: 5_000 })
+
+    // Release bg page 1 -> subsequent reconciliation retains all 40 rows!
+    releaseBgP1Calib!()
+    await page.waitForTimeout(150)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+    await expect(page.getByTestId('support-all-unread')).toHaveText('46')
   } finally {
     releaseNav40?.()
+    releaseBgP1Calib?.()
     releaseBgP2?.()
     releaseManualP3?.()
     await ctx.close()
