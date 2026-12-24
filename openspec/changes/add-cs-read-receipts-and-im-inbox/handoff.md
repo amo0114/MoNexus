@@ -22,8 +22,9 @@
 - **Verified Round 17 Code Commit SHA**: `045f5a0cce5d5fdcbbbb1b725d2c54e0a247dddc` (fixed Round 17 HEAD `9eeb86e3475272d54c8f792f49863e50d8b56553`)
 - **Verified Round 18 Code Commit SHA**: `6b28b36f863fb2c6d2d753ffe82affea80245375` (fixed Round 18 HEAD `8857c5206318e0c8e263d752d992e29b8a2607d8`)
 - **Verified Round 19 Code Commit SHA**: `0ebe37824222dc217ecb526911ea8f0f35333bc9` (fixed Round 19 HEAD `328c90560fc6b368a624692f2d4fdea46455352f`)
-- **Verified Round 20 Code Commit SHA**: `92bf6ba9a28b8ff882b9ba18d1d6c121a5003b6a` (`7b9ccb18` fixes + `92bf6ba9` StrictMode-idempotent R9/R10 E2E init handlers)
-- **Status**: Ready for Round 20 independent review (`Astra`)
+- **Verified Round 20 Code Commit SHA**: `92bf6ba9a28b8ff882b9ba18d1d6c121a5003b6a` (`7b9ccb18` fixes + `92bf6ba9` StrictMode-idempotent R9/R10 E2E init handlers; fixed Round 20 HEAD `ea8db1280d9c293a033fa37587bb831f156b8439`)
+- **Verified Round 21 Code Commit SHA**: `fbfb606da55a09fee2b8d9fa444b7a4024254865`
+- **Status**: Ready for Round 21 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -241,9 +242,35 @@ All 4 variants of `R17-01`, foreground external-peak probes (`hasMore=false` & `
 | R19-03 | P2 | `loadMoreError` and `support-inbox-retry-reconcile` were nested inside the non-empty list JSX branch, hiding them when `unreadOnly=true` dropped to 0 items and a subsequent rebound top reconciliation failed 500. Moved both (and `bottomSpacerRef`) into the shared `activeInbox` wrapper covering both empty and non-empty lists, and render-time-scoped `loadMoreErrorState` to `(sessionKey, queryKey)` alongside `reconcileRetryState` for Commit #1 isolation. | `SupportPage.test.tsx` (`R20 R19-01..R19-04` Part 3), Chromium E2E `Phase 2 PR 5 R20` (`r1903_empty_retry`) |
 | R19-04 | P2 | When a user-triggered top reconciliation (`effectiveReportLoadMoreError === true`, after `loadMoreInternal` released `activeLoadMoreTokenRef`) observed a newer arrival while reaching `!combinedHasMore`, the chained trailing refresh only inherited error reporting and depth when `activeLoadMoreTokenRef.current !== null`, losing retry state if the chained refresh failed 500. Extended `!combinedHasMore && hasUnfetchedTopArrival` propagation to check `activeLoadMoreTokenRef.current !== null \|\| effectiveReportLoadMoreError`, preserving `Math.max(pendingBackgroundMinPagesRef, effectiveMinPages, ...)` and `pendingBackgroundReportLoadMoreErrorRef = true` across arbitrary reconciliation chains. Also hardened `Phase 2 PR 5 R9`/`R10` E2E initial route handlers to be React StrictMode-idempotent (`init && !cursor`, verified 30/30 passes). | `SupportPage.test.tsx` (`R20 R19-01..R19-04` Part 4), Chromium E2E `Phase 2 PR 5 R20` (`r1904_chained_500`) + `R9`/`R10` 30/30 stress pass |
 
+## Round 20 Review Closure (`REQUEST_CHANGES`: 0 P0 · 0 P1 · 2 P2 · 1 P3 → Round 21 Fixes)
+
+All 4 original Round 19 findings (`R19-01`–`R19-04`, incl. strict-order 200 & 500 recovery), `R9`/`R10` 30/30 stress, 10 additional Vitest/Chromium account & filter isolation probes, `R2 P1-03`, `46 -> 46` calibration, `R4-02` & `R6-01` arrival streams, `R18-01`–`R18-03`, `R17-01` all 4 variants, and `R16-01`–`R1-02` passed in Round 20; Round 21 resolves all 3 remaining Round 20 items (`R20-01`–`R20-03`):
+
+| Finding | Severity | Root Cause & Round 21 Fix (`fbfb606d`) | Regression Coverage |
+|---|---|---|---|
+| R20-01 | P2 | After a stale manual response recorded `unresolvedManualReconcileRef` on an exhausted 42-row snapshot, dispatching `all.visible` started an overlapping background inbox request (`effectiveReportLoadMoreError = false`) while its summary committed `43`; when that background request failed 500, the exhausted-snapshot effect had skipped while `backgroundInFlightRef` was true and `catch` had no retry ownership, leaving `rows=42, badge=43, alerts=0, retry=0`. Inherited matching `unresolvedManualReconcileRef.minPages` at background start and across chained `!combinedHasMore && hasUnfetchedTopArrival` commits, and added `getMatchingUnresolvedForFailure()` in both `catch` and `abortIfStaleBatch()` retry-exhaustion paths so a failing overlapping background refresh consumes `unresolvedManualReconcileRef` and exposes `reconcileRetryState` + `loadMoreErrorState` whenever the exhausted snapshot still needs reconciliation (while staying silent if no arrival/invalidation exists). | `SupportPage.test.tsx` (`R21 R20-01 & R20-02` Part 1), Chromium E2E `Phase 2 PR 5 R21` (`r2001_concurrent_500`) |
+| R20-02 | P2 | `loadMoreInternal`'s `catch` checked historical `snapshotInvalidationSeqRef.current !== startInvalidationSeq` even after a newer successful reconciliation had already advanced `reconciledInvalidationSeqRef` and delivered all 43 rows (`#103`), causing a late obsolete manual HTTP 500 to display a misleading alert and retry button. Removed the historical `snapshotInvalidationSeqRef.current !== startInvalidationSeq` clause so `needsReconcileRetry` evaluates only outstanding unreconciled invalidation (`isSnapshotInvalidatedByUnread(latest)`), `snapshotHasUnfetchedTopArrival`, and `latestEffectivePeak > snapshotFirstPageUnreadSummary`. | `SupportPage.test.tsx` (`R21 R20-01 & R20-02` Part 2), Chromium E2E `Phase 2 PR 5 R21` (`r2002_obsolete_500`) |
+| R20-03 | P3 | Replaced fixed `waitForTimeout(80)` in `Phase 2 PR 5 R20` (`r1901_late_summary`) with explicit `waitForResponse` + `response.finished()` + two animation frames before releasing independent summary #2, guaranteeing strict HTTP completion ordering. | Chromium E2E `Phase 2 PR 5 R20` (`r1901_late_summary`) |
+
 ## Verification Ledger
 
-### Bound to Round 20 Code SHA `92bf6ba9a28b8ff882b9ba18d1d6c121a5003b6a` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 21 Code SHA `fbfb606da55a09fee2b8d9fa444b7a4024254865` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..fbfb606d` | 0 | Clean |
+| `git diff --exit-code origin/develop..fbfb606d -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts .github/` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,904/2,904 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (21.0s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **57/57 passed** (19 specs × 3 repeats, 0 flakes, 6.6m) |
+
+### Bound to Round 20 Code SHA `92bf6ba9a28b8ff882b9ba18d1d6c121a5003b6a` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
