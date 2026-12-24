@@ -58,6 +58,7 @@ import { useNotificationInvalidation } from '../../hooks/useNotificationInvalida
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
+import { hasPositive2DViewportIntersection, isElementCssVisible } from '../../utils/viewportVisibility'
 import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiDisclosureBanner'
 import {
   CHAT_ACTION_LINK_CLASS,
@@ -72,6 +73,7 @@ import {
   formatChatDividerTime,
   shouldShowChatTimeDivider,
 } from '../support/chatTimeline'
+import { findLatestReadWatermarkMessageId } from '../support/readReceipt'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -121,73 +123,13 @@ function closeReasonCopy(closeReason: string | null | undefined): string {
 }
 
 /**
- * Shared 2D visible-viewport intersection check (`P1-01` & `P1-R2-03`).
- * Intersects `targetRect` against `visualViewport` (both X and Y, including
- * pinch-zoom `offsetLeft`/`offsetTop` and `width`/`height`) and every
- * scrolling/clipping ancestor container along both axes.
- */
-function hasPositive2DViewportIntersection(
-  anchorEl: HTMLElement,
-  targetRect: DOMRect,
-): boolean {
-  if (targetRect.width <= 0 || targetRect.height <= 0 || typeof window === 'undefined') {
-    return false
-  }
-  const vv = window.visualViewport
-  const hasValidVvX = Boolean(vv && typeof vv.width === 'number' && vv.width > 0)
-  const hasValidVvY = Boolean(vv && typeof vv.height === 'number' && vv.height > 0)
-  let visibleLeft = hasValidVvX && typeof vv!.offsetLeft === 'number' ? vv!.offsetLeft : 0
-  let visibleTop = hasValidVvY && typeof vv!.offsetTop === 'number' ? vv!.offsetTop : 0
-  let visibleRight = visibleLeft + (hasValidVvX ? vv!.width : window.innerWidth)
-  let visibleBottom = visibleTop + (hasValidVvY ? vv!.height : window.innerHeight)
-
-  let parent = anchorEl.parentElement
-  while (parent && parent !== document.body && parent !== document.documentElement) {
-    const pStyle = window.getComputedStyle(parent)
-    const clipsX = pStyle.overflowX === 'auto' || pStyle.overflowX === 'scroll' || pStyle.overflowX === 'hidden' || pStyle.overflowX === 'clip'
-    const clipsY = pStyle.overflowY === 'auto' || pStyle.overflowY === 'scroll' || pStyle.overflowY === 'hidden' || pStyle.overflowY === 'clip'
-    if (clipsX || clipsY) {
-      const pRect = parent.getBoundingClientRect()
-      if (clipsX) {
-        if (pRect.width <= 0) return false
-        visibleLeft = Math.max(visibleLeft, pRect.left)
-        visibleRight = Math.min(visibleRight, pRect.right)
-      }
-      if (clipsY) {
-        if (pRect.height <= 0) return false
-        visibleTop = Math.max(visibleTop, pRect.top)
-        visibleBottom = Math.min(visibleBottom, pRect.bottom)
-      }
-    }
-    parent = parent.parentElement
-  }
-
-  const intersectW = Math.min(targetRect.right, visibleRight) - Math.max(targetRect.left, visibleLeft)
-  const intersectH = Math.min(targetRect.bottom, visibleBottom) - Math.max(targetRect.top, visibleTop)
-  return intersectW > 0 && intersectH > 0
-}
-
-/**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
  * not CSS-hidden, and visibly intersects `visualViewport` as well as every
  * clipping/scrollable ancestor in 2D before submitting `aiDisclosureVersion` (`R3` / P1-01).
  */
 function isDisclosureBannerActuallyVisible(el: HTMLDivElement | null): boolean {
-  if (!el || !el.isConnected) return false
-  if (typeof window === 'undefined') return true
-  let cur: HTMLElement | null = el
-  while (cur && cur !== document.documentElement) {
-    if (cur.hasAttribute('hidden')) return false
-    const style = window.getComputedStyle(cur)
-    if (
-      style.display === 'none'
-      || style.visibility === 'hidden'
-      || (style.opacity !== '' && Number(style.opacity) === 0)
-    ) {
-      return false
-    }
-    cur = cur.parentElement
-  }
+  if (!isElementCssVisible(el)) return false
+  if (typeof window === 'undefined' || !el) return true
   const rootRect = document.documentElement.getBoundingClientRect()
   const rect = el.getBoundingClientRect()
   const hasRealLayout =
@@ -225,9 +167,23 @@ function mergePreSalesDetail(
 
   if (incomingIsStale) {
     const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
+    const nextReceipt =
+      prev.peerReadReceipt === null
+        ? null
+        : incoming.peerReadReceipt && prev.peerReadReceipt
+          ? {
+              lastReadMessageId: Math.max(
+                prev.peerReadReceipt.lastReadMessageId,
+                incoming.peerReadReceipt.lastReadMessageId,
+              ),
+            }
+          : prev.peerReadReceipt !== undefined
+            ? prev.peerReadReceipt
+            : incoming.peerReadReceipt
     return {
       merged: {
         ...prev,
+        peerReadReceipt: nextReceipt,
         ...(preserveClosed
           ? {
               status: incoming.status,
@@ -245,9 +201,18 @@ function mergePreSalesDetail(
   }
 
   const keepPrevClosed = prev.status === 'closed' && incoming.status !== 'closed'
+  const peerReadReceipt =
+    incoming.peerReadReceipt === undefined
+      ? prev.peerReadReceipt
+      : incoming.peerReadReceipt === null
+        ? null
+        : prev.peerReadReceipt && prev.peerReadReceipt.lastReadMessageId > incoming.peerReadReceipt.lastReadMessageId
+          ? prev.peerReadReceipt
+          : incoming.peerReadReceipt
   return {
     merged: {
       ...incoming,
+      peerReadReceipt,
       ...(keepPrevClosed
         ? {
             status: prev.status,
@@ -573,6 +538,11 @@ export default function PreSalesChatPanel({
       ? detailState.detail
       : null
   detailRef.current = detail
+
+  const readWatermarkMessageId = useMemo(
+    () => (detail ? findLatestReadWatermarkMessageId(detail.messages, detail.peerReadReceipt, 'buyer') : null),
+    [detail],
+  )
 
   const activeError =
     errorState && errorState.conversationNo === conversationNo && errorState.sessionKey === currentSessionKey
@@ -3314,12 +3284,21 @@ export default function PreSalesChatPanel({
                       {m.body}
                     </div>
                     {mine && (
-                      <span
-                        className="text-[11px] leading-4 text-[var(--color-text-muted)]"
-                        data-testid="presales-message-status"
-                      >
-                        已发送
-                      </span>
+                      readWatermarkMessageId !== null && m.id === readWatermarkMessageId ? (
+                        <span
+                          className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                          data-testid="cs-read-receipt-watermark"
+                        >
+                          商家已读
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                          data-testid="presales-message-status"
+                        >
+                          已发送
+                        </span>
+                      )
                     )}
                     {isAi && canRequestHuman && (
                       <button

@@ -63,10 +63,24 @@ export async function releaseMemberTicket(ticketNo: string) {
 export async function markMemberTicketRead(
   ticketNo: string,
   lastReadMessageId: number,
-): Promise<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }> {
-  const { data } = await api.post<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }>(
+  options?: { publicReceiptMessageId?: number },
+): Promise<{
+  ticketNo: string
+  lastReadMessageId: number
+  lastReadAt: string
+  publicReceiptMessageId?: number | null
+}> {
+  const payload = options?.publicReceiptMessageId !== undefined
+    ? { lastReadMessageId, publicReceiptMessageId: options.publicReceiptMessageId }
+    : { lastReadMessageId }
+  const { data } = await api.post<{
+    ticketNo: string
+    lastReadMessageId: number
+    lastReadAt: string
+    publicReceiptMessageId?: number | null
+  }>(
     ticketUrl(ticketNo, 'read'),
-    { lastReadMessageId },
+    payload,
   )
   return data
 }

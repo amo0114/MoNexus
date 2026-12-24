@@ -1,5 +1,5 @@
 import { StrictMode } from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PreSalesChatPanel from './PreSalesChatPanel'
@@ -3717,5 +3717,67 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
       else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
     }
+  })
+
+  it('renders strictly ONE 商家已读 watermark on buyer pre-sales messages, advances via cs.buyer incremental sync, and never shows 未读 or ✓✓', async () => {
+    const msgs: PreSalesBuyerDetail['messages'] = [
+      { ...baseConv.messages[0], id: 1, body: '第一条售前咨询', createdAt: '2026-12-24T01:00:00Z' },
+      { ...baseConv.messages[0], id: 2, body: '第二条售前咨询', createdAt: '2026-12-24T01:01:00Z' },
+      { ...baseConv.messages[0], id: 3, body: '第三条最新咨询', createdAt: '2026-12-24T01:02:00Z' },
+    ]
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce({
+        ...baseConv,
+        lastActivityAt: '2026-12-24T01:02:00Z',
+        peerReadReceipt: { lastReadMessageId: 1 },
+        messages: msgs,
+      })
+      .mockResolvedValueOnce({
+        ...baseConv,
+        lastActivityAt: '2026-12-24T01:02:00Z',
+        peerReadReceipt: { lastReadMessageId: 2 },
+        messages: [], // incremental ?afterMessageId=3 with zero new messages
+      })
+      .mockResolvedValueOnce({
+        ...baseConv,
+        lastActivityAt: '2026-12-24T01:02:00Z',
+        peerReadReceipt: null, // kill-switch off
+        messages: [],
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('第三条最新咨询')
+    const items1 = screen.getAllByTestId('presales-message')
+    expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+    expect(within(items1[0]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+    expect(within(items1[1]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+    expect(within(items1[2]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+    expect(screen.queryByText(/未读|✓✓/)).toBeNull()
+
+    // cs.buyer incremental sync advances watermark #1 -> #2 without new messages
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      const items2 = screen.getAllByTestId('presales-message')
+      expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+      expect(within(items2[0]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+      expect(within(items2[1]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+      expect(within(items2[2]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+    })
+
+    // Kill-switch off removes watermark cleanly and reverts to 已发送
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('cs-read-receipt-watermark')).toBeNull()
+      expect(screen.getAllByTestId('presales-message-status')).toHaveLength(3)
+    })
   })
 })

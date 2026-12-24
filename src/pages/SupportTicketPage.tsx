@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Headset, UserRoundCheck } from 'lucide-react'
 import {
@@ -30,6 +30,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog'
 import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
+import { findLatestReadWatermarkMessageId } from '../components/support/readReceipt'
 import {
   RECEPTION_STATUS_LABELS,
   RECEPTION_STATUS_TONE,
@@ -38,7 +39,104 @@ import {
   categoryLabel,
   formatTime,
 } from '../components/support/supportLabels'
-import type { RequesterTicket } from '../types/support'
+import type { PeerReadReceipt, RequesterTicket } from '../types/support'
+
+/**
+ * Monotonically merges an incoming `RequesterTicket` snapshot into local state:
+ * - Always union-merges `messages` by ID so late responses never drop newer messages.
+ * - Evaluates snapshot freshness by actual business progress FIRST (message ID / visible activity
+ *   timestamp) so a successful mutation returning a newer message/reopen/kill-switch state is never
+ *   overridden by an earlier-committed empty incremental GET (`P1-03`).
+ * - Breaks equal-progress ties using `headerSupersededByOrder` (`seq < lastCommittedFetchSeqRef`)
+ *   and enforces non-null monotonic `peerReadReceipt` (`Math.max`) while honoring fresh non-stale
+ *   `peerReadReceipt: null` when the admin kill-switch turns off.
+ */
+function mergeRequesterTicket(
+  prev: RequesterTicket | null,
+  incoming: RequesterTicket,
+  opts: { incremental?: boolean; headerSupersededByOrder?: boolean } = {},
+): { merged: RequesterTicket; authoritativeHeader: boolean } {
+  if (!prev || prev.ticketNo !== incoming.ticketNo) {
+    return { merged: incoming, authoritativeHeader: true }
+  }
+  const mergedMessages = mergeMessagesById(prev.messages, incoming.messages)
+  const prevMaxId = maxMessageIdOf(prev.messages)
+  const incomingMaxId = maxMessageIdOf(incoming.messages)
+  const prevActivityMs = Date.parse(prev.lastVisibleActivityAt ?? prev.lastActivityAt) || 0
+  const incomingActivityMs = Date.parse(incoming.lastVisibleActivityAt ?? incoming.lastActivityAt) || 0
+
+  const incomingStrictlyNewer = incomingMaxId > prevMaxId || incomingActivityMs > prevActivityMs
+  const incomingStrictlyOlder =
+    (!opts.incremental && incoming.messages.length > 0 && incomingMaxId < prevMaxId)
+    || incomingActivityMs < prevActivityMs
+
+  const incomingIsStale =
+    incomingStrictlyNewer && !incomingStrictlyOlder
+      ? false
+      : incomingStrictlyOlder
+        ? true
+        : Boolean(opts.headerSupersededByOrder)
+
+  const mergeMonotonicReceipt = (
+    cur: PeerReadReceipt | null | undefined,
+    next: PeerReadReceipt | null | undefined,
+  ): PeerReadReceipt | null | undefined => {
+    if (next === undefined) return cur
+    if (next === null) return null
+    if (cur && cur.lastReadMessageId > next.lastReadMessageId) {
+      return cur
+    }
+    return next
+  }
+
+  if (incomingIsStale) {
+    const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
+    const nextReceipt =
+      prev.peerReadReceipt === null
+        ? null
+        : incoming.peerReadReceipt && prev.peerReadReceipt
+          ? { lastReadMessageId: Math.max(prev.peerReadReceipt.lastReadMessageId, incoming.peerReadReceipt.lastReadMessageId) }
+          : prev.peerReadReceipt !== undefined
+            ? prev.peerReadReceipt
+            : incoming.peerReadReceipt
+    return {
+      merged: {
+        ...prev,
+        peerReadReceipt: nextReceipt,
+        ...(preserveClosed
+          ? {
+              status: incoming.status,
+              closedAt: incoming.closedAt,
+              closeReason: incoming.closeReason,
+              aiEnabled: false,
+              aiDisclosureVersion: null,
+            }
+          : {}),
+        messages: mergedMessages,
+      },
+      authoritativeHeader: false,
+    }
+  }
+
+  const keepPrevClosed = prev.status === 'closed' && incoming.status !== 'closed'
+  return {
+    merged: {
+      ...incoming,
+      peerReadReceipt: mergeMonotonicReceipt(prev.peerReadReceipt, incoming.peerReadReceipt),
+      ...(keepPrevClosed
+        ? {
+            status: prev.status,
+            closedAt: prev.closedAt,
+            closeReason: prev.closeReason,
+            aiEnabled: false,
+            aiDisclosureVersion: null,
+          }
+        : {}),
+      messages: mergedMessages,
+    },
+    authoritativeHeader: true,
+  }
+}
 
 function SupportTicketSkeleton() {
   return (
@@ -87,6 +185,8 @@ export default function SupportTicketPage() {
   const [withdrawOpen, setWithdrawOpen] = useState(false)
   const intent = useRef(new IntentKey())
   const loadRequestRef = useRef(0)
+  const fetchSeqRef = useRef(0)
+  const lastCommittedFetchSeqRef = useRef(0)
   const currentTicketNoRef = useRef(ticketNo)
   const visitGenRef = useRef(0)
   const lastReadSentRef = useRef(0)
@@ -105,7 +205,67 @@ export default function SupportTicketPage() {
     ticketState && ticketState.ticketNo === ticketNo && ticketState.sessionKey === currentSessionKey
       ? ticketState.ticket
       : null
-  ticketRef.current = ticket
+  const latestSnapshotRef = useRef<{
+    ticketNo: string
+    sessionKey: string | null
+    ticket: RequesterTicket
+  } | null>(null)
+  // Keep synchronous snapshot ref aligned with current route/session so same-batch React updates
+  // (`load` + `reply` / `act` inside one `act()` flush) merge monotonically without clobbering (`P1-04`).
+  if (
+    latestSnapshotRef.current
+    && (latestSnapshotRef.current.ticketNo !== ticketNo || latestSnapshotRef.current.sessionKey !== currentSessionKey)
+  ) {
+    latestSnapshotRef.current = null
+  }
+  ticketRef.current =
+    latestSnapshotRef.current && latestSnapshotRef.current.ticketNo === ticketNo && latestSnapshotRef.current.sessionKey === currentSessionKey
+      ? latestSnapshotRef.current.ticket
+      : ticket
+
+  const commitTicketSnapshot = useCallback((
+    reqTicketNo: string,
+    reqSessionKey: string | null,
+    incoming: RequesterTicket,
+    opts: { seq: number; incremental?: boolean },
+  ): RequesterTicket => {
+    const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
+    const syncBase =
+      latestSnapshotRef.current
+      && latestSnapshotRef.current.ticketNo === reqTicketNo
+      && latestSnapshotRef.current.sessionKey === reqSessionKey
+        ? latestSnapshotRef.current.ticket
+        : null
+    const syncResult = mergeRequesterTicket(syncBase, incoming, {
+      incremental: opts.incremental,
+      headerSupersededByOrder,
+    })
+    if (syncResult.authoritativeHeader && opts.seq > lastCommittedFetchSeqRef.current) {
+      lastCommittedFetchSeqRef.current = opts.seq
+    }
+    latestSnapshotRef.current = {
+      ticketNo: reqTicketNo,
+      sessionKey: reqSessionKey,
+      ticket: syncResult.merged,
+    }
+    ticketRef.current = syncResult.merged
+    setTicketState((prev) => {
+      const prevTicket =
+        prev && prev.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey
+          ? prev.ticket
+          : null
+      const { merged } = mergeRequesterTicket(prevTicket, incoming, {
+        incremental: opts.incremental,
+        headerSupersededByOrder,
+      })
+      return {
+        ticketNo: reqTicketNo,
+        sessionKey: reqSessionKey,
+        ticket: merged,
+      }
+    })
+    return syncResult.merged
+  }, [])
   const activeError =
     errorState && errorState.ticketNo === ticketNo && errorState.sessionKey === currentSessionKey
       ? errorState
@@ -146,6 +306,7 @@ export default function SupportTicketPage() {
 
   const load = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
     const reqId = ++loadRequestRef.current
+    const seq = ++fetchSeqRef.current
     const reqTicketNo = ticketNo
     const reqVisitGen = visitGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
@@ -172,16 +333,12 @@ export default function SupportTicketPage() {
       ) {
         return
       }
-      let next = fetched
-      if (afterMessageId && afterMessageId > 0 && ticketRef.current && ticketRef.current.ticketNo === reqTicketNo) {
-        next = {
-          ...fetched,
-          messages: mergeMessagesById(ticketRef.current.messages, fetched.messages),
-        }
-      }
-      setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: next })
+      const merged = commitTicketSnapshot(reqTicketNo, reqSessionKey, fetched, {
+        seq,
+        incremental: Boolean(afterMessageId && afterMessageId > 0),
+      })
       setErrorState(null)
-      advanceReadCursor(reqTicketNo, next, reqSessionKey, reqVisitGen)
+      advanceReadCursor(reqTicketNo, merged, reqSessionKey, reqVisitGen)
     } catch (err) {
       if (
         !mountedRef.current
@@ -198,6 +355,8 @@ export default function SupportTicketPage() {
         // in-flight reply/action started before revocation can never write stale data back.
         visitGenRef.current += 1
         loadRequestRef.current += 1
+        lastCommittedFetchSeqRef.current = 0
+        latestSnapshotRef.current = null
         intent.current.reset()
         setBusy(false)
         setWithdrawOpen(false)
@@ -219,7 +378,7 @@ export default function SupportTicketPage() {
         })
       }
     }
-  }, [ticketNo, advanceReadCursor])
+  }, [ticketNo, advanceReadCursor, commitTicketSnapshot])
 
   const handleBuyerSync = useCallback(() => {
     void load({ background: true, incremental: true })
@@ -234,6 +393,8 @@ export default function SupportTicketPage() {
   useEffect(() => {
     visitGenRef.current += 1
     lastReadSentRef.current = 0
+    lastCommittedFetchSeqRef.current = 0
+    latestSnapshotRef.current = null
     intent.current.reset()
     setWithdrawOpen(false)
     setBusy(false)
@@ -247,6 +408,13 @@ export default function SupportTicketPage() {
   }, [load, currentSessionKey])
 
   const isMerchantChannel = ticket?.channel === 'merchant'
+  const readWatermarkMessageId = useMemo(
+    () =>
+      isMerchantChannel && ticket
+        ? findLatestReadWatermarkMessageId(ticket.messages, ticket.peerReadReceipt, 'requester')
+        : null,
+    [isMerchantChannel, ticket],
+  )
   const submittedAiDisclosureVersion = isMerchantChannel
     ? resolveSubmittedAiDisclosureVersion(ticket?.aiEnabled, ticket?.aiDisclosureVersion)
     : undefined
@@ -255,6 +423,7 @@ export default function SupportTicketPage() {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
+    const seq = ++fetchSeqRef.current
     const ownsTicket = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
@@ -272,10 +441,10 @@ export default function SupportTicketPage() {
         ? await replyToTicket(reqTicketNo, body, files, key, { aiDisclosureVersion: submittedAiDisclosureVersion })
         : await replyToTicket(reqTicketNo, body, files, key)
       if (!ownsTicket()) return false
-      setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+      const mergedForRead = commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, { seq })
       intent.current.reset()
       scrollThreadToBottom()
-      advanceReadCursor(reqTicketNo, updated, reqSessionKey, reqVisitGen)
+      advanceReadCursor(reqTicketNo, mergedForRead, reqSessionKey, reqVisitGen)
       return true
     } catch (err) {
       if (ownsTicket()) {
@@ -286,6 +455,8 @@ export default function SupportTicketPage() {
         if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
           visitGenRef.current += 1
           loadRequestRef.current += 1
+          lastCommittedFetchSeqRef.current = 0
+          latestSnapshotRef.current = null
           intent.current.reset()
           setBusy(false)
           setWithdrawOpen(false)
@@ -308,6 +479,7 @@ export default function SupportTicketPage() {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
+    const seq = ++fetchSeqRef.current
     const ownsTicket = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
@@ -317,7 +489,7 @@ export default function SupportTicketPage() {
     try {
       const updated = await run()
       if (ownsTicket()) {
-        setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+        commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, { seq })
         if (successMessage) showToast(successMessage, 'info')
       }
     } catch (err) {
@@ -327,6 +499,8 @@ export default function SupportTicketPage() {
         if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
           visitGenRef.current += 1
           loadRequestRef.current += 1
+          lastCommittedFetchSeqRef.current = 0
+          latestSnapshotRef.current = null
           intent.current.reset()
           setBusy(false)
           setWithdrawOpen(false)
@@ -464,6 +638,7 @@ export default function SupportTicketPage() {
               showAiHandoff={canRequestHuman}
               handoffBusy={busy}
               onRequestHuman={triggerHandoff}
+              readWatermarkMessageId={readWatermarkMessageId}
             />
           </div>
         </div>

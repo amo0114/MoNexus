@@ -2944,3 +2944,578 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
     await ctx.close()
   }
 })
+
+test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single 商家已读 watermark, and compact 2-line /support IM rows', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 7101,
+    email: 'pr3-e2e@test.local',
+    nickname: 'PR3测试账号',
+    role: 'user',
+    status: '正常',
+    points: 500,
+    emailVerified: '2026-08-01T00:00:00.000Z',
+    merchant: { id: 88, name: '星河严选', status: 'active' },
+    merchantStaff: null,
+  }
+  const convNo = 'MNPS20261224-PR3E2E01'
+  const ticketNo = 'MNTK20261224-PR3E2E01'
+  const platformTicketNo = 'MNTK20261224-PR3PLAT1'
+
+  const preSalesReadPayloads: Array<Record<string, unknown>> = []
+  const supportReadPayloads: Array<Record<string, unknown>> = []
+  const ticketListQueries: string[] = []
+  const preSalesListQueries: string[] = []
+
+  const longPreSalesMsgs = Array.from({ length: 18 }, (_, i) => ({
+    id: i + 1,
+    kind: 'message' as const,
+    author: i === 0 ? ('buyer' as const) : ('merchant' as const),
+    senderType: 'human' as const,
+    authorName: i === 0 ? '测试买家' : '星河客服',
+    authorDisplayName: i === 0 ? null : '星河严选 · 客服',
+    body: i === 0
+      ? '首条顶部买家消息-需要取消遮挡后停留800ms'
+      : `第 ${i + 1} 条长对话填充消息，用来让消息列表产生真实可滚动高度以验证 2D 裁切与遮挡检测。`,
+    eventCode: null,
+    contextProductIdSnapshot: null,
+    contextProduct: null,
+    aiDisclosureVersion: '1.2',
+    knowledgeVersionId: null,
+    citedKnowledgeItemIds: null,
+    createdAt: `2026-12-24T01:${String(i).padStart(2, '0')}:00.000Z`,
+  }))
+
+  const longSupportMsgs = Array.from({ length: 18 }, (_, i) => ({
+    id: 100 + i + 1,
+    kind: 'message' as const,
+    visibility: 'public' as const,
+    author: i === 0 ? ('buyer' as const) : ('merchant' as const),
+    senderType: 'human' as const,
+    authorName: i === 0 ? null : '星河客服',
+    body: i === 0
+      ? '售后顶部买家消息-滚入可视区后停留800ms提交回执'
+      : `售后长列表填充消息 #${i + 1}：确保列表溢出以验证滚动可见性与遮挡门禁。`,
+    eventCode: null,
+    knowledgeVersionId: null,
+    citedKnowledgeItemIds: null,
+    createdAt: `2026-12-24T02:${String(i).padStart(2, '0')}:00.000Z`,
+    attachments: [],
+  }))
+
+  const exp = Math.floor(Date.now() / 1000) + 3600
+  const fakeToken = `e30.${Buffer.from(JSON.stringify({ userId: userProfile.id, sid: 'pr3-e2e-sid', role: 'user', exp })).toString('base64url')}.sig`
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 120, afterSalesUnread: 2, platformTicketUnread: 0, totalUnread: 122 } })
+      }
+      if (p === '/api/merchant-support/self') {
+        return route.fulfill({ json: { merchantId: 88, merchantName: '星河严选', memberRole: 'owner', canWrite: true } })
+      }
+      if (p === '/api/merchant-support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 1, afterSalesUnread: 1, totalUnread: 2 } })
+      }
+      if (p === '/api/merchant-support/customer-service/summary') {
+        return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'not configured' } } })
+      }
+      if (p === '/api/merchant-support/members') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/merchant-support/tickets' && req.method() === 'GET') {
+        return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } })
+      }
+      if (p === '/api/merchant-support/pre-sales' && req.method() === 'GET') {
+        return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } })
+      }
+      if (p === `/api/merchant-support/pre-sales/${convNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 88,
+            merchantName: '星河严选',
+            buyer: { email: 'b@test.local', nickname: '测试买家' },
+            sourceType: 'shop',
+            initialProduct: null,
+            sourceProduct: null,
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'waiting_human',
+            claimedBy: null,
+            claimedAt: null,
+            claimExpiresAt: null,
+            serviceHoursText: null,
+            unreadCount: 1,
+            lastActivityAt: '2026-12-24T01:17:00.000Z',
+            createdAt: '2026-12-24T01:00:00.000Z',
+            buyerMessageEpoch: 2,
+            receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+            messages: longPreSalesMsgs,
+          },
+        })
+      }
+      if (p === `/api/merchant-support/pre-sales/${convNo}/read` && req.method() === 'POST') {
+        const body = req.postDataJSON() as Record<string, unknown>
+        preSalesReadPayloads.push(body)
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            lastReadMessageId: body.lastReadMessageId ?? 18,
+            lastReadAt: '2026-12-24T01:18:00.000Z',
+            publicReceiptMessageId: body.publicReceiptMessageId ?? null,
+          },
+        })
+      }
+      if (p === `/api/merchant-support/tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo,
+            category: 'delivery',
+            subject: 'PR3 售后回执工单',
+            status: 'open',
+            order: null,
+            buyer: { email: 'b@test.local', nickname: '售后买家' },
+            assignee: null,
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-25T00:00:00.000Z',
+            firstRespondedAt: null,
+            overdue: false,
+            createdAt: '2026-12-24T02:00:00.000Z',
+            lastActivityAt: '2026-12-24T02:17:00.000Z',
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            receptionStatus: 'waiting_human',
+            receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+            messages: longSupportMsgs,
+          },
+        })
+      }
+      if (p === `/api/merchant-support/tickets/${ticketNo}/read` && req.method() === 'POST') {
+        const body = req.postDataJSON() as Record<string, unknown>
+        supportReadPayloads.push(body)
+        return route.fulfill({
+          json: {
+            ticketNo,
+            lastReadMessageId: body.lastReadMessageId ?? 118,
+            lastReadAt: '2026-12-24T02:18:00.000Z',
+            publicReceiptMessageId: body.publicReceiptMessageId ?? null,
+          },
+        })
+      }
+      if (p === `/api/pre-sales/${convNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 88,
+            merchantName: '星河严选',
+            merchantStatus: 'active',
+            sourceType: 'shop',
+            initialProduct: null,
+            sourceProduct: null,
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'human_active',
+            serviceHoursText: '09:00-22:00',
+            unreadCount: 0,
+            lastActivityAt: '2026-12-24T01:17:00.000Z',
+            lastVisibleActivityAt: '2026-12-24T01:17:00.000Z',
+            createdAt: '2026-12-24T01:00:00.000Z',
+            aiEnabled: false,
+            aiDisclosureVersion: null,
+            buyerMessageEpoch: 3,
+            peerReadReceipt: { lastReadMessageId: 2 },
+            messages: [
+              { id: 1, kind: 'message', author: 'buyer', senderType: 'human', authorDisplayName: null, body: '第一条已读消息', eventCode: null, contextProductIdSnapshot: null, contextProduct: null, aiDisclosureVersion: null, knowledgeVersionId: null, createdAt: '2026-12-24T01:00:00.000Z' },
+              { id: 2, kind: 'message', author: 'buyer', senderType: 'human', authorDisplayName: null, body: '第二条最新已读水印', eventCode: null, contextProductIdSnapshot: null, contextProduct: null, aiDisclosureVersion: null, knowledgeVersionId: null, createdAt: '2026-12-24T01:01:00.000Z' },
+              { id: 3, kind: 'message', author: 'buyer', senderType: 'human', authorDisplayName: null, body: '第三条最新买家消息', eventCode: null, contextProductIdSnapshot: null, contextProduct: null, aiDisclosureVersion: null, knowledgeVersionId: null, createdAt: '2026-12-24T01:02:00.000Z' },
+            ],
+          },
+        })
+      }
+      if (p === `/api/pre-sales/${convNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: 3, lastReadAt: '2026-12-24T01:03:00.000Z' } })
+      }
+      if (p === `/api/support/tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo,
+            channel: 'merchant',
+            requesterRole: 'user',
+            category: 'delivery',
+            subject: '售后已读水印测试',
+            status: 'open',
+            order: { id: 1, orderNo: 'MN-PR3-001' },
+            merchantName: '星河严选',
+            createdAt: '2026-12-24T02:00:00.000Z',
+            lastActivityAt: '2026-12-24T02:02:00.000Z',
+            lastVisibleActivityAt: '2026-12-24T02:02:00.000Z',
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-25T02:00:00.000Z',
+            firstRespondedAt: null,
+            receptionStatus: 'human_active',
+            peerReadReceipt: { lastReadMessageId: 201 },
+            messages: [
+              { id: 201, kind: 'message', author: 'requester', senderType: 'human', body: '售后买家已读消息', eventCode: null, createdAt: '2026-12-24T02:00:00.000Z', attachments: [] },
+              { id: 202, kind: 'message', author: 'requester', senderType: 'human', body: '售后买家最新消息', eventCode: null, createdAt: '2026-12-24T02:02:00.000Z', attachments: [] },
+            ],
+          },
+        })
+      }
+      if (p === `/api/support/tickets/${platformTicketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo: platformTicketNo,
+            channel: 'platform',
+            requesterRole: 'user',
+            category: 'account',
+            subject: '平台工单绝无已读水印',
+            status: 'open',
+            order: null,
+            merchantName: null,
+            createdAt: '2026-12-24T02:00:00.000Z',
+            lastActivityAt: '2026-12-24T02:02:00.000Z',
+            lastVisibleActivityAt: '2026-12-24T02:02:00.000Z',
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-25T02:00:00.000Z',
+            firstRespondedAt: null,
+            peerReadReceipt: null,
+            messages: [
+              { id: 301, kind: 'message', author: 'requester', senderType: 'human', body: '平台工单消息', eventCode: null, createdAt: '2026-12-24T02:00:00.000Z', attachments: [] },
+            ],
+          },
+        })
+      }
+      if (p.startsWith('/api/support/tickets/') && p.endsWith('/read') && req.method() === 'POST') {
+        return route.fulfill({ json: { ticketNo, lastReadMessageId: 301, lastReadAt: '2026-12-24T02:03:00.000Z' } })
+      }
+      if (p === '/api/support/tickets' && req.method() === 'GET') {
+        ticketListQueries.push(url.search)
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                ticketNo,
+                channel: 'merchant',
+                requesterRole: 'user',
+                category: 'delivery',
+                subject: '订单交付咨询',
+                status: 'open',
+                order: { id: 1, orderNo: 'MN-PR3-001' },
+                merchantName: '星河严选',
+                createdAt: '2026-12-24T01:00:00.000Z',
+                lastActivityAt: '2026-12-24T04:00:00.000Z',
+                lastVisibleActivityAt: '2026-12-24T02:05:00.000Z',
+                resolvedAt: null,
+                autoCloseAt: null,
+                closedAt: null,
+                closeReason: null,
+                appealOutcome: null,
+                escalatedAt: null,
+                firstResponseDueAt: '2026-12-25T01:00:00.000Z',
+                firstRespondedAt: null,
+                receptionStatus: 'waiting_human',
+                unreadCount: 0,
+                lastMessage: {
+                  id: 201,
+                  kind: 'message',
+                  author: 'requester',
+                  senderType: 'human',
+                  preview: '这是一条非常长的公开消息预览用来验证单行截断不会撑出第三行且保持紧凑两行密度。',
+                  hasAttachments: false,
+                  createdAt: '2026-12-24T02:05:00.000Z',
+                },
+                readByCounterparty: true,
+              },
+              {
+                ticketNo: platformTicketNo,
+                channel: 'platform',
+                requesterRole: 'user',
+                category: 'account',
+                subject: '账号异常工单',
+                status: 'resolved',
+                order: null,
+                merchantName: null,
+                createdAt: '2026-12-23T01:00:00.000Z',
+                lastActivityAt: '2026-12-23T06:00:00.000Z',
+                lastVisibleActivityAt: '2026-12-23T06:00:00.000Z',
+                resolvedAt: '2026-12-23T06:00:00.000Z',
+                autoCloseAt: null,
+                closedAt: null,
+                closeReason: null,
+                appealOutcome: null,
+                escalatedAt: null,
+                firstResponseDueAt: '2026-12-24T01:00:00.000Z',
+                firstRespondedAt: '2026-12-23T02:00:00.000Z',
+                unreadCount: 2,
+                lastMessage: {
+                  id: 302,
+                  kind: 'message',
+                  author: 'platform',
+                  senderType: 'human',
+                  preview: '已为您核实并解除异常，请确认。',
+                  hasAttachments: false,
+                  createdAt: '2026-12-23T06:00:00.000Z',
+                },
+                readByCounterparty: null,
+              },
+            ],
+            total: 2,
+            page: 1,
+            pageSize: 20,
+          },
+        })
+      }
+      if (p === '/api/pre-sales' && req.method() === 'GET') {
+        preSalesListQueries.push(url.search)
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                conversationNo: convNo,
+                merchantId: 88,
+                merchantName: '星河严选',
+                merchantStatus: 'active',
+                sourceType: 'product',
+                initialProduct: { id: 9, name: '尊享加速卡', imageUrl: null, price: 88 },
+                sourceProduct: { id: 9, name: '尊享加速卡', imageUrl: null, price: 88 },
+                status: 'open',
+                storedStatus: 'open',
+                closeReason: null,
+                closedAt: null,
+                graceCloseAt: null,
+                receptionStatus: 'human_active',
+                serviceHoursText: '09:00-22:00',
+                unreadCount: 120,
+                lastActivityAt: '2026-12-24T02:10:00.000Z',
+                lastVisibleActivityAt: '2026-12-24T02:10:00.000Z',
+                createdAt: '2026-12-24T01:00:00.000Z',
+                lastMessage: {
+                  id: 18,
+                  kind: 'message',
+                  author: 'merchant',
+                  senderType: 'human',
+                  preview: '亲，支持全平台客户端自动开通。',
+                  hasAttachments: false,
+                  createdAt: '2026-12-24T02:10:00.000Z',
+                },
+                readByCounterparty: true,
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1. Merchant Pre-Sales Sheet (race-free):
+    //    Eligible buyer message #1 sits at the TOP (scrolled off-screen when sheet lands at bottom).
+    //    Open ConfirmDialog first -> scroll #1 into inner bounds WHILE occluded by ConfirmDialog ->
+    //    wait 1050ms -> ZERO publicReceiptMessageId; close dialog -> commits #1 after >=800ms!
+    await page.goto(`/merchant-support?channel=pre_sales&preSales=${convNo}`)
+    await expect(page.getByTestId('merchant-pre-sales-sheet')).toBeVisible()
+    const psList = page.getByTestId('merchant-presales-message-list')
+    await expect(psList).toBeVisible()
+    // Open close ConfirmDialog BEFORE bringing #1 into view (zero race regardless of runner speed!)
+    await page.getByTestId('merchant-pre-sales-close').click()
+    await expect(page.getByText('关闭此售前咨询？')).toBeVisible()
+    await psList.evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await page.waitForTimeout(1050)
+    expect(
+      preSalesReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Occluded by ConfirmDialog must NOT submit publicReceiptMessageId',
+    ).toBe(false)
+
+    // Dismiss dialog -> #1 is now unoccluded in 2D viewport -> commits publicReceiptMessageId: 1 after >=800ms
+    await page.getByTestId('confirm-dialog-cancel').click()
+    await expect.poll(
+      () => preSalesReadPayloads.find((p) => p.publicReceiptMessageId !== undefined)?.publicReceiptMessageId ?? null,
+      { timeout: 4000 },
+    ).toBe(1)
+
+    // 2. Merchant After-Sales Sheet (race-free + P2-02 plain DOM overlay recovery):
+    //    Eligible buyer message #101 sits at the TOP (scrolled off-screen when sheet lands at bottom).
+    //    Wait 1050ms at bottom -> ZERO publicReceiptMessageId;
+    //    Inject a plain opaque fixed DOM overlay covering the message list, scroll #101 into view,
+    //    wait 1100ms -> STILL ZERO publicReceiptMessageId;
+    //    Remove the plain DOM overlay WITHOUT scrolling -> commits #101 automatically!
+    await page.goto(`/merchant-support?ticket=${ticketNo}`)
+    await expect(page.getByTestId('merchant-support-sheet')).toBeVisible()
+    const msList = page.getByTestId('merchant-support-message-list')
+    await expect(msList).toBeVisible()
+    await page.waitForTimeout(1050)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Off-screen top buyer message #101 must NOT commit while scrolled at bottom',
+    ).toBe(false)
+
+    // Inject opaque plain DOM overlay with pointer-events:auto -> scroll #101 into view -> MUST NOT commit
+    await page.evaluate(() => {
+      const cover = document.createElement('div')
+      cover.id = 'e2e-plain-occlusion-cover'
+      Object.assign(cover.style, {
+        position: 'fixed',
+        inset: '0',
+        zIndex: '2147483647',
+        background: 'rgb(0, 0, 0)',
+        pointerEvents: 'auto',
+      })
+      document.body.appendChild(cover)
+    })
+    await msList.evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Opaque pointer-events:auto DOM overlay covering message #101 must block publicReceiptMessageId',
+    ).toBe(false)
+
+    // Switch overlay to opaque pointer-events:none (click-through, skipped by elementsFromPoint) ->
+    // MUST STILL block publicReceiptMessageId!
+    await page.evaluate(() => {
+      const cover = document.getElementById('e2e-plain-occlusion-cover')
+      if (cover) {
+        cover.style.pointerEvents = 'none'
+      }
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Opaque pointer-events:none DOM overlay covering message #101 must also block publicReceiptMessageId',
+    ).toBe(false)
+
+    // Nest the fixed opaque pointer-events:none cover inside a 0-height overflow:hidden wrapper (R4-P1)
+    // and also test container-type: inline-size / size (R5-P1-01): fixed positioning escapes all three!
+    await page.evaluate(() => {
+      const cover = document.getElementById('e2e-plain-occlusion-cover')
+      if (!cover) return
+      const wrapper = document.createElement('div')
+      wrapper.id = 'e2e-plain-occlusion-wrapper'
+      wrapper.style.cssText = 'height:0;overflow:hidden'
+      wrapper.appendChild(cover)
+      document.body.appendChild(wrapper)
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Fixed opaque pointer-events:none cover inside 0-height overflow:hidden wrapper must still block publicReceiptMessageId',
+    ).toBe(false)
+
+    await page.evaluate(() => {
+      const wrapper = document.getElementById('e2e-plain-occlusion-wrapper')
+      if (wrapper) wrapper.style.setProperty('container-type', 'inline-size')
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'container-type:inline-size wrapper must not falsely clip fixed opaque pointer-events:none cover',
+    ).toBe(false)
+
+    await page.evaluate(() => {
+      const wrapper = document.getElementById('e2e-plain-occlusion-wrapper')
+      if (wrapper) wrapper.style.setProperty('container-type', 'size')
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'container-type:size wrapper must not falsely clip fixed opaque pointer-events:none cover',
+    ).toBe(false)
+
+    // Remove wrapper + overlay WITHOUT any scroll/resize event -> must auto-recover and commit #101
+    await page.evaluate(() => {
+      document.getElementById('e2e-plain-occlusion-wrapper')?.remove()
+      document.getElementById('e2e-plain-occlusion-cover')?.remove()
+    })
+    await expect.poll(
+      () => supportReadPayloads.map((p) => p.publicReceiptMessageId).includes(101),
+      { timeout: 4000 },
+    ).toBe(true)
+
+    // 3. Buyer Pre-Sales & After-Sales single `商家已读` watermark (zero 未读 / ✓✓; zero on platform tickets)
+    await page.goto(`/pre-sales/${convNo}`)
+    await expect(page.getByText('第三条最新买家消息')).toBeVisible()
+    await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveCount(1)
+    await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveText('商家已读')
+    await expect(page.locator('body')).not.toContainText(/未读|✓✓/)
+
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByText('售后买家最新消息')).toBeVisible()
+    await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveCount(1)
+    await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveText('商家已读')
+    await expect(page.locator('body')).not.toContainText(/未读|✓✓/)
+
+    await page.goto(`/support/${platformTicketNo}`)
+    await expect(page.getByText('平台工单消息')).toBeVisible()
+    await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveCount(0)
+
+    // 4. `/support` compact 2-line IM list rows: default `all`, avatar, single status prefix, single-line height, unread vs 已读
+    await page.goto('/support')
+    await expect(page.getByTestId('support-im-list')).toBeVisible()
+    expect(ticketListQueries[0]).toContain('status=all')
+    const ticketRows = page.getByTestId('support-ticket-row')
+    await expect(ticketRows).toHaveCount(2)
+    await expect(ticketRows.nth(0).getByTestId('conversation-avatar-merchant')).toHaveText('星')
+    await expect(ticketRows.nth(0).getByTestId('im-row-status-prefix')).toHaveText('[等待人工]')
+    await expect(ticketRows.nth(0).getByTestId('im-row-read-cue')).toHaveText('已读')
+    await expect(ticketRows.nth(0).getByTestId('im-row-unread')).toHaveCount(0)
+    await expect(ticketRows.nth(1).getByTestId('conversation-avatar-platform')).toBeVisible()
+    await expect(ticketRows.nth(1).getByTestId('im-row-status-prefix')).toHaveText('[待确认]')
+    await expect(ticketRows.nth(1).getByTestId('im-row-unread')).toHaveText('2')
+    await expect(ticketRows.nth(1).getByTestId('im-row-read-cue')).toHaveCount(0)
+
+    // Compact 2-line geometry check: row height stays <= 84px (compact IM row, never bulky multi-line card)
+    const row0Box = await ticketRows.nth(0).boundingBox()
+    expect(row0Box).not.toBeNull()
+    expect(row0Box!.height).toBeLessThanOrEqual(84)
+
+    // Pre-sales tab also defaults to status=all and renders 99+ unread pill without `已读`
+    await page.getByTestId('support-channel-presales').click()
+    await expect(page.getByTestId('presales-conversation-row')).toHaveCount(1)
+    expect(preSalesListQueries[0]).toContain('status=all')
+    await expect(page.getByTestId('presales-conversation-row').getByTestId('im-row-unread')).toHaveText('99+')
+    await expect(page.getByTestId('presales-conversation-row').getByTestId('im-row-read-cue')).toHaveCount(0)
+  } finally {
+    await ctx.close()
+  }
+})

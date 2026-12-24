@@ -43,6 +43,7 @@ export interface TicketSummary {
   status: TicketStatus
   order: { id: number; orderNo: string | null } | null
   merchantName?: string | null
+  merchantAvatarUrl?: string | null
   createdAt: string
   lastActivityAt: string
   lastVisibleActivityAt?: string
@@ -277,6 +278,7 @@ export interface PreSalesBuyerListItem {
   conversationNo: string
   merchantId: number
   merchantName: string
+  merchantAvatarUrl?: string | null
   merchantStatus: string
   sourceType: 'shop' | 'product'
   initialProduct: PreSalesProductBrief | null

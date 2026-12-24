@@ -1,9 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import SupportTicketPage from './SupportTicketPage'
 import { pickImages } from '../components/support/ReplyComposer'
+import { getInvalidationScheduler } from '../realtime/runtime'
 import type { RequesterTicket } from '../types/support'
 
 const api = vi.hoisted(() => ({
@@ -272,6 +273,361 @@ describe('SupportTicketPage: order conversations', () => {
       if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
       else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
     }
+  })
+
+  it('renders strictly ONE 商家已读 watermark on merchant order tickets, advances via cs.buyer incremental sync, and never shows it on platform tickets or unread labels', async () => {
+    const baseMsgs: RequesterTicket['messages'] = [
+      { id: 10, kind: 'message', author: 'requester', senderType: 'human', body: '第一条买家消息', eventCode: null, createdAt: '2026-12-24T01:00:00.000Z', attachments: [] },
+      { id: 11, kind: 'message', author: 'requester', senderType: 'human', body: '第二条买家消息', eventCode: null, createdAt: '2026-12-24T01:01:00.000Z', attachments: [] },
+      { id: 12, kind: 'message', author: 'requester', senderType: 'human', body: '第三条最新买家消息', eventCode: null, createdAt: '2026-12-24T01:02:00.000Z', attachments: [] },
+    ]
+    api.getMyTicket
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          peerReadReceipt: { lastReadMessageId: 10 },
+          messages: baseMsgs,
+        }),
+      )
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          peerReadReceipt: { lastReadMessageId: 11 },
+          messages: [], // incremental ?afterMessageId=12 response with 0 new messages
+        }),
+      )
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          peerReadReceipt: null, // kill-switch turned off
+          messages: [],
+        }),
+      )
+
+    const view = renderPage()
+    await screen.findByText('第三条最新买家消息')
+
+    // Initially watermark is strictly on message #10 (never #11 or #12, never 未读 / ✓✓)
+    const msgItems1 = screen.getAllByTestId('support-message')
+    expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+    expect(within(msgItems1[0]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+    expect(within(msgItems1[1]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    expect(within(msgItems1[2]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    expect(screen.queryByText(/未读|✓✓/)).toBeNull()
+
+    // cs.buyer incremental sync advances watermark from #10 -> #11 without new messages
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      const msgItems2 = screen.getAllByTestId('support-message')
+      expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+      expect(within(msgItems2[0]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+      expect(within(msgItems2[1]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+      expect(within(msgItems2[2]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    })
+
+    // Kill-switch off (`peerReadReceipt: null`) immediately hides watermark
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    })
+    view.unmount()
+
+    // Platform ticket NEVER renders 商家已读 even if response unexpectedly carried peerReadReceipt
+    api.getMyTicket.mockResolvedValueOnce(
+      ticket({
+        channel: 'platform',
+        merchantName: null,
+        peerReadReceipt: { lastReadMessageId: 10 },
+        messages: [baseMsgs[0]],
+      }),
+    )
+    renderPage()
+    await screen.findByText('第一条买家消息')
+    expect(screen.queryByTestId('cs-read-receipt-watermark')).toBeNull()
+  })
+
+  it('never rolls back 商家已读 watermark (#202 -> #201) when a late earlier-started reply resolves after a newer cs.buyer receipt sync', async () => {
+    const msg201: RequesterTicket['messages'][number] = {
+      id: 201,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: '首条售后消息201',
+      eventCode: null,
+      createdAt: '2026-12-24T01:00:00.000Z',
+      attachments: [],
+    }
+    const msg202: RequesterTicket['messages'][number] = {
+      id: 202,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: '买家追问202',
+      eventCode: null,
+      createdAt: '2026-12-24T01:02:00.000Z',
+      attachments: [],
+    }
+
+    let resolveLateReply!: (value: RequesterTicket) => void
+    api.getMyTicket
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          lastActivityAt: '2026-12-24T01:00:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:00:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 201 },
+          messages: [msg201],
+        }),
+      )
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          lastActivityAt: '2026-12-24T01:02:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:02:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 202 },
+          messages: [msg202],
+        }),
+      )
+    api.replyToTicket.mockReturnValueOnce(
+      new Promise<RequesterTicket>((resolve) => { resolveLateReply = resolve }),
+    )
+
+    renderPage()
+    await screen.findByText('首条售后消息201')
+
+    // Start buyer reply (in flight); before it settles, cs.buyer sync delivers #202 + watermark #202.
+    await userEvent.type(screen.getByLabelText('回复内容'), '买家追问202')
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await within(screen.getByTestId('support-message-list')).findByText('买家追问202')
+    await waitFor(() => {
+      const items = screen.getAllByTestId('support-message')
+      expect(within(items[0]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+      expect(within(items[1]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+    })
+
+    // Now the earlier-started POST reply settles with stale peerReadReceipt #201 -> MUST keep watermark at #202!
+    await act(async () => {
+      resolveLateReply(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          lastActivityAt: '2026-12-24T01:02:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:02:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 201 },
+          messages: [msg201, msg202],
+        }),
+      )
+    })
+    const finalItems = screen.getAllByTestId('support-message')
+    expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+    expect(within(finalItems[0]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    expect(within(finalItems[1]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+  })
+
+  it('P1-03: applies a fresher reply snapshot (reopened status, new message, kill-switch off) even when a later-started stale incremental GET resolved first', async () => {
+    const msg201: RequesterTicket['messages'][number] = {
+      id: 201,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: '原始售后提问201',
+      eventCode: null,
+      createdAt: '2026-12-24T01:00:00.000Z',
+      attachments: [],
+    }
+    const msg202: RequesterTicket['messages'][number] = {
+      id: 202,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: '重开工单的新回复202',
+      eventCode: null,
+      createdAt: '2026-12-24T01:05:00.000Z',
+      attachments: [],
+    }
+
+    let resolveReply!: (value: RequesterTicket) => void
+    api.getMyTicket
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          status: 'resolved',
+          resolvedAt: '2026-12-24T01:00:00.000Z',
+          lastActivityAt: '2026-12-24T01:00:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:00:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 201 },
+          messages: [msg201],
+        }),
+      )
+      .mockResolvedValueOnce(
+        // Incremental GET starts AFTER reply(), resolves BEFORE reply() with pre-reply resolved state + old receipt
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          status: 'resolved',
+          resolvedAt: '2026-12-24T01:00:00.000Z',
+          lastActivityAt: '2026-12-24T01:00:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:00:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 201 },
+          messages: [],
+        }),
+      )
+    api.replyToTicket.mockReturnValueOnce(
+      new Promise<RequesterTicket>((resolve) => { resolveReply = resolve }),
+    )
+
+    renderPage()
+    await screen.findByText('原始售后提问201')
+    expect(screen.getByRole('button', { name: '问题已解决' })).toBeInTheDocument()
+    expect(screen.getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+
+    // 1. Start buyer reply on resolved ticket
+    await userEvent.type(screen.getByLabelText('回复内容'), '重开工单的新回复202')
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+
+    // 2. Later-started incremental GET returns first with stale pre-reply `resolved` + watermark #201
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(api.getMyTicket).toHaveBeenCalledTimes(2))
+
+    // 3. Reply resolves with strictly newer message #202, newer activity time, status='open', peerReadReceipt=null
+    await act(async () => {
+      resolveReply(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          status: 'open',
+          resolvedAt: null,
+          lastActivityAt: '2026-12-24T01:05:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:05:00.000Z',
+          peerReadReceipt: null,
+          messages: [msg201, msg202],
+        }),
+      )
+    })
+
+    // Fresh reply state MUST win: #202 visible, resolved button gone, kill-switch-off watermark hidden
+    expect(within(screen.getByTestId('support-message-list')).getByText('重开工单的新回复202')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '问题已解决' })).toBeNull()
+    expect(screen.queryByTestId('cs-read-receipt-watermark')).toBeNull()
+  })
+
+  it('P1-04: preserves reply message #203 and watermark #202 when reply and an earlier empty incremental GET settle in the same React batch', async () => {
+    const msg201: RequesterTicket['messages'][number] = {
+      id: 201,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: '批次消息201',
+      eventCode: null,
+      createdAt: '2026-12-24T01:00:00.000Z',
+      attachments: [],
+    }
+    const msg202: RequesterTicket['messages'][number] = {
+      id: 202,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: '批次消息202',
+      eventCode: null,
+      createdAt: '2026-12-24T01:01:00.000Z',
+      attachments: [],
+    }
+    const msg203: RequesterTicket['messages'][number] = {
+      id: 203,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: '同批次新回复203',
+      eventCode: null,
+      createdAt: '2026-12-24T01:02:00.000Z',
+      attachments: [],
+    }
+
+    let resolveIncrementalGet!: (value: RequesterTicket) => void
+    let resolveReply!: (value: RequesterTicket) => void
+
+    api.getMyTicket
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          lastActivityAt: '2026-12-24T01:01:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:01:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 201 },
+          messages: [msg201, msg202],
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<RequesterTicket>((resolve) => { resolveIncrementalGet = resolve }),
+      )
+    api.replyToTicket.mockReturnValueOnce(
+      new Promise<RequesterTicket>((resolve) => { resolveReply = resolve }),
+    )
+
+    renderPage()
+    await screen.findByText('批次消息202')
+
+    // 1. Start incremental GET first (stays pending)
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(api.getMyTicket).toHaveBeenCalledTimes(2))
+
+    // 2. Start reply second (stays pending)
+    await userEvent.type(screen.getByLabelText('回复内容'), '同批次新回复203')
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+
+    // 3. Resolve reply (#203 + watermark #202) AND earlier empty incremental GET (watermark #201) in ONE React batch!
+    await act(async () => {
+      resolveReply(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          lastActivityAt: '2026-12-24T01:02:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:02:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 202 },
+          messages: [msg201, msg202, msg203],
+        }),
+      )
+      resolveIncrementalGet(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          lastActivityAt: '2026-12-24T01:01:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T01:01:00.000Z',
+          peerReadReceipt: { lastReadMessageId: 201 },
+          messages: [],
+        }),
+      )
+    })
+
+    // All 3 messages MUST survive and watermark MUST stay at #202 (index 1), never reverting to #201 (index 0)
+    const finalItems = screen.getAllByTestId('support-message')
+    expect(finalItems).toHaveLength(3)
+    expect(within(finalItems[2]).getByText('同批次新回复203')).toBeInTheDocument()
+    expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+    expect(within(finalItems[0]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    expect(within(finalItems[1]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+    expect(within(finalItems[2]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
   })
 })
 

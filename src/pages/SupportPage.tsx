@@ -13,35 +13,53 @@ import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import { Tabs, TabsList, TabsTrigger } from '../components/ui/Tabs'
+import ImConversationRow from '../components/support/ImConversationRow'
 import {
-  PRE_SALES_STATUS_LABELS,
-  PRE_SALES_STATUS_TONE,
-  RECEPTION_STATUS_LABELS,
-  RECEPTION_STATUS_TONE,
-  STATUS_LABELS,
-  STATUS_TONE,
-  categoryLabel,
-  formatTime,
-} from '../components/support/supportLabels'
+  formatUnreadBadge,
+  getPreSalesStatusPrefix,
+  getTicketStatusPrefix,
+} from '../components/support/imListFormatters'
+import { categoryLabel } from '../components/support/supportLabels'
 import type { Page, PreSalesBuyerListItem, TicketSummary } from '../types/support'
 
 type SectionTab = 'tickets' | 'pre-sales'
-type Filter = 'active' | 'closed' | 'all'
+type Filter = 'all' | 'active' | 'closed'
 const PAGE_SIZE = 20
+
+function resolvePreSalesPreview(c: PreSalesBuyerListItem): string {
+  const raw = c.lastMessage?.preview?.trim()
+  if (raw) return raw
+  if (c.lastMessage) return '[消息]'
+  return c.sourceProduct ? `商品：${c.sourceProduct.name}` : '店铺售前咨询'
+}
+
+function resolveTicketPreview(t: TicketSummary): string {
+  const raw = t.lastMessage?.preview?.trim()
+  if (raw) return raw
+  if (t.lastMessage?.hasAttachments) return '[图片]'
+  if (t.lastMessage) return '[消息]'
+  return `${categoryLabel(t.category)} · ${t.ticketNo}`
+}
 
 export default function SupportPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const initialSection: SectionTab = searchParams.get('tab') === 'pre-sales' ? 'pre-sales' : 'tickets'
   const [section, setSection] = useState<SectionTab>(initialSection)
-  const [filter, setFilter] = useState<Filter>('active')
+  const [filter, setFilter] = useState<Filter>('all')
   const [page, setPage] = useState(1)
-  const [ticketData, setTicketData] = useState<Page<TicketSummary> | null>(null)
-  const [preSalesData, setPreSalesData] = useState<Page<PreSalesBuyerListItem> | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [ticketState, setTicketState] = useState<{ sessionKey: string | null; data: Page<TicketSummary> } | null>(null)
+  const [preSalesState, setPreSalesState] = useState<{ sessionKey: string | null; data: Page<PreSalesBuyerListItem> } | null>(null)
+  const [errorState, setErrorState] = useState<{ sessionKey: string | null; message: string } | null>(null)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const requestRef = useRef(0)
+
+  // P0-15 / P1-01: render-time session gate ensures even the very first React commit
+  // after an account switch renders zero prior-account titles or message previews.
+  const ticketData = ticketState && ticketState.sessionKey === currentSessionKey ? ticketState.data : null
+  const preSalesData = preSalesState && preSalesState.sessionKey === currentSessionKey ? preSalesState.data : null
+  const error = errorState && errorState.sessionKey === currentSessionKey ? errorState.message : null
 
   useEffect(() => {
     const paramTab = searchParams.get('tab')
@@ -57,39 +75,39 @@ export default function SupportPage() {
   // P0-15: synchronous clear on account switch.
   useEffect(() => {
     requestRef.current += 1
-    setTicketData(null)
-    setPreSalesData(null)
-    setError(null)
+    setTicketState(null)
+    setPreSalesState(null)
+    setErrorState(null)
   }, [currentSessionKey])
 
   const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++requestRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
-    if (!background) setError(null)
+    if (!background) setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     try {
       if (section === 'pre-sales') {
         const next = await listBuyerPreSales({ status: filter, page, pageSize: PAGE_SIZE })
         if (reqId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
-        setPreSalesData(next)
-        setError(null)
+        setPreSalesState({ sessionKey: reqSessionKey, data: next })
+        setErrorState(null)
       } else {
         const next = await listMyTickets({ status: filter, page, pageSize: PAGE_SIZE })
         if (reqId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
-        setTicketData(next)
-        setError(null)
+        setTicketState({ sessionKey: reqSessionKey, data: next })
+        setErrorState(null)
       }
     } catch (err) {
       if (reqId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || status === 403 || status === 404) {
-        setTicketData(null)
-        setPreSalesData(null)
-        setError(getApiErrorMessage(err, '无权查看客服消息列表'))
+        setTicketState(null)
+        setPreSalesState(null)
+        setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '无权查看客服消息列表') })
         return
       }
       if (!background) {
-        setError(getApiErrorMessage(err, '列表加载失败'))
+        setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '列表加载失败') })
       }
     }
   }, [section, filter, page])
@@ -111,7 +129,7 @@ export default function SupportPage() {
   const switchSection = (next: SectionTab) => {
     setSection(next)
     setPage(1)
-    setError(null)
+    setErrorState(null)
     setSearchParams((prev) => {
       const sp = new URLSearchParams(prev)
       if (next === 'pre-sales') sp.set('tab', 'pre-sales')
@@ -122,7 +140,8 @@ export default function SupportPage() {
 
   const activeData = section === 'pre-sales' ? preSalesData : ticketData
   const pages = activeData ? Math.max(1, Math.ceil(activeData.total / activeData.pageSize)) : 1
-  const ticketTabUnread = unreadSummary.afterSalesUnread + unreadSummary.platformTicketUnread
+  const ticketTabUnread = formatUnreadBadge(unreadSummary.afterSalesUnread + unreadSummary.platformTicketUnread)
+  const preSalesTabUnread = formatUnreadBadge(unreadSummary.preSalesUnread)
 
   return (
     <div className="fade-in max-w-3xl mx-auto" data-testid="support-page">
@@ -135,7 +154,7 @@ export default function SupportPage() {
         </Link>
       </div>
 
-      {/* Primary channel tabs: 售前咨询 vs 售后与工单 */}
+      {/* Primary channel tabs: 售后与工单 vs 售前咨询 */}
       <div className="flex flex-wrap gap-2 mb-3" role="tablist" aria-label="客服消息频道">
         <button
           type="button"
@@ -147,9 +166,9 @@ export default function SupportPage() {
         >
           <Headset className="w-4 h-4" aria-hidden="true" />
           售后与工单
-          {ticketTabUnread > 0 && (
+          {ticketTabUnread && (
             <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] leading-none font-bold text-white" data-testid="support-tickets-unread">
-              {ticketTabUnread > 99 ? '99+' : ticketTabUnread}
+              {ticketTabUnread}
             </span>
           )}
         </button>
@@ -163,27 +182,38 @@ export default function SupportPage() {
         >
           <MessageCircle className="w-4 h-4" aria-hidden="true" />
           售前咨询
-          {unreadSummary.preSalesUnread > 0 && (
+          {preSalesTabUnread && (
             <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] leading-none font-bold text-white" data-testid="support-presales-unread">
-              {unreadSummary.preSalesUnread > 99 ? '99+' : unreadSummary.preSalesUnread}
+              {preSalesTabUnread}
             </span>
           )}
         </button>
       </div>
 
-      <Tabs value={filter} onValueChange={(v) => { setFilter(v as Filter); setPage(1); setTicketData(null); setPreSalesData(null) }}>
-        <TabsList className="mb-4">
+      <Tabs value={filter} onValueChange={(v) => { setFilter(v as Filter); setPage(1); setTicketState(null); setPreSalesState(null) }}>
+        <TabsList className="mb-3">
+          <TabsTrigger value="all">全部</TabsTrigger>
           <TabsTrigger value="active">进行中</TabsTrigger>
           <TabsTrigger value="closed">已关闭</TabsTrigger>
-          <TabsTrigger value="all">全部</TabsTrigger>
         </TabsList>
       </Tabs>
 
       {error ? (
         <div className="card"><ErrorState title="加载失败" description={error} onRetry={() => void load()} /></div>
       ) : !activeData ? (
-        <div className="flex flex-col gap-3" role="status" aria-label="正在加载">
-          {[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}
+        <div className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden" role="status" aria-label="正在加载">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="flex items-center gap-3 px-3.5 py-3 sm:px-4">
+              <Skeleton className="w-11 h-11 rounded-xl shrink-0" />
+              <div className="flex-1 min-w-0 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-4 w-36" />
+                  <Skeleton className="h-3 w-12" />
+                </div>
+                <Skeleton className="h-3.5 w-4/5" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : activeData.items.length === 0 ? (
         <div className="card">
@@ -199,79 +229,53 @@ export default function SupportPage() {
           />
         </div>
       ) : section === 'pre-sales' && preSalesData ? (
-        <ul className="flex flex-col gap-3">
+        <ul className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden" data-testid="support-im-list">
           {preSalesData.items.map((c) => (
             <li key={c.conversationNo}>
-              <Link
+              <ImConversationRow
                 to={`/pre-sales/${encodeURIComponent(c.conversationNo)}`}
-                className="card block p-4 hover:border-[var(--color-primary-border-subtle)]"
-                data-testid="presales-conversation-row"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-[var(--color-text)] truncate flex items-center gap-2">
-                      <span>{c.merchantName}</span>
-                      {c.unreadCount > 0 && (
-                        <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] leading-none font-bold text-white">
-                          {c.unreadCount > 99 ? '99+' : c.unreadCount}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-[var(--color-text-muted)] mt-1 truncate">
-                      {c.sourceProduct ? `商品：${c.sourceProduct.name}` : '店铺售前咨询'} · {c.conversationNo}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[c.receptionStatus]}`}>
-                      {RECEPTION_STATUS_LABELS[c.receptionStatus]}
-                    </span>
-                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${PRE_SALES_STATUS_TONE[c.status]}`}>
-                      {PRE_SALES_STATUS_LABELS[c.status]}
-                    </span>
-                  </div>
-                </div>
-                <div className="text-xs text-[var(--color-text-muted)] mt-2 flex flex-wrap gap-x-3">
-                  <span>最近更新 {formatTime(c.lastActivityAt)}</span>
-                  {c.serviceHoursText && <span>营业时间 {c.serviceHoursText}</span>}
-                </div>
-              </Link>
+                testId="presales-conversation-row"
+                avatarKind="merchant"
+                avatarName={c.merchantName}
+                merchantAvatarUrl={c.merchantAvatarUrl}
+                title={c.merchantName}
+                subtitle={c.sourceProduct?.name ?? null}
+                activityAt={c.lastVisibleActivityAt ?? c.lastActivityAt}
+                statusPrefix={getPreSalesStatusPrefix(c)}
+                preview={resolvePreSalesPreview(c)}
+                unreadCount={c.unreadCount}
+                showReadCue={c.readByCounterparty === true}
+              />
             </li>
           ))}
         </ul>
       ) : ticketData ? (
-        <ul className="flex flex-col gap-3">
-          {ticketData.items.map((t) => (
-            <li key={t.ticketNo}>
-              <Link to={`/support/${t.ticketNo}`} className="card block p-4 hover:border-[var(--color-primary-border-subtle)]" data-testid="support-ticket-row">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-[var(--color-text)] truncate flex items-center gap-2">
-                      <span>{t.subject}</span>
-                      {(t.unreadCount ?? 0) > 0 && (
-                        <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] leading-none font-bold text-white">
-                          {(t.unreadCount ?? 0) > 99 ? '99+' : t.unreadCount}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-[var(--color-text-muted)] mt-1">
-                      {categoryLabel(t.category)}{t.requesterRole === 'merchant' ? ' · 以商家身份' : ''} · {t.ticketNo}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {t.channel === 'merchant' && t.receptionStatus && (
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[t.receptionStatus]}`}>
-                        {RECEPTION_STATUS_LABELS[t.receptionStatus]}
-                      </span>
-                    )}
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[t.status]}`}>
-                      {STATUS_LABELS[t.status]}
-                    </span>
-                  </div>
-                </div>
-                <div className="text-xs text-[var(--color-text-muted)] mt-2">最近更新 {formatTime(t.lastActivityAt)}</div>
-              </Link>
-            </li>
-          ))}
+        <ul className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden" data-testid="support-im-list">
+          {ticketData.items.map((t) => {
+            const isMerchantTicket = t.channel === 'merchant'
+            return (
+              <li key={t.ticketNo}>
+                <ImConversationRow
+                  to={`/support/${encodeURIComponent(t.ticketNo)}`}
+                  testId="support-ticket-row"
+                  avatarKind={isMerchantTicket ? 'merchant' : 'platform'}
+                  avatarName={isMerchantTicket ? (t.merchantName || t.subject) : '平台客服'}
+                  merchantAvatarUrl={isMerchantTicket ? t.merchantAvatarUrl : null}
+                  title={isMerchantTicket ? (t.merchantName || t.subject) : t.subject}
+                  subtitle={
+                    isMerchantTicket
+                      ? (t.merchantName ? t.subject : null)
+                      : (t.requesterRole === 'merchant' ? '平台工单 · 商家身份' : '平台客服')
+                  }
+                  activityAt={t.lastVisibleActivityAt ?? t.lastActivityAt}
+                  statusPrefix={getTicketStatusPrefix(t)}
+                  preview={resolveTicketPreview(t)}
+                  unreadCount={t.unreadCount ?? 0}
+                  showReadCue={isMerchantTicket && t.readByCounterparty === true}
+                />
+              </li>
+            )
+          })}
         </ul>
       ) : null}
 

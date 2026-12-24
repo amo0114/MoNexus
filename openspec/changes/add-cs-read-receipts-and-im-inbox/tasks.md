@@ -17,9 +17,9 @@
 
 ## 3. Phase 1 · PR 3 — Read Receipts & IM List UI (`feat/cs-read-receipts-and-im-list-ui`)
 
-- [ ] 3.1 Implement shared 2D real-visibility + ~800ms dwell gate and wire `publicReceiptMessageId` into `MerchantPreSalesSheet` and `MerchantSupportPage`
-- [ ] 3.2 Render single latest `「商家已读」` watermark on buyer pre-sales and after-sales chats (no `「未读」`, no `✓✓`, no timestamp/staff identity)
-- [ ] 3.3 Upgrade `/support` list to compact 2-line IM rows (deterministic shop-initial avatar + `merchantAvatarUrl` slot, Shanghai relative time helper, public preview, unread pill, max 1 status prefix, subtle `已读`, default `all`) with unit & Playwright E2E tests
+- [x] 3.1 Implement shared 2D real-visibility + ~800ms dwell gate and wire `publicReceiptMessageId` into `MerchantPreSalesSheet` and `MerchantSupportPage`
+- [x] 3.2 Render single latest `「商家已读」` watermark on buyer pre-sales and after-sales chats (no `「未读」`, no `✓✓`, no timestamp/staff identity)
+- [x] 3.3 Upgrade `/support` list to compact 2-line IM rows (deterministic shop-initial avatar + `merchantAvatarUrl` slot, Shanghai relative time helper, public preview, unread pill, max 1 status prefix, subtle `已读`, default `all`) with unit & Playwright E2E tests
 
 ## 4. Phase 2 · PR 4 — Unified Inbox Backend (`feat/cs-unified-inbox-backend`)
 
