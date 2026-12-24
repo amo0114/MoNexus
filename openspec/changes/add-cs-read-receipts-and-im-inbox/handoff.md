@@ -15,8 +15,9 @@
 - **Verified Round 10 Code Commit SHA**: `8eefb0d2cd9eaea4b8965e239524855a09bb835b` (fixed Round 10 HEAD `27313813df75ea4096fcc8cc05ecd4b6895fcf41`)
 - **Verified Round 11 Code Commit SHA**: `46624873d0e854038b456507061feb7702a0854a` (fixed Round 11 HEAD `6b4f86ffcd882c58bb3588a0b706a7900fc667d8`)
 - **Verified Round 12 Code Commit SHA**: `73294d36f234cd3ef5bd1296bc4e56b290b93689` (fixed Round 12 HEAD `b3883b816dfcc7620b5c2b0cdab5bc40368abf79`)
-- **Verified Round 13 Code Commit SHA**: `67a357c8f31d6e8eab733fd19f49db0e6c63a806`
-- **Status**: Ready for Round 13 independent review (`Astra`)
+- **Verified Round 13 Code Commit SHA**: `67a357c8f31d6e8eab733fd19f49db0e6c63a806` (fixed Round 13 HEAD `497f02d88ce64e131a5723ce1e80403031db252a`)
+- **Verified Round 14 Code Commit SHA**: `c20cecf2c911a6bfba9e9560b9391d878f839af4`
+- **Status**: Ready for Round 14 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -170,9 +171,33 @@ Both original Round 11 findings (`R11-01` A/B & `R11-02` Variants 1/2), `46 -> 4
 |---|---|---|---|
 | R12-01 | P1 | When `isUnreadSnapshotStale()` rejected a conflicting first-page vs authoritative-summary pair while the store itself remained at `21` (Variant A: earlier navbar committed unchanged `21` while background page 1 returned `20`; Variant B: background page 1 captured `22` while a subsequent visibility event committed `21`), `abortIfStaleBatch()` only bumped `snapshotInvalidationSeqRef` for intra-batch or store-recorded decreases, dropping the decrease evidence across a failed automatic retry (500) so subsequent manual pagination accepted a rebound `21` via the old cursor. Added bounded recent-commit tracking `hasSupportUnreadCommittedBelowSince(requestToken, summary)` in `appStore.ts`; in `SupportPage.tsx`, added `hasDemonstratedBatchUnreadDecrease()` covering first-page/peak vs authoritative/rendered summary decreases, latched `snapshotInvalidationSeqRef` in `abortIfStaleBatch()` whenever `!invalidationAdvanced && (unreadStale || hasDemonstratedBatchUnreadDecrease())` (and in background `catch` when an earlier page had already demonstrated a decrease), extended `isSnapshotInvalidatedByUnread()` with `hasSupportUnreadDecreasedSinceCommitVersion(snap.snapshotCommitVersion)`, preserved `committedFgPeak` on foreground commit, and closed the symmetric manual-pagination `22 -> 21` (and `22 -> 21 -> 22`) twin inside `loadMoreInternal` gated on `sameRenderedSnapshot` — while keeping unchanged `46 -> 46` calibration and strictly increasing arrival-stream progress (`R4-02` / `R6-01`) intact. | `appStore.test.ts` (`hasSupportUnreadCommittedBelowSince`), `SupportPage.test.tsx` (`R13 R12-01` Variants A, B & manual twin C with `MutationObserver`, plus `R12 R11-01` Variant A verifying direct top reconciliation with zero cursor), Chromium E2E `Phase 2 PR 5 R13` (Variants A & B with backend `{ v: 1, ts, t, id }` tuple cursors & live `MutationObserver`) |
 
+## Round 13 Review Closure (`REQUEST_CHANGES`: 1 P1 → Round 14 Fixes)
+
+`R12-01` Variants A & B, the manual pagination `22->21` / `22->21->22` twins, 128-entry recent-commit overflow & session-reset behavior, `46 -> 46` calibration, `R4-02` & `R6-01` 14-event arrival streams (`160 -> 174`), and all `R11-01`–`R1-02` regressions were verified closed in Round 13; Round 14 resolves the sole remaining Round 13 finding (`R13-01`):
+
+| Finding | Severity | Root Cause & Round 14 Fix (`c20cecf2`) | Regression Coverage |
+|---|---|---|---|
+| R13-01 | P1 | In a multi-page background refresh (`loadedPages >= 2`), when background page 1 already demonstrated an unread decrease relative to the rendered snapshot (`41 -> 40`, excluding read `#101`) and proceeded to await background page 2, the decrease evidence remained local to the background batch until `abort` or `catch`, allowing a manual Load More click during held page 2 (after `#102` rebounded total to `41`) to append via the stale `#738` cursor onto stale `#101`. Synchronously latched `snapshotInvalidationSeqRef.current += 1` immediately after `firstPage` passes `abortIfStaleBatch()` whenever `hasDemonstratedBatchUnreadDecrease()` holds, while advancing this batch's own `startInvalidationSeq` (tracked via `selfLatchedInvalidation`) so THIS batch never self-aborts and reconciles cleanly if subsequent pages succeed, while any concurrent manual pagination (clicked either before or after page 1) sees `snapshotInvalidationSeqRef > reconciledInvalidationSeqRef` and coalesces onto top reconciliation instead of issuing the stale cursor. Preserves `46 -> 46` calibration and strictly increasing arrival streams (`R4-02` / `R6-01`). | `SupportPage.test.tsx` (`R14 R13-01` Sub-case A exact pending-page-2 click + 500, Sub-case B pre-clicked manual page 3 + 200, Sub-case C clean multi-page 200 commit without self-abort, with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R14` (exact pending-page-2 click + control post-500 click with backend `{ v: 1, ts, t, id }` tuple cursors & live `MutationObserver`) |
+
 ## Verification Ledger
 
-### Bound to Round 13 Code SHA `67a357c8f31d6e8eab733fd19f49db0e6c63a806` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 14 Code SHA `c20cecf2c911a6bfba9e9560b9391d878f839af4` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..c20cecf2` | 0 | Clean |
+| `git diff --exit-code origin/develop..c20cecf2 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,897/2,897 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (23.4s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **36/36 passed** (12 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 13 Code SHA `67a357c8f31d6e8eab733fd19f49db0e6c63a806` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
