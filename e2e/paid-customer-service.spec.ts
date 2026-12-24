@@ -4221,3 +4221,291 @@ test('Phase 2 PR 5 R2: gap-free >1-page arrival bridging, removal scroll stabili
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R4: stale background page cannot resurrect read rows, 4+ displaced visible anchors stay pinned with pill, and overlapping polls never starve deep refreshes', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6203,
+    email: 'pr5-r4@test.local',
+    nickname: '收件箱并发稳定性测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6203, role: 'user', sid: 'sid-pr5-r4', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-Z${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support',
+      sourceId: idNum,
+      channel: 'after_sales',
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R4-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 20_000 + idNum,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'human',
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 5, 0, 0)
+  const rows46 = Array.from({ length: 46 }, (_, i) => makeRow(100 + i, `会话 ${i}`, baseTs - i * 60_000))
+  const arrival47 = makeRow(470, '新到会话 47', baseTs + 120_000)
+  const deep160 = Array.from({ length: 160 }, (_, i) => makeRow(1000 + i, `深列表 ${i}`, baseTs - i * 60_000))
+
+  let scenario: 'r301' | 'r302_remove4' | 'r302_promote4' | 'r303' = 'r301'
+  let r301State: 'initial' | 'bg_hold' | 'fresh' = 'initial'
+  let releaseHeldBgPage2: (() => void) | null = null
+  let r301HeldPromise: Promise<void> | null = null
+  let r302Active = false
+  let r303Updated = false
+  let r303DelayMs = 0
+
+  const waitForEntrance = async () => {
+    await page.evaluate(async () => {
+      const root = document.querySelector('[data-testid="support-page"]')
+      if (!root) return
+      await Promise.all(root.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {})))
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    })
+  }
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        const total = scenario === 'r301' && r301State !== 'initial' ? 46 : 46
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total } })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+
+        let dataset = rows46
+        if (scenario === 'r301') {
+          const stale47 = [arrival47, ...rows46]
+          const fresh46 = stale47.filter((r) => r.key !== 'support:125')
+          if (r301State === 'initial') {
+            dataset = rows46
+          } else if (r301State === 'bg_hold' && cursor === `after:${stale47[19].key}`) {
+            r301State = 'fresh'
+            r301HeldPromise = new Promise<void>((res) => {
+              releaseHeldBgPage2 = res
+            })
+            await r301HeldPromise
+            dataset = stale47
+          } else if (r301State === 'bg_hold' && !cursor) {
+            dataset = stale47
+          } else {
+            dataset = fresh46
+          }
+        } else if (scenario === 'r302_remove4') {
+          dataset = r302Active
+            ? [arrival47, ...rows46.slice(0, 9), ...rows46.slice(13)]
+            : rows46
+        } else if (scenario === 'r302_promote4') {
+          if (r302Active) {
+            const promoted = rows46.slice(9, 13).map((r, i) => ({
+              ...r,
+              lastVisibleActivityAt: new Date(baseTs + (60 - i) * 60_000).toISOString(),
+              unreadCount: r.unreadCount + 1,
+            }))
+            dataset = [...promoted, ...rows46.slice(0, 9), ...rows46.slice(13)]
+          } else {
+            dataset = rows46
+          }
+        } else if (scenario === 'r303') {
+          if (r303DelayMs > 0) {
+            await new Promise((r) => setTimeout(r, r303DelayMs))
+          }
+          dataset = r303Updated
+            ? [{ ...deep160[0], title: '深列表首条已更新', lastVisibleActivityAt: new Date(baseTs + 300_000).toISOString() }, ...deep160.slice(1)]
+            : deep160
+        }
+
+        let startIdx = 0
+        if (cursor) {
+          const m = /^after:(.+)$/.exec(cursor)
+          if (m) {
+            const found = dataset.findIndex((item) => item.key === m[1])
+            startIdx = found >= 0 ? found + 1 : dataset.length
+          }
+        }
+        const slice = dataset.slice(startIdx, startIdx + limit)
+        const hasMore = startIdx + limit < dataset.length
+        const nextCursor = hasMore && slice.length > 0 ? `after:${slice[slice.length - 1].key}` : null
+        return route.fulfill({
+          json: {
+            items: slice,
+            nextCursor,
+            hasMore,
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: dataset.length, platformTicketUnread: 0, totalUnread: dataset.length },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R3-01: Held stale background page 2 cannot resurrect read conversation 25 after newer manual loadMore!
+    scenario = 'r301'
+    r301State = 'initial'
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => window.scrollTo({ top: 500, behavior: 'auto' }))
+
+    r301State = 'bg_hold'
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => releaseHeldBgPage2 !== null).toBe(true)
+
+    // Manual loadMore fetches fresh page 2 (excluding row 25, badge=46)
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+    await expect(page.locator('[data-inbox-key="support:125"]')).toHaveCount(0)
+
+    // Release delayed stale bg page 2 -> MUST discard stale batch & revalidate freshly without row 25!
+    releaseHeldBgPage2!()
+    await expect(page.locator('[data-inbox-key="support:470"]')).toBeAttached({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:125"]')).toHaveCount(0)
+    await expect(page.getByTestId('support-all-unread')).toHaveText('46')
+
+    // 2) R3-02a: Rows 9..12 (4 top visible rows!) marked read + 1 arrival -> row 14 stays within <= 1.5px AND pill shows!
+    scenario = 'r302_remove4'
+    r302Active = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForEntrance()
+    // Scroll so row 9 sits right at the top visible edge below the sticky navbar (rows 9..18 visible).
+    await page.evaluate(() => {
+      const row9 = document.querySelector<HTMLElement>('[data-inbox-key="support:109"]')
+      const nav = document.querySelector<HTMLElement>('nav.sticky')
+      const navBottom = nav ? nav.getBoundingClientRect().bottom : 0
+      if (row9) {
+        const delta = row9.getBoundingClientRect().top - navBottom
+        window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: 'auto' })
+      }
+    })
+    const row14A = page.locator('[data-inbox-key="support:114"]')
+    await expect(row14A).toBeVisible()
+    const row14TopBeforeA = await row14A.evaluate((el) => el.getBoundingClientRect().top)
+
+    r302Active = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    const row14TopAfterA = await row14A.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(row14TopAfterA - row14TopBeforeA), 'R3-02a 4-row removal + arrival shift').toBeLessThanOrEqual(1.5)
+
+    // 3) R3-02b: Rows 9..12 promoted to indices 0..3 ALONE -> row 14 stays within <= 1.5px AND pill shows!
+    scenario = 'r302_promote4'
+    r302Active = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForEntrance()
+    await page.evaluate(() => {
+      const row9 = document.querySelector<HTMLElement>('[data-inbox-key="support:109"]')
+      const nav = document.querySelector<HTMLElement>('nav.sticky')
+      const navBottom = nav ? nav.getBoundingClientRect().bottom : 0
+      if (row9) {
+        const delta = row9.getBoundingClientRect().top - navBottom
+        window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: 'auto' })
+      }
+    })
+    const row14B = page.locator('[data-inbox-key="support:114"]')
+    await expect(row14B).toBeVisible()
+    const row14TopBeforeB = await row14B.evaluate((el) => el.getBoundingClientRect().top)
+
+    r302Active = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    const row14TopAfterB = await row14B.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(row14TopAfterB - row14TopBeforeB), 'R3-02b 4-row promotion alone shift').toBeLessThanOrEqual(1.5)
+
+    // 4) R3-03: 7-page active list with delayed responses + overlapping invalidations commits without starving!
+    scenario = 'r303'
+    r303Updated = false
+    r303DelayMs = 0
+    await page.goto('/support?status=active')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    for (let p = 2; p <= 7; p += 1) {
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(p * 20)
+    }
+
+    r303Updated = true
+    r303DelayMs = 220
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    // Fire overlapping invalidations mid-refresh -> must coalesce instead of restarting & starving!
+    for (let k = 0; k < 3; k += 1) {
+      await page.waitForTimeout(300)
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    }
+    await expect(page.locator('[data-inbox-key]').first()).toContainText('深列表首条已更新', { timeout: 10_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(140)
+  } finally {
+    await ctx.close()
+  }
+})

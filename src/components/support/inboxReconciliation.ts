@@ -132,24 +132,18 @@ export function isFreshRangeContinuousWithPrev(
 }
 
 /**
- * Reconcile a fresh (optionally gap-bridged / multi-page revalidated) snapshot from a realtime
- * `cs.sync` / background refresh into currently displayed items:
- * - If `fresh` is NOT continuous with `prevItems` (e.g. massive burst exceeding bridge cap),
- *   never stitch a discontinuous tail — return `fresh` directly with `fresh.nextCursor` so zero
- *   conversations ever become permanently unreachable (P1-04).
- * - If `!preserveTail && prevLoadedPages <= 1`, or `!fresh.hasMore`, or `fresh.items.length === 0`,
- *   `fresh.items` is authoritative.
- * - Otherwise keep `fresh.items` at the top, deduplicate any item that moved into `fresh`, drop
- *   stale items that disappeared above `fresh`'s tail, and preserve strictly older tail rows.
+ * Reconcile a freshly revalidated server snapshot from a background refresh into the next inbox state.
+ *
+ * `SupportPage` always revalidates fresh server pages directly (covering loaded pages and scrolled
+ * viewports through `prevTail` up to `loadedPages + MAX_BURST_EXTRA_PAGES`) rather than stitching
+ * un-revalidated client tail rows, ensuring page-2 unread badges, read receipts, and filtered
+ * removals stay accurate. `discontinuousReset` reports when an extreme arrival burst exceeded the
+ * bridge budget before reaching `prevItems` so callers can show the new-activity pill without
+ * attempting to anchor to dropped rows.
  */
 export function reconcileInboxRefresh(params: {
   prevItems: readonly UnifiedInboxItem[]
-  prevNextCursor: string | null
-  prevHasMore: boolean
-  prevLoadedPages: number
-  /** Preserve already-rendered tail items strictly older than `fresh.items` tail (e.g. scrolled-down viewport or multi-page). */
-  preserveTail?: boolean
-  /** Number of pages actually fetched to produce `fresh`. */
+  /** Number of pages fetched to produce `fresh`. */
   freshPageCount?: number
   fresh: Pick<UnifiedInboxResponse, 'items' | 'nextCursor' | 'hasMore'>
 }): {
@@ -159,74 +153,17 @@ export function reconcileInboxRefresh(params: {
   loadedPages: number
   discontinuousReset: boolean
 } {
-  const {
-    prevItems,
-    prevNextCursor,
-    prevHasMore,
-    prevLoadedPages,
-    preserveTail = prevLoadedPages > 1,
-    freshPageCount = 1,
-    fresh,
-  } = params
-
-  if (!fresh.hasMore || fresh.items.length === 0) {
-    return {
-      items: fresh.items.slice(),
-      nextCursor: fresh.nextCursor,
-      hasMore: fresh.hasMore,
-      loadedPages: Math.max(1, freshPageCount),
-      discontinuousReset: false,
-    }
-  }
-
-  if (!preserveTail) {
-    return {
-      items: fresh.items.slice(),
-      nextCursor: fresh.nextCursor,
-      hasMore: fresh.hasMore,
-      loadedPages: Math.max(1, freshPageCount),
-      discontinuousReset: !isFreshRangeContinuousWithPrev(fresh.items, fresh.hasMore, prevItems),
-    }
-  }
-
-  // P1-04: Never stitch a discontinuous tail (would create a permanent pagination gap).
-  if (!isFreshRangeContinuousWithPrev(fresh.items, fresh.hasMore, prevItems)) {
-    return {
-      items: fresh.items.slice(),
-      nextCursor: fresh.nextCursor,
-      hasMore: fresh.hasMore,
-      loadedPages: Math.max(1, freshPageCount),
-      discontinuousReset: true,
-    }
-  }
-
-  const freshKeys = new Set(fresh.items.map((item) => item.key))
-  const freshTail = fresh.items[fresh.items.length - 1]
-  const preservedTail: UnifiedInboxItem[] = []
-  for (const prev of prevItems) {
-    if (freshKeys.has(prev.key)) continue
-    // Keep only older rows strictly after the fresh tail in total order.
-    if (compareInboxItemsDesc(prev, freshTail) > 0) {
-      preservedTail.push(prev)
-    }
-  }
-
-  if (preservedTail.length === 0) {
-    return {
-      items: fresh.items.slice(),
-      nextCursor: fresh.nextCursor,
-      hasMore: fresh.hasMore,
-      loadedPages: Math.max(1, freshPageCount),
-      discontinuousReset: false,
-    }
-  }
-
+  const { prevItems, freshPageCount = 1, fresh } = params
+  const discontinuousReset =
+    fresh.hasMore
+    && fresh.items.length > 0
+    && !isFreshRangeContinuousWithPrev(fresh.items, fresh.hasMore, prevItems)
   return {
-    items: [...fresh.items, ...preservedTail],
-    nextCursor: prevNextCursor,
-    hasMore: prevHasMore,
-    loadedPages: Math.max(prevLoadedPages, freshPageCount),
-    discontinuousReset: false,
+    items: fresh.items.slice(),
+    nextCursor: fresh.nextCursor,
+    hasMore: fresh.hasMore,
+    loadedPages: Math.max(1, freshPageCount),
+    discontinuousReset,
   }
 }
 
@@ -288,12 +225,18 @@ export function pickSurvivingScrollAnchor(
 /**
  * Determine whether a background refresh surfaced newly arrived or newly active conversations
  * strictly above the user's surviving viewport anchor (zero false positives on mark-read removals,
- * read-receipt-only updates, or unchanged reconnect polls, P1-05).
+ * read-receipt-only updates, or unchanged reconnect polls, P1-05 / R3-02).
+ *
+ * When `survivingAnchorKey` is `null` (e.g., every visible candidate was simultaneously promoted
+ * upward or marked read), `fallbackCutoffItem` (the previous top-of-viewport row before refresh)
+ * bounds inspection to rows at or newer than the prior reading position, still surfacing promoted
+ * rows while ignoring older page-2 rows that merely slid up after removals.
  */
 export function detectNewActivityAboveAnchor(
   prevItems: readonly UnifiedInboxItem[],
   nextItems: readonly UnifiedInboxItem[],
   survivingAnchorKey: string | null,
+  fallbackCutoffItem: UnifiedInboxItem | null = null,
 ): boolean {
   if (nextItems.length === 0) return false
   const prevByKey = new Map<string, UnifiedInboxItem>()
@@ -301,16 +244,19 @@ export function detectNewActivityAboveAnchor(
 
   const stopIndex = survivingAnchorKey !== null
     ? nextItems.findIndex((item) => item.key === survivingAnchorKey)
-    : nextItems.length
-  const upperBound = stopIndex === -1 ? nextItems.length : stopIndex
-  const anchorPrevItem = survivingAnchorKey !== null ? (prevByKey.get(survivingAnchorKey) ?? null) : null
+    : -1
+  const hasSurvivingStop = stopIndex >= 0
+  const upperBound = hasSurvivingStop ? stopIndex : nextItems.length
+  const cutoffItem =
+    fallbackCutoffItem
+    ?? (survivingAnchorKey !== null ? (prevByKey.get(survivingAnchorKey) ?? null) : null)
   const prevTail = prevItems.length > 0 ? prevItems[prevItems.length - 1] : null
 
   for (let i = 0; i < upperBound; i += 1) {
     const next = nextItems[i]
-    // If all anchor candidates were removed (e.g. marked read under unreadOnly), ignore rows that
-    // sit at or below the previous anchor's timestamp (older page-2 rows sliding up into page 1).
-    if (stopIndex === -1 && anchorPrevItem && compareInboxItemsDesc(next, anchorPrevItem) >= 0) {
+    // If no surviving anchor exists, ignore rows strictly older than the prior top-of-viewport
+    // cutoff item (e.g. older page-2 rows sliding up into page 1 after mark-read removals).
+    if (!hasSurvivingStop && cutoffItem && compareInboxItemsDesc(next, cutoffItem) > 0) {
       break
     }
     const prev = prevByKey.get(next.key)

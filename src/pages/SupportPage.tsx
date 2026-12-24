@@ -60,6 +60,8 @@ const TOP_SCROLL_THRESHOLD_PX = 48
  * 7 loaded pages -> up to 12 pages so ordinary deep revalidation never truncates loaded pages, R2-04).
  */
 const MAX_BURST_EXTRA_PAGES = 5
+/** Maximum consecutive stale-batch background restarts before yielding to next invalidation (R3-01). */
+const MAX_STALE_BG_RETRIES = 3
 
 interface ScopedInboxState {
   sessionKey: string | null
@@ -128,12 +130,19 @@ export default function SupportPage() {
 
   // Monotonic sequencing & ownership guards:
   // - `queryGenRef`: bumped on every foreground query change, account switch, or access eviction.
-  // - `backgroundSeqRef`: orders background refreshes within the current `queryGenRef` (never invalidates foreground loads).
+  // - `backgroundSeqRef` + `backgroundInFlightRef` / `trailingBackgroundRefreshRef`: single-flight
+  //   background reconciliation per query/session with coalesced trailing refresh so periodic polling
+  //   never starves multi-page refreshes (R3-03), while query/account/eviction changes abort immediately.
+  // - `staleBackgroundRetriesRef`: bounds automatic fresh restarts when a newer unread snapshot commits
+  //   mid-refresh (R3-01).
   // - `refreshEpochRef`: bumped whenever a refresh applies new state, so stale in-flight `loadMore` responses refetch instead of resurrecting filtered rows (P1-03).
   // - `loadMoreTokenRef` / `activeLoadMoreTokenRef`: ownership token preventing stale `finally` from unlocking a newer `loadMore` (P2-06).
   // - `foregroundLoadingRef` / `deferredBackgroundRefreshRef`: prevents background sync from colliding with an in-flight foreground query (P1-02).
   const queryGenRef = useRef(0)
   const backgroundSeqRef = useRef(0)
+  const backgroundInFlightRef = useRef(false)
+  const trailingBackgroundRefreshRef = useRef(false)
+  const staleBackgroundRetriesRef = useRef(0)
   const refreshEpochRef = useRef(0)
   const loadMoreTokenRef = useRef(0)
   const activeLoadMoreTokenRef = useRef<number | null>(null)
@@ -238,6 +247,9 @@ export default function SupportPage() {
     prevSessionKeyRef.current = currentSessionKey
     queryGenRef.current += 1
     backgroundSeqRef.current += 1
+    backgroundInFlightRef.current = false
+    trailingBackgroundRefreshRef.current = false
+    staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
     loadMoreTokenRef.current += 1
     activeLoadMoreTokenRef.current = null
@@ -267,6 +279,9 @@ export default function SupportPage() {
   const evictOnAccessError = useCallback((reqSessionKey: string | null, message: string) => {
     queryGenRef.current += 1
     backgroundSeqRef.current += 1
+    backgroundInFlightRef.current = false
+    trailingBackgroundRefreshRef.current = false
+    staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
     loadMoreTokenRef.current += 1
     activeLoadMoreTokenRef.current = null
@@ -281,13 +296,28 @@ export default function SupportPage() {
     setErrorState({ sessionKey: reqSessionKey, message })
   }, [])
 
-  // Capture visible rows right before committing a background refresh while scrolled down.
+  // Capture ALL viewport-intersecting rows right before committing a background refresh while scrolled
+  // down so displacing even 4+ top visible rows still anchors cleanly to a surviving visible row (R3-02).
   const captureVisibleAnchors = useCallback((currentItems: readonly UnifiedInboxItem[]): PendingScrollAnchor | null => {
     const scrollTop = getWindowScrollTop()
     if (scrollTop <= TOP_SCROLL_THRESHOLD_PX) return null
     const listEl = listRef.current
     if (!listEl || currentItems.length === 0) return null
 
+    const viewportHeight =
+      typeof window !== 'undefined' && window.innerHeight > 0
+        ? window.innerHeight
+        : (document.documentElement?.clientHeight || Number.POSITIVE_INFINITY)
+    // Exclude rows completely occluded behind the sticky top navigation bar so we always anchor
+    // to a row the user can genuinely see (R3-02).
+    const stickyNav = typeof document !== 'undefined'
+      ? document.querySelector<HTMLElement>('nav.sticky')
+      : null
+    const navRect = stickyNav?.getBoundingClientRect()
+    const visibleTop =
+      navRect && navRect.height > 0 && navRect.top <= 1 && navRect.bottom < viewportHeight / 2
+        ? Math.max(0, navRect.bottom)
+        : 0
     const indexByKey = new Map<string, number>()
     currentItems.forEach((item, idx) => indexByKey.set(item.key, idx))
 
@@ -295,13 +325,17 @@ export default function SupportPage() {
     const candidates: ScrollAnchorCandidate[] = []
     for (const el of rowEls) {
       const rect = el.getBoundingClientRect()
-      if (rect.bottom > 0 && rect.height > 0) {
+      if (rect.height <= 0) continue
+      if (rect.top >= viewportHeight) {
+        if (candidates.length > 0) break
+        continue
+      }
+      if (rect.bottom > visibleTop) {
         const key = el.dataset.inboxKey
         if (!key) continue
         const oldIndex = indexByKey.get(key)
         if (oldIndex === undefined) continue
         candidates.push({ key, oldIndex, topOffset: rect.top })
-        if (candidates.length >= 4) break
       }
     }
     if (candidates.length === 0) return null
@@ -370,6 +404,13 @@ export default function SupportPage() {
       if (!snap || snap.sessionKey !== reqSessionKey || snap.queryKey !== reqQueryKey) {
         return
       }
+      // R3-03: Single-flight background reconciliation per query/session — coalesce overlapping
+      // polling or SSE invalidations into one trailing refresh so deep multi-page refreshes never starve.
+      if (backgroundInFlightRef.current) {
+        trailingBackgroundRefreshRef.current = true
+        staleBackgroundRetriesRef.current = 0
+        return
+      }
     }
 
     let reqGen: number
@@ -377,9 +418,14 @@ export default function SupportPage() {
     if (background) {
       reqGen = queryGenRef.current
       bgSeq = ++backgroundSeqRef.current
+      backgroundInFlightRef.current = true
+      trailingBackgroundRefreshRef.current = false
     } else {
       reqGen = ++queryGenRef.current
       bgSeq = ++backgroundSeqRef.current
+      backgroundInFlightRef.current = false
+      trailingBackgroundRefreshRef.current = false
+      staleBackgroundRetriesRef.current = 0
       foregroundLoadingRef.current = true
       deferredBackgroundRefreshRef.current = false
       loadMoreTokenRef.current += 1
@@ -391,11 +437,23 @@ export default function SupportPage() {
       setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     }
 
-    let unreadToken = beginSupportUnreadRequest()
+    const batchStartUnreadToken = beginSupportUnreadRequest()
+    let unreadToken = batchStartUnreadToken
     const isStillValid = () => {
       if (reqGen !== queryGenRef.current) return false
       if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return false
       if (background && bgSeq !== backgroundSeqRef.current) return false
+      return true
+    }
+    const abortIfStaleBatch = (): boolean => {
+      if (!background || !isSupportUnreadRequestStale(batchStartUnreadToken)) return false
+      // R3-01: A newer unread snapshot (from manual pagination or independent refreshSupportUnread)
+      // committed after this background batch began. Never combine or commit stale page contents;
+      // trigger one fresh trailing reconciliation (bounded retries).
+      if (staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
+        staleBackgroundRetriesRef.current += 1
+        trailingBackgroundRefreshRef.current = true
+      }
       return true
     }
 
@@ -431,16 +489,17 @@ export default function SupportPage() {
         return
       }
 
-      // Background reconciliation (R1-03, R1-04, R2-02, R2-03, R2-04, R2-05):
+      if (abortIfStaleBatch()) return
+
+      // Background reconciliation (R1-03, R1-04, R2-02, R2-03, R2-04, R2-05, R3-01, R3-03):
       // Revalidate fresh server pages dynamically against the LIVE `inboxStateRef.current` on every
       // iteration so:
       // 1) All currently loaded pages (`loadedPages > 1`) — filtered AND unfiltered — receive fresh
       //    badges, read receipts, and removals without truncation (even >6 loaded pages, R2-04 / R2-05).
       // 2) Scrolled-down viewports (including bottom-of-page-1 filtered views, R2-02) fetch fresh rows
       //    through `prevTail` so the document grows cleanly and scroll anchoring maintains 0px shift.
-      // 3) If pagination loads a newer page while background refresh is in flight (R2-03), the next
-      //    loop check observes the updated `prevNow.loadedPages` and `prevTail` and extends coverage
-      //    instead of discarding the newly loaded page.
+      // 3) If pagination loads a newer page while background refresh is in flight (R2-03 / R3-01), stale
+      //    batches restart cleanly against live state and non-stale batches extend coverage dynamically.
       // 4) Sudden >1-page arrival bursts bridge continuously via fresh cursors up to
       //    `prevNow.loadedPages + MAX_BURST_EXTRA_PAGES`, falling back cleanly to `fresh.nextCursor`
       //    on extreme bursts with zero permanent pagination gaps (R1-04).
@@ -487,6 +546,7 @@ export default function SupportPage() {
           cursor: prevCursor,
         })
         if (!isStillValid()) return
+        if (abortIfStaleBatch()) return
 
         const beforeLen = combinedItems.length
         combinedItems = appendInboxPage(combinedItems, nextPage.items)
@@ -504,11 +564,15 @@ export default function SupportPage() {
         }
       }
 
+      if (!isStillValid()) return
+      if (abortIfStaleBatch()) return
+
       const prevLatest = inboxStateRef.current
       if (!prevLatest || prevLatest.sessionKey !== reqSessionKey || prevLatest.queryKey !== reqQueryKey) {
         return
       }
 
+      staleBackgroundRetriesRef.current = 0
       refreshEpochRef.current += 1
       syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
@@ -516,10 +580,6 @@ export default function SupportPage() {
       const anchorSnapshot = captureVisibleAnchors(prevLatest.items)
       const reconciled = reconcileInboxRefresh({
         prevItems: prevLatest.items,
-        prevNextCursor: prevLatest.nextCursor,
-        prevHasMore: prevLatest.hasMore,
-        prevLoadedPages: prevLatest.loadedPages,
-        preserveTail: false,
         freshPageCount: fetchedPages,
         fresh: {
           items: combinedItems,
@@ -530,13 +590,20 @@ export default function SupportPage() {
 
       if (anchorSnapshot) {
         if (reconciled.discontinuousReset) {
-          // Extreme burst (>MAX_BACKGROUND_FETCH_PAGES full pages): signal new activity cleanly without
+          // Extreme burst (> loadedPages + MAX_BURST_EXTRA_PAGES): signal new activity cleanly without
           // attempting to anchor to dropped rows.
           setHasNewActivity(true)
         } else {
           const picked = pickSurvivingScrollAnchor(anchorSnapshot.candidates, prevLatest.items, reconciled.items)
-          const anchorKey = picked?.candidate.key ?? anchorSnapshot.candidates[0]?.key ?? null
-          if (detectNewActivityAboveAnchor(prevLatest.items, reconciled.items, anchorKey)) {
+          const fallbackCutoffItem = prevLatest.items[anchorSnapshot.candidates[0].oldIndex] ?? null
+          if (
+            detectNewActivityAboveAnchor(
+              prevLatest.items,
+              reconciled.items,
+              picked?.candidate.key ?? null,
+              fallbackCutoffItem,
+            )
+          ) {
             setHasNewActivity(true)
           }
           pendingAnchorRef.current = anchorSnapshot
@@ -567,6 +634,14 @@ export default function SupportPage() {
       if (!background) {
         setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '列表加载失败') })
       }
+    } finally {
+      if (background && reqGen === queryGenRef.current && bgSeq === backgroundSeqRef.current) {
+        backgroundInFlightRef.current = false
+        if (trailingBackgroundRefreshRef.current && !foregroundLoadingRef.current) {
+          trailingBackgroundRefreshRef.current = false
+          void loadInboxRef.current({ background: true })
+        }
+      }
     }
   }, [
     channel,
@@ -576,6 +651,7 @@ export default function SupportPage() {
     beginSupportUnreadRequest,
     captureVisibleAnchors,
     evictOnAccessError,
+    isSupportUnreadRequestStale,
     setHasNewActivity,
     syncSupportUnreadSummary,
   ])
@@ -708,6 +784,9 @@ export default function SupportPage() {
     return () => {
       queryGenRef.current += 1
       backgroundSeqRef.current += 1
+      backgroundInFlightRef.current = false
+      trailingBackgroundRefreshRef.current = false
+      staleBackgroundRetriesRef.current = 0
       loadMoreTokenRef.current += 1
       activeLoadMoreTokenRef.current = null
       foregroundLoadingRef.current = false

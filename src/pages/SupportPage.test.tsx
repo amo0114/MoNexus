@@ -1035,7 +1035,7 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(screen.getByText('会话店铺 26')).toBeInTheDocument()
   })
 
-  it('R3 R2-03: background refresh extends coverage instead of discarding a newer page 3 loaded while background page 2 was delayed', async () => {
+  it('R3 R2-03: background refresh restarts cleanly against live state instead of discarding a newer page 3 loaded while background page 2 was delayed', async () => {
     const all60 = Array.from({ length: 60 }, (_, i) => makeRow(i, { title: `会话 ${i}` }))
     const bgPage2Deferred = deferred<UnifiedInboxResponse>()
 
@@ -1048,7 +1048,9 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       .mockImplementationOnce(() => bgPage2Deferred.promise)
       // While bg page 2 is held, user clicks loadMore -> page 3 succeeds (60 rows, including 会话 55)!
       .mockResolvedValueOnce(inboxResponse(all60.slice(40, 60), { hasMore: false, nextCursor: null }))
-      // After bg page 2 resolves, bg refresh dynamically detects loadedPages=3 and fetches page 3 too!
+      // After bg page 2 resolves, stale bg1 restarts cleanly as fresh bg2 covering all 3 loaded pages!
+      .mockResolvedValueOnce(inboxResponse(all60.slice(0, 20), { hasMore: true, nextCursor: 'after:19' }))
+      .mockResolvedValueOnce(inboxResponse(all60.slice(20, 40), { hasMore: true, nextCursor: 'after:39' }))
       .mockResolvedValueOnce(inboxResponse(all60.slice(40, 60), { hasMore: false, nextCursor: null }))
 
     render(
@@ -1072,11 +1074,11 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(await screen.findByText('会话 55')).toBeInTheDocument()
     expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(60)
 
-    // Release delayed bg page 2 -> MUST extend to page 3 and keep all 60 rows (会话 55 stays present)!
+    // Release delayed bg page 2 -> MUST NOT shrink to 40; fresh trailing bg2 keeps all 60 rows (会话 55 stays present)!
     await act(async () => {
       bgPage2Deferred.resolve(inboxResponse(all60.slice(20, 40), { hasMore: true, nextCursor: 'after:39' }))
     })
-    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(6))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(8))
     expect(screen.getByText('会话 55')).toBeInTheDocument()
     expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(60)
   })
@@ -1167,6 +1169,288 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       const row25After = screen.getByText('全量会话 25').closest('li')!
       expect(within(row25After).queryByTestId('im-row-unread')).toBeNull()
       expect(within(row25After).getByTestId('im-row-read-cue')).toHaveTextContent('已读')
+    })
+  })
+
+  it('R4 R3-01: stale held background page 2 cannot resurrect read row 25 after newer manual loadMore OR independent refreshSupportUnread', async () => {
+    const base46 = Array.from({ length: 46 }, (_, i) => makeRow(i, { title: `未读项 ${i}` }))
+    const arrival47 = makeRow(47, {
+      key: 'support:4700',
+      sourceId: 4700,
+      title: '新到未读 47',
+      lastVisibleActivityAt: '2026-12-24T09:00:00.000Z',
+    })
+    const staleDataset47 = [arrival47, ...base46]
+    const freshDataset46 = staleDataset47.filter((r) => r.title !== '未读项 25')
+
+    const sliceDataset = (dataset: UnifiedInboxItem[], cursor?: string) => {
+      let start = 0
+      if (cursor) {
+        const idx = dataset.findIndex((r) => r.key === cursor)
+        start = idx >= 0 ? idx + 1 : dataset.length
+      }
+      const slice = dataset.slice(start, start + 20)
+      const hasMore = start + 20 < dataset.length
+      return inboxResponse(slice, {
+        hasMore,
+        nextCursor: hasMore && slice.length > 0 ? slice[slice.length - 1].key : null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: dataset.length, platformTicketUnread: 0, totalUnread: dataset.length },
+      })
+    }
+
+    let currentScrollY = 500
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') currentScrollY = opts.top
+    })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.inboxKey && this.parentElement) {
+        const idx = Array.from(this.parentElement.children).indexOf(this)
+        const top = idx * 70 - currentScrollY + 100
+        return { x: 0, y: top, top, bottom: top + 70, left: 0, right: 600, width: 600, height: 70, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    // Variant A: manual loadMore commits without row 25 while bg page 2 (containing row 25) is held
+    const heldBgPage2A = deferred<UnifiedInboxResponse>()
+    let phaseA: 'initial' | 'bg_hold' | 'fresh' = 'initial'
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string }) => {
+      if (phaseA === 'initial') return sliceDataset(base46, params?.cursor)
+      if (phaseA === 'bg_hold') {
+        if (!params?.cursor) return sliceDataset(staleDataset47)
+        if (params.cursor === staleDataset47[19].key) {
+          phaseA = 'fresh'
+          return heldBgPage2A.promise
+        }
+        return sliceDataset(freshDataset46, params?.cursor)
+      }
+      return sliceDataset(freshDataset46, params?.cursor)
+    })
+
+    const firstRender = render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('未读项 0')).toBeInTheDocument()
+
+    // Trigger bg refresh (holds page 2 with stale row 25)
+    phaseA = 'bg_hold'
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+    // Manual loadMore finishes with fresh dataset (no row 25, badge=46)
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    await waitFor(() => expect(screen.getByTestId('support-all-unread')).toHaveTextContent('46'))
+    expect(screen.queryByText('未读项 25')).toBeNull()
+
+    // Release stale held bg page 2 containing row 25 -> MUST be discarded & revalidated freshly!
+    await act(async () => {
+      heldBgPage2A.resolve(sliceDataset(staleDataset47, staleDataset47[19].key))
+    })
+    expect(await screen.findByText('新到未读 47')).toBeInTheDocument()
+    expect(screen.queryByText('未读项 25')).toBeNull()
+    expect(screen.getByTestId('support-all-unread')).toHaveTextContent('46')
+
+    firstRender.unmount()
+
+    // Variant B: independent refreshSupportUnread commits (46) while bg page 2 (containing row 25) is held
+    vi.resetAllMocks()
+    const heldBgPage2B = deferred<UnifiedInboxResponse>()
+    let phaseB: 'initial' | 'bg_hold' | 'fresh' = 'initial'
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string }) => {
+      if (phaseB === 'initial') return sliceDataset(base46, params?.cursor)
+      if (phaseB === 'bg_hold') {
+        if (!params?.cursor) return sliceDataset(staleDataset47)
+        if (params.cursor === staleDataset47[19].key) {
+          phaseB = 'fresh'
+          return heldBgPage2B.promise
+        }
+      }
+      return sliceDataset(freshDataset46, params?.cursor)
+    })
+    supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 46,
+      platformTicketUnread: 0,
+      totalUnread: 46,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('未读项 0')).toBeInTheDocument()
+
+    phaseB = 'bg_hold'
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+    await act(async () => {
+      await useAppStore.getState().refreshSupportUnread()
+    })
+
+    await act(async () => {
+      heldBgPage2B.resolve(sliceDataset(staleDataset47, staleDataset47[19].key))
+    })
+    expect(await screen.findByText('新到未读 47')).toBeInTheDocument()
+    expect(screen.queryByText('未读项 25')).toBeNull()
+    expect(screen.getByTestId('support-all-unread')).toHaveTextContent('46')
+    currentScrollY = 0
+  })
+
+  it('R4 R3-02: displacing 4+ top visible candidates still anchors surviving visible rows cleanly and surfaces new-message pill', async () => {
+    const rows = Array.from({ length: 24 }, (_, i) => makeRow(i, { title: `可见行 ${i}` }))
+    let currentScrollY = 630
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 640 })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') currentScrollY = opts.top
+    })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.inboxKey && this.parentElement) {
+        const idx = Array.from(this.parentElement.children).indexOf(this)
+        const top = idx * 70 - currentScrollY
+        return { x: 0, y: top, top, bottom: top + 70, left: 0, right: 600, width: 600, height: 70, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    const arrival = makeRow(99, {
+      key: 'support:9999',
+      sourceId: 9999,
+      title: '顶插新会话',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    // Case 1: rows 9..12 (4 top visible rows!) marked read + 1 arrival at index 0 -> net -3 rows above row 13 (-210px)!
+    const afterFourRemoved = [
+      arrival,
+      ...rows.slice(0, 9),
+      ...rows.slice(13, 24),
+    ]
+    // Case 2: next 4 top visible rows (13..16) promoted to indices 0..3 ALONE -> net 0 rows above row 17, pill MUST appear!
+    const promoted13to16 = rows.slice(13, 17).map((r, i) => ({
+      ...r,
+      lastVisibleActivityAt: new Date(Date.UTC(2026, 11, 24, 11, 0, 0) - i * 1000).toISOString(),
+      unreadCount: r.unreadCount + 1,
+    }))
+    const afterFourPromotedAlone = [
+      ...promoted13to16,
+      arrival,
+      ...rows.slice(0, 9),
+      ...rows.slice(17, 24),
+    ]
+
+    // Case 1 returns 20 items whose tail (row 22) is already older than prevTail (row 19) -> 1 call!
+    // Case 2 promotes rows 13..16 alone -> tail is still row 22 (=== prevTail) -> 1 call!
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse(rows.slice(0, 20), { hasMore: true, nextCursor: 'after:19' }))
+      .mockResolvedValueOnce(inboxResponse(afterFourRemoved.slice(0, 20), { hasMore: true, nextCursor: 'after:22' }))
+      .mockResolvedValueOnce(inboxResponse(afterFourPromotedAlone.slice(0, 20), { hasMore: true, nextCursor: 'after:22' }))
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('可见行 14')).toBeInTheDocument()
+
+    // 1) Mark rows 9..12 read + insert 1 arrival -> row 13 survives (moves 13->10, delta -210px)
+    const beforeY1 = currentScrollY
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await screen.findByTestId('support-inbox-new-pill')
+    expect(currentScrollY).toBe(beforeY1 - 210)
+
+    // Dismiss pill via manual top click then scroll back down to rows 13..22
+    fireEvent.click(screen.getByTestId('support-inbox-new-pill'))
+    expect(screen.queryByTestId('support-inbox-new-pill')).toBeNull()
+    currentScrollY = 700 // rows 10..19 (i.e. rows 13..22) visible
+
+    // 2) Promote rows 13..16 alone (zero new arrivals) -> row 17 survives at exact same index (delta 0px) AND pill MUST show!
+    const beforeY2 = currentScrollY
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await screen.findByTestId('support-inbox-new-pill')
+    expect(currentScrollY).toBe(beforeY2)
+  })
+
+  it('R4 R3-03: single-flight background reconciliation coalesces overlapping polls so slow 7-page refresh commits without starving', async () => {
+    const all160 = Array.from({ length: 160 }, (_, i) => makeRow(i, { title: `慢速活跃会话 ${i}` }))
+    let updatedFirst = false
+    const slowGates: Array<ReturnType<typeof deferred<void>>> = []
+    let gateSlowSync = false
+
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string; limit?: number }) => {
+      if (gateSlowSync) {
+        const g = deferred<void>()
+        slowGates.push(g)
+        await g.promise
+      }
+      const limit = params?.limit ?? 20
+      let start = 0
+      if (params?.cursor) {
+        const m = /^after:(\d+)$/.exec(params.cursor)
+        start = m ? Number(m[1]) + 1 : all160.length
+      }
+      const dataset = updatedFirst
+        ? [{ ...all160[0], title: '已更新首条会话', lastVisibleActivityAt: '2026-12-24T12:00:00.000Z' }, ...all160.slice(1)]
+        : all160
+      const slice = dataset.slice(start, start + limit)
+      const hasMore = start + limit < dataset.length
+      const nextCursor = hasMore && slice.length > 0 ? `after:${start + slice.length - 1}` : null
+      return inboxResponse(slice, { hasMore, nextCursor })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?status=active']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('慢速活跃会话 0')).toBeInTheDocument()
+    for (let page = 2; page <= 7; page += 1) {
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText(`慢速活跃会话 ${page * 20 - 1}`)).toBeInTheDocument()
+    }
+
+    // Start slow 7-page background refresh and fire multiple overlapping polls mid-flight
+    updatedFirst = true
+    gateSlowSync = true
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+
+    for (let p = 0; p < 7; p += 1) {
+      await waitFor(() => expect(slowGates.length).toBe(p + 1))
+      if (p === 2 || p === 5) {
+        // Overlapping periodic polls MUST coalesce into a single trailing refresh instead of aborting this run!
+        await act(async () => {
+          getInvalidationScheduler().publishNow('cs.buyer')
+        })
+      }
+      await act(async () => {
+        slowGates[p].resolve()
+      })
+    }
+
+    // First 7-page refresh MUST commit without starving!
+    expect(await screen.findByText('已更新首条会话')).toBeInTheDocument()
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(140)
+
+    // Unblock trailing refresh cleanly so no dangling promises remain
+    gateSlowSync = false
+    await act(async () => {
+      slowGates.forEach((g) => g.resolve())
     })
   })
 })
