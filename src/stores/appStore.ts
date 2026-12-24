@@ -254,6 +254,8 @@ interface AppState {
   hasSupportUnreadNonIncreasingSince: (requestToken: number, channel: 'all' | 'pre_sales' | 'after_sales' | 'platform') => boolean
   /** Monotonic version incremented on every authoritative commit to `supportUnreadSummary` (R9-01). */
   getSupportUnreadCommitVersion: () => number
+  /** True when an authoritative summary commit strictly after `commitVersion` decreased any unread count (R11-01). */
+  hasSupportUnreadDecreasedSinceCommitVersion: (commitVersion: number) => boolean
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
 }
@@ -274,6 +276,7 @@ let supportUnreadRequestSeq = 0
 let supportUnreadAppliedSeq = 0
 let supportUnreadCommitVersion = 0
 let supportUnreadLastDecreaseSeq = 0
+let supportUnreadLastDecreaseCommitVersion = 0
 const supportUnreadLastNonIncreasingSeq: Record<'all' | 'pre_sales' | 'after_sales' | 'platform', number> = {
   all: 0,
   pre_sales: 0,
@@ -296,6 +299,7 @@ function recordSupportUnreadTransition(
     || next.platformTicketUnread < prev.platformTicketUnread
   ) {
     supportUnreadLastDecreaseSeq = Math.max(supportUnreadLastDecreaseSeq, commitSeq)
+    supportUnreadLastDecreaseCommitVersion = supportUnreadCommitVersion
   }
   if (next.totalUnread <= prev.totalUnread) {
     supportUnreadLastNonIncreasingSeq.all = Math.max(supportUnreadLastNonIncreasingSeq.all, commitSeq)
@@ -314,6 +318,7 @@ function recordSupportUnreadTransition(
 function markAllSupportUnreadTransitionsAt(commitSeq: number): void {
   supportUnreadCommitVersion += 1
   supportUnreadLastDecreaseSeq = Math.max(supportUnreadLastDecreaseSeq, commitSeq)
+  supportUnreadLastDecreaseCommitVersion = supportUnreadCommitVersion
   supportUnreadLastNonIncreasingSeq.all = Math.max(supportUnreadLastNonIncreasingSeq.all, commitSeq)
   supportUnreadLastNonIncreasingSeq.pre_sales = Math.max(supportUnreadLastNonIncreasingSeq.pre_sales, commitSeq)
   supportUnreadLastNonIncreasingSeq.after_sales = Math.max(supportUnreadLastNonIncreasingSeq.after_sales, commitSeq)
@@ -831,6 +836,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     supportUnreadLastNonIncreasingSeq[channel] > requestToken,
 
   getSupportUnreadCommitVersion: () => supportUnreadCommitVersion,
+
+  hasSupportUnreadDecreasedSinceCommitVersion: (commitVersion) =>
+    supportUnreadLastDecreaseCommitVersion > commitVersion,
 
   syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
     const authState = useAuthStore.getState()

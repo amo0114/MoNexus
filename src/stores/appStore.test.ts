@@ -507,6 +507,7 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(47)
     expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
 
+    const commitVersionBeforeDrop = useAppStore.getState().getSupportUnreadCommitVersion()
     getSupportUnreadSummary.mockResolvedValueOnce({
       preSalesUnread: 0,
       afterSalesUnread: 43,
@@ -516,6 +517,7 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     await useAppStore.getState().refreshSupportUnread()
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(43)
     expect(useAppStore.getState().hasSupportUnreadDecreasedSince(batchToken)).toBe(true)
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSinceCommitVersion(commitVersionBeforeDrop)).toBe(true)
     expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
 
     // 3) Concurrent refreshSupportUnread() starts before a newer inbox sync applies 44 -> delayed refresh (45) MUST BE REJECTED!

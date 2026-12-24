@@ -2753,16 +2753,22 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
           heldSummary.resolve({ preSalesUnread: 0, afterSalesUnread: 22, platformTicketUnread: 0, totalUnread: 22 })
           await pendingNavSummary
         })
-      }
 
-      await act(async () => {
-        heldP2.resolve(inboxResponse([base20[19]], {
-          hasMore: false,
-          nextCursor: null,
-          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
-        }))
-      })
-      await waitFor(() => expect(supportApi.listSupportInbox.mock.calls.length).toBeGreaterThanOrEqual(4))
+        await act(async () => {
+          heldP2.resolve(inboxResponse([base20[19]], {
+            hasMore: false,
+            nextCursor: null,
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+          }))
+        })
+        await waitFor(() => expect(supportApi.listSupportInbox.mock.calls.length).toBeGreaterThanOrEqual(4))
+      } else {
+        // R11-01: during_page1 rejects stale page 1 immediately (Call 3 is the trailing 500 refresh,
+        // without even issuing a wasted stale page-2 request!).
+        expect(supportApi.listSupportInbox).toHaveBeenLastCalledWith(
+          expect.not.objectContaining({ cursor: expect.anything() }),
+        )
+      }
 
       observer.disconnect()
       expect(sawRow101, `R9-01 (${resolveTiming}): stale #101 must NEVER enter DOM`).toBe(false)
@@ -3096,5 +3102,313 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(sawStale101With19, 'R10-02: stale #101 must NEVER coexist with appended #19').toBe(false)
     expect(screen.getByText('R10重叠项 19')).toBeInTheDocument()
     expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(21)
+  })
+
+  it('R12 R11-01: single-page top background refresh rejects stale 21 after intervening same-dispatch peak 22 or independent 21->20->21 drop so subsequent Load More reconciles cleanly', async () => {
+    const base20 = Array.from({ length: 20 }, (_, i) => makeRow(i, { title: `R11单页项 ${i}` }))
+    const row101 = makeRow(9101, {
+      key: 'support:9101',
+      sourceId: 9101,
+      title: 'R11单页已读 #101',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const row102 = makeRow(9102, {
+      key: 'support:9102',
+      sourceId: 9102,
+      title: 'R11单页新到 #102',
+      lastVisibleActivityAt: '2026-12-24T10:05:00.000Z',
+    })
+    const ds21Old = [row101, ...base20]
+    const ds21Fresh = [row102, ...base20]
+
+    // Variant A: same-dispatch navbar peak 22 commits during held single-page bg1 (21, at scrollY=0) ->
+    // bg1 MUST abort (never overwrite store 22 -> 21!), trailing 500 leaves 22 intact, and next Load More
+    // returning 21 (< 22) reconciles from top!
+    {
+      vi.resetAllMocks()
+      const heldNav22 = deferred<{
+        preSalesUnread: number
+        afterSalesUnread: number
+        platformTicketUnread: number
+        totalUnread: number
+      }>()
+      const heldBgP1 = deferred<UnifiedInboxResponse>()
+      supportApi.getSupportUnreadSummary.mockImplementationOnce(() => heldNav22.promise)
+      supportApi.listSupportInbox
+        // Call 1: initial page 1 (21 unread incl. #101, at scrollY=0)
+        .mockResolvedValueOnce(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        // Call 2: held single-page bg1 (old #101 snapshot, summary 21)
+        .mockImplementationOnce(() => heldBgP1.promise)
+        // Call 3: trailing bg2 fails 500 so store peak 22 MUST still guard next Load More!
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '后续500' } } } })
+        // Call 4: manual Load More page 2 returns 21 (< 22!) after #101 read & #102 arrived
+        .mockResolvedValueOnce(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        // Call 5 & 6: required top reconciliation returns fresh [row102, base20[0..18]] + [base20[19]]
+        .mockResolvedValueOnce(inboxResponse(ds21Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockResolvedValueOnce(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R11单页已读 #101') && text.includes('R11单页项 19')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R11单页已读 #101')).toBeInTheDocument()
+
+      let pendingNav!: Promise<void>
+      await act(async () => {
+        pendingNav = useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+      // Earlier-requested navbar summary commits 22 while bg1 is held
+      await act(async () => {
+        heldNav22.resolve({ preSalesUnread: 0, afterSalesUnread: 22, platformTicketUnread: 0, totalUnread: 22 })
+        await pendingNav
+      })
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('22')
+
+      // Release held bg1 (summary 21) -> MUST reject & NEVER overwrite badge 22 -> 21!
+      await act(async () => {
+        heldBgP1.resolve(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('22')
+
+      // Click Load More after #101 read & #102 arrived -> page 2 returns 21 (< 22) -> top reconciles!
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R11单页新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R11单页已读 #101')).toBeNull())
+      obs.disconnect()
+      expect(sawStaleMix, 'R11-01A: stale #101 must NEVER coexist with appended #19').toBe(false)
+      expect(screen.getByText('R11单页项 19')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(21)
+      r.unmount()
+    }
+
+    // Variant B: independent 21 -> 20 -> 21 drop-then-rebound during held single-page bg1 ->
+    // bg1 MUST reject & latch snapshotInvalidationSeqRef so even after trailing 500, next Load More
+    // starts from top (NO cursor)!
+    {
+      vi.resetAllMocks()
+      const heldBgP1 = deferred<UnifiedInboxResponse>()
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockImplementationOnce(() => heldBgP1.promise)
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '后续500' } } } })
+        .mockResolvedValueOnce(inboxResponse(ds21Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockResolvedValueOnce(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+      supportApi.getSupportUnreadSummary
+        .mockResolvedValueOnce({ preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 })
+        .mockResolvedValueOnce({ preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 })
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R11单页已读 #101') && text.includes('R11单页项 19')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R11单页已读 #101')).toBeInTheDocument()
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+      // Independent 21 -> 20 -> 21 while single-page bg1 is held
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        await useAppStore.getState().refreshSupportUnread()
+      })
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('21')
+
+      await act(async () => {
+        heldBgP1.resolve(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R11单页新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R11单页已读 #101')).toBeNull())
+      obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        4,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, 'R11-01B: stale #101 must NEVER coexist with appended #19').toBe(false)
+      expect(screen.getByText('R11单页项 19')).toBeInTheDocument()
+      r.unmount()
+    }
+  })
+
+  it('R12 R11-02: overlapping background commit before manual page 2 resolves still latches decrease invalidation for both immediate reconciliation and post-500 2nd click', async () => {
+    const base20 = Array.from({ length: 20 }, (_, i) => makeRow(i, { title: `R11反序项 ${i}` }))
+    const row101 = makeRow(9101, {
+      key: 'support:9101',
+      sourceId: 9101,
+      title: 'R11反序已读 #101',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const row102 = makeRow(9102, {
+      key: 'support:9102',
+      sourceId: 9102,
+      title: 'R11反序新到 #102',
+      lastVisibleActivityAt: '2026-12-24T10:05:00.000Z',
+    })
+    const ds21Old = [row101, ...base20]
+    const ds21Fresh = [row102, ...base20]
+
+    const runReversedVariant = async (failFirstReconcile: boolean) => {
+      vi.resetAllMocks()
+      const heldManualP2 = deferred<UnifiedInboxResponse>()
+      supportApi.getSupportUnreadSummary.mockResolvedValue({
+        preSalesUnread: 0,
+        afterSalesUnread: 21,
+        platformTicketUnread: 0,
+        totalUnread: 21,
+      })
+
+      const chain = supportApi.listSupportInbox
+        // Call 1: initial page 1 (21 unread incl. #101)
+        .mockResolvedValueOnce(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        // Call 2: held manual page 2 (resolves AFTER overlapping bg1 commits!)
+        .mockImplementationOnce(() => heldManualP2.promise)
+        // Call 3: overlapping bg1 commits old #101 (summary 21) BEFORE manual page 2 resolves!
+        .mockResolvedValueOnce(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+
+      if (failFirstReconcile) {
+        // Call 4: top reconciliation triggered by manual page 2 returns 500
+        chain.mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '反序对账500' } } } })
+      }
+      // Fresh top reconciliation (Call 4 or Call 5): page 1 + page 2 from ds21Fresh
+      chain
+        .mockResolvedValueOnce(inboxResponse(ds21Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockResolvedValueOnce(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R11反序已读 #101') && text.includes('R11反序项 19')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R11反序已读 #101')).toBeInTheDocument()
+
+      // 1) Hold manual page 2
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+      // 2) Overlapping all.visible commits unchanged 21 AND commits bg1 (#101, 21) BEFORE manual page 2 releases!
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      // 3) Release manual page 2 with summary 20 -> MUST detect 20 < latest(21), latch invalidation & reconcile from top!
+      await act(async () => {
+        heldManualP2.resolve(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+        }))
+      })
+
+      if (failFirstReconcile) {
+        expect(await screen.findByText('反序对账500')).toBeInTheDocument()
+        expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(20)
+        // Rebound #102 restores total to 21; 2nd click MUST start from top (zero cursor)!
+        await act(async () => {
+          await useAppStore.getState().refreshSupportUnread()
+        })
+        fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      }
+
+      expect(await screen.findByText('R11反序新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R11反序已读 #101')).toBeNull())
+      obs.disconnect()
+      const reconcileCallIndex = failFirstReconcile ? 5 : 4
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        reconcileCallIndex,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, `R11-02 (failFirst=${failFirstReconcile}): stale #101 must NEVER coexist with #19`).toBe(false)
+      expect(screen.getByText('R11反序项 19')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(21)
+      r.unmount()
+    }
+
+    await runReversedVariant(false)
+    await runReversedVariant(true)
   })
 })

@@ -6637,3 +6637,355 @@ test('Phase 2 PR 5 R11: manual loadMore folds earlier-requested peak committed m
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R12: single-page bg refresh preserves intervening unread evidence and reversed overlapping bg commit still latches manual invalidation', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6212,
+    email: 'pr5-r12@test.local',
+    nickname: '单页证据与反序对账测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6212, role: 'user', sid: 'sid-pr5-r12', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R12-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R12-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 90_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 5, 0, 0)
+  const base20 = Array.from({ length: 20 }, (_, i) => makeRow(600 + i, `R12项 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(9101, 'R12已读101', baseTs + 120_000)
+  const row102 = makeRow(9102, 'R12新到102', baseTs + 180_000)
+  const ds21Old = [row101, ...base20]
+  const ds21Fresh = [row102, ...base20]
+
+  let mode: 'r1101_single_peak' | 'r1102_reversed' = 'r1101_single_peak'
+
+  let holdNav22 = false
+  let releaseNav22: (() => void) | null = null
+  let r1101Stage: 'init' | 'hold_bg' | 'trailing_500' | 'fresh' = 'init'
+  let releaseR1101Bg: (() => void) | null = null
+
+  let r1102Stage: 'init' | 'hold_p2' | 'bg_old_ok' | 'reconcile_500' | 'fresh' = 'init'
+  let releaseR1102P2: (() => void) | null = null
+  let r1102SecondClickHadCursor: boolean | null = null
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        if (mode === 'r1101_single_peak' && holdNav22) {
+          holdNav22 = false
+          await new Promise<void>((res) => {
+            releaseNav22 = res
+          })
+          return route.fulfill({
+            json: { preSalesUnread: 0, afterSalesUnread: 22, platformTicketUnread: 0, totalUnread: 22 },
+          })
+        }
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+
+        if (mode === 'r1101_single_peak') {
+          if (r1101Stage === 'init') {
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds21Old, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+              },
+            })
+          }
+          if (r1101Stage === 'hold_bg' && !cursor) {
+            r1101Stage = 'trailing_500'
+            await new Promise<void>((res) => {
+              releaseR1101Bg = res
+            })
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds21Old, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+              },
+            })
+          }
+          if (r1101Stage === 'trailing_500' && !cursor) {
+            r1101Stage = 'fresh'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '单页后续500' } } })
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds21Fresh, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+
+        // r1102_reversed
+        if (r1102Stage === 'init') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds21Old, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+        if (r1102Stage === 'hold_p2' && cursor) {
+          r1102Stage = 'bg_old_ok'
+          await new Promise<void>((res) => {
+            releaseR1102P2 = res
+          })
+          return route.fulfill({
+            json: {
+              ...sliceBackend(base20, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+            },
+          })
+        }
+        if (r1102Stage === 'bg_old_ok' && !cursor) {
+          r1102Stage = 'reconcile_500'
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds21Old, null, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+        if (r1102Stage === 'reconcile_500' && !cursor) {
+          r1102Stage = 'fresh'
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '反序对账500' } } })
+        }
+        if (r1102Stage === 'fresh') {
+          if (r1102SecondClickHadCursor === null) {
+            r1102SecondClickHadCursor = Boolean(cursor)
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds21Fresh, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+        return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'unexpected' } } })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R11-01: At top (scrollY=0), hold single-page bg1 (21) while same-dispatch summary commits 22 ->
+    //    bg1 MUST abort (leaving store at 22 even if trailing fails 500!), then Load More returning 21 (< 22)
+    //    reconciles from top with ZERO #101 + #19 coexistence!
+    mode = 'r1101_single_peak'
+    r1101Stage = 'init'
+    const initSum1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSum1,
+      expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1),
+    ])
+    await page.evaluate(() => {
+      const w = window as unknown as { __r1101BadMix?: boolean; __r1101Obs?: MutationObserver }
+      w.__r1101BadMix = false
+      w.__r1101Obs?.disconnect()
+      w.__r1101Obs = new MutationObserver(() => {
+        if (
+          document.querySelector('[data-inbox-key="support:9101"]')
+          && document.querySelector('[data-inbox-key="support:619"]')
+        ) {
+          w.__r1101BadMix = true
+        }
+      })
+      w.__r1101Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    r1101Stage = 'hold_bg'
+    holdNav22 = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => releaseNav22 !== null && releaseR1101Bg !== null).toBe(true)
+
+    releaseNav22!()
+    await expect(page.getByTestId('support-all-unread')).toHaveText('22')
+
+    const trailing500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseR1101Bg!()
+    await trailing500
+    // Badge MUST stay 22 (stale bg1 did NOT overwrite 22 -> 21!)
+    await expect(page.getByTestId('support-all-unread')).toHaveText('22')
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="support:9102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:619"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(21)
+
+    const r1101BadMix = await page.evaluate(() => {
+      const w = window as unknown as { __r1101BadMix?: boolean; __r1101Obs?: MutationObserver }
+      w.__r1101Obs?.disconnect()
+      return Boolean(w.__r1101BadMix)
+    })
+    expect(r1101BadMix, 'R11-01: stale #101 must NEVER coexist with appended #19').toBe(false)
+
+    // 2) R11-02: Overlapping bg1 (#101, 21) commits BEFORE manual page 2 resolves (20) ->
+    //    manual page 2 still latches invalidation; reconcile 500 surfaces error, and 2nd Load More
+    //    after rebound #102 starts from top (zero cursor!) with ZERO #101 + #19 coexistence!
+    mode = 'r1102_reversed'
+    r1102Stage = 'init'
+    const initSum2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSum2,
+      expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1),
+    ])
+    await page.evaluate(() => {
+      const w = window as unknown as { __r1102BadMix?: boolean; __r1102Obs?: MutationObserver }
+      w.__r1102BadMix = false
+      w.__r1102Obs?.disconnect()
+      w.__r1102Obs = new MutationObserver(() => {
+        if (
+          document.querySelector('[data-inbox-key="support:9101"]')
+          && document.querySelector('[data-inbox-key="support:619"]')
+        ) {
+          w.__r1102BadMix = true
+        }
+      })
+      w.__r1102Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    r1102Stage = 'hold_p2'
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseR1102P2 !== null).toBe(true)
+
+    // Overlapping all.visible commits BOTH unchanged summary 21 AND old bg1 (#101, 21) BEFORE manual p2 releases!
+    const bgCommitted = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && !res.url().includes('cursor='))
+    const sumCommitted = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await Promise.all([bgCommitted, sumCommitted])
+    await page.waitForTimeout(40)
+
+    // Release manual page 2 (20) -> MUST latch invalidation & trigger top reconciliation (returns 500!)
+    releaseR1102P2!()
+    await expect(page.getByText('反序对账500')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+
+    // 2nd Load More after rebound #102 (21) -> MUST start from top (zero cursor!), drop #101, render #102 + #19!
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="support:9102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:619"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(21)
+
+    const r1102BadMix = await page.evaluate(() => {
+      const w = window as unknown as { __r1102BadMix?: boolean; __r1102Obs?: MutationObserver }
+      w.__r1102Obs?.disconnect()
+      return Boolean(w.__r1102BadMix)
+    })
+    expect(r1102SecondClickHadCursor, 'R11-02: 2nd Load More must start from top (no cursor)').toBe(false)
+    expect(r1102BadMix, 'R11-02: stale #101 must NEVER coexist with appended #19').toBe(false)
+  } finally {
+    releaseNav22?.()
+    releaseR1101Bg?.()
+    releaseR1102P2?.()
+    await ctx.close()
+  }
+})

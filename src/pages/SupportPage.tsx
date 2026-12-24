@@ -145,6 +145,7 @@ export default function SupportPage() {
   const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
   const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
   const hasSupportUnreadDecreasedSince = useAppStore((s) => s.hasSupportUnreadDecreasedSince)
+  const hasSupportUnreadDecreasedSinceCommitVersion = useAppStore((s) => s.hasSupportUnreadDecreasedSinceCommitVersion)
   const hasSupportUnreadNonIncreasingSince = useAppStore((s) => s.hasSupportUnreadNonIncreasingSince)
   const getSupportUnreadCommitVersion = useAppStore((s) => s.getSupportUnreadCommitVersion)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
@@ -578,7 +579,8 @@ export default function SupportPage() {
       setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     }
 
-    const startCommitVersion = getSupportUnreadCommitVersion()
+    let startCommitVersion = getSupportUnreadCommitVersion()
+    let startStoreSummary = useAppStore.getState().supportUnreadSummary
     const startInvalidationSeq = snapshotInvalidationSeqRef.current
     let batchStartUnreadToken = 0
     let pageStartUnreadToken = 0
@@ -595,15 +597,45 @@ export default function SupportPage() {
       return true
     }
     const isUnreadSnapshotStale = (): boolean => {
-      // R7-02: Direct intra-batch evidence that a later page observed fewer unread conversations
-      // than an earlier page in the same batch (independent of external summary commits).
+      // R7-02 / R8-01 / R9-01: Direct intra-batch evidence that a later page observed fewer unread
+      // conversations than an earlier page or committed peak in the same batch.
       if (intraBatchUnreadDecreased) return true
-      if (!isSupportUnreadRequestStale(batchStartUnreadToken)) return false
+      const latest = useAppStore.getState().supportUnreadSummary
+      const commitAdvanced = getSupportUnreadCommitVersion() !== startCommitVersion
+      const tokenStale = isSupportUnreadRequestStale(batchStartUnreadToken)
+
+      // R11-01: Any authoritative decrease committed during this batch (even from an earlier-requested
+      // summary with `seq < batchStartUnreadToken`, or a `21 -> 20 -> 21` drop-then-rebound) invalidates
+      // a batch whose first page did NOT itself reflect that decrease.
+      if (
+        hasSupportUnreadDecreasedSinceCommitVersion(startCommitVersion)
+        && (
+          tokenStale
+          || (batchStartSummary !== null && hasAnyUnreadDecrease(batchStartSummary, latest))
+          || (batchStartSummary !== null && !hasAnyUnreadDecrease(startStoreSummary, batchStartSummary))
+        )
+      ) {
+        return true
+      }
+
+      // R11-01 (same-dispatch peak): If an earlier-requested summary (`seq < batchStartUnreadToken`)
+      // committed a strictly higher count (`latest = 22`) during this batch while `firstPage` returned
+      // an older lower count (`21`), reject this stale batch so a single-page refresh never overwrites
+      // `22 -> 21` or loses the peak needed by subsequent manual pagination.
+      if (
+        commitAdvanced
+        && !tokenStale
+        && batchStartSummary !== null
+        && hasAnyUnreadDecrease(latest, batchStartSummary)
+      ) {
+        return true
+      }
+
+      if (!tokenStale) return false
       // R6-02 / R6-03: Any summary commit strictly after this batch started that decreased ANY
       // channel's unread count (seq > batchStartUnreadToken, so same-tick concurrent triggers
       // with seq < batchStartUnreadToken never self-poison).
       if (hasSupportUnreadDecreasedSince(batchStartUnreadToken)) return true
-      const latest = useAppStore.getState().supportUnreadSummary
       if (batchStartSummary !== null && hasAnyUnreadDecrease(batchStartSummary, latest)) return true
       if (
         pageStartUnreadToken > 0
@@ -638,11 +670,11 @@ export default function SupportPage() {
     }
     const abortIfStaleBatch = (): boolean => {
       if (!background) return false
-      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02 / R10-02:
+      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02 / R10-02 / R11-01:
       // 1) Reject whenever a manual `loadMore` committed a newer snapshot mid-batch OR a newer
       //    snapshot invalidation was demonstrated after this batch started (`R10-02`).
       // 2) Reject whenever `isUnreadSnapshotStale()` detects an intra-batch decrease (R7-02 / R8-01 / R9-01),
-      //    an external unread decrease (all views, incl. `status=active` R6-02), OR an intervening
+      //    an external unread decrease or same-dispatch higher peak (R6-02 / R11-01), OR an intervening
       //    non-increasing summary commit on `unreadOnly=true` (incl. `46 -> 47 -> 47` R7-01 and
       //    `47 -> 47` R5-02), while permitting pure arrival streams to progress (R4-02 / R6-01).
       // 3) Retry budget ONLY bounds automatic immediate restarts — NEVER admits a known-stale
@@ -653,7 +685,14 @@ export default function SupportPage() {
       if (!loadMoreAdvanced && !invalidationAdvanced && !unreadStale) {
         return false
       }
-      if (unreadStale && (intraBatchUnreadDecreased || hasSupportUnreadDecreasedSince(batchStartUnreadToken))) {
+      if (
+        unreadStale
+        && (
+          intraBatchUnreadDecreased
+          || hasSupportUnreadDecreasedSince(batchStartUnreadToken)
+          || hasSupportUnreadDecreasedSinceCommitVersion(startCommitVersion)
+        )
+      ) {
         snapshotInvalidationSeqRef.current += 1
       }
       if (invalidationAdvanced || staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
@@ -680,6 +719,10 @@ export default function SupportPage() {
         // while the last unread item was read elsewhere and summary dropped 1 -> 0).
         let fgFirstPage: UnifiedInboxResponse | null = null
         for (let fgAttempt = 0; fgAttempt <= MAX_STALE_FG_RETRIES; fgAttempt += 1) {
+          if (fgAttempt > 0) {
+            startCommitVersion = getSupportUnreadCommitVersion()
+            startStoreSummary = useAppStore.getState().supportUnreadSummary
+          }
           batchStartUnreadToken = beginSupportUnreadRequest()
           pageStartUnreadToken = 0
           unreadToken = batchStartUnreadToken
@@ -896,6 +939,13 @@ export default function SupportPage() {
       staleBackgroundRetriesRef.current = 0
       refreshEpochRef.current += 1
       reconciledInvalidationSeqRef.current = Math.max(reconciledInvalidationSeqRef.current, startInvalidationSeq)
+      const committedSnapshotPeak =
+        isSupportUnreadRequestStale(unreadToken) || getSupportUnreadCommitVersion() !== startCommitVersion
+          ? mergePeakUnreadSummary(
+            mergePeakUnreadSummary(batchPeakUnread, combinedSummary),
+            useAppStore.getState().supportUnreadSummary,
+          )
+          : mergePeakUnreadSummary(batchPeakUnread, combinedSummary)
       syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
       setLoadMoreError(null)
@@ -940,7 +990,7 @@ export default function SupportPage() {
         nextCursor: reconciled.nextCursor,
         hasMore: reconciled.hasMore,
         loadedPages: reconciled.loadedPages,
-        snapshotUnreadSummary: mergePeakUnreadSummary(batchPeakUnread, combinedSummary),
+        snapshotUnreadSummary: committedSnapshotPeak,
         snapshotUnreadToken: unreadToken,
         snapshotCommitVersion: getSupportUnreadCommitVersion(),
       }
@@ -981,6 +1031,7 @@ export default function SupportPage() {
     evictOnAccessError,
     getSupportUnreadCommitVersion,
     hasSupportUnreadDecreasedSince,
+    hasSupportUnreadDecreasedSinceCommitVersion,
     hasSupportUnreadNonIncreasingSince,
     isSupportUnreadRequestStale,
     setBottomSpacerPx,
@@ -1092,8 +1143,18 @@ export default function SupportPage() {
         && !isSupportUnreadRequestStale(unreadToken)
           ? mergePeakUnreadSummary(baselinePeakBeforePage, useAppStore.getState().supportUnreadSummary)
           : baselinePeakBeforePage
+      // R11-02: Even when an overlapping background commit advanced `refreshEpochRef` before this
+      // manual page resolved, reconcile `next.unreadSummary` against `latest`'s effective baseline
+      // so a demonstrated lower manual count (e.g. `20` vs `latest = 21`) still latches invalidation
+      // and requires top reconciliation instead of retrying against the stale cursor.
+      const latestEffectivePeak =
+        isSupportUnreadRequestStale(latest.snapshotUnreadToken)
+        || getSupportUnreadCommitVersion() !== latest.snapshotCommitVersion
+          ? mergePeakUnreadSummary(latest.snapshotUnreadSummary, useAppStore.getState().supportUnreadSummary)
+          : latest.snapshotUnreadSummary
       const renderedInvalidated =
         isSnapshotInvalidatedByUnread(latest)
+        || hasAnyUnreadDecrease(latestEffectivePeak, next.unreadSummary)
         || (sameRenderedSnapshot && hasAnyUnreadDecrease(resolvedBaselinePeak, next.unreadSummary))
 
       if (renderedInvalidated) {
