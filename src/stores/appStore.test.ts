@@ -445,30 +445,17 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     )
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
 
-    // 2) Independent refreshSupportUnread() marks an earlier pagination token stale (R2-01) and tracks unread decreases (R4-02).
-    const epochBeforeDecrease = useAppStore.getState().getSupportUnreadDecreaseEpoch()
+    // 2) Independent refreshSupportUnread() marks an earlier pagination token stale (R2-01 / R5-02).
     const tokenBeforeRefresh = useAppStore.getState().beginSupportUnreadRequest()
     getSupportUnreadSummary.mockResolvedValueOnce({
       preSalesUnread: 0,
-      afterSalesUnread: 46,
+      afterSalesUnread: 45,
       platformTicketUnread: 0,
-      totalUnread: 46,
+      totalUnread: 45,
     })
     await useAppStore.getState().refreshSupportUnread()
-    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(46)
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
     expect(useAppStore.getState().isSupportUnreadRequestStale(tokenBeforeRefresh)).toBe(true)
-    // Pure unread increase MUST NOT increment decrease epoch (prevents R4-02 arrival-stream starvation).
-    expect(useAppStore.getState().getSupportUnreadDecreaseEpoch()).toBe(epochBeforeDecrease)
-
-    getSupportUnreadSummary.mockResolvedValueOnce({
-      preSalesUnread: 0,
-      afterSalesUnread: 43,
-      platformTicketUnread: 0,
-      totalUnread: 43,
-    })
-    await useAppStore.getState().refreshSupportUnread()
-    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(43)
-    expect(useAppStore.getState().getSupportUnreadDecreaseEpoch()).toBe(epochBeforeDecrease + 1)
 
     // 3) Concurrent refreshSupportUnread() starts before a newer inbox sync applies 44 -> delayed refresh (45) MUST BE REJECTED!
     const slowRefresh = deferred<{

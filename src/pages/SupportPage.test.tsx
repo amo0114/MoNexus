@@ -1546,4 +1546,170 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     })
     expect(await screen.findByText('持续新到 #4')).toBeInTheDocument()
   })
+
+  it('R6 R5-01 & R5-02: never commits known-stale unreadOnly batch even after retry budget exhaustion OR when +1 arrival and -1 read cancel out (47 -> 47)', async () => {
+    const base46 = Array.from({ length: 46 }, (_, i) => makeRow(i, { title: `未读条目 ${i}` }))
+    const arrival47 = makeRow(47, {
+      key: 'support:4700',
+      sourceId: 4700,
+      title: '新到47',
+      lastVisibleActivityAt: '2026-12-24T09:00:00.000Z',
+    })
+    const arrival48 = makeRow(48, {
+      key: 'support:4800',
+      sourceId: 4800,
+      title: '抵消新到48',
+      lastVisibleActivityAt: '2026-12-24T09:01:00.000Z',
+    })
+
+    let currentScrollY = 500
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') currentScrollY = opts.top
+    })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.inboxKey && this.parentElement) {
+        const idx = Array.from(this.parentElement.children).indexOf(this)
+        const top = idx * 70 - currentScrollY + 100
+        return { x: 0, y: top, top, bottom: top + 70, left: 0, right: 600, width: 600, height: 70, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    const sliceOf = (ds: UnifiedInboxItem[], cursor?: string) => {
+      let start = 0
+      if (cursor) {
+        const idx = ds.findIndex((r) => r.key === cursor)
+        start = idx >= 0 ? idx + 1 : ds.length
+      }
+      const slice = ds.slice(start, start + 20)
+      const hasMore = start + 20 < ds.length
+      return inboxResponse(slice, {
+        hasMore,
+        nextCursor: hasMore && slice.length > 0 ? slice[slice.length - 1].key : null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: ds.length, platformTicketUnread: 0, totalUnread: ds.length },
+      })
+    }
+
+    // --- Part A (R5-02): +1 arrival and -1 read cancel out to identical 47 -> 47 total ---
+    const stale47 = [arrival47, ...base46]
+    const mixed47 = [arrival48, arrival47, ...base46.filter((r) => r.title !== '未读条目 25')]
+    const heldMixedPage2 = deferred<UnifiedInboxResponse>()
+    let phase: 'init' | 'hold_mixed' | 'fail_after' = 'init'
+
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string }) => {
+      if (phase === 'init') return sliceOf(base46, params?.cursor)
+      if (phase === 'hold_mixed') {
+        if (!params?.cursor) return sliceOf(stale47)
+        if (params.cursor === stale47[19].key) {
+          phase = 'fail_after'
+          return heldMixedPage2.promise
+        }
+      }
+      throw { response: { status: 500, data: { error: { message: '后续刷新失败' } } } }
+    })
+    supportApi.getSupportUnreadSummary.mockResolvedValue({
+      preSalesUnread: 0,
+      afterSalesUnread: 47,
+      platformTicketUnread: 0,
+      totalUnread: 47,
+    })
+
+    const r = render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('未读条目 0')).toBeInTheDocument()
+    // R5-03: document root disables native scroll anchoring while SupportPage is mounted
+    expect(document.documentElement.style.overflowAnchor).toBe('none')
+
+    phase = 'hold_mixed'
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+    // Mark row 25 read AND insert arrival48 so aggregate stays 47 -> 47, commit summary via refreshSupportUnread
+    expect(mixed47.length).toBe(47)
+    await act(async () => {
+      await useAppStore.getState().refreshSupportUnread()
+    })
+    // Release stale held page 2 containing row 25 -> MUST be rejected even though total stayed 47 -> 47 (and trailing 500s)!
+    await act(async () => {
+      heldMixedPage2.resolve(sliceOf(stale47, stale47[19].key))
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox.mock.calls.length).toBeGreaterThanOrEqual(4))
+    expect(screen.queryByText('未读条目 25')).toBeNull()
+
+    r.unmount()
+    expect(document.documentElement.style.overflowAnchor).toBe('')
+
+    // --- Part B (R5-01): 4 consecutive paused stale batches (exhausting MAX_STALE_BG_RETRIES=3) NEVER commit row 25 ---
+    vi.resetAllMocks()
+    const datasets = [
+      [arrival47, ...base46], // 47 (batch 1)
+      [arrival47, ...base46.filter((x) => x.title !== '未读条目 45')], // 46 (batch 2)
+      [arrival47, ...base46.filter((x) => !['未读条目 45', '未读条目 44'].includes(x.title))], // 45 (batch 3)
+      [arrival47, ...base46.filter((x) => !['未读条目 45', '未读条目 44', '未读条目 43'].includes(x.title))], // 44 (batch 4, still has row 25!)
+    ]
+    const heldGates = [
+      deferred<UnifiedInboxResponse>(),
+      deferred<UnifiedInboxResponse>(),
+      deferred<UnifiedInboxResponse>(),
+      deferred<UnifiedInboxResponse>(),
+    ]
+    let batchIdx = -1
+    let initDone = false
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string }) => {
+      if (!initDone) {
+        initDone = true
+        return sliceOf(base46)
+      }
+      if (!params?.cursor) {
+        batchIdx += 1
+        if (batchIdx >= datasets.length) {
+          throw { response: { status: 500, data: { error: { message: 'trailing 500' } } } }
+        }
+        return sliceOf(datasets[batchIdx])
+      }
+      const idx = Math.min(batchIdx, heldGates.length - 1)
+      return heldGates[idx].promise
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('未读条目 0')).toBeInTheDocument()
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+
+    const summariesAfterRead = [46, 45, 44, 43]
+    for (let i = 0; i < 4; i += 1) {
+      await waitFor(() => expect(batchIdx).toBe(i))
+      await waitFor(() => expect(supportApi.listSupportInbox.mock.calls.length).toBeGreaterThanOrEqual(1 + (i + 1) * 2))
+      supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+        preSalesUnread: 0,
+        afterSalesUnread: summariesAfterRead[i],
+        platformTicketUnread: 0,
+        totalUnread: summariesAfterRead[i],
+      })
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+      })
+      await act(async () => {
+        heldGates[i].resolve(sliceOf(datasets[i], datasets[i][19].key))
+      })
+    }
+
+    // Badge is 43 and row 25 MUST NEVER have been admitted into the DOM even on the 4th stale batch!
+    expect(screen.getByTestId('support-all-unread')).toHaveTextContent('43')
+    expect(screen.queryByText('未读条目 25')).toBeNull()
+    currentScrollY = 0
+  })
 })

@@ -4576,11 +4576,14 @@ test('Phase 2 PR 5 R5: bottom-of-list row promotion stays pinned (both hasMore=t
   const rows46 = Array.from({ length: 46 }, (_, i) => makeRow(100 + i, `置顶测试 ${i}`, baseTs - i * 60_000))
   const deep160 = Array.from({ length: 160 }, (_, i) => makeRow(1000 + i, `连续流会话 ${i}`, baseTs - i * 60_000))
 
-  let scenario: 'r401_page1' | 'r401_all46' | 'r402_stream' = 'r401_page1'
+  let scenario: 'r401_page1' | 'r401_all46' | 'r402_stream' | 'r502_mixed' | 'r503_loadmore_spacer' = 'r401_page1'
   let promoteRow18 = false
   let promoteRow45 = false
   let streamArrivals = 0
   let streamDelayMs = 0
+  let r502State: 'init' | 'bg_hold' | 'fail_after' = 'init'
+  let releaseR502Page2: (() => void) | null = null
+  let r503Mutated = false
 
   const waitForEntrance = async () => {
     await page.evaluate(async () => {
@@ -4609,7 +4612,13 @@ test('Phase 2 PR 5 R5: bottom-of-list row promotion stays pinned (both hasMore=t
       if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
       if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
       if (p === '/api/support/unread-summary') {
-        const total = scenario === 'r402_stream' ? 160 + streamArrivals : 46
+        const total = scenario === 'r402_stream'
+          ? 160 + streamArrivals
+          : scenario === 'r502_mixed'
+            ? 47
+            : scenario === 'r503_loadmore_spacer'
+              ? 60
+              : 46
         return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total } })
       }
       if (p === '/api/support/inbox' && req.method() === 'GET') {
@@ -4636,6 +4645,32 @@ test('Phase 2 PR 5 R5: bottom-of-list row promotion stays pinned (both hasMore=t
             return makeRow(5000 + n, `连续新到 #${n}`, baseTs + n * 60_000)
           })
           dataset = [...arrivals, ...deep160]
+        } else if (scenario === 'r502_mixed') {
+          const arrival47 = makeRow(470, '抵消前47', baseTs + 120_000)
+          const stale47 = [arrival47, ...rows46]
+          if (r502State === 'init') {
+            dataset = rows46
+          } else if (r502State === 'bg_hold' && !cursor) {
+            dataset = stale47
+          } else if (r502State === 'bg_hold' && cursor === `after:${stale47[19].key}`) {
+            r502State = 'fail_after'
+            await new Promise<void>((res) => {
+              releaseR502Page2 = res
+            })
+            dataset = stale47
+          } else {
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'fail' } } })
+          }
+        } else if (scenario === 'r503_loadmore_spacer') {
+          const rows60 = deep160.slice(0, 60)
+          if (!r503Mutated) {
+            dataset = rows60
+          } else {
+            // Exact R5-03 scenario: remove indices 0..17 (18 rows above anchor) and 37..38 (2 rows below anchor).
+            // Page 1 becomes [18..36, 39] (20 rows, tail === row 39 === prevTail) with hasMore=true ->
+            // allocates 138px bottom spacer while keeping loadMore button visible on-screen!
+            dataset = [...rows60.slice(18, 37), ...rows60.slice(39)]
+          }
         }
 
         let startIdx = 0
@@ -4744,6 +4779,112 @@ test('Phase 2 PR 5 R5: bottom-of-list row promotion stays pinned (both hasMore=t
     // Must have ALREADY committed forward progress DURING the 6-event stream (not starved until after)!
     expect(sawMidStreamUpdate, 'R4-02 must commit forward progress during continuous event stream').toBe(true)
     await expect(page.locator('[data-inbox-key]').first()).toContainText('连续新到 #6', { timeout: 10_000 })
+
+    // 4) R5-03: Real mouse wheel upward after 69px temporary bottom spacer MUST move reading row by
+    //    EXACT wheel delta (no native CSS scroll-anchoring conflict!), and loadMore with spacer
+    //    allocated MUST collapse spacer to 0px while keeping reading row pinned!
+    scenario = 'r401_all46'
+    promoteRow45 = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForEntrance()
+    while (await page.getByTestId('support-inbox-load-more').isVisible().catch(() => false)) {
+      await page.getByTestId('support-inbox-load-more').click()
+      await page.waitForTimeout(80)
+    }
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(46)
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' }))
+    const wheelRow = page.locator('[data-inbox-key="support:140"]')
+    await expect(wheelRow).toBeVisible()
+    const wheelRowBeforePromote = await wheelRow.evaluate((el) => el.getBoundingClientRect().top)
+
+    promoteRow45 = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    const wheelRowAfterPromote = await wheelRow.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(wheelRowAfterPromote - wheelRowBeforePromote)).toBeLessThanOrEqual(1.5)
+    const spacerBeforeWheel = await page.getByTestId('support-inbox-scroll-spacer').evaluate((el) => el.getBoundingClientRect().height)
+    expect(spacerBeforeWheel).toBeGreaterThanOrEqual(60)
+
+    // Real Chromium wheel upward 25px -> reading row moves down by ~25px (NEVER 101px!)
+    await page.mouse.move(512, 320)
+    await page.mouse.wheel(0, -25)
+    await page.waitForTimeout(120)
+    const wheelRowAfter25 = await wheelRow.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs((wheelRowAfter25 - wheelRowAfterPromote) - 25), 'R5-03 wheel up 25px delta').toBeLessThanOrEqual(2)
+
+    // Real Chromium wheel upward 1px -> reading row moves down by ~1px (NEVER 77px!)
+    await page.mouse.wheel(0, -1)
+    await page.waitForTimeout(120)
+    const wheelRowAfter1 = await wheelRow.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs((wheelRowAfter1 - wheelRowAfter25) - 1), 'R5-03 wheel up 1px delta').toBeLessThanOrEqual(2)
+
+    // 5) R5-03b: Load 40 rows, trigger 138px bottom spacer allocation, click loadMore ->
+    //    spacer MUST collapse cleanly to 0px while reading row stays pinned (<= 1.5px)!
+    scenario = 'r503_loadmore_spacer'
+    r503Mutated = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForEntrance()
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' }))
+    const spacerRow = page.locator('[data-inbox-key="support:1035"]')
+    await expect(spacerRow).toBeVisible()
+    const spacerRowTopBefore = await spacerRow.evaluate((el) => el.getBoundingClientRect().top)
+
+    r503Mutated = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.locator('[data-inbox-key="support:1000"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    const spacerRowTopAfterSync = await spacerRow.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(spacerRowTopAfterSync - spacerRowTopBefore)).toBeLessThanOrEqual(1.5)
+    const spacerBeforeLoadMore = await page.getByTestId('support-inbox-scroll-spacer').evaluate((el) => el.getBoundingClientRect().height)
+    expect(spacerBeforeLoadMore, 'R5-03b precondition: 138px bottom spacer allocated').toBeGreaterThanOrEqual(130)
+
+    // Click visible loadMore while 138px spacer is present -> spacer resets to 0px AND reading row stays pinned!
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="support:1059"]')).toBeAttached()
+    const spacerAfterLoadMore = await page.getByTestId('support-inbox-scroll-spacer').evaluate((el) => el.getBoundingClientRect().height)
+    expect(spacerAfterLoadMore).toBe(0)
+    const spacerRowTopAfterLoadMore = await spacerRow.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(spacerRowTopAfterLoadMore - spacerRowTopAfterSync), 'R5-03b loadMore with spacer shift').toBeLessThanOrEqual(1.5)
+
+    // 6) R5-02: Mixed +1 arrival & -1 read (identical 47 -> 47 count via all.visible/useNavBadgeSync)
+    //    must reject stale held page 2 containing row 25 even when trailing refresh returns 500!
+    scenario = 'r502_mixed'
+    r502State = 'init'
+    releaseR502Page2 = null
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => window.scrollTo({ top: 500, behavior: 'auto' }))
+
+    r502State = 'bg_hold'
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => releaseR502Page2 !== null).toBe(true)
+
+    // Trigger second visibilitychange -> useNavBadgeSync commits 47 -> 47 summary past bg1 token
+    const summaryDone = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await summaryDone
+    await page.waitForTimeout(50)
+
+    // Release stale held page 2 containing row 25 -> MUST NOT admit row 25!
+    releaseR502Page2!()
+    await page.waitForTimeout(250)
+    await expect(page.locator('[data-inbox-key="support:125"]')).toHaveCount(0)
   } finally {
     await ctx.close()
   }

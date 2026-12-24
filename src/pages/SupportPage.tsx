@@ -47,7 +47,6 @@ import {
 import type {
   InboxChannelFilter,
   InboxStatusFilter,
-  SupportUnreadSummary,
   UnifiedInboxItem,
   UnifiedInboxResponse,
 } from '../types/support'
@@ -96,38 +95,12 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-function mergePeakUnreadSummary(
-  prev: SupportUnreadSummary | null,
-  next: SupportUnreadSummary,
-): SupportUnreadSummary {
-  if (!prev) return { ...next }
-  return {
-    preSalesUnread: Math.max(prev.preSalesUnread, next.preSalesUnread),
-    afterSalesUnread: Math.max(prev.afterSalesUnread, next.afterSalesUnread),
-    platformTicketUnread: Math.max(prev.platformTicketUnread, next.platformTicketUnread),
-    totalUnread: Math.max(prev.totalUnread, next.totalUnread),
-  }
-}
-
-function hasUnreadReducedRelativeTo(
-  batchPeak: SupportUnreadSummary,
-  latestStore: SupportUnreadSummary,
-): boolean {
-  return (
-    latestStore.totalUnread < batchPeak.totalUnread
-    || latestStore.preSalesUnread < batchPeak.preSalesUnread
-    || latestStore.afterSalesUnread < batchPeak.afterSalesUnread
-    || latestStore.platformTicketUnread < batchPeak.platformTicketUnread
-  )
-}
-
 export default function SupportPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
   const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
   const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
-  const getSupportUnreadDecreaseEpoch = useAppStore((s) => s.getSupportUnreadDecreaseEpoch)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
   const [channel, setChannel] = useState<InboxChannelFilter>(() => parseInboxChannelParam(searchParams))
@@ -382,6 +355,19 @@ export default function SupportPage() {
     return { candidates, prevItems: currentItems.slice(), prevScrollTop: scrollTop }
   }, [])
 
+  // R5-03: Disable native CSS Scroll Anchoring on the document scrollport while SupportPage
+  // manages its own synchronous pixel-exact scroll anchoring & temporary bottom spacer, so
+  // Chromium never double-adjusts wheel-up scrolling or loadMore spacer collapse against footer/rows.
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
+    const root = document.documentElement
+    const prevOverflowAnchor = root.style.overflowAnchor
+    root.style.overflowAnchor = 'none'
+    return () => {
+      root.style.overflowAnchor = prevOverflowAnchor
+    }
+  }, [])
+
   // Restore exact pixel scroll position synchronously BEFORE browser paint whenever a background
   // refresh shifts rows above the user's reading viewport (handles BOTH insertions AND removals, P1-05).
   useLayoutEffect(() => {
@@ -515,11 +501,9 @@ export default function SupportPage() {
       setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     }
 
-    const batchStartUnreadToken = beginSupportUnreadRequest()
-    const startUnreadDecreaseEpoch = getSupportUnreadDecreaseEpoch()
+    let batchStartUnreadToken = 0
+    let unreadToken = 0
     const startLoadMoreCommitSeq = loadMoreCommitSeqRef.current
-    let unreadToken = batchStartUnreadToken
-    let batchPeakUnread: SupportUnreadSummary | null = null
     const isStillValid = () => {
       if (reqGen !== queryGenRef.current) return false
       if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return false
@@ -528,40 +512,40 @@ export default function SupportPage() {
     }
     const abortIfStaleBatch = (): boolean => {
       if (!background) return false
-      // R3-01 / R4-02: Only abort a background batch when committing it could actually regress
-      // newer state — i.e., either:
-      // 1) A manual `loadMore` committed a newer list snapshot after this batch began, OR
-      // 2) A newer unread summary committed AND an unread counter decreased (either via the
-      //    monotonic `unreadDecreaseEpoch` or relative to this batch's observed unread summary),
-      //    meaning a conversation was marked read after this batch began.
-      // Pure arrival streams (where navbar `refreshSupportUnread()` only increases unread totals)
-      // NEVER abort in-flight multi-page refreshes; the current batch commits forward progress
-      // (without regressing the higher nav badge) and the coalesced trailing refresh follows up.
+      // R3-01 / R4-02 / R5-01 / R5-02:
+      // 1) If a manual `loadMore` committed a newer list snapshot after this background batch began,
+      //    always reject this batch so stale pages never overwrite newer pagination results.
+      // 2) Under `unreadOnly=true`, row membership itself is unread state, so ANY newer committed
+      //    unread summary (even when +1 arrival and -1 read cancel out to the same total, R5-02)
+      //    invalidates this batch. Under `unreadOnly=false` (e.g. `all` / `status=active`, R4-02),
+      //    marking a row read does not remove it from the list, so concurrent navbar
+      //    `refreshSupportUnread()` never starves continuous multi-page refreshes.
+      // 3) Retry budget ONLY bounds automatic immediate restarts — NEVER admits a known-stale batch
+      //    into the DOM (R5-01).
       const loadMoreAdvanced = loadMoreCommitSeqRef.current !== startLoadMoreCommitSeq
-      const unreadStaleWithDecrease =
-        isSupportUnreadRequestStale(batchStartUnreadToken)
-        && (
-          getSupportUnreadDecreaseEpoch() !== startUnreadDecreaseEpoch
-          || (
-            batchPeakUnread !== null
-            && hasUnreadReducedRelativeTo(batchPeakUnread, useAppStore.getState().supportUnreadSummary)
-          )
-        )
-      if (!loadMoreAdvanced && !unreadStaleWithDecrease) {
+      const unreadInvalidatedFilteredBatch =
+        unreadOnly && isSupportUnreadRequestStale(batchStartUnreadToken)
+      if (!loadMoreAdvanced && !unreadInvalidatedFilteredBatch) {
         return false
       }
       if (staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
         staleBackgroundRetriesRef.current += 1
         trailingBackgroundRefreshRef.current = true
-        return true
       }
-      // Bounded progress guarantee: after MAX_STALE_BG_RETRIES consecutive restarts, allow this
-      // batch to commit forward progress and schedule one trailing revalidation instead of starving.
-      trailingBackgroundRefreshRef.current = true
-      return false
+      return true
     }
 
     try {
+      if (background) {
+        // Yield one microtask before reserving `batchStartUnreadToken` so any parent
+        // `useNavBadgeSync` `refreshSupportUnread()` triggered in the SAME synchronous `cs.buyer` /
+        // `all.visible` dispatch reserves its token first and never self-poisons this batch.
+        await Promise.resolve()
+        if (!isStillValid()) return
+      }
+      batchStartUnreadToken = beginSupportUnreadRequest()
+      unreadToken = batchStartUnreadToken
+
       const firstPage = await listSupportInbox({
         channel,
         status,
@@ -593,7 +577,6 @@ export default function SupportPage() {
         return
       }
 
-      batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, firstPage.unreadSummary)
       if (abortIfStaleBatch()) return
 
       // Background reconciliation (R1-03, R1-04, R2-02..05, R3-01..03, R4-01..02):
@@ -674,7 +657,6 @@ export default function SupportPage() {
           cursor: prevCursor,
         })
         if (!isStillValid()) return
-        batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, nextPage.unreadSummary)
         if (abortIfStaleBatch()) return
 
         const beforeLen = combinedItems.length
@@ -780,7 +762,6 @@ export default function SupportPage() {
     beginSupportUnreadRequest,
     captureVisibleAnchors,
     evictOnAccessError,
-    getSupportUnreadDecreaseEpoch,
     isSupportUnreadRequestStale,
     setBottomSpacerPx,
     setHasNewActivity,
@@ -904,6 +885,9 @@ export default function SupportPage() {
   const loadMore = useCallback(() => loadMoreInternal(0), [loadMoreInternal])
 
   const handleBuyerSync = useCallback(() => {
+    if (!backgroundInFlightRef.current) {
+      staleBackgroundRetriesRef.current = 0
+    }
     void loadInbox({ background: true })
   }, [loadInbox])
 
@@ -984,7 +968,11 @@ export default function SupportPage() {
   }
 
   return (
-    <div className="fade-in max-w-3xl mx-auto" data-testid="support-page">
+    <div
+      className="fade-in max-w-3xl mx-auto"
+      style={{ overflowAnchor: 'none' }}
+      data-testid="support-page"
+    >
       <div className="flex items-center justify-between gap-3 mb-4">
         <h1 className="font-heading text-xl font-bold text-[var(--color-text)] flex items-center gap-2">
           <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />客服消息
