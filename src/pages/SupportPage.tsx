@@ -78,6 +78,7 @@ interface ScopedInboxState {
   snapshotFirstPageUnreadSummary: SupportUnreadSummary
   snapshotUnreadToken: number
   snapshotCommitVersion: number
+  snapshotRefreshEpoch: number
   /** True when a later page or external summary commit exceeded page 1's unread count (top-of-list arrival missed by page 1, R14-02 / R17-01). */
   snapshotHasUnfetchedTopArrival?: boolean
 }
@@ -189,7 +190,11 @@ export default function SupportPage() {
   const [inboxState, setInboxState] = useState<ScopedInboxState | null>(null)
   const [errorState, setErrorState] = useState<{ sessionKey: string | null; message: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
+  const [loadMoreErrorState, setLoadMoreErrorState] = useState<{
+    sessionKey: string | null
+    queryKey: string
+    message: string
+  } | null>(null)
   const [reconcileRetryState, setReconcileRetryState] = useState<{
     sessionKey: string | null
     queryKey: string
@@ -233,6 +238,13 @@ export default function SupportPage() {
     queryKey: string
     minPages: number
   } | null>(null)
+  const unresolvedManualReconcileRef = useRef<{
+    sessionKey: string | null
+    queryKey: string
+    refreshEpoch: number
+    minPages: number
+  } | null>(null)
+  const lastExhaustedSummaryReconcileKeyRef = useRef<string | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
   const bottomSpacerRef = useRef<HTMLDivElement | null>(null)
   const bottomSpacerPxRef = useRef(0)
@@ -252,6 +264,12 @@ export default function SupportPage() {
       ? inboxState
       : null
   const error = errorState && errorState.sessionKey === currentSessionKey ? errorState.message : null
+  const loadMoreError =
+    loadMoreErrorState
+    && loadMoreErrorState.sessionKey === currentSessionKey
+    && loadMoreErrorState.queryKey === currentQueryKey
+      ? loadMoreErrorState.message
+      : null
   const pendingReconcileRetryMinPages =
     reconcileRetryState
     && reconcileRetryState.sessionKey === currentSessionKey
@@ -260,7 +278,19 @@ export default function SupportPage() {
       : null
   const filterSheetOpen = filterSheetState.sessionKey === currentSessionKey ? filterSheetState.open : false
   const hasNewActivity = newActivityState.sessionKey === currentSessionKey ? newActivityState.visible : false
-  inboxStateRef.current = activeInbox
+  if (
+    !activeInbox
+    || !inboxStateRef.current
+    || inboxStateRef.current.sessionKey !== currentSessionKey
+    || inboxStateRef.current.queryKey !== currentQueryKey
+    || activeInbox.snapshotRefreshEpoch > inboxStateRef.current.snapshotRefreshEpoch
+    || (
+      activeInbox.snapshotRefreshEpoch === inboxStateRef.current.snapshotRefreshEpoch
+      && activeInbox.loadedPages >= inboxStateRef.current.loadedPages
+    )
+  ) {
+    inboxStateRef.current = activeInbox
+  }
 
   const setBottomSpacerPx = useCallback((px: number) => {
     const clamped = Math.max(0, Math.ceil(px))
@@ -365,9 +395,11 @@ export default function SupportPage() {
     setInboxState(null)
     setErrorState(null)
     setLoadingMore(false)
-    setLoadMoreError(null)
+    setLoadMoreErrorState(null)
     reconcileRetryStateRef.current = null
     setReconcileRetryState(null)
+    unresolvedManualReconcileRef.current = null
+    lastExhaustedSummaryReconcileKeyRef.current = null
     setNewActivityState({ sessionKey: currentSessionKey, visible: false })
     setFilterSheetState({ sessionKey: currentSessionKey, open: false })
     setSearchInputState({ sessionKey: currentSessionKey, value: '' })
@@ -402,9 +434,11 @@ export default function SupportPage() {
     inboxStateRef.current = null
     setInboxState(null)
     setLoadingMore(false)
-    setLoadMoreError(null)
+    setLoadMoreErrorState(null)
     reconcileRetryStateRef.current = null
     setReconcileRetryState(null)
+    unresolvedManualReconcileRef.current = null
+    lastExhaustedSummaryReconcileKeyRef.current = null
     setNewActivityState({ sessionKey: reqSessionKey, visible: false })
     setErrorState({ sessionKey: reqSessionKey, message })
   }, [setBottomSpacerPx])
@@ -650,14 +684,23 @@ export default function SupportPage() {
       pendingAnchorRef.current = null
       setBottomSpacerPx(0)
       setLoadingMore(false)
-      setLoadMoreError(null)
+      setLoadMoreErrorState(null)
       reconcileRetryStateRef.current = null
       setReconcileRetryState(null)
+      unresolvedManualReconcileRef.current = null
+      lastExhaustedSummaryReconcileKeyRef.current = null
       setHasNewActivity(false)
       setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     }
 
     let startCommitVersion = getSupportUnreadCommitVersion()
+    if (background) {
+      const snap = inboxStateRef.current
+      if (snap && !snap.hasMore && snap.sessionKey === reqSessionKey && snap.queryKey === reqQueryKey) {
+        lastExhaustedSummaryReconcileKeyRef.current =
+          `${snap.sessionKey ?? ''}|${snap.queryKey}|${snap.snapshotCommitVersion}|${startCommitVersion}`
+      }
+    }
     let startStoreSummary = useAppStore.getState().supportUnreadSummary
     let startInvalidationSeq = snapshotInvalidationSeqRef.current
     let selfLatchedInvalidation = false
@@ -851,7 +894,11 @@ export default function SupportPage() {
         const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
         reconcileRetryStateRef.current = nextRetryState
         setReconcileRetryState(nextRetryState)
-        setLoadMoreError('会话状态已更新，请点击重试同步列表')
+        setLoadMoreErrorState({
+          sessionKey: reqSessionKey,
+          queryKey: reqQueryKey,
+          message: '会话状态已更新，请点击重试同步列表',
+        })
       }
       return true
     }
@@ -928,6 +975,7 @@ export default function SupportPage() {
           snapshotFirstPageUnreadSummary: { ...fgFirstPage.unreadSummary },
           snapshotUnreadToken: unreadToken,
           snapshotCommitVersion: getSupportUnreadCommitVersion(),
+          snapshotRefreshEpoch: refreshEpochRef.current,
           snapshotHasUnfetchedTopArrival: fgHasUnfetchedTopArrival,
         }
         inboxStateRef.current = nextInboxState
@@ -1117,6 +1165,7 @@ export default function SupportPage() {
       staleBackgroundRetriesRef.current = 0
       refreshEpochRef.current += 1
       observedSnapshotPeakRef.current = null
+      unresolvedManualReconcileRef.current = null
       reconciledInvalidationSeqRef.current = Math.max(reconciledInvalidationSeqRef.current, startInvalidationSeq)
       const committedSnapshotPeak =
         isSupportUnreadRequestStale(unreadToken) || getSupportUnreadCommitVersion() !== startCommitVersion
@@ -1131,20 +1180,21 @@ export default function SupportPage() {
       const hasUnfetchedTopArrival = hasAnyUnreadDecrease(committedSnapshotPeak, firstPage.unreadSummary)
       syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
-      setLoadMoreError(null)
+      setLoadMoreErrorState(null)
       reconcileRetryStateRef.current = null
       setReconcileRetryState(null)
-      // R14-02 / R17-01: If a later page OR external unread summary exceeded page 1's unread count
-      // while reaching the end of the cursor range (`!combinedHasMore`), a brand-new conversation
+      // R14-02 / R17-01 / R19-04: If a later page OR external unread summary exceeded page 1's unread
+      // count while reaching the end of the cursor range (`!combinedHasMore`), a brand-new conversation
       // arrived above page 1 during the batch. Schedule a trailing refresh immediately so the new
-      // top conversation is never stranded behind a hidden "加载更多" button (and preserve any
-      // in-flight manual pagination's requested page depth).
+      // top conversation is never stranded behind a hidden "加载更多" button, preserving both requested
+      // pagination depth and error-reporting/retry ownership across chained user-triggered reconciliations!
       if (!combinedHasMore && hasUnfetchedTopArrival) {
         trailingBackgroundRefreshRef.current = true
-        if (activeLoadMoreTokenRef.current !== null) {
+        if (activeLoadMoreTokenRef.current !== null || effectiveReportLoadMoreError) {
           pendingBackgroundMinPagesRef.current = Math.max(
             pendingBackgroundMinPagesRef.current,
-            prevLatest.loadedPages + 1,
+            effectiveMinPages,
+            activeLoadMoreTokenRef.current !== null ? prevLatest.loadedPages + 1 : fetchedPages,
           )
           pendingBackgroundReportLoadMoreErrorRef.current = true
         }
@@ -1194,6 +1244,7 @@ export default function SupportPage() {
         snapshotFirstPageUnreadSummary: { ...firstPage.unreadSummary },
         snapshotUnreadToken: unreadToken,
         snapshotCommitVersion: getSupportUnreadCommitVersion(),
+        snapshotRefreshEpoch: refreshEpochRef.current,
         snapshotHasUnfetchedTopArrival: hasUnfetchedTopArrival,
       }
       inboxStateRef.current = nextInboxState
@@ -1231,7 +1282,11 @@ export default function SupportPage() {
         const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
         reconcileRetryStateRef.current = nextRetryState
         setReconcileRetryState(nextRetryState)
-        setLoadMoreError(getApiErrorMessage(err, '加载更多失败，请重试'))
+        setLoadMoreErrorState({
+          sessionKey: reqSessionKey,
+          queryKey: reqQueryKey,
+          message: getApiErrorMessage(err, '加载更多失败，请重试'),
+        })
       }
     } finally {
       if (background && reqGen === queryGenRef.current && bgSeq === backgroundSeqRef.current) {
@@ -1337,7 +1392,7 @@ export default function SupportPage() {
     const token = ++loadMoreTokenRef.current
     activeLoadMoreTokenRef.current = token
     setLoadingMore(true)
-    setLoadMoreError(null)
+    setLoadMoreErrorState(null)
 
     // R8-02 / R14-01 / R15-02 / R18-02: If the currently rendered pages were already invalidated by a
     // demonstrated unread decrease, have a confirmed unfetched top-of-list arrival, OR have a failed
@@ -1514,6 +1569,16 @@ export default function SupportPage() {
           )
         ) {
           reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
+        } else if (!latest.hasMore) {
+          // R19-01: Remember the unresolved user pagination intent for this exhausted snapshot so if
+          // an independent summary commits a top arrival right after this stale response settles, the
+          // follow-up reconciliation preserves pagination depth & error-retry ownership.
+          unresolvedManualReconcileRef.current = {
+            sessionKey: reqSessionKey,
+            queryKey: reqQueryKey,
+            refreshEpoch: refreshEpochRef.current,
+            minPages: Math.max(latest.loadedPages, startLoadedPages + 1),
+          }
         }
       } else {
         const manualHasUnfetchedTopArrival = hasAnyUnreadDecrease(
@@ -1545,6 +1610,7 @@ export default function SupportPage() {
               snapshotFirstPageUnreadSummary: prev.snapshotFirstPageUnreadSummary,
               snapshotUnreadToken: unreadToken,
               snapshotCommitVersion: nextCommitVersion,
+              snapshotRefreshEpoch: prev.snapshotRefreshEpoch,
               snapshotHasUnfetchedTopArrival: prev.snapshotHasUnfetchedTopArrival || manualHasUnfetchedTopArrival,
             }
             inboxStateRef.current = nextState
@@ -1565,7 +1631,55 @@ export default function SupportPage() {
         evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'))
         return
       }
-      setLoadMoreError(getApiErrorMessage(err, '加载更多失败，请重试'))
+      // R19-02: Re-check the latest snapshot on direct pagination failure. When a background commit
+      // already exhausted the cursor (`!hasMore || !nextCursor`), retain an explicit retry action
+      // whenever reconciliation is still needed (and never leave an un-retryable error banner if a
+      // newer snapshot already reconciled cleanly).
+      const latest = inboxStateRef.current
+      if (
+        latest
+        && latest.sessionKey === reqSessionKey
+        && latest.queryKey === reqQueryKey
+        && (!latest.hasMore || !latest.nextCursor)
+      ) {
+        const activeObservedPeakOnError = getActiveObservedPeak(latest)?.peak ?? null
+        const storeLatestEffectivePeak =
+          isSupportUnreadRequestStale(latest.snapshotUnreadToken)
+          || getSupportUnreadCommitVersion() !== latest.snapshotCommitVersion
+            ? mergePeakUnreadSummary(latest.snapshotUnreadSummary, useAppStore.getState().supportUnreadSummary)
+            : latest.snapshotUnreadSummary
+        const latestEffectivePeak = activeObservedPeakOnError
+          ? mergePeakUnreadSummary(storeLatestEffectivePeak, activeObservedPeakOnError)
+          : storeLatestEffectivePeak
+        const needsReconcileRetry =
+          isSnapshotInvalidatedByUnread(latest)
+          || Boolean(latest.snapshotHasUnfetchedTopArrival)
+          || hasAnyUnreadDecrease(latestEffectivePeak, latest.snapshotFirstPageUnreadSummary)
+          || snapshotInvalidationSeqRef.current !== startInvalidationSeq
+        if (needsReconcileRetry) {
+          const retryMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
+          const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
+          reconcileRetryStateRef.current = nextRetryState
+          setReconcileRetryState(nextRetryState)
+          setLoadMoreErrorState({
+            sessionKey: reqSessionKey,
+            queryKey: reqQueryKey,
+            message: getApiErrorMessage(err, '加载更多失败，请重试'),
+          })
+        } else if (refreshEpochRef.current === startRefreshEpoch) {
+          setLoadMoreErrorState({
+            sessionKey: reqSessionKey,
+            queryKey: reqQueryKey,
+            message: getApiErrorMessage(err, '加载更多失败，请重试'),
+          })
+        }
+      } else {
+        setLoadMoreErrorState({
+          sessionKey: reqSessionKey,
+          queryKey: reqQueryKey,
+          message: getApiErrorMessage(err, '加载更多失败，请重试'),
+        })
+      }
     } finally {
       // P2-06: Only the owning pagination token may release the loading lock.
       if (activeLoadMoreTokenRef.current === token) {
@@ -1626,7 +1740,7 @@ export default function SupportPage() {
       staleBackgroundRetriesRef.current = 0
     }
     setLoadingMore(true)
-    setLoadMoreError(null)
+    setLoadMoreErrorState(null)
     reconcileRetryStateRef.current = null
     setReconcileRetryState(null)
     try {
@@ -1654,6 +1768,53 @@ export default function SupportPage() {
   useNotificationInvalidation('all.visible', handleBuyerSync)
   useCsDegradedPolling({ enabled: true, onPoll: handleBuyerSync })
 
+  // R19-01: When the rendered snapshot has already exhausted its cursor (`!hasMore`, so "加载更多" is
+  // hidden), an independent authoritative unread summary commit strictly above `snapshotFirstPageUnreadSummary`
+  // proves an unfetched top-of-list arrival (including when the summary arrives after an older manual
+  // pagination response already settled). Reconcile once per (session, query, snapshot, commitVersion)
+  // while deferring to any already-running background refresh (e.g. same-tick `all.visible` / `cs.buyer`).
+  useEffect(() => {
+    if (
+      !activeInbox
+      || activeInbox.hasMore
+      || activeInbox.snapshotRefreshEpoch !== refreshEpochRef.current
+      || foregroundLoadingRef.current
+      || backgroundInFlightRef.current
+    ) {
+      return
+    }
+    const commitVersion = getSupportUnreadCommitVersion()
+    if (commitVersion === activeInbox.snapshotCommitVersion) {
+      return
+    }
+    if (!hasAnyUnreadDecrease(unreadSummary, activeInbox.snapshotFirstPageUnreadSummary)) {
+      return
+    }
+    const reconcileKey = `${activeInbox.sessionKey ?? ''}|${activeInbox.queryKey}|${activeInbox.snapshotCommitVersion}|${commitVersion}`
+    if (lastExhaustedSummaryReconcileKeyRef.current === reconcileKey) {
+      return
+    }
+    lastExhaustedSummaryReconcileKeyRef.current = reconcileKey
+    const unresolved = unresolvedManualReconcileRef.current
+    const matchesUnresolved =
+      unresolved !== null
+      && unresolved.sessionKey === activeInbox.sessionKey
+      && unresolved.queryKey === activeInbox.queryKey
+      && unresolved.refreshEpoch === refreshEpochRef.current
+    if (matchesUnresolved) {
+      unresolvedManualReconcileRef.current = null
+    }
+    const preserveErrorReport = activeLoadMoreTokenRef.current !== null || matchesUnresolved
+    const minPages = matchesUnresolved
+      ? Math.max(activeInbox.loadedPages, unresolved.minPages)
+      : activeInbox.loadedPages
+    void loadInboxRef.current({
+      background: true,
+      minPages,
+      reportLoadMoreError: preserveErrorReport,
+    })
+  }, [activeInbox, unreadSummary, getSupportUnreadCommitVersion])
+
   useEffect(() => {
     void loadInbox()
     return () => {
@@ -1669,6 +1830,8 @@ export default function SupportPage() {
       loadMoreTokenRef.current += 1
       activeLoadMoreTokenRef.current = null
       reconcileRetryStateRef.current = null
+      unresolvedManualReconcileRef.current = null
+      lastExhaustedSummaryReconcileKeyRef.current = null
       foregroundLoadingRef.current = false
       deferredBackgroundRefreshRef.current = false
     }
@@ -1906,50 +2069,52 @@ export default function SupportPage() {
             </div>
           ))}
         </div>
-      ) : activeInbox.items.length === 0 ? (
-        <div className="card">
-          <EmptyState
-            icon={channel === 'pre_sales' ? MessageCircle : Headset}
-            spotIcon="empty-support"
-            title={hasSearchOrFilter ? '未找到匹配的会话' : channel === 'pre_sales' ? '暂无售前咨询' : '暂无客服消息'}
-            description={
-              hasSearchOrFilter
-                ? '可以尝试更换关键词或清除筛选条件。'
-                : channel === 'pre_sales'
-                  ? '在支持售前咨询的商品详情页或店铺页点击「售前咨询」，对话将保存在这里。'
-                  : '售前咨询、订单售后与平台工单都会统一汇总在这里。'
-            }
-          />
-        </div>
       ) : (
         <>
-          <ul
-            ref={listRef}
-            className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden"
-            data-testid="support-im-list"
-          >
-            {activeInbox.items.map((item) => {
-              const isMerchantChannel = item.channel === 'pre_sales' || item.channel === 'after_sales'
-              return (
-                <li key={item.key} data-inbox-key={item.key}>
-                  <ImConversationRow
-                    to={item.routePath}
-                    testId={item.channel === 'pre_sales' ? 'presales-conversation-row' : 'support-ticket-row'}
-                    avatarKind={isMerchantChannel ? 'merchant' : 'platform'}
-                    avatarName={isMerchantChannel ? (item.merchantName || item.title) : '平台客服'}
-                    merchantAvatarUrl={isMerchantChannel ? item.merchantAvatarUrl : null}
-                    title={item.title}
-                    subtitle={item.subtitle}
-                    activityAt={item.lastVisibleActivityAt}
-                    statusPrefix={getUnifiedInboxStatusPrefix(item)}
-                    preview={resolveUnifiedInboxPreview(item)}
-                    unreadCount={item.unreadCount}
-                    showReadCue={isMerchantChannel && item.readByCounterparty === true}
-                  />
-                </li>
-              )
-            })}
-          </ul>
+          {activeInbox.items.length === 0 ? (
+            <div className="card">
+              <EmptyState
+                icon={channel === 'pre_sales' ? MessageCircle : Headset}
+                spotIcon="empty-support"
+                title={hasSearchOrFilter ? '未找到匹配的会话' : channel === 'pre_sales' ? '暂无售前咨询' : '暂无客服消息'}
+                description={
+                  hasSearchOrFilter
+                    ? '可以尝试更换关键词或清除筛选条件。'
+                    : channel === 'pre_sales'
+                      ? '在支持售前咨询的商品详情页或店铺页点击「售前咨询」，对话将保存在这里。'
+                      : '售前咨询、订单售后与平台工单都会统一汇总在这里。'
+                }
+              />
+            </div>
+          ) : (
+            <ul
+              ref={listRef}
+              className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden"
+              data-testid="support-im-list"
+            >
+              {activeInbox.items.map((item) => {
+                const isMerchantChannel = item.channel === 'pre_sales' || item.channel === 'after_sales'
+                return (
+                  <li key={item.key} data-inbox-key={item.key}>
+                    <ImConversationRow
+                      to={item.routePath}
+                      testId={item.channel === 'pre_sales' ? 'presales-conversation-row' : 'support-ticket-row'}
+                      avatarKind={isMerchantChannel ? 'merchant' : 'platform'}
+                      avatarName={isMerchantChannel ? (item.merchantName || item.title) : '平台客服'}
+                      merchantAvatarUrl={isMerchantChannel ? item.merchantAvatarUrl : null}
+                      title={item.title}
+                      subtitle={item.subtitle}
+                      activityAt={item.lastVisibleActivityAt}
+                      statusPrefix={getUnifiedInboxStatusPrefix(item)}
+                      preview={resolveUnifiedInboxPreview(item)}
+                      unreadCount={item.unreadCount}
+                      showReadCue={isMerchantChannel && item.readByCounterparty === true}
+                    />
+                  </li>
+                )
+              })}
+            </ul>
+          )}
 
           {loadMoreError && (
             <p className="mt-3 text-center text-xs text-[var(--color-danger)]" role="alert">
