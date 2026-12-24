@@ -3660,4 +3660,269 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       r.unmount()
     }
   })
+
+  it('R14 R13-01: background page-1 decrease latches invalidation BEFORE awaiting page 2 so concurrent manual Load More (before or after page 1, whether page 2 fails 500 or succeeds) never appends onto stale snapshot', async () => {
+    const base40 = Array.from({ length: 40 }, (_, i) => makeRow(700 + i, { title: `R13多页项 ${i}` }))
+    const row101 = makeRow(9101, {
+      key: 'support:9101',
+      sourceId: 9101,
+      title: 'R13多页已读 #101',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const row102 = makeRow(9102, {
+      key: 'support:9102',
+      sourceId: 9102,
+      title: 'R13多页新到 #102',
+      lastVisibleActivityAt: '2026-12-24T10:05:00.000Z',
+    })
+    const ds41Old = [row101, ...base40]
+    const ds40AfterRead = [...base40]
+    const ds41Fresh = [row102, ...base40]
+
+    // Sub-case A (exact R13-01): 2 loaded pages (40/41 incl. #101); bg page 1 returns 40 (#101 gone),
+    // bg page 2 is held; #102 arrives (41) and user clicks Load More BEFORE bg page 2 fails 500 ->
+    // MUST NOT send old #738 cursor! Coalesced top reconciliation runs after bg page 2 fails -> 41 rows headed by #102!
+    {
+      vi.resetAllMocks()
+      const heldNav40 = deferred<{
+        preSalesUnread: number
+        afterSalesUnread: number
+        platformTicketUnread: number
+        totalUnread: number
+      }>()
+      const heldBgP2 = deferred<UnifiedInboxResponse>()
+      supportApi.getSupportUnreadSummary.mockImplementationOnce(() => heldNav40.promise)
+      supportApi.listSupportInbox
+        // Call 1: initial page 1 (ds41Old[0..19], 41)
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Call 2: manual page 2 (ds41Old[20..39], 41) -> 40 rendered rows ending at #738
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Call 3: bg page 1 returns 40 (excluding #101!) -> MUST synchronously latch invalidation!
+        .mockResolvedValueOnce(inboxResponse(ds40AfterRead.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds40AfterRead[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
+        }))
+        // Call 4: bg page 2 (held, later rejects 500)
+        .mockImplementationOnce(() => heldBgP2.promise)
+        // Calls 5, 6, 7: coalesced 3-page top reconciliation (NO #738 cursor!) -> ds41Fresh (41 rows headed by #102)
+        .mockResolvedValueOnce(inboxResponse(ds41Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Fresh.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Fresh[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Fresh.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R13多页已读 #101') && text.includes('R13多页项 39')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R13多页已读 #101')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R13多页项 38')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(40)
+
+      // Trigger visibility refresh: navbar summary held, bg page 1 returns 40, bg page 2 held
+      let pendingNav!: Promise<void>
+      await act(async () => {
+        pendingNav = useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+
+      // #102 arrives (41); click Load More WHILE bg page 2 is still held -> MUST NOT call API with old cursor!
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4)
+      expect(screen.queryByText('R13多页项 39')).toBeNull()
+
+      // Release navbar (40), then fail held bg page 2 (500) -> coalesced top reconciliation runs (Calls 5..7)
+      await act(async () => {
+        heldNav40.resolve({ preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 })
+        await pendingNav
+      })
+      await act(async () => {
+        heldBgP2.reject({ response: { status: 500, data: { error: { message: '后台页2失败500' } } } })
+      })
+
+      expect(await screen.findByText('R13多页新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R13多页已读 #101')).toBeNull())
+      obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        5,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, 'R13-01A: stale #101 must NEVER coexist with appended #739').toBe(false)
+      expect(screen.getByText('R13多页项 39')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(41)
+      r.unmount()
+    }
+
+    // Sub-case B (pre-click sibling): user clicks Load More FIRST (held manual page 3), THEN bg page 1 returns 40
+    // while bg page 2 is held, THEN manual page 3 resolves with 41 -> MUST NOT append #739 onto stale #101!
+    {
+      vi.resetAllMocks()
+      const heldManualP3 = deferred<UnifiedInboxResponse>()
+      const heldBgP2 = deferred<UnifiedInboxResponse>()
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockImplementationOnce(() => heldManualP3.promise)
+        .mockResolvedValueOnce(inboxResponse(ds40AfterRead.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds40AfterRead[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
+        }))
+        .mockImplementationOnce(() => heldBgP2.promise)
+        .mockResolvedValueOnce(inboxResponse(ds41Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Fresh.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Fresh[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Fresh.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R13多页已读 #101') && text.includes('R13多页项 39')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R13多页已读 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R13多页项 38')).toBeInTheDocument()
+
+      // Hold manual page 3 BEFORE bg page 1 arrives
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      // Trigger bg refresh -> bg page 1 returns 40 & latches invalidation, bg page 2 is held
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(5))
+
+      // Resolve held manual page 3 with rebound summary 41 -> MUST see latched invalidation & NOT append #739!
+      await act(async () => {
+        heldManualP3.resolve(inboxResponse(ds41Fresh.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+      })
+      expect(screen.queryByText('R13多页项 39')).toBeNull()
+
+      // Release held bg page 2 (200) -> aborts cleanly due to newer invalidation & runs 3-page top reconciliation!
+      await act(async () => {
+        heldBgP2.resolve(inboxResponse(ds40AfterRead.slice(20, 40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
+        }))
+      })
+
+      expect(await screen.findByText('R13多页新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R13多页已读 #101')).toBeNull())
+      obs.disconnect()
+      expect(sawStaleMix, 'R13-01B: pre-clicked manual page 3 must NEVER coexist with stale #101').toBe(false)
+      expect(screen.getByText('R13多页项 39')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(41)
+      r.unmount()
+    }
+
+    // Sub-case C (bg page 2 succeeds 200 without self-aborting): bg page 1 returns 40 (latches),
+    // bg page 2 succeeds 200 -> commits 40 rows without #101 cleanly and reconciles invalidation!
+    {
+      vi.resetAllMocks()
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds40AfterRead.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds40AfterRead[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds40AfterRead.slice(20, 40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
+        }))
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R13多页已读 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R13多页项 38')).toBeInTheDocument()
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(screen.queryByText('R13多页已读 #101')).toBeNull())
+      expect(screen.getByText('R13多页项 39')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(40)
+      expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4)
+      r.unmount()
+    }
+  })
 })

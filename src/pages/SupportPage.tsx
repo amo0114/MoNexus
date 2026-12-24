@@ -582,7 +582,8 @@ export default function SupportPage() {
 
     let startCommitVersion = getSupportUnreadCommitVersion()
     let startStoreSummary = useAppStore.getState().supportUnreadSummary
-    const startInvalidationSeq = snapshotInvalidationSeqRef.current
+    let startInvalidationSeq = snapshotInvalidationSeqRef.current
+    let selfLatchedInvalidation = false
     let batchStartUnreadToken = 0
     let pageStartUnreadToken = 0
     let unreadToken = 0
@@ -861,6 +862,20 @@ export default function SupportPage() {
       batchStartSummary = { ...firstPage.unreadSummary }
       batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, firstPage.unreadSummary)
       if (abortIfStaleBatch()) return
+      if (
+        !selfLatchedInvalidation
+        && snapshotInvalidationSeqRef.current === startInvalidationSeq
+        && hasDemonstratedBatchUnreadDecrease()
+      ) {
+        // R13-01: First page already demonstrated an unread decrease relative to the rendered or
+        // authoritative summary. Synchronously latch invalidation BEFORE awaiting subsequent pages
+        // so concurrent manual pagination cannot append onto the stale snapshot while later pages
+        // are still in flight, while advancing `startInvalidationSeq` so THIS batch can still
+        // commit and reconcile cleanly if all subsequent pages succeed.
+        snapshotInvalidationSeqRef.current += 1
+        startInvalidationSeq = snapshotInvalidationSeqRef.current
+        selfLatchedInvalidation = true
+      }
 
       // Background reconciliation (R1-03, R1-04, R2-02..05, R3-01..03, R4-01..02):
       let combinedItems = firstPage.items.slice()
@@ -1066,7 +1081,8 @@ export default function SupportPage() {
         foregroundLoadingRef.current = false
         deferredBackgroundRefreshRef.current = false
       } else if (
-        snapshotInvalidationSeqRef.current === startInvalidationSeq
+        !selfLatchedInvalidation
+        && snapshotInvalidationSeqRef.current === startInvalidationSeq
         && hasDemonstratedBatchUnreadDecrease()
       ) {
         // R12-01: Preserve demonstrated unread decrease observed on an earlier page even if a later
