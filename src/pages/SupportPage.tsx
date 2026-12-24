@@ -77,6 +77,17 @@ interface ScopedInboxState {
   snapshotUnreadSummary: SupportUnreadSummary
   snapshotUnreadToken: number
   snapshotCommitVersion: number
+  /** True when a later page in the committed background batch observed a higher unread count than page 1 (top-of-list arrival missed by page 1, R14-02). */
+  snapshotHasUnfetchedTopArrival?: boolean
+}
+
+interface ObservedSnapshotPeak {
+  sessionKey: string | null
+  queryKey: string
+  refreshEpoch: number
+  peak: SupportUnreadSummary
+  peakToken: number
+  peakCommitVersion: number
 }
 
 const CHANNEL_TABS: Array<{
@@ -127,15 +138,22 @@ function hasAnyUnreadDecrease(
   )
 }
 
+function getChannelUnreadCount(
+  channel: InboxChannelFilter,
+  summary: SupportUnreadSummary,
+): number {
+  if (channel === 'pre_sales') return summary.preSalesUnread
+  if (channel === 'after_sales') return summary.afterSalesUnread
+  if (channel === 'platform') return summary.platformTicketUnread
+  return summary.totalUnread
+}
+
 function hasChannelStrictUnreadIncrease(
   channel: InboxChannelFilter,
   baseline: SupportUnreadSummary,
   latest: SupportUnreadSummary,
 ): boolean {
-  if (channel === 'pre_sales') return latest.preSalesUnread > baseline.preSalesUnread
-  if (channel === 'after_sales') return latest.afterSalesUnread > baseline.afterSalesUnread
-  if (channel === 'platform') return latest.platformTicketUnread > baseline.platformTicketUnread
-  return latest.totalUnread > baseline.totalUnread
+  return getChannelUnreadCount(channel, latest) > getChannelUnreadCount(channel, baseline)
 }
 
 export default function SupportPage() {
@@ -194,6 +212,7 @@ export default function SupportPage() {
   const pendingBackgroundReportLoadMoreErrorRef = useRef(false)
   const staleBackgroundRetriesRef = useRef(0)
   const refreshEpochRef = useRef(0)
+  const observedSnapshotPeakRef = useRef<ObservedSnapshotPeak | null>(null)
   const snapshotInvalidationSeqRef = useRef(0)
   const reconciledInvalidationSeqRef = useRef(0)
   const loadMoreCommitSeqRef = useRef(0)
@@ -316,6 +335,7 @@ export default function SupportPage() {
     pendingBackgroundReportLoadMoreErrorRef.current = false
     staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
+    observedSnapshotPeakRef.current = null
     reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
     loadMoreTokenRef.current += 1
     activeLoadMoreTokenRef.current = null
@@ -352,6 +372,7 @@ export default function SupportPage() {
     pendingBackgroundReportLoadMoreErrorRef.current = false
     staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
+    observedSnapshotPeakRef.current = null
     reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
     loadMoreTokenRef.current += 1
     activeLoadMoreTokenRef.current = null
@@ -567,6 +588,7 @@ export default function SupportPage() {
       pendingBackgroundMinPagesRef.current = 0
       pendingBackgroundReportLoadMoreErrorRef.current = false
       staleBackgroundRetriesRef.current = 0
+      observedSnapshotPeakRef.current = null
       reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
       foregroundLoadingRef.current = true
       deferredBackgroundRefreshRef.current = false
@@ -597,6 +619,32 @@ export default function SupportPage() {
       if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return false
       if (background && bgSeq !== backgroundSeqRef.current) return false
       return true
+    }
+    const recordObservedPeakForRenderedSnapshot = (
+      obs: SupportUnreadSummary,
+      obsToken: number,
+    ): void => {
+      const rendered = inboxStateRef.current
+      if (!rendered || rendered.sessionKey !== reqSessionKey || rendered.queryKey !== reqQueryKey) return
+      const epoch = refreshEpochRef.current
+      const prev = observedSnapshotPeakRef.current
+      const sameEpoch =
+        prev !== null
+        && prev.sessionKey === reqSessionKey
+        && prev.queryKey === reqQueryKey
+        && prev.refreshEpoch === epoch
+      const basePeak = sameEpoch ? prev.peak : rendered.snapshotUnreadSummary
+      const merged = mergePeakUnreadSummary(basePeak, obs)
+      const peakAdvanced = hasAnyUnreadDecrease(merged, basePeak)
+      if (!sameEpoch && !peakAdvanced) return
+      observedSnapshotPeakRef.current = {
+        sessionKey: reqSessionKey,
+        queryKey: reqQueryKey,
+        refreshEpoch: epoch,
+        peak: merged,
+        peakToken: peakAdvanced || !sameEpoch ? obsToken : prev.peakToken,
+        peakCommitVersion: peakAdvanced || !sameEpoch ? getSupportUnreadCommitVersion() : prev.peakCommitVersion,
+      }
     }
     const isUnreadSnapshotStale = (): boolean => {
       // R7-02 / R8-01 / R9-01: Direct intra-batch evidence that a later page observed fewer unread
@@ -819,6 +867,7 @@ export default function SupportPage() {
         }
 
         refreshEpochRef.current += 1
+        observedSnapshotPeakRef.current = null
         reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
         const committedFgPeak =
           isSupportUnreadRequestStale(unreadToken) || getSupportUnreadCommitVersion() !== startCommitVersion
@@ -861,6 +910,7 @@ export default function SupportPage() {
 
       batchStartSummary = { ...firstPage.unreadSummary }
       batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, firstPage.unreadSummary)
+      recordObservedPeakForRenderedSnapshot(firstPage.unreadSummary, batchStartUnreadToken)
       if (abortIfStaleBatch()) return
       if (
         !selfLatchedInvalidation
@@ -989,6 +1039,7 @@ export default function SupportPage() {
           intraBatchUnreadDecreased = true
         }
         batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, nextPage.unreadSummary)
+        recordObservedPeakForRenderedSnapshot(nextPage.unreadSummary, pageStartUnreadToken)
         if (abortIfStaleBatch()) return
 
         const beforeLen = combinedItems.length
@@ -1017,7 +1068,9 @@ export default function SupportPage() {
 
       staleBackgroundRetriesRef.current = 0
       refreshEpochRef.current += 1
+      observedSnapshotPeakRef.current = null
       reconciledInvalidationSeqRef.current = Math.max(reconciledInvalidationSeqRef.current, startInvalidationSeq)
+      const hasUnfetchedTopArrival = hasAnyUnreadDecrease(combinedSummary, firstPage.unreadSummary)
       const committedSnapshotPeak =
         isSupportUnreadRequestStale(unreadToken) || getSupportUnreadCommitVersion() !== startCommitVersion
           ? mergePeakUnreadSummary(
@@ -1028,6 +1081,21 @@ export default function SupportPage() {
       syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
       setLoadMoreError(null)
+      // R14-02: If a later page in this batch observed a strictly higher unread count than page 1
+      // while reaching the end of the cursor range (`!combinedHasMore`), a brand-new conversation
+      // arrived above page 1 during the batch. Schedule a trailing refresh immediately so the new
+      // top conversation is never stranded behind a hidden "加载更多" button (and preserve any
+      // in-flight manual pagination's requested page depth).
+      if (!combinedHasMore && hasUnfetchedTopArrival) {
+        trailingBackgroundRefreshRef.current = true
+        if (activeLoadMoreTokenRef.current !== null) {
+          pendingBackgroundMinPagesRef.current = Math.max(
+            pendingBackgroundMinPagesRef.current,
+            prevLatest.loadedPages + 1,
+          )
+          pendingBackgroundReportLoadMoreErrorRef.current = true
+        }
+      }
 
       const anchorSnapshot = captureVisibleAnchors(prevLatest.items)
       const reconciled = reconcileInboxRefresh({
@@ -1072,6 +1140,7 @@ export default function SupportPage() {
         snapshotUnreadSummary: committedSnapshotPeak,
         snapshotUnreadToken: unreadToken,
         snapshotCommitVersion: getSupportUnreadCommitVersion(),
+        snapshotHasUnfetchedTopArrival: hasUnfetchedTopArrival,
       }
       inboxStateRef.current = nextInboxState
       setInboxState(nextInboxState)
@@ -1128,24 +1197,55 @@ export default function SupportPage() {
   ])
   loadInboxRef.current = loadInbox
 
-  // R8-02 / R9-02 / R10-02: True whenever a demonstrated unread decrease invalidated the currently
-  // rendered snapshot — either tracked via monotonic `snapshotInvalidationSeqRef > reconciledInvalidationSeqRef`
-  // (immune to stale-token skips, overlapping older background refreshes, reconciliation 500s, and
-  // rebound arrivals), or detected via store decrease commits strictly after `snap.snapshotUnreadToken`.
-  // Intentionally does NOT treat unchanged tab-focus commits (e.g. 46 -> 46) as invalidating manual
-  // pagination while a background refresh is in flight.
+  const getActiveObservedPeak = useCallback((snap: ScopedInboxState): ObservedSnapshotPeak | null => {
+    const obs = observedSnapshotPeakRef.current
+    if (
+      !obs
+      || obs.sessionKey !== snap.sessionKey
+      || obs.queryKey !== snap.queryKey
+      || obs.refreshEpoch !== refreshEpochRef.current
+    ) {
+      return null
+    }
+    return obs
+  }, [])
+
+  // R8-02 / R9-02 / R10-02 / R14-01: True whenever a demonstrated unread decrease invalidated the
+  // currently rendered snapshot — tracked via monotonic `snapshotInvalidationSeqRef > reconciledInvalidationSeqRef`,
+  // store decrease commits after `snap.snapshotUnreadToken` / `snap.snapshotCommitVersion`, OR any higher
+  // authoritative unread peak observed by an in-flight/failed background page (`observedSnapshotPeakRef`)
+  // followed by a lower store commit. Intentionally does NOT treat unchanged tab-focus commits (e.g. 46 -> 46)
+  // as invalidating manual pagination while a background refresh is in flight.
   const isSnapshotInvalidatedByUnread = useCallback((snap: ScopedInboxState): boolean => {
     if (snapshotInvalidationSeqRef.current > reconciledInvalidationSeqRef.current) return true
     if (hasSupportUnreadDecreasedSince(snap.snapshotUnreadToken)) return true
     if (hasSupportUnreadDecreasedSinceCommitVersion(snap.snapshotCommitVersion)) return true
+    const latestStore = useAppStore.getState().supportUnreadSummary
     if (
       isSupportUnreadRequestStale(snap.snapshotUnreadToken)
-      && hasAnyUnreadDecrease(snap.snapshotUnreadSummary, useAppStore.getState().supportUnreadSummary)
+      && hasAnyUnreadDecrease(snap.snapshotUnreadSummary, latestStore)
+    ) {
+      return true
+    }
+    const obs = getActiveObservedPeak(snap)
+    if (
+      obs
+      && (
+        isSupportUnreadRequestStale(obs.peakToken)
+        || getSupportUnreadCommitVersion() !== obs.peakCommitVersion
+      )
+      && (
+        hasAnyUnreadDecrease(obs.peak, latestStore)
+        || hasSupportUnreadCommittedBelowSince(obs.peakToken, obs.peak)
+      )
     ) {
       return true
     }
     return false
   }, [
+    getActiveObservedPeak,
+    getSupportUnreadCommitVersion,
+    hasSupportUnreadCommittedBelowSince,
     hasSupportUnreadDecreasedSince,
     hasSupportUnreadDecreasedSinceCommitVersion,
     isSupportUnreadRequestStale,
@@ -1173,10 +1273,14 @@ export default function SupportPage() {
     setLoadingMore(true)
     setLoadMoreError(null)
 
-    // R8-02: If the currently rendered pages were already invalidated by a demonstrated unread
-    // decrease (or non-increasing summary on unreadOnly), NEVER append another page onto them
-    // (even after an earlier reconciliation 500); require top reconciliation first.
+    // R8-02 / R14-01: If the currently rendered pages were already invalidated by a demonstrated
+    // unread decrease, NEVER append another page onto them (even after an earlier reconciliation
+    // 500); latch monotonic invalidation if not yet latched so any older in-flight background batch
+    // aborts cleanly, and require top reconciliation first.
     if (isSnapshotInvalidatedByUnread(current)) {
+      if (snapshotInvalidationSeqRef.current === reconciledInvalidationSeqRef.current) {
+        snapshotInvalidationSeqRef.current += 1
+      }
       try {
         await loadInboxRef.current({
           background: true,
@@ -1193,12 +1297,18 @@ export default function SupportPage() {
     }
 
     const startRefreshEpoch = refreshEpochRef.current
+    const startInvalidationSeq = snapshotInvalidationSeqRef.current
+    const startLoadedPages = current.loadedPages
     const startCommitVersion = getSupportUnreadCommitVersion()
-    const baselinePeakBeforePage =
+    const observedPeakBeforePage = getActiveObservedPeak(current)?.peak ?? null
+    const storeBaselineBeforePage =
       isSupportUnreadRequestStale(current.snapshotUnreadToken)
       || startCommitVersion !== current.snapshotCommitVersion
         ? mergePeakUnreadSummary(current.snapshotUnreadSummary, useAppStore.getState().supportUnreadSummary)
         : current.snapshotUnreadSummary
+    const baselinePeakBeforePage = observedPeakBeforePage
+      ? mergePeakUnreadSummary(storeBaselineBeforePage, observedPeakBeforePage)
+      : storeBaselineBeforePage
     const unreadToken = beginSupportUnreadRequest()
 
     let shouldRefetchFresh = false
@@ -1225,23 +1335,30 @@ export default function SupportPage() {
         return
       }
       const sameRenderedSnapshot = refreshEpochRef.current === startRefreshEpoch
-      // R10-01: If an earlier-requested summary (`seq < unreadToken`) committed a higher peak
-      // while this manual page was in flight (`commitVersion !== startCommitVersion`), fold it
-      // into the comparison baseline before deciding whether `next.unreadSummary` proves a drop.
-      const resolvedBaselinePeak =
+      const activeObservedPeakOnResolve = getActiveObservedPeak(latest)?.peak ?? null
+      // R10-01 / R14-01: Fold both earlier-requested store peaks (`seq < unreadToken`) committed
+      // while manual pagination was in flight AND any higher peak observed by a concurrent/failed
+      // background page for the same rendered snapshot before checking for decreases.
+      const storeResolvedBaselinePeak =
         getSupportUnreadCommitVersion() !== startCommitVersion
         && !isSupportUnreadRequestStale(unreadToken)
           ? mergePeakUnreadSummary(baselinePeakBeforePage, useAppStore.getState().supportUnreadSummary)
           : baselinePeakBeforePage
+      const resolvedBaselinePeak = activeObservedPeakOnResolve
+        ? mergePeakUnreadSummary(storeResolvedBaselinePeak, activeObservedPeakOnResolve)
+        : storeResolvedBaselinePeak
       // R11-02: Even when an overlapping background commit advanced `refreshEpochRef` before this
       // manual page resolved, reconcile `next.unreadSummary` against `latest`'s effective baseline
       // so a demonstrated lower manual count (e.g. `20` vs `latest = 21`) still latches invalidation
       // and requires top reconciliation instead of retrying against the stale cursor.
-      const latestEffectivePeak =
+      const storeLatestEffectivePeak =
         isSupportUnreadRequestStale(latest.snapshotUnreadToken)
         || getSupportUnreadCommitVersion() !== latest.snapshotCommitVersion
           ? mergePeakUnreadSummary(latest.snapshotUnreadSummary, useAppStore.getState().supportUnreadSummary)
           : latest.snapshotUnreadSummary
+      const latestEffectivePeak = activeObservedPeakOnResolve
+        ? mergePeakUnreadSummary(storeLatestEffectivePeak, activeObservedPeakOnResolve)
+        : storeLatestEffectivePeak
       const renderedInvalidated =
         isSnapshotInvalidatedByUnread(latest)
         || hasAnyUnreadDecrease(latestEffectivePeak, next.unreadSummary)
@@ -1268,13 +1385,33 @@ export default function SupportPage() {
         if (!isSupportUnreadRequestStale(unreadToken)) {
           syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
         }
-        reconcileMinPages = latest.loadedPages + 1
+        reconcileMinPages = Math.max(latest.loadedPages + 1, startLoadedPages + 1)
       } else if (!sameRenderedSnapshot || isSupportUnreadRequestStale(unreadToken)) {
-        // R1-03 / R2-01: A newer reconciled snapshot or pure arrival summary committed while this
-        // pagination page was in flight (with NO invalidating decrease on `latest`). Reject this
-        // stale page and transparently refetch against `latest.nextCursor` (bounded to 2 retries).
-        if (retryDepth < 2 && latest.hasMore && latest.nextCursor) {
+        // R1-03 / R2-01 / R14-02: A newer reconciled snapshot or pure arrival summary committed
+        // while this pagination page was in flight. If the committed snapshot missed a top-of-list
+        // arrival (`snapshotHasUnfetchedTopArrival`) OR reached `hasMore: false` across an
+        // invalidation / arrival before covering `startLoadedPages + 1` pages, preserve the manual
+        // load intent via top reconciliation instead of silently dropping it; otherwise transparently
+        // refetch against `latest.nextCursor` (bounded to 2 retries).
+        if (latest.snapshotHasUnfetchedTopArrival) {
+          reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
+        } else if (retryDepth < 2 && latest.hasMore && latest.nextCursor) {
           shouldRefetchFresh = true
+        } else if (
+          !latest.hasMore
+          && latest.loadedPages < startLoadedPages + 1
+          && (
+            snapshotInvalidationSeqRef.current !== startInvalidationSeq
+            || hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotUnreadSummary)
+            || (
+              unreadOnly
+              && status === 'all'
+              && !debouncedQuery
+              && getChannelUnreadCount(channel, latest.snapshotUnreadSummary) > latest.items.length
+            )
+          )
+        ) {
+          reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
         }
       } else {
         loadMoreCommitSeqRef.current += 1
@@ -1337,6 +1474,7 @@ export default function SupportPage() {
     debouncedQuery,
     beginSupportUnreadRequest,
     evictOnAccessError,
+    getActiveObservedPeak,
     getSupportUnreadCommitVersion,
     hasSupportUnreadCommittedBelowSince,
     isSnapshotInvalidatedByUnread,
@@ -1367,6 +1505,7 @@ export default function SupportPage() {
       pendingBackgroundMinPagesRef.current = 0
       pendingBackgroundReportLoadMoreErrorRef.current = false
       staleBackgroundRetriesRef.current = 0
+      observedSnapshotPeakRef.current = null
       reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
       loadMoreTokenRef.current += 1
       activeLoadMoreTokenRef.current = null

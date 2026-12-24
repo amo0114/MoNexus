@@ -7611,3 +7611,382 @@ test('Phase 2 PR 5 R14: multi-page background page-1 decrease blocks stale manua
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R15: in-flight background peak 42 guards concurrent manual pagination (with or without navbar 41) and pre-clicked manual pagination preserves top reconciliation after background commits hasMore=false', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6215,
+    email: 'pr5-r15@test.local',
+    nickname: 'R14在途峰值与预点击补偿测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6215, role: 'user', sid: 'sid-pr5-r15', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R15-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R15-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 88_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 11, 0, 0)
+  const base40 = Array.from({ length: 40 }, (_, i) => makeRow(700 + i, `R15项 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(101, 'R15已读101', baseTs + 120_000)
+  const row102 = makeRow(102, 'R15新到102', baseTs + 180_000)
+  const ds41Old = [row101, ...base40]
+  const ds42Both = [row102, row101, ...base40]
+  const ds40AfterRead = [...base40]
+  const ds41Fresh = [row102, ...base40]
+
+  let mode: 'r1401_nav' | 'r1401_nonav' | 'r1402_late_manual' = 'r1401_nav'
+  let stage: 'init' | 'bg_p1' | 'hold_bg_p2' | 'fresh' | 'hold_manual_p3' = 'init'
+  let holdNav40 = false
+  let releaseNav40: (() => void) | null = null
+  let releaseBgP2: (() => void) | null = null
+  let releaseManualP3: (() => void) | null = null
+  let r1401NavSawCursor738 = false
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        if (mode === 'r1402_late_manual' && holdNav40) {
+          holdNav40 = false
+          await new Promise<void>((res) => {
+            releaseNav40 = res
+          })
+          return route.fulfill({
+            json: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
+          })
+        }
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+        const decoded = decodeBackendCursor(cursor)
+
+        if (stage === 'init') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds41Old, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+            },
+          })
+        }
+
+        if (mode === 'r1401_nav' || mode === 'r1401_nonav') {
+          if (stage === 'bg_p1' && !cursor) {
+            stage = 'hold_bg_p2'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds42Both, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+              },
+            })
+          }
+          if (stage === 'hold_bg_p2' && decoded?.id === 717) {
+            await new Promise<void>((res) => {
+              releaseBgP2 = res
+            })
+            stage = 'fresh'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '峰值页2失败' } } })
+          }
+          if (mode === 'r1401_nav' && stage === 'hold_bg_p2' && decoded?.id === 738) {
+            r1401NavSawCursor738 = true
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds41Fresh, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+            },
+          })
+        }
+
+        // r1402_late_manual
+        if (stage === 'hold_manual_p3' && decoded?.id === 738) {
+          stage = 'bg_p1'
+          await new Promise<void>((res) => {
+            releaseManualP3 = res
+          })
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds41Fresh, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+            },
+          })
+        }
+        if (stage === 'bg_p1' && !cursor) {
+          stage = 'hold_bg_p2'
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds40AfterRead, null, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 40, platformTicketUnread: 0, totalUnread: 40 },
+            },
+          })
+        }
+        if (stage === 'hold_bg_p2' && decoded?.id === 719) {
+          await new Promise<void>((res) => {
+            releaseBgP2 = res
+          })
+          stage = 'fresh'
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds40AfterRead, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+            },
+          })
+        }
+        return route.fulfill({
+          json: {
+            ...sliceBackend(ds41Fresh, cursor, limit),
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R14-01 with 2nd navbar 41 & without 2nd navbar: ZERO #101 + #739 coexistence!
+    for (const variant of ['r1401_nav', 'r1401_nonav'] as const) {
+      mode = variant
+      stage = 'init'
+      releaseBgP2 = null
+      r1401NavSawCursor738 = false
+      const initSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      await page.goto('/support?unreadOnly=true')
+      await Promise.all([
+        initSum,
+        expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+      ])
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+      await expect(page.locator('[data-inbox-key="support:738"]')).toHaveCount(1)
+
+      await page.evaluate(() => {
+        const w = window as unknown as { __r14BadMix?: boolean; __r14Obs?: MutationObserver }
+        w.__r14BadMix = false
+        w.__r14Obs?.disconnect()
+        w.__r14Obs = new MutationObserver(() => {
+          if (
+            document.querySelector('[data-inbox-key="support:101"]')
+            && document.querySelector('[data-inbox-key="support:739"]')
+          ) {
+            w.__r14BadMix = true
+          }
+        })
+        w.__r14Obs.observe(document.body, { childList: true, subtree: true })
+      })
+
+      // Trigger bg refresh: bg page 1 returns 42, bg page 2 (#717) held
+      stage = 'bg_p1'
+      const vis1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await vis1
+      await expect.poll(() => releaseBgP2 !== null).toBe(true)
+
+      if (variant === 'r1401_nav') {
+        const vis2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+        await vis2
+      }
+
+      // Click Load More while bg page 2 is held -> MUST NOT admit stale #101 + #739!
+      await page.getByTestId('support-inbox-load-more').click()
+      await page.waitForTimeout(80)
+      await expect(page.locator('[data-inbox-key="support:739"]')).toHaveCount(0)
+
+      // Fail held bg page 2 -> coalesced top reconciliation delivers 41 rows headed by #102!
+      const bgFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+      releaseBgP2!()
+      await bgFail
+
+      await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+      await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(0)
+      await expect(page.locator('[data-inbox-key="support:739"]')).toHaveCount(1)
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(41)
+      await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:102')
+
+      const badMix = await page.evaluate(() => {
+        const w = window as unknown as { __r14BadMix?: boolean; __r14Obs?: MutationObserver }
+        w.__r14Obs?.disconnect()
+        return Boolean(w.__r14BadMix)
+      })
+      if (variant === 'r1401_nav') {
+        expect(r1401NavSawCursor738, 'R14-01A: must NOT issue stale cursor #738 after navbar 41').toBe(false)
+      }
+      expect(badMix, `R14-01 (${variant}): stale #101 must NEVER coexist with #739`).toBe(false)
+    }
+
+    // 2) R14-02: pre-clicked manual page 3 resolves LAST after bg page 2 commits 40 rows (hasMore=false, summary=41) ->
+    //    self-healing top reconciliation delivers 41 rows headed by #102 with ZERO #101 + #739 coexistence!
+    mode = 'r1402_late_manual'
+    stage = 'init'
+    holdNav40 = false
+    releaseNav40 = null
+    releaseBgP2 = null
+    releaseManualP3 = null
+    const initSum2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSum2,
+      expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+    ])
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+    await page.evaluate(() => {
+      const w = window as unknown as { __r1402BadMix?: boolean; __r1402Obs?: MutationObserver }
+      w.__r1402BadMix = false
+      w.__r1402Obs?.disconnect()
+      w.__r1402Obs = new MutationObserver(() => {
+        if (
+          document.querySelector('[data-inbox-key="support:101"]')
+          && document.querySelector('[data-inbox-key="support:739"]')
+        ) {
+          w.__r1402BadMix = true
+        }
+      })
+      w.__r1402Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    // Hold pre-clicked manual page 3 (#738)
+    stage = 'hold_manual_p3'
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseManualP3 !== null).toBe(true)
+
+    // Trigger visibility refresh: navbar 40 held, bg page 1 returns 40, bg page 2 (#719) held
+    holdNav40 = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => releaseNav40 !== null && releaseBgP2 !== null).toBe(true)
+
+    // Release navbar 40, then commit bg page 2 (200, summary 41, hasMore=false) BEFORE manual page 3!
+    const nav40Done = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    releaseNav40!()
+    await nav40Done
+    releaseBgP2!()
+
+    // Release held manual page 3 last -> MUST end with 41 rows headed by #102!
+    await page.waitForTimeout(80)
+    releaseManualP3!()
+
+    await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:739"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(41)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:102')
+
+    const r1402BadMix = await page.evaluate(() => {
+      const w = window as unknown as { __r1402BadMix?: boolean; __r1402Obs?: MutationObserver }
+      w.__r1402Obs?.disconnect()
+      return Boolean(w.__r1402BadMix)
+    })
+    expect(r1402BadMix, 'R14-02: stale #101 must NEVER coexist with #739').toBe(false)
+  } finally {
+    releaseNav40?.()
+    releaseBgP2?.()
+    releaseManualP3?.()
+    await ctx.close()
+  }
+})
