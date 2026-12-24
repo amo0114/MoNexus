@@ -57,6 +57,7 @@ export function useMerchantReadReceiptDwell({
   const committedIdRef = useRef(0)
   const inFlightIdRef = useRef(0)
   const retryAfterMsRef = useRef(0)
+  const haltedRef = useRef(false)
   const scopeGenRef = useRef(0)
   const prevScopeKeyRef = useRef<string | null>(scopeKey)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -106,6 +107,7 @@ export function useMerchantReadReceiptDwell({
     committedIdRef.current = 0
     inFlightIdRef.current = 0
     retryAfterMsRef.current = 0
+    haltedRef.current = false
     visibleSinceRef.current.clear()
     clearTimers()
   }
@@ -137,7 +139,7 @@ export function useMerchantReadReceiptDwell({
 
     const activeScope = prevScopeKeyRef.current
     const isDocHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-    if (!activeScope || !enabledRef.current || blockedRef.current || isDocHidden) {
+    if (!activeScope || !enabledRef.current || blockedRef.current || isDocHidden || haltedRef.current) {
       visibleSinceRef.current.clear()
       return
     }
@@ -218,7 +220,9 @@ export function useMerchantReadReceiptDwell({
           if (scopeGenRef.current !== reqScopeGen) return
           if (inFlightIdRef.current === commitId) inFlightIdRef.current = 0
           if (outcome === 'fatal') {
+            haltedRef.current = true
             visibleSinceRef.current.clear()
+            clearTimers()
             return
           }
           if (outcome === 'retryable') {
@@ -246,12 +250,12 @@ export function useMerchantReadReceiptDwell({
         evaluateRef.current()
       }, Math.max(10, soonestNextCheckMs))
     }
-  }, [scrollContainerRef])
+  }, [scrollContainerRef, clearTimers])
 
   evaluateRef.current = evaluate
 
   useEffect(() => {
-    if (!scopeKey || !enabled || blocked) {
+    if (!scopeKey || !enabled || blocked || haltedRef.current) {
       visibleSinceRef.current.clear()
       clearTimers()
       return

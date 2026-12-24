@@ -721,4 +721,156 @@ describe('MerchantSupportPage', () => {
       Object.defineProperty(window, 'innerHeight', { value: origInnerH, configurable: true, writable: true })
     }
   })
+
+  it('evicts Shop A ticket immediately on same-page account switch to Shop B (zero Shop A receipt sent as Shop B) and halts cleanly on 404', async () => {
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    const origInnerW = window.innerWidth
+    const origInnerH = window.innerHeight
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) } as DOMRect)
+
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true, writable: true })
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute('data-testid') === 'merchant-support-message-list') {
+        return makeRect(600, 120, 560, 420)
+      }
+      if (this.textContent?.includes('SHOP-A-SECRET-MSG')) {
+        return makeRect(620, 200, 300, 44)
+      }
+      if (this.textContent?.includes('TICKET-404-MSG')) {
+        return makeRect(620, 200, 300, 44)
+      }
+      return makeRect(600, 0, 680, 800)
+    }
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const makeUser = (id: number, merchantId: number, merchantName: string) => ({
+        id,
+        email: `shop-${merchantId}@test.local`,
+        role: 'user' as const,
+        status: 'active',
+        points: 0,
+        merchant: { id: merchantId, name: merchantName, status: 'active' },
+        merchantStaff: null,
+      })
+
+      useAuthStore.setState({
+        user: makeUser(101, 1, '甲店'),
+        accessToken: 'tok-a',
+        sessionId: 'sid-shop-a',
+        isLoggedIn: true,
+        authEpoch: 1,
+      })
+
+      api.getMemberSelf
+        .mockResolvedValueOnce({ merchantId: 1, merchantName: '甲店', memberRole: 'owner', canWrite: true })
+        .mockReturnValueOnce(new Promise(() => {})) // Shop B self loading
+      api.listAssignableMembers.mockResolvedValue([])
+      api.getMemberTicket.mockResolvedValueOnce({
+        ticketNo: 'T-SHOP-A',
+        category: 'delivery',
+        subject: '甲店机密工单',
+        status: 'open',
+        buyer: { nickname: '甲店买家', email: 'ba@test.local' },
+        assignee: null,
+        order: null,
+        escalatedAt: null,
+        overdue: false,
+        firstResponseDueAt: '2026-12-25T00:00:00Z',
+        firstRespondedAt: null,
+        createdAt: '2026-12-24T00:00:00Z',
+        lastActivityAt: '2026-12-24T01:00:00Z',
+        resolvedAt: null,
+        autoCloseAt: null,
+        closedAt: null,
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          { id: 501, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: 'SHOP-A-SECRET-MSG', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+        ],
+      })
+
+      const view = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-SHOP-A']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+
+      await screen.findByText('SHOP-A-SECRET-MSG')
+      const callsBeforeSwitch = api.markMemberTicketRead.mock.calls.length
+
+      // Before 800ms elapses, switch auth session directly to Shop B on the same page
+      await act(async () => { vi.advanceTimersByTime(400) })
+      await act(async () => {
+        useAuthStore.setState({
+          user: makeUser(202, 2, '乙店'),
+          accessToken: 'tok-b',
+          sessionId: 'sid-shop-b',
+          isLoggedIn: true,
+          authEpoch: 2,
+        })
+      })
+
+      // Shop A ticket MUST vanish synchronously and Shop B MUST NEVER send any receipt for T-SHOP-A
+      expect(screen.queryByText('SHOP-A-SECRET-MSG')).toBeNull()
+      await act(async () => { vi.advanceTimersByTime(1500) })
+      expect(api.markMemberTicketRead).toHaveBeenCalledTimes(callsBeforeSwitch)
+      view.unmount()
+
+      // Part 2: 404 on receipt commit evicts sheet and halts any further submissions on scroll/typing
+      vi.clearAllMocks()
+      api.listMemberTickets.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+      api.listAssignableMembers.mockResolvedValue([])
+      api.getMemberSelf.mockResolvedValue({ merchantId: 2, merchantName: '乙店', memberRole: 'owner', canWrite: true })
+      api.getMemberTicket.mockResolvedValue({
+        ticketNo: 'T-GONE-404',
+        category: 'delivery',
+        subject: '将删除工单',
+        status: 'open',
+        buyer: { nickname: '买家', email: 'b@test.local' },
+        assignee: null,
+        order: null,
+        escalatedAt: null,
+        overdue: false,
+        firstResponseDueAt: '2026-12-25T00:00:00Z',
+        firstRespondedAt: null,
+        createdAt: '2026-12-24T00:00:00Z',
+        lastActivityAt: '2026-12-24T01:00:00Z',
+        resolvedAt: null,
+        autoCloseAt: null,
+        closedAt: null,
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          { id: 601, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: 'TICKET-404-MSG', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+        ],
+      })
+      api.markMemberTicketRead
+        .mockResolvedValueOnce({ ticketNo: 'T-GONE-404', lastReadMessageId: 601, lastReadAt: '2026-12-24T01:01:00Z' })
+        .mockRejectedValueOnce({ response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '会话不存在' } } } })
+
+      render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-GONE-404']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+
+      await screen.findByText('TICKET-404-MSG')
+      await act(async () => { vi.advanceTimersByTime(900) })
+      await waitFor(() => expect(api.markMemberTicketRead).toHaveBeenCalledTimes(2))
+      expect(await screen.findByText('会话不存在或无权查看')).toBeInTheDocument()
+
+      // Scrolling/resizing after 404 MUST NOT re-send /read
+      await act(async () => {
+        window.dispatchEvent(new Event('scroll'))
+        vi.advanceTimersByTime(2000)
+      })
+      expect(api.markMemberTicketRead).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+      HTMLElement.prototype.getBoundingClientRect = origGetRect
+      Object.defineProperty(window, 'innerWidth', { value: origInnerW, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerH, configurable: true, writable: true })
+    }
+  })
 })

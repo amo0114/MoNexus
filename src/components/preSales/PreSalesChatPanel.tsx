@@ -167,9 +167,23 @@ function mergePreSalesDetail(
 
   if (incomingIsStale) {
     const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
+    const nextReceipt =
+      prev.peerReadReceipt === null
+        ? null
+        : incoming.peerReadReceipt && prev.peerReadReceipt
+          ? {
+              lastReadMessageId: Math.max(
+                prev.peerReadReceipt.lastReadMessageId,
+                incoming.peerReadReceipt.lastReadMessageId,
+              ),
+            }
+          : prev.peerReadReceipt !== undefined
+            ? prev.peerReadReceipt
+            : incoming.peerReadReceipt
     return {
       merged: {
         ...prev,
+        peerReadReceipt: nextReceipt,
         ...(preserveClosed
           ? {
               status: incoming.status,
@@ -188,7 +202,13 @@ function mergePreSalesDetail(
 
   const keepPrevClosed = prev.status === 'closed' && incoming.status !== 'closed'
   const peerReadReceipt =
-    incoming.peerReadReceipt !== undefined ? incoming.peerReadReceipt : prev.peerReadReceipt
+    incoming.peerReadReceipt === undefined
+      ? prev.peerReadReceipt
+      : incoming.peerReadReceipt === null
+        ? null
+        : prev.peerReadReceipt && prev.peerReadReceipt.lastReadMessageId > incoming.peerReadReceipt.lastReadMessageId
+          ? prev.peerReadReceipt
+          : incoming.peerReadReceipt
   return {
     merged: {
       ...incoming,

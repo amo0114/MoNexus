@@ -346,4 +346,51 @@ describe('useMerchantReadReceiptDwell (Phase 1 PR 3)', () => {
     expect(onCommit).toHaveBeenCalledTimes(2)
     expect(onCommit).toHaveBeenLastCalledWith(30)
   })
+
+  it('permanently halts commits for the current scopeKey after a fatal (404/403) result even across scroll, resize, and re-renders', async () => {
+    const onCommit = vi.fn().mockResolvedValue('fatal')
+    const bubbleRects = { 40: makeRect(20, 40, 200, 40) }
+    const { rerender } = render(
+      <Harness
+        scopeKey="u1:m1:support:T-404"
+        candidates={[{ id: 40, eligible: true }]}
+        bubbleRects={bubbleRects}
+        onCommitReceipt={onCommit}
+      />,
+    )
+
+    await act(async () => { vi.advanceTimersByTime(820) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+
+    // Subsequent scroll, resize, visibilitychange, and parent re-renders MUST NOT re-submit on halted scope!
+    await act(async () => {
+      window.dispatchEvent(new Event('scroll'))
+      window.dispatchEvent(new Event('resize'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    rerender(
+      <Harness
+        scopeKey="u1:m1:support:T-404"
+        candidates={[{ id: 40, eligible: true }]}
+        bubbleRects={bubbleRects}
+        onCommitReceipt={onCommit}
+      />,
+    )
+    await act(async () => { vi.advanceTimersByTime(3000) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+
+    // Switching to a new scopeKey cleanly re-enables dwell tracking
+    onCommit.mockResolvedValue('ok')
+    rerender(
+      <Harness
+        scopeKey="u1:m1:support:T-NEW"
+        candidates={[{ id: 41, eligible: true }]}
+        bubbleRects={{ 41: makeRect(20, 40, 200, 40) }}
+        onCommitReceipt={onCommit}
+      />,
+    )
+    await act(async () => { vi.advanceTimersByTime(820) })
+    expect(onCommit).toHaveBeenCalledTimes(2)
+    expect(onCommit).toHaveBeenLastCalledWith(41)
+  })
 })

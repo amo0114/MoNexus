@@ -103,10 +103,15 @@ export default function MerchantSupportPage() {
   const showToast = useAppStore((s) => s.showToast)
   const user = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
-  const [self, setSelf] = useState<MerchantMemberSelf | null>(null)
-  const [fatal, setFatal] = useState<{ message: string; retryable: boolean } | null>(null)
-  const [unread, setUnread] = useState<MerchantUnreadSummary | null>(null)
-  const [csSummary, setCsSummary] = useState<MerchantStaffCsSummary | null>(null)
+  const [selfState, setSelfState] = useState<{ sessionKey: string | null; self: MerchantMemberSelf } | null>(null)
+  const [fatalState, setFatalState] = useState<{ sessionKey: string | null; message: string; retryable: boolean } | null>(null)
+  const [unreadState, setUnreadState] = useState<{ sessionKey: string | null; data: MerchantUnreadSummary } | null>(null)
+  const [csSummaryState, setCsSummaryState] = useState<{ sessionKey: string | null; data: MerchantStaffCsSummary } | null>(null)
+
+  const self = selfState && selfState.sessionKey === currentSessionKey ? selfState.self : null
+  const fatal = fatalState && fatalState.sessionKey === currentSessionKey ? fatalState : null
+  const unread = unreadState && unreadState.sessionKey === currentSessionKey ? unreadState.data : null
+  const csSummary = csSummaryState && csSummaryState.sessionKey === currentSessionKey ? csSummaryState.data : null
 
   const initialChannel: WorkbenchChannel =
     params.get('channel') === 'pre_sales' || params.has('preSales') ? 'pre_sales' : 'after_sales'
@@ -116,11 +121,13 @@ export default function MerchantSupportPage() {
   const [view, setView] = useState<MemberView>('active')
   const [page, setPage] = useState(1)
   const [dataState, setDataState] = useState<{
+    sessionKey: string | null
     view: MemberView
     page: number
     data: Page<MemberTicketSummary>
   } | null>(null)
   const [errorState, setErrorState] = useState<{
+    sessionKey: string | null
     view: MemberView
     page: number
     message: string
@@ -130,11 +137,13 @@ export default function MerchantSupportPage() {
   const [preSalesView, setPreSalesView] = useState<MerchantPreSalesView>('active')
   const [preSalesPage, setPreSalesPage] = useState(1)
   const [preSalesDataState, setPreSalesDataState] = useState<{
+    sessionKey: string | null
     view: MerchantPreSalesView
     page: number
     data: Page<PreSalesMerchantListItem>
   } | null>(null)
   const [preSalesErrorState, setPreSalesErrorState] = useState<{
+    sessionKey: string | null
     view: MerchantPreSalesView
     page: number
     message: string
@@ -181,14 +190,13 @@ export default function MerchantSupportPage() {
     }
   }, [])
 
-  // Render-time filter/page gate: switching tabs immediately hides the prior
-  // filter's rows so users never see actionable items from another tab while loading.
-  const data = dataState && dataState.view === view && dataState.page === page ? dataState.data : null
-  const error = errorState && errorState.view === view && errorState.page === page ? errorState.message : null
-  const preSalesData = preSalesDataState && preSalesDataState.view === preSalesView && preSalesDataState.page === preSalesPage
+  // Render-time filter/page/session gate: switching accounts or tabs immediately hides prior rows.
+  const data = dataState && dataState.sessionKey === currentSessionKey && dataState.view === view && dataState.page === page ? dataState.data : null
+  const error = errorState && errorState.sessionKey === currentSessionKey && errorState.view === view && errorState.page === page ? errorState.message : null
+  const preSalesData = preSalesDataState && preSalesDataState.sessionKey === currentSessionKey && preSalesDataState.view === preSalesView && preSalesDataState.page === preSalesPage
     ? preSalesDataState.data
     : null
-  const preSalesError = preSalesErrorState && preSalesErrorState.view === preSalesView && preSalesErrorState.page === preSalesPage
+  const preSalesError = preSalesErrorState && preSalesErrorState.sessionKey === currentSessionKey && preSalesErrorState.view === preSalesView && preSalesErrorState.page === preSalesPage
     ? preSalesErrorState.message
     : null
 
@@ -235,6 +243,7 @@ export default function MerchantSupportPage() {
   // E5 / P1-R2-01: immediately clear all cached list/detail/member data on 403/404 revocation
   // and bump ALL generation counters so no stale in-flight response can repopulate the revoked view.
   const evictRevokedView = useCallback((message: string) => {
+    const activeSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     accessGenRef.current += 1
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
@@ -245,9 +254,9 @@ export default function MerchantSupportPage() {
     preSalesReqRef.current += 1
     preSalesForegroundReqRef.current += 1
     preSalesCommittedSeqRef.current = 0
-    setSelf(null)
-    setUnread(null)
-    setCsSummary(null)
+    setSelfState(null)
+    setUnreadState(null)
+    setCsSummaryState(null)
     setDataState(null)
     setErrorState(null)
     setPreSalesDataState(null)
@@ -255,7 +264,7 @@ export default function MerchantSupportPage() {
     setStaffOpen(false)
     setOpenNoRef.current(null)
     setOpenPreSalesNoRef.current(null)
-    setFatal({ message, retryable: false })
+    setFatalState({ sessionKey: activeSessionKey, message, retryable: false })
   }, [])
 
   const loadAuxSummaries = useCallback(() => {
@@ -268,12 +277,12 @@ export default function MerchantSupportPage() {
 
     if (typeof getMerchantUnreadSummary === 'function') {
       void getMerchantUnreadSummary()
-        .then((next) => { if (stillValid()) setUnread(next) })
+        .then((next) => { if (stillValid()) setUnreadState({ sessionKey: reqSessionKey, data: next }) })
         .catch(() => undefined)
     }
     if (typeof getMerchantCsSummary === 'function') {
       void getMerchantCsSummary()
-        .then((next) => { if (stillValid()) setCsSummary(next) })
+        .then((next) => { if (stillValid()) setCsSummaryState({ sessionKey: reqSessionKey, data: next }) })
         .catch(() => undefined)
     }
   }, [])
@@ -283,7 +292,7 @@ export default function MerchantSupportPage() {
     const reqAccessGen = accessGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
-    if (!background) setFatal(null)
+    if (!background) setFatalState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     try {
       const next = await getMemberSelf()
       if (
@@ -294,16 +303,17 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
-      setSelf((prev) => (
+      setSelfState((prev) => (
         prev
-        && prev.merchantId === next.merchantId
-        && prev.merchantName === next.merchantName
-        && prev.memberRole === next.memberRole
-        && prev.canWrite === next.canWrite
+        && prev.sessionKey === reqSessionKey
+        && prev.self.merchantId === next.merchantId
+        && prev.self.merchantName === next.merchantName
+        && prev.self.memberRole === next.memberRole
+        && prev.self.canWrite === next.canWrite
           ? prev
-          : next
+          : { sessionKey: reqSessionKey, self: next }
       ))
-      setFatal(null)
+      setFatalState(null)
     } catch (err) {
       if (
         !mountedRef.current
@@ -321,7 +331,8 @@ export default function MerchantSupportPage() {
         return
       }
       if (!background) {
-        setFatal({
+        setFatalState({
+          sessionKey: reqSessionKey,
           message: getApiErrorMessage(err, '无法进入店铺工作台'),
           retryable: true,
         })
@@ -330,6 +341,27 @@ export default function MerchantSupportPage() {
   }, [evictRevokedView])
 
   useEffect(() => {
+    // P0-15: synchronously invalidate all prior account/shop state when switching accounts on /merchant-support.
+    accessGenRef.current += 1
+    selfRequestRef.current += 1
+    listFilterGenRef.current += 1
+    listRequestRef.current += 1
+    foregroundListRequestRef.current += 1
+    committedListSeqRef.current = 0
+    preSalesFilterGenRef.current += 1
+    preSalesReqRef.current += 1
+    preSalesForegroundReqRef.current += 1
+    preSalesCommittedSeqRef.current = 0
+    setSelfState(null)
+    setFatalState(null)
+    setUnreadState(null)
+    setCsSummaryState(null)
+    setDataState(null)
+    setErrorState(null)
+    setPreSalesDataState(null)
+    setPreSalesErrorState(null)
+    setStaffOpen(false)
+    setLeaveOpen(false)
     void loadSelf()
     return () => {
       accessGenRef.current += 1
@@ -363,7 +395,7 @@ export default function MerchantSupportPage() {
         return
       }
       committedListSeqRef.current = reqId
-      setDataState({ view: reqView, page: reqPage, data: next })
+      setDataState({ sessionKey: reqSessionKey, view: reqView, page: reqPage, data: next })
       setErrorState(null)
     } catch (err) {
       if (
@@ -391,7 +423,7 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
-      setErrorState({ view: reqView, page: reqPage, message: getApiErrorMessage(err, '会话加载失败') })
+      setErrorState({ sessionKey: reqSessionKey, view: reqView, page: reqPage, message: getApiErrorMessage(err, '会话加载失败') })
     }
   }, [view, page, evictRevokedView])
 
@@ -421,7 +453,7 @@ export default function MerchantSupportPage() {
         return
       }
       preSalesCommittedSeqRef.current = reqId
-      setPreSalesDataState({ view: reqView, page: reqPage, data: next })
+      setPreSalesDataState({ sessionKey: reqSessionKey, view: reqView, page: reqPage, data: next })
       setPreSalesErrorState(null)
     } catch (err) {
       if (
@@ -449,7 +481,7 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
-      setPreSalesErrorState({ view: reqView, page: reqPage, message: getApiErrorMessage(err, '售前咨询加载失败') })
+      setPreSalesErrorState({ sessionKey: reqSessionKey, view: reqView, page: reqPage, message: getApiErrorMessage(err, '售前咨询加载失败') })
     }
   }, [preSalesView, preSalesPage, evictRevokedView])
 
@@ -883,8 +915,19 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
-  const [ticketState, setTicketState] = useState<{ ticketNo: string; ticket: MemberTicket } | null>(null)
-  const [errorState, setErrorState] = useState<{ ticketNo: string; message: string; notFound: boolean } | null>(null)
+  const [ticketState, setTicketState] = useState<{
+    ticketNo: string
+    sessionKey: string | null
+    merchantId: number
+    ticket: MemberTicket
+  } | null>(null)
+  const [errorState, setErrorState] = useState<{
+    ticketNo: string
+    sessionKey: string | null
+    merchantId: number
+    message: string
+    notFound: boolean
+  } | null>(null)
   const [members, setMembers] = useState<AssignableMember[]>([])
   const [internal, setInternal] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -897,12 +940,15 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const replyIntent = useRef(new IntentKey())
   const detailRequestRef = useRef(0)
   const openGenRef = useRef(0)
+  const activeScopeRef = useRef<string | null>(`${currentSessionKey ?? 'guest'}:${self.merchantId}:${ticketNo ?? ''}`)
   const activeTicketNoRef = useRef<string | null>(ticketNo)
   const ticketRef = useRef<MemberTicket | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
-  if (activeTicketNoRef.current !== ticketNo) {
+  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${ticketNo ?? ''}`
+  if (activeScopeRef.current !== sheetScope || activeTicketNoRef.current !== ticketNo) {
+    activeScopeRef.current = sheetScope
     activeTicketNoRef.current = ticketNo
     openGenRef.current += 1
     detailRequestRef.current += 1
@@ -918,8 +964,20 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     }
   }, [])
 
-  const ticket = ticketNo && ticketState?.ticketNo === ticketNo ? ticketState.ticket : null
-  const error = ticketNo && errorState?.ticketNo === ticketNo ? errorState : null
+  const ticket =
+    ticketNo
+    && ticketState?.ticketNo === ticketNo
+    && ticketState.sessionKey === currentSessionKey
+    && ticketState.merchantId === self.merchantId
+      ? ticketState.ticket
+      : null
+  const error =
+    ticketNo
+    && errorState?.ticketNo === ticketNo
+    && errorState.sessionKey === currentSessionKey
+    && errorState.merchantId === self.merchantId
+      ? errorState
+      : null
   ticketRef.current = ticket
 
   const {
@@ -934,15 +992,33 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     enabled: Boolean(ticketNo && ticket),
   })
 
-  const reportReadIfVisible = useCallback((targetNo: string, maxId: number) => {
+  const reportReadIfVisible = useCallback((
+    targetNo: string,
+    maxId: number,
+    reqSessionKey: string | null = getAuthSessionScopeKey(useAuthStore.getState()),
+    reqOpenGen: number = openGenRef.current,
+    reqAccessGen: number = accessGenRef.current,
+  ) => {
     if (typeof markMemberTicketRead !== 'function') return
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
     lastReadSentRef.current = maxId
-    void markMemberTicketRead(targetNo, maxId).catch(() => {
+    void markMemberTicketRead(targetNo, maxId).catch((err) => {
+      if (
+        !mountedRef.current
+        || accessGenRef.current !== reqAccessGen
+        || openGenRef.current !== reqOpenGen
+        || activeTicketNoRef.current !== targetNo
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return
+      }
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 401 || status === 403 || status === 404) return
       if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
     })
-  }, [])
+  }, [accessGenRef])
 
   const receiptEffectiveAtMs = useMemo(() => {
     const raw = ticket?.receiptEffectiveAt
@@ -1009,11 +1085,26 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         return 'fatal' as const
       }
       if (status === 404) {
+        openGenRef.current += 1
+        detailRequestRef.current += 1
+        setTicketState(null)
+        setMembers([])
+        setBusy(false)
+        setErrorState({
+          ticketNo: targetNo,
+          sessionKey: reqSessionKey,
+          merchantId: self.merchantId,
+          message: getApiErrorMessage(err, '该会话不存在或无权查看'),
+          notFound: true,
+        })
+        return 'fatal' as const
+      }
+      if (status === 401) {
         return 'fatal' as const
       }
       return 'retryable' as const
     }
-  }, [accessGenRef, onAccessDenied])
+  }, [accessGenRef, onAccessDenied, self.merchantId])
 
   const { registerMessageElement } = useMerchantReadReceiptDwell({
     scopeKey:
@@ -1072,14 +1163,30 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       if (!stillCurrent()) return
       let mergedMessages = next.messages
       setTicketState((prev) => {
-        if (currentMaxId > 0 && prev && prev.ticketNo === targetNo) {
+        if (
+          currentMaxId > 0
+          && prev
+          && prev.ticketNo === targetNo
+          && prev.sessionKey === reqSessionKey
+          && prev.merchantId === self.merchantId
+        ) {
           mergedMessages = mergeMessagesById(prev.ticket.messages, next.messages)
-          return { ticketNo: targetNo, ticket: { ...next, messages: mergedMessages } }
+          return {
+            ticketNo: targetNo,
+            sessionKey: reqSessionKey,
+            merchantId: self.merchantId,
+            ticket: { ...next, messages: mergedMessages },
+          }
         }
-        return { ticketNo: targetNo, ticket: next }
+        return {
+          ticketNo: targetNo,
+          sessionKey: reqSessionKey,
+          merchantId: self.merchantId,
+          ticket: next,
+        }
       })
       setErrorState(null)
-      reportReadIfVisible(targetNo, maxMessageIdOf(mergedMessages))
+      reportReadIfVisible(targetNo, maxMessageIdOf(mergedMessages), reqSessionKey, reqOpenGen, reqAccessGen)
       if (!background) {
         listAssignableMembers()
           .then((list) => { if (stillCurrent()) setMembers(list) })
@@ -1106,6 +1213,8 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         setBusy(false)
         setErrorState({
           ticketNo: targetNo,
+          sessionKey: reqSessionKey,
+          merchantId: self.merchantId,
           message: getApiErrorMessage(err, '该会话不存在或无权查看'),
           notFound: true,
         })
@@ -1114,12 +1223,14 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       if (!background) {
         setErrorState({
           ticketNo: targetNo,
+          sessionKey: reqSessionKey,
+          merchantId: self.merchantId,
           message: getApiErrorMessage(err, '会话加载失败'),
           notFound: false,
         })
       }
     }
-  }, [ticketNo, onAccessDenied, accessGenRef, reportReadIfVisible])
+  }, [ticketNo, onAccessDenied, accessGenRef, reportReadIfVisible, self.merchantId])
 
   const handleDetailSync = useCallback(() => {
     if (!activeTicketNoRef.current) return
@@ -1144,7 +1255,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       openGenRef.current += 1
       detailRequestRef.current += 1
     }
-  }, [loadDetail])
+  }, [loadDetail, currentSessionKey, self.merchantId])
 
   const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
 
@@ -1165,7 +1276,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       const updated = await run()
       if (ownsTarget()) {
         setTicketState((prev) => {
-          const samePrev = prev && prev.ticketNo === targetNo ? prev.ticket : null
+          const samePrev =
+            prev
+            && prev.ticketNo === targetNo
+            && prev.sessionKey === reqSessionKey
+            && prev.merchantId === self.merchantId
+              ? prev.ticket
+              : null
           const merged = samePrev
             ? mergeMessagesById(samePrev.messages, updated.messages)
             : updated.messages
@@ -1173,9 +1290,14 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
             updated.receiptEffectiveAt !== undefined
               ? updated.receiptEffectiveAt
               : samePrev?.receiptEffectiveAt
-          return { ticketNo: targetNo, ticket: { ...updated, receiptEffectiveAt, messages: merged } }
+          return {
+            ticketNo: targetNo,
+            sessionKey: reqSessionKey,
+            merchantId: self.merchantId,
+            ticket: { ...updated, receiptEffectiveAt, messages: merged },
+          }
         })
-        reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
+        reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages), reqSessionKey, reqOpenGen, reqAccessGen)
       }
       if (
         mountedRef.current
@@ -1206,6 +1328,8 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
           setBusy(false)
           setErrorState({
             ticketNo: targetNo,
+            sessionKey: reqSessionKey,
+            merchantId: self.merchantId,
             message: getApiErrorMessage(err, '该会话不存在或无权查看'),
             notFound: true,
           })
@@ -1250,7 +1374,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       const updated = await memberReply(targetNo, { body, internal, ...(takeover ? { takeover: true } : {}) }, files, key)
       if (ownsTarget()) {
         setTicketState((prev) => {
-          const samePrev = prev && prev.ticketNo === targetNo ? prev.ticket : null
+          const samePrev =
+            prev
+            && prev.ticketNo === targetNo
+            && prev.sessionKey === reqSessionKey
+            && prev.merchantId === self.merchantId
+              ? prev.ticket
+              : null
           const merged = samePrev
             ? mergeMessagesById(samePrev.messages, updated.messages)
             : updated.messages
@@ -1258,9 +1388,14 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
             updated.receiptEffectiveAt !== undefined
               ? updated.receiptEffectiveAt
               : samePrev?.receiptEffectiveAt
-          return { ticketNo: targetNo, ticket: { ...updated, receiptEffectiveAt, messages: merged } }
+          return {
+            ticketNo: targetNo,
+            sessionKey: reqSessionKey,
+            merchantId: self.merchantId,
+            ticket: { ...updated, receiptEffectiveAt, messages: merged },
+          }
         })
-        reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
+        reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages), reqSessionKey, reqOpenGen, reqAccessGen)
         replyIntent.current.reset()
         scrollThreadToBottom()
       }
@@ -1293,6 +1428,8 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
           setBusy(false)
           setErrorState({
             ticketNo: targetNo,
+            sessionKey: reqSessionKey,
+            merchantId: self.merchantId,
             message: getApiErrorMessage(err, '该会话不存在或无权查看'),
             notFound: true,
           })

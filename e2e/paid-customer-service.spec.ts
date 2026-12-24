@@ -2973,15 +2973,13 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
   const longPreSalesMsgs = Array.from({ length: 18 }, (_, i) => ({
     id: i + 1,
     kind: 'message' as const,
-    author: i === 0 || i === 17 ? ('buyer' as const) : ('merchant' as const),
+    author: i === 0 ? ('buyer' as const) : ('merchant' as const),
     senderType: 'human' as const,
-    authorName: i === 0 || i === 17 ? '测试买家' : '星河客服',
-    authorDisplayName: i === 0 || i === 17 ? null : '星河严选 · 客服',
+    authorName: i === 0 ? '测试买家' : '星河客服',
+    authorDisplayName: i === 0 ? null : '星河严选 · 客服',
     body: i === 0
-      ? '首条顶部旧买家消息'
-      : i === 17
-        ? '末条底部新买家消息-需要真实可见停留800ms'
-        : `第 ${i + 1} 条长对话填充消息，用来让消息列表产生真实可滚动高度以验证 2D 裁切与遮挡检测。`,
+      ? '首条顶部买家消息-需要取消遮挡后停留800ms'
+      : `第 ${i + 1} 条长对话填充消息，用来让消息列表产生真实可滚动高度以验证 2D 裁切与遮挡检测。`,
     eventCode: null,
     contextProductIdSnapshot: null,
     contextProduct: null,
@@ -2995,14 +2993,12 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
     id: 100 + i + 1,
     kind: 'message' as const,
     visibility: 'public' as const,
-    author: i === 0 || i === 17 ? ('buyer' as const) : ('merchant' as const),
+    author: i === 0 ? ('buyer' as const) : ('merchant' as const),
     senderType: 'human' as const,
-    authorName: i === 0 || i === 17 ? null : '星河客服',
+    authorName: i === 0 ? null : '星河客服',
     body: i === 0
-      ? '售后顶部买家消息'
-      : i === 17
-        ? '售后底部买家消息-停留800ms提交回执'
-        : `售后长列表填充消息 #${i + 1}：确保列表溢出以验证滚动可见性与遮挡门禁。`,
+      ? '售后顶部买家消息-滚入可视区后停留800ms提交回执'
+      : `售后长列表填充消息 #${i + 1}：确保列表溢出以验证滚动可见性与遮挡门禁。`,
     eventCode: null,
     knowledgeVersionId: null,
     citedKnowledgeItemIds: null,
@@ -3348,50 +3344,54 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
     })
 
-    // 1. Merchant Pre-Sales Sheet: open ConfirmDialog immediately (< 400ms) -> blocks dwell -> close dialog -> >= 800ms commits #18!
+    // 1. Merchant Pre-Sales Sheet (race-free):
+    //    Eligible buyer message #1 sits at the TOP (scrolled off-screen when sheet lands at bottom).
+    //    Open ConfirmDialog first -> scroll #1 into inner bounds WHILE occluded by ConfirmDialog ->
+    //    wait 1050ms -> ZERO publicReceiptMessageId; close dialog -> commits #1 after >=800ms!
     await page.goto(`/merchant-support?channel=pre_sales&preSales=${convNo}`)
     await expect(page.getByTestId('merchant-pre-sales-sheet')).toBeVisible()
-    await expect(page.getByText('末条底部新买家消息-需要真实可见停留800ms')).toBeVisible()
-    // Open close ConfirmDialog right away to occlude the sheet before 800ms finishes
+    const psList = page.getByTestId('merchant-presales-message-list')
+    await expect(psList).toBeVisible()
+    // Open close ConfirmDialog BEFORE bringing #1 into view (zero race regardless of runner speed!)
     await page.getByTestId('merchant-pre-sales-close').click()
     await expect(page.getByText('关闭此售前咨询？')).toBeVisible()
+    await psList.evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
     await page.waitForTimeout(1050)
     expect(
       preSalesReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
       'Occluded by ConfirmDialog must NOT submit publicReceiptMessageId',
     ).toBe(false)
 
-    // Dismiss dialog -> allow >=800ms unoccluded 2D visibility -> commits publicReceiptMessageId: 18
+    // Dismiss dialog -> #1 is now unoccluded in 2D viewport -> commits publicReceiptMessageId: 1 after >=800ms
     await page.getByTestId('confirm-dialog-cancel').click()
     await expect.poll(
       () => preSalesReadPayloads.find((p) => p.publicReceiptMessageId !== undefined)?.publicReceiptMessageId ?? null,
       { timeout: 4000 },
-    ).toBe(18)
+    ).toBe(1)
 
-    // 2. Merchant After-Sales Sheet: scroll TOP immediately so bottom message #118 is clipped off-screen ->
-    //    wait 1000ms -> commits only visible #101 (NEVER off-screen #118); then scroll bottom -> commits #118 after >=800ms!
+    // 2. Merchant After-Sales Sheet (race-free):
+    //    Eligible buyer message #101 sits at the TOP (scrolled off-screen when sheet lands at bottom).
+    //    Wait 1050ms at bottom -> ZERO publicReceiptMessageId; scroll to top -> commits #101 after >=800ms!
     await page.goto(`/merchant-support?ticket=${ticketNo}`)
     await expect(page.getByTestId('merchant-support-sheet')).toBeVisible()
     const msList = page.getByTestId('merchant-support-message-list')
     await expect(msList).toBeVisible()
+    await page.waitForTimeout(1050)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Off-screen top buyer message #101 must NOT commit while scrolled at bottom',
+    ).toBe(false)
+
+    // Scroll to top so #101 enters real 2D viewport -> wait >= 800ms -> commits #101
     await msList.evaluate((el) => {
       el.scrollTop = 0
       el.dispatchEvent(new Event('scroll'))
     })
-    await page.waitForTimeout(1150)
-    // Only top visible message #101 may have committed, NEVER off-screen bottom #118!
-    const committedWhileAtTop = supportReadPayloads
-      .map((p) => p.publicReceiptMessageId)
-      .filter((id): id is number => typeof id === 'number')
-    expect(committedWhileAtTop).not.toContain(118)
-
-    // Now scroll to bottom so #118 enters real 2D viewport -> wait >= 800ms -> commits #118
-    await msList.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
-      el.dispatchEvent(new Event('scroll'))
-    })
     await expect.poll(
-      () => supportReadPayloads.map((p) => p.publicReceiptMessageId).includes(118),
+      () => supportReadPayloads.map((p) => p.publicReceiptMessageId).includes(101),
       { timeout: 4000 },
     ).toBe(true)
 
