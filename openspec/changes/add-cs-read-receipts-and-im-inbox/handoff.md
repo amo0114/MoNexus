@@ -3,8 +3,9 @@
 - **Change**: `openspec/changes/add-cs-read-receipts-and-im-inbox`
 - **Branch**: `feat/cs-unified-inbox-backend`
 - **Base (`origin/develop`)**: `4090a860621a000b6ab14462e1001ddf8dc4de87` (includes merged PR #512, PR #514, PR #515)
-- **Round 1 Code Commit SHA**: `cf91a36dd2af4b2163cc637bfd1cbb105a176528`
-- **Status**: Ready for Round 1 independent review (`Astra`)
+- **Round 1 Snapshot**: `27ce2de4d87c51a4a9b45e74f669d697fd155e7c` (code `cf91a36dd2af4b2163cc637bfd1cbb105a176528`)
+- **Verified Round 2 Code Commit SHA**: `4ffde2b71d195033f26c5bc568a0539e90f0f6f9`
+- **Status**: Ready for Round 2 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–3 of 6)
 
@@ -22,13 +23,13 @@ Implements `tasks.md` items `4.1`–`4.2` (Phase 2 Unified Multi-Channel Inbox B
      - `channel`: `'all' | 'pre_sales' | 'after_sales' | 'platform'` (default `'all'`)
      - `status`: `'all' | 'active' | 'closed'` (default `'all'`)
      - `unreadOnly`: strict boolean string (`'true' | 'false'`, default `false`; rejects invalid strings with 400)
-     - `q`: string trimmed up to 100 chars (rejects >200 raw / >100 trimmed / repeated array params with 400; whitespace-only treated as empty)
+     - `q`: string trimmed up to 100 chars, rejecting NUL (`\u0000`) characters before SQL execution as well as >200 raw / >100 trimmed / repeated array params with 400 (whitespace-only treated as empty)
      - `limit`: strict integer `1..50` (default `20`; rejects floats/scientific/non-digits/out-of-range with 400)
      - `cursor`: opaque base64url tuple cursor validated by `decodeInboxCursor` (`v: 1`, exact UTC ms ISO-8601 round-trip, `t: 'support' | 'pre_sales'`, `id: 1..2147483647`, canonical base64url round-trip, strict JSON keys; rejects malformed inputs with 400).
    - `server/src/modules/support/inbox.ts`:
      - Executes the entire read (clock, `csReadReceiptsEnabled` kill-switch, global cross-channel `unreadSummary`, logical period-group states for pre-sales `active`/`closed` parity, top-`(limit+1)` candidate queries, batch hydration, batch unread counts, batch public previews, and verified `readByCounterparty`) inside ONE `Prisma.TransactionIsolationLevel.RepeatableRead` transaction snapshot.
      - Cross-table top-K slice merge ordered strictly by `(lastVisibleActivityAt DESC, sourceType DESC, sourceId DESC)` (`'support' > 'pre_sales'`), keeping zero module import edge from `support` to `preSales` (zero circular dependencies).
-     - `SupportTicket.lastVisibleActivityAt` is compared bare against `(${ts}::timestamptz AT TIME ZONE 'UTC')` and returned via `(t."lastVisibleActivityAt" AT TIME ZONE 'UTC')` so covering B-tree Index Only Scans apply AND non-UTC PostgreSQL session `TimeZone` cannot skew sorting or cursors.
+     - `SupportTicket.lastVisibleActivityAt` is compared bare against `(${ts}::timestamptz AT TIME ZONE 'UTC')` and returned via `(t."lastVisibleActivityAt" AT TIME ZONE 'UTC')` so index-backed B-tree scans apply with zero explicit `Sort` AND non-UTC PostgreSQL session `TimeZone` cannot skew sorting or cursors.
      - `status=active|closed` evaluates real-time logical status (`readPeriodGroupLogicalStatesBatch`) of the buyer's open/grace pre-sales period groups before SQL candidate selection so expired-grace pre-sales threads never leak into `status=active` or disappear from `status=closed` prior to lifecycle cron.
      - `unreadOnly=true` filters inside SQL via `LEFT JOIN "ConversationReadState"` + `EXISTS (...)` matching AG-01 requester unread predicates, preventing short/empty pages when unread items sit below page 1 while excluding internal notes, system events, and own messages.
      - Business-field search `q` escapes `\`, `%`, `_` (`ILIKE ... ESCAPE '\'`) and matches strictly:
@@ -40,29 +41,39 @@ Implements `tasks.md` items `4.1`–`4.2` (Phase 2 Unified Multi-Channel Inbox B
    - `server/prisma/schema.prisma` + two standalone single-statement `CREATE INDEX CONCURRENTLY` migrations with explicit `<63`-byte identifier names:
      - `20261224130000_support_ticket_requester_channel_visible_id_idx`: `SupportTicket_requester_channel_visible_id_idx` on `SupportTicket("requesterUserId", "channel", "lastVisibleActivityAt" DESC, "id" DESC)`
      - `20261224130100_presales_buyer_status_activity_id_idx`: `PreSalesConversation_buyer_status_activity_id_idx` on `PreSalesConversation("buyerUserId", "status", "lastActivityAt" DESC, "id" DESC)`
-   - `server/src/__tests__/cs-unified-inbox.test.ts`: 7 comprehensive integration tests covering auth/ban/ownership isolation, 4-way exact millisecond tie-breaking across all page sizes & cross-channel cursors, strict parameter/cursor validation, channel/status (incl. logically-closed & grace pre-sales)/`unreadOnly` deep pagination, business-field search with LIKE escaping & frozen snapshot priority & zero body/internal/hidden-merchant leakage, internal-note isolation + read receipts + kill-switch + non-UTC TZ parity + `REPEATABLE READ` concurrent reply injection (both after-sales & pre-sales), O(1) Prisma query-event counting (zero N+1), and 6 production `EXPLAIN (ANALYZE, FORMAT JSON)` Index Only Scan checks inside a rolled-back transaction (zero `pg_statistic` pollution across test files).
+   - `server/src/__tests__/cs-unified-inbox.test.ts`: 7 comprehensive integration tests covering auth/ban/ownership isolation, 4-way exact millisecond tie-breaking across all page sizes & cross-channel cursors, strict parameter/cursor validation (including NUL bytes in `q`), channel/status (incl. logically-closed & grace pre-sales)/`unreadOnly` deep pagination with dynamic relative timestamps & unfiltered page-1 precondition proof, business-field search with LIKE escaping & frozen snapshot priority & zero body/internal/hidden-merchant leakage, internal-note isolation + read receipts + kill-switch + non-UTC TZ parity + `REPEATABLE READ` concurrent reply injection (both after-sales & pre-sales), O(1) Prisma query-event counting (zero N+1), and 6 index-backed production `EXPLAIN (ANALYZE, FORMAT JSON)` candidate plans with zero explicit `Sort` inside a rolled-back transaction (zero `pg_statistic` pollution across test files).
    - `server/src/__tests__/cs-m1-migrations-and-backup.test.ts`: updated the synthetic M1 rollback helper to strip the two PR 4 indexes alongside PR 2 indexes and assert both are recreated by post-restore `prisma migrate deploy`.
+
+## Review Finding Closure History
+
+### Round 1 Findings Closed (`27ce2de4..4ffde2b7`)
+
+| Finding | Severity | Fix Summary | Regression Coverage |
+|---|---|---|---|
+| `P2-01`: `q` containing NUL (`\u0000`) passed Zod and hit PostgreSQL `22021` (HTTP 500) | P2 | Added `.refine((s) => !s.includes('\u0000'), '搜索关键词包含无效字符')` to `inboxQuerySchema.q` in `server/src/modules/support/schema.ts` before trimming so raw, embedded, or whitespace-wrapped NUL inputs cleanly return HTTP 400 before SQL execution. | `server/src/__tests__/cs-unified-inbox.test.ts`: added `q=%00`, `q=probe%00one`, and `q=%20%00%20` to invalid-query 400 assertions. |
+| `P2-02`: Deep `unreadOnly` pagination test used hardcoded `2026-12-25T10:00:00.000Z`, expiring after that date | P2 | Derived `tAheadOfUnread = new Date(Math.max(maxActualUnreadMs, Date.now()) + 60_000)` dynamically from the actual timestamps of the three unread items and added an explicit precondition assertion that unfiltered `GET /api/support/inbox?limit=2` returns two read items (`[0, 0]`) before exercising `unreadOnly=true`. | `server/src/__tests__/cs-unified-inbox.test.ts`: dynamic relative ordering + unfiltered page-1 precondition proof. |
+| `P3-01`: Handoff overstated all six candidate EXPLAIN assertions as `Index Only Scan` (5 are `Index Only Scan`, `pre_sales status=active` is `Index Scan`) | P3 | Updated `handoff.md` and the test comment in `cs-unified-inbox.test.ts` to accurately describe the checks as six index-backed candidate plans with zero explicit `Sort`. | Verified in `handoff.md` and `cs-unified-inbox.test.ts`. |
 
 ## Verification Ledger
 
-### Verified on Code SHA `cf91a36dd2af4b2163cc637bfd1cbb105a176528` (Node v22.23.1, npm 10.9.8)
-
-Note: The PG 16 7-suite run and PG 16 Base-vs-HEAD schema drift check executed right before the final test-fixture-only edit to `cs-m1-migrations-and-backup.test.ts` (zero production/schema/migration/`cs-unified-inbox.test.ts` diff between that run and `cf91a36d`); `server run build`, `cs-m1-migrations-and-backup.test.ts` (PG 14), and `git diff --check` executed after that edit.
+### Bound to Round 2 Code SHA `4ffde2b71d195033f26c5bc568a0539e90f0f6f9` (Node v22.23.1, npm 10.9.8)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
 | `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
-| `git diff --check origin/develop..cf91a36d` | 0 | Clean |
-| `git diff --exit-code origin/develop..cf91a36d -- src/` | 0 | Zero `src/` changes |
+| `git diff --check origin/develop..4ffde2b7` | 0 | Clean |
+| `git diff --exit-code origin/develop..4ffde2b7 -- src/` | 0 | Zero `src/` changes |
 | `npm run check:migrations` | 0 | Migration safety passed (2/2 tests + history check) |
 | `npm run test:architecture` | 0 | 23/23 passed (AG-01..AG-05, FE-01..FE-03, zero new cycles) |
 | `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | `tsc` + `check:build` passed |
 | `npm run build` | 0 | Frontend `tsc -b` + `vite build` passed |
-| PG 16 `db:migrate:deploy` (167 migrations) | 0 | Clean deploy including both `CREATE INDEX CONCURRENTLY` migrations |
-| PG 16 `prisma migrate diff` Base vs HEAD (`diff -u`) | 0 | Zero new schema drift |
-| PG 16 7 backend suites (`cs-unified-inbox`, `cs-im-list-backend`, `cs-read-receipts`, `cs-realtime-and-auth`, `pre-sales-conversations`, `support-merchant-conversations`, `support-tickets`) | 0 | 7/7 files, 44/44 tests passed (`cs-unified-inbox` ran immediately before `cs-im-list-backend`, proving zero `pg_statistic` pollution) |
-| PG 14 `cs-m1-migrations-and-backup.test.ts` (matches host `pg_dump` v14) | 0 | 3/3 tests passed (direct + v3 restore + rollback + PR 4 index recreation) |
+| PG 16 `cs-unified-inbox.test.ts` + `cs-im-list-backend.test.ts` | 0 | 2/2 files, 12/12 tests passed (zero `pg_statistic` pollution) |
+
+### Prior Round 1 Full Checks (Unchanged Migrations, Schema, `inbox.ts`, and Other Suites between `cf91a36d` and `4ffde2b7`)
+- PG 16 `db:migrate:deploy` (167 migrations) & PG 16 `prisma migrate diff` Base vs HEAD (`diff -u`): exit 0, zero new schema drift (zero migration/schema diff since `cf91a36d`).
+- PG 16 7-suite run (`cs-unified-inbox`, `cs-im-list-backend`, `cs-read-receipts`, `cs-realtime-and-auth`, `pre-sales-conversations`, `support-merchant-conversations`, `support-tickets`): exit 0, 7/7 files, 44/44 tests passed.
+- PG 14 `cs-m1-migrations-and-backup.test.ts`: exit 0, 3/3 tests passed.
 
 ### Not Run Locally (Deferred to GitHub Actions CI)
 - Full 6-shard backend test suite across unrelated modules, frontend Vitest suite (zero `src/` changes), Playwright E2E suite, CodeQL, and `CI OK` (PR 4 will carry the `run-e2e` label).
