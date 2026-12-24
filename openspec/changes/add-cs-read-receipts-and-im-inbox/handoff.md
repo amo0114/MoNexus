@@ -20,8 +20,9 @@
 - **Verified Round 15 Code Commit SHA**: `be31188c2d58d3e1668b1ea2798c0c3580d6bce8` (code `315107dc` + E2E alignment `be31188c`; fixed Round 15 HEAD `a4f7620277864b719fc891ebda73da10059275c0`)
 - **Verified Round 16 Code Commit SHA**: `60cf92e11f96a02acf3da0686fbaf4e275f1d6b2` (fixed Round 16 HEAD `825a72a6828b2243b6e71b02a2398ab98c66948b`)
 - **Verified Round 17 Code Commit SHA**: `045f5a0cce5d5fdcbbbb1b725d2c54e0a247dddc` (fixed Round 17 HEAD `9eeb86e3475272d54c8f792f49863e50d8b56553`)
-- **Verified Round 18 Code Commit SHA**: `6b28b36f863fb2c6d2d753ffe82affea80245375`
-- **Status**: Ready for Round 18 independent review (`Astra`)
+- **Verified Round 18 Code Commit SHA**: `6b28b36f863fb2c6d2d753ffe82affea80245375` (fixed Round 18 HEAD `8857c5206318e0c8e263d752d992e29b8a2607d8`)
+- **Verified Round 19 Code Commit SHA**: `0ebe37824222dc217ecb526911ea8f0f35333bc9`
+- **Status**: Ready for Round 19 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -218,9 +219,35 @@ Both original Round 11 findings (`R11-01` A/B & `R11-02` Variants 1/2), `46 -> 4
 |---|---|---|---|
 | R17-01 | P1 | An external unread peak committed during a background (or foreground) refresh (e.g. navbar `43` while bg fetched `42` across pages 1..3, or navbar `42` while bg fetched `41` across pages 1..2) was folded into `committedSnapshotPeak` (`snapshotUnreadSummary`), while `hasUnfetchedTopArrival` only compared `combinedSummary` vs `firstPage.unreadSummary` (`42 == 42`), leaving `snapshotHasUnfetchedTopArrival = false` and masking `manualRevealsNewerArrival` (`43 > 43` = `false`). Separated fetched page-1 baseline `snapshotFirstPageUnreadSummary` from `snapshotUnreadSummary` peak on `ScopedInboxState`; computed `hasUnfetchedTopArrival = hasAnyUnreadDecrease(committedSnapshotPeak, firstPage.unreadSummary)` on background commit (and `fgHasUnfetchedTopArrival` on foreground commit), scheduling trailing top reconciliation whenever `!combinedHasMore && hasUnfetchedTopArrival` (or `!fgFirstPage.hasMore && fgHasUnfetchedTopArrival`); and compared manual pagination responses (`manualRevealsNewerArrival` and `manualHasUnfetchedTopArrival`) against `latest.snapshotFirstPageUnreadSummary` (plus permitting `sameRenderedSnapshot` in `manualRevealsNewerArrival` when an unchanged poll bumped the store token, while keeping `R2 P1-03` cross-epoch stale isolation intact). | `SupportPage.test.tsx` (`R18 R17-01` covering all 4 Astra variants: `43>42 hasMore=false` & `42>41 hasMore=true`, each with independent `refreshSupportUnread()` and `all.visible + trailing 500`), Chromium E2E `Phase 2 PR 5 R18` (all 4 variants with backend `{ v: 1, ts, t, id }` tuple cursors) |
 
+## Round 18 Review Closure (`REQUEST_CHANGES`: 1 P1 · 2 P2 → Round 19 Fixes)
+
+All 4 variants of `R17-01`, foreground external-peak probes (`hasMore=false` & `true`), `R2 P1-03`, `46 -> 46` calibration, `R4-02` & `R6-01` continuous arrival streams, `R16-01`–`R1-02`, and forbidden-file guards were verified closed in Round 18; Round 19 resolves all 3 new Round 18 findings (`R18-01`–`R18-03`):
+
+| Finding | Severity | Root Cause & Round 19 Fix (`0ebe3782`) | Regression Coverage |
+|---|---|---|---|
+| R18-01 | P1 | When an external unread rebound committed AFTER a background commit (initial `43` → bg commits `42` with `hasMore=false` → post-commit external summary commits `43` → held old manual response returns `43`), `manualRevealsNewerArrival` was false (stale token, cross-epoch, `43 === resolvedBaselinePeak 43`) and `latest.snapshotHasUnfetchedTopArrival` was false, stranding `#103` with Load More hidden. Computed `latestHasUnfetchedTopArrival = Boolean(latest.snapshotHasUnfetchedTopArrival) \|\| hasAnyUnreadDecrease(latestEffectivePeak, latest.snapshotFirstPageUnreadSummary)` in cross-epoch resolution so any newer authoritative store/observed peak strictly above `latest.snapshotFirstPageUnreadSummary` reconciles from the top while keeping `R2 P1-03` stale-manual isolation intact (`45 === 45`). | `SupportPage.test.tsx` (`R19 R18-01 & R18-02` Part 1 covering independent `refreshSupportUnread()` & `all.visible + trailing 500`), Chromium E2E `Phase 2 PR 5 R19` (`r1801_indep` & `r1801_trailing500` with backend tuple cursors) |
+| R18-02 | P2 | Reversing response order (manual `43` resolving before bg `42` committed `hasMore=false`) coalesced manual reconciliation into the pending background refresh; when that trailing reconciliation failed 500, `activeInbox.hasMore` was `false`, hiding Load More and leaving zero retry action alongside the error banner. Added session/query-scoped `reconcileRetryState` (set on `effectiveReportLoadMoreError` failures & stale-retry exhaustion, cleared on clean commit / foreground / switch / eviction / unmount), honored `pendingRetryMinPages` inside `loadMoreInternal`, added `retryFailedReconciliation()`, and rendered an explicit `重试同步` button (`data-testid="support-inbox-retry-reconcile"`) preserving requested pagination depth independently of cursor availability. | `SupportPage.test.tsx` (`R19 R18-01 & R18-02` Part 2 covering 500 -> retry button -> 2nd 500 -> recovery to 43 rows headed by `#103`), Chromium E2E `Phase 2 PR 5 R19` (`r1802_reverse_retry`) |
+| R18-03 | P2 | In `Phase 2 PR 5 R18`, `v1_43_indep` and `v3_42_indep` dispatched a second `visibilitychange`, firing `all.visible` alongside `refreshSupportUnread()` and masking R17 regressions. Updated both independent browser variants to hold the initial mount `/api/support/unread-summary` request so the first `all.visible` queues `appStore`'s own trailing `refreshSupportUnread()`; releasing summary #1 later dispatches a strictly independent summary #2 (`seq > bg & manual tokens`) with ZERO second `all.visible` event, plus explicit intermediate-state & zero-trailing-call assertions before releasing manual pagination. | Chromium E2E `Phase 2 PR 5 R18` (`v1_43_indep` & `v3_42_indep` + `v2_43_trailing500` & `v4_42_trailing500`) |
+
 ## Verification Ledger
 
-### Bound to Round 18 Code SHA `6b28b36f863fb2c6d2d753ffe82affea80245375` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 19 Code SHA `0ebe37824222dc217ecb526911ea8f0f35333bc9` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..0ebe3782` | 0 | Clean |
+| `git diff --exit-code origin/develop..0ebe3782 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts .github/` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,902/2,902 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (19.8s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **51/51 passed** (17 specs × 3 repeats, 0 flakes, 4.7m) |
+
+### Bound to Round 18 Code SHA `6b28b36f863fb2c6d2d753ffe82affea80245375` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
