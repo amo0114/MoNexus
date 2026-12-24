@@ -12,8 +12,9 @@
 - **Verified Round 7 Code Commit SHA**: `b7f1f3837316e551c1e5d68f933899e8ce515486` (fixed Round 7 HEAD `e645153dc7146fbade22b69c723f734ebfeeddf0`)
 - **Verified Round 8 Code Commit SHA**: `719f797f9020f15018204e40cbfc84d081de262d` (fixed Round 8 HEAD `5cd9f2d539aba948d0b35f2a26498a9c83a693be`)
 - **Verified Round 9 Code Commit SHA**: `d3aa01b9e68993965f09a08f6ec2b7b3c77306ff` (fixed Round 9 HEAD `7ceb8e0e76ad7acffa7a683d14d50f545340657c`)
-- **Verified Round 10 Code Commit SHA**: `8eefb0d2cd9eaea4b8965e239524855a09bb835b`
-- **Status**: Ready for Round 10 independent review (`Astra`)
+- **Verified Round 10 Code Commit SHA**: `8eefb0d2cd9eaea4b8965e239524855a09bb835b` (fixed Round 10 HEAD `27313813df75ea4096fcc8cc05ecd4b6895fcf41`)
+- **Verified Round 11 Code Commit SHA**: `46624873d0e854038b456507061feb7702a0854a`
+- **Status**: Ready for Round 11 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -141,9 +142,35 @@ All 4 variants of `R7-01`, the original `R7-02` scenarios, and `R6-01`–`R6-03`
 | R9-01 | P1 | Same-dispatch `useNavBadgeSync` `refreshSupportUnread()` intentionally reserves an earlier request token (`seq < batchStartUnreadToken`), so `isSupportUnreadRequestStale(batchStartUnreadToken)` stayed `false` even when that same-dispatch summary committed a higher peak (`22`) during held page 1 (or page 2) before page 2 returned `21`. Added monotonic `supportUnreadCommitVersion` in `appStore.ts` (`getSupportUnreadCommitVersion()`, incremented on every authoritative commit), captured `startCommitVersion` at `loadInbox` entry (and `snapshotCommitVersion` on `ScopedInboxState`), and folded `useAppStore.getState().supportUnreadSummary` into `batchPeakUnread` whenever `getSupportUnreadCommitVersion() !== startCommitVersion` (both before requesting `nextPage` and — for same-dispatch commits with `!isSupportUnreadRequestStale(pageStartUnreadToken)` — right after `nextPage` resolves, without affecting `R6-01` mid-page arrivals or same-dispatch calibration). | `appStore.test.ts` (`getSupportUnreadCommitVersion`), `SupportPage.test.tsx` (`R10 R9-01` both `during_page1` and `during_page2` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R10` (`R9-01` with backend tuple cursors & `MutationObserver`) |
 | R9-02 | P1 | When an independent unchanged `21` summary advanced `supportUnreadAppliedSeq` past held manual page 2's `unreadToken`, page 2 returning `20` detected the decrease but skipped `syncSupportUnreadSummary`, and a subsequent top-reconciliation 500 + rebound arrival (`#102`, total back to `21`) allowed the 2nd Load More click to append via the old cursor. Added `invalidatedSnapshotEpochRef` in `SupportPage.tsx` latched synchronously onto `refreshEpochRef.current` whenever a demonstrated decrease invalidates the rendered snapshot (in both `loadMoreInternal` and background abort paths) and cleared only on successful authoritative snapshot replacement, account switch, eviction, or unmount. Also implemented the explicit external-peak crossover (`[21, ext 22, loadMore p2 = 21]`) sub-case inside `R9 R8-02`. | `SupportPage.test.tsx` (`R9 R8-02` Variant 5 crossover + `R10 R9-02` rebound arrival with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R10` (`R9-02` verifying 2nd Load More sends zero cursor & drops `#101` while surfacing `#102` + `#19`) |
 
+## Round 10 Review Closure (`REQUEST_CHANGES`: 2 P1 → Round 11 Fixes)
+
+Both original Round 9 reproductions (`R9-01` & `R9-02`), same-dispatch `46 -> 46` calibration, the explicit `R8-02` Variant 5 crossover test, and all `R8-01`–`R1-02` regressions passed in Round 10; Round 11 resolves both new Round 10 findings (`R10-01`–`R10-02`):
+
+| Finding | Severity | Root Cause & Round 11 Fix (`46624873`) | Regression Coverage |
+|---|---|---|---|
+| R10-01 | P1 | Manual `loadMoreInternal` captured `baselinePeakBeforePage` before issuing its request and never folded an earlier-requested higher summary (`seq < unreadToken`, e.g. held `all.visible` navbar refresh returning `22`) that committed while manual page 2 was in flight. Captured `startCommitVersion = getSupportUnreadCommitVersion()` before `listSupportInbox`, and when manual page 2 resolves, computed `resolvedBaselinePeak` by folding `useAppStore.getState().supportUnreadSummary` whenever `getSupportUnreadCommitVersion() !== startCommitVersion && !isSupportUnreadRequestStale(unreadToken)`, requiring top reconciliation whenever `next.unreadSummary` drops below `resolvedBaselinePeak`. | `SupportPage.test.tsx` (`R11 R10-01` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R11` (`R10-01` with backend tuple cursors & `MutationObserver`) |
+| R10-02 | P1 | An already-running background refresh started before a manual response demonstrated invalidation (with stale `unreadToken`, so summary write was skipped) did not observe the newer invalidation, committed stale `#101`, and cleared `invalidatedSnapshotEpochRef`. Replaced `invalidatedSnapshotEpochRef` with monotonic `snapshotInvalidationSeqRef` and `reconciledInvalidationSeqRef`: `loadInbox` captures `startInvalidationSeq` at entry, `abortIfStaleBatch()` unconditionally rejects whenever `snapshotInvalidationSeqRef.current !== startInvalidationSeq` (preserving `trailingBackgroundRefreshRef`, `pendingBackgroundMinPagesRef`, and `pendingBackgroundReportLoadMoreErrorRef` without committing or clearing invalidation), and `reconciledInvalidationSeqRef` advances only after a replacement reconciliation started AFTER that invalidation succeeds (or on foreground replacement / account switch / eviction / unmount). | `SupportPage.test.tsx` (`R11 R10-02` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R11` (`R10-02` verifying old bg1 aborts, replacement 500 surfaces `重叠对账500`, and 2nd Load More after rebound `#102` starts from top with zero cursor & zero `#101 + #19` coexistence) |
+
 ## Verification Ledger
 
-### Bound to Round 10 Code SHA `8eefb0d2cd9eaea4b8965e239524855a09bb835b` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 11 Code SHA `46624873d0e854038b456507061feb7702a0854a` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..46624873` | 0 | Clean |
+| `git diff --exit-code origin/develop..46624873 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,893/2,893 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (18.5s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5 R11" --repeat-each=6 --retries=0` | 0 | **6/6 passed** (2.5–5.4s each, 0 flakes) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **27/27 passed** (9 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 10 Code SHA `8eefb0d2cd9eaea4b8965e239524855a09bb835b` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
