@@ -7,8 +7,9 @@
 - **Verified Round 2 Code Commit SHA**: `55096941b3a9e55cf475ae27e7388e0e5a856a6a` (fixed Round 2 HEAD `c3d578dc97c9a6759fd03f49144c40c414eb2bf4`)
 - **Verified Round 3 Code Commit SHA**: `3b7e44ab539565750957705d3ae6d05b71ff4cfe` (fixed Round 3 HEAD `cf16f4c8e1fe0819ce27a48ae0d46859ed6b8a24`)
 - **Verified Round 4 Code Commit SHA**: `8bf003a52c5da2831152742d80ab6971937d98d3` (fixed Round 4 HEAD `51c2948684f8380cf0efc38facc871788da43de8`)
-- **Verified Round 5 Code Commit SHA**: `f2247f4a139f052361e0d1317c8eb205ad904789`
-- **Status**: Ready for Round 5 independent review (`Astra`)
+- **Verified Round 5 Code Commit SHA**: `f2247f4a139f052361e0d1317c8eb205ad904789` (fixed Round 5 HEAD `5336f154f219aae206905e3d7cbdb362fcb4d308`)
+- **Verified Round 6 Code Commit SHA**: `525d69e843cdf86dd3eeebe0160f78decae96b5a`
+- **Status**: Ready for Round 6 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -88,9 +89,35 @@ All 4 Round 3 findings (`R3-01`–`R3-04`) passed in Round 4; Round 5 addresses 
 | R4-01 | P1 | Scrolled to the bottom (`scrollY = maxScrollY`), promoting an existing row below the reading anchor to index 0 left `reachedPrevTail` satisfied with unchanged list height (`hasMore=true`) or had no further page (`hasMore=false`), clamping scroll compensation and shifting the anchor `+69px`. Added `needsBottomScrollRoom` check in background refresh loop (fetching 1 more real page when `hasMore=true` and `neededDeltaPx > remainingRoom`) plus synchronous temporary bottom spacer allocation (`bottomSpacerRef` in `useLayoutEffect`, auto-collapsing smoothly on upward scroll / return-to-top / `loadMore`) for `hasMore=false`. | Chromium E2E `Phase 2 PR 5 R5` (`R4-01a` `hasMore=true` & `R4-01b` `hasMore=false`, both `<= 1.5px` shift + spacer resets to `0px` on top return) |
 | R4-02 | P1 | Continuous `cs.buyer` arrivals triggered concurrent `useNavBadgeSync` `refreshSupportUnread()`, advancing `supportUnreadAppliedSeq` while coalesced events kept resetting `staleBackgroundRetriesRef`, starving slow multi-page refreshes until events stopped. Added monotonic `supportUnreadDecreaseEpoch` in `appStore.ts`, `loadMoreCommitSeqRef` and `batchPeakUnread` in `SupportPage.tsx`, and refined `abortIfStaleBatch()` to abort only when a manual `loadMore` committed OR an unread counter decreased (preserving `R3-01` stale rejection without aborting pure arrival streams), plus bounded `MAX_STALE_BG_RETRIES` without resetting on coalesced events. | `appStore.test.ts` (`getSupportUnreadDecreaseEpoch`), `SupportPage.test.tsx` (`R5 R4-02`), Chromium E2E `Phase 2 PR 5 R5` (`R4-02` commits mid-stream without starving) |
 
+## Round 5 Review Closure (`REQUEST_CHANGES`: 3 P1 → Round 6 Fixes)
+
+Round 4's pure arrival stream (`R4-02`, both 390ms/1250ms and 185ms/550ms), `R4-01` bottom promotions (0px), and `R3-02`–`R3-04` passed in Round 5; Round 6 resolves all 3 new Round 5 findings (`R5-01`–`R5-03`):
+
+| Finding | Severity | Root Cause & Round 6 Fix (`525d69e8`) | Regression Coverage |
+|---|---|---|---|
+| R5-01 | P1 | Exhausting `MAX_STALE_BG_RETRIES` returned `false` from `abortIfStaleBatch()`, admitting a known-stale batch into the DOM on the 4th pause. Decoupled retry throttling from stale admission: `abortIfStaleBatch()` now ALWAYS returns `true` (rejecting known-stale batches without DOM mutation); `MAX_STALE_BG_RETRIES` only caps automatic immediate restarts, and idle external invalidations reset the retry counter cleanly. | `SupportPage.test.tsx` (`R6 R5-01 & R5-02`, 4 consecutive paused stale batches) |
+| R5-02 | P1 | Aggregate unread decrease heuristics missed `+1 arrival & -1 read` cancelling out to an identical total (`47 -> 47`) in `unreadOnly=true`. Yielded one microtask before reserving `batchStartUnreadToken` (so same-tick parent `useNavBadgeSync` never self-poisons the batch) and made `unreadOnly=true` reject ANY `isSupportUnreadRequestStale(batchStartUnreadToken)` unconditionally (while `unreadOnly=false` / `status=active` continues making uninterrupted forward progress under `R4-02`). Removed now-unused `supportUnreadDecreaseEpoch` from `appStore.ts`. | `SupportPage.test.tsx` (`R6 R5-01 & R5-02`), Chromium E2E `Phase 2 PR 5 R5` (`R5-02` `47 -> 47` + trailing 500) |
+| R5-03 | P1 | Chromium's native CSS Scroll Anchoring (`overflow-anchor: auto`) fought manual bottom-spacer shrinking on wheel-up (`101px` vs `25px`, `77px` vs `1px`) and `loadMore` spacer reset (`163px` -> `-203px`). Disabled native scroll anchoring on `document.documentElement` while `SupportPage` is mounted (restoring prior value on unmount) and on `[data-testid="support-page"]`. | `SupportPage.test.tsx` (`overflowAnchor` mount/unmount), Chromium E2E `Phase 2 PR 5 R5` (`R5-03` real `mouse.wheel` `-25` / `-1` & `R5-03b` 138px spacer + `loadMore`) |
+
 ## Verification Ledger
 
-### Bound to Round 5 Code SHA `f2247f4a139f052361e0d1317c8eb205ad904789` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 6 Code SHA `525d69e843cdf86dd3eeebe0160f78decae96b5a` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..525d69e8` | 0 | Clean |
+| `git diff --exit-code origin/develop..525d69e8 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run` (full frontend Vitest suite) | 0 | **322/322 files, 2,884/2,884 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (13.1s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **12/12 passed** (4 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 5 Code SHA `f2247f4a139f052361e0d1317c8eb205ad904789` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
