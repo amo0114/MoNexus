@@ -4955,4 +4955,261 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       r.unmount()
     }
   })
+
+  it('R19 R18-01 & R18-02: post-commit unread rebound (43 -> 42 -> 43) reconciles from top across independent & trailing-500 variants, and reversed response order keeps an explicit retry action after coalesced refresh fails', async () => {
+    const base42 = Array.from({ length: 42 }, (_, i) => makeRow(9700 + i, { title: `R19项 ${i}` }))
+    const row101 = makeRow(99101, { key: 'support:99101', sourceId: 99101, title: 'R19首条 #101' })
+    const row102 = makeRow(99102, { key: 'support:99102', sourceId: 99102, title: 'R19新到 #102' })
+    const row103 = makeRow(99103, { key: 'support:99103', sourceId: 99103, title: 'R19再新到 #103' })
+
+    // Initial 43: [row101, base42[0..41]] (tail base42[40..41] read later)
+    const ds43Initial = [row101, ...base42]
+    // After 2 tail read + #102 arrival -> 42: [row102, row101, base42[0..39]]
+    const ds42Mid = [row102, row101, ...base42.slice(0, 40)]
+    // After post-commit #103 arrival -> 43: [row103, row102, row101, base42[0..39]]
+    const ds43Rebound = [row103, row102, row101, ...base42.slice(0, 40)]
+
+    // Part 1 (R18-01): 43 -> bg commits 42 (hasMore=false) -> post-commit external 43 -> old manual (43) MUST reconcile!
+    for (const variant of ['independent_refresh', 'all_visible_trailing_500'] as const) {
+      vi.resetAllMocks()
+      const heldManualP3 = deferred<UnifiedInboxResponse>()
+      const mockInbox = supportApi.listSupportInbox
+        // Calls 1-2: initial 40/43
+        .mockResolvedValueOnce(inboxResponse(ds43Initial.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds43Initial[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Initial.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds43Initial[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        // Call 3: held old manual page 3 (#738, returns 43)
+        .mockImplementationOnce(() => heldManualP3.promise)
+        // Calls 4-6: bg commits 42 across 3 pages (hasMore=false)
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Mid[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Mid[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+      if (variant === 'all_visible_trailing_500') {
+        mockInbox.mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '反弹尾随500' } } } })
+      }
+      // Post-manual top reconciliation (3 pages -> 43 rows headed by #103)
+      mockInbox
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds43Rebound[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds43Rebound[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+
+      supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+        preSalesUnread: 0,
+        afterSalesUnread: 43,
+        platformTicketUnread: 0,
+        totalUnread: 43,
+      })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R19首条 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R19项 38')).toBeInTheDocument()
+
+      // Hold old manual page 3
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      // Bg commits 42 across 3 pages (hasMore=false)
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      expect(await screen.findByText('R19新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42))
+      expect(screen.queryByTestId('support-inbox-load-more')).toBeNull()
+
+      // Post-commit #103 arrives -> external summary commits 43
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        if (variant === 'all_visible_trailing_500') {
+          getInvalidationScheduler().publishNow('all.visible')
+        }
+      })
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('43')
+      if (variant === 'all_visible_trailing_500') {
+        await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(7))
+      }
+      expect(screen.queryByText('R19再新到 #103')).toBeNull()
+
+      // Release old manual page 3 (43) -> MUST trigger top reconciliation (no cursor) to 43 rows headed by #103!
+      await act(async () => {
+        heldManualP3.resolve(inboxResponse(ds43Initial.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+      })
+
+      expect(await screen.findByText('R19再新到 #103')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(43))
+      const topReconcileCall = variant === 'all_visible_trailing_500' ? 8 : 7
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        topReconcileCall,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('43')
+      r.unmount()
+    }
+
+    // Part 2 (R18-02): Reversed response order (manual 43 resolves BEFORE bg p3 commits 42 hasMore=false),
+    // coalesced trailing reconciliation returns 500 -> explicit retry button MUST render even with hasMore=false,
+    // survive a 2nd 500, and recover all 43 rows headed by #103 on click!
+    {
+      vi.resetAllMocks()
+      const base40 = base42.slice(0, 40)
+      const ds41Old = [row101, ...base40]
+      const heldBgP3 = deferred<UnifiedInboxResponse>()
+      const heldManualP3 = deferred<UnifiedInboxResponse>()
+
+      supportApi.listSupportInbox
+        // Calls 1-2: initial 40/41
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Calls 3-5: bg refreshes 42, holding page 3
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Mid[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Mid[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockImplementationOnce(() => heldBgP3.promise)
+        // Call 6: held manual page 3 (returns 43 BEFORE bg p3 resolves!)
+        .mockImplementationOnce(() => heldManualP3.promise)
+        // Call 7: coalesced trailing reconciliation fails 500
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '尾随刷新500' } } } })
+        // Call 8: first click on retry button also fails 500 -> retry button MUST stay visible
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '二次重试500' } } } })
+        // Calls 9-11: second click on retry button recovers all 3 pages (43 rows headed by #103)
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds43Rebound[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds43Rebound[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+
+      supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+        preSalesUnread: 0,
+        afterSalesUnread: 43,
+        platformTicketUnread: 0,
+        totalUnread: 43,
+      })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R19首条 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R19项 38')).toBeInTheDocument()
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(5))
+
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(6))
+
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+      })
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('43')
+
+      // Release manual FIRST (coalesces into in-flight bg!)
+      await act(async () => {
+        heldManualP3.resolve(inboxResponse(ds43Rebound.slice(42), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+      })
+
+      // Release bg p3 -> commits 42 (hasMore=false) -> coalesced trailing refresh fails 500!
+      await act(async () => {
+        heldBgP3.resolve(inboxResponse(ds42Mid.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+      })
+
+      expect(await screen.findByText('尾随刷新500')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42)
+      expect(screen.queryByTestId('support-inbox-load-more')).toBeNull()
+      expect(screen.getByTestId('support-inbox-retry-reconcile')).toBeInTheDocument()
+
+      // First retry also fails 500 -> retry button stays available
+      fireEvent.click(screen.getByTestId('support-inbox-retry-reconcile'))
+      expect(await screen.findByText('二次重试500')).toBeInTheDocument()
+      expect(screen.getByTestId('support-inbox-retry-reconcile')).toBeEnabled()
+
+      // Second retry succeeds -> all 43 rows headed by #103, error & retry button cleared!
+      fireEvent.click(screen.getByTestId('support-inbox-retry-reconcile'))
+      expect(await screen.findByText('R19再新到 #103')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(43))
+      expect(screen.queryByTestId('support-inbox-retry-reconcile')).toBeNull()
+      expect(screen.queryByText('二次重试500')).toBeNull()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        9,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      r.unmount()
+    }
+  })
 })

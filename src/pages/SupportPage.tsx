@@ -190,6 +190,11 @@ export default function SupportPage() {
   const [errorState, setErrorState] = useState<{ sessionKey: string | null; message: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
+  const [reconcileRetryState, setReconcileRetryState] = useState<{
+    sessionKey: string | null
+    queryKey: string
+    minPages: number
+  } | null>(null)
   const [newActivityState, setNewActivityState] = useState<{ sessionKey: string | null; visible: boolean }>({
     sessionKey: currentSessionKey,
     visible: false,
@@ -223,6 +228,11 @@ export default function SupportPage() {
   const deferredBackgroundRefreshRef = useRef(false)
 
   const inboxStateRef = useRef<ScopedInboxState | null>(null)
+  const reconcileRetryStateRef = useRef<{
+    sessionKey: string | null
+    queryKey: string
+    minPages: number
+  } | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
   const bottomSpacerRef = useRef<HTMLDivElement | null>(null)
   const bottomSpacerPxRef = useRef(0)
@@ -242,6 +252,12 @@ export default function SupportPage() {
       ? inboxState
       : null
   const error = errorState && errorState.sessionKey === currentSessionKey ? errorState.message : null
+  const pendingReconcileRetryMinPages =
+    reconcileRetryState
+    && reconcileRetryState.sessionKey === currentSessionKey
+    && reconcileRetryState.queryKey === currentQueryKey
+      ? reconcileRetryState.minPages
+      : null
   const filterSheetOpen = filterSheetState.sessionKey === currentSessionKey ? filterSheetState.open : false
   const hasNewActivity = newActivityState.sessionKey === currentSessionKey ? newActivityState.visible : false
   inboxStateRef.current = activeInbox
@@ -350,6 +366,8 @@ export default function SupportPage() {
     setErrorState(null)
     setLoadingMore(false)
     setLoadMoreError(null)
+    reconcileRetryStateRef.current = null
+    setReconcileRetryState(null)
     setNewActivityState({ sessionKey: currentSessionKey, visible: false })
     setFilterSheetState({ sessionKey: currentSessionKey, open: false })
     setSearchInputState({ sessionKey: currentSessionKey, value: '' })
@@ -385,6 +403,8 @@ export default function SupportPage() {
     setInboxState(null)
     setLoadingMore(false)
     setLoadMoreError(null)
+    reconcileRetryStateRef.current = null
+    setReconcileRetryState(null)
     setNewActivityState({ sessionKey: reqSessionKey, visible: false })
     setErrorState({ sessionKey: reqSessionKey, message })
   }, [setBottomSpacerPx])
@@ -631,6 +651,8 @@ export default function SupportPage() {
       setBottomSpacerPx(0)
       setLoadingMore(false)
       setLoadMoreError(null)
+      reconcileRetryStateRef.current = null
+      setReconcileRetryState(null)
       setHasNewActivity(false)
       setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     }
@@ -819,6 +841,17 @@ export default function SupportPage() {
         trailingBackgroundRefreshRef.current = true
         pendingBackgroundMinPagesRef.current = Math.max(pendingBackgroundMinPagesRef.current, effectiveMinPages)
         if (effectiveReportLoadMoreError) pendingBackgroundReportLoadMoreErrorRef.current = true
+      } else if (effectiveReportLoadMoreError) {
+        const retryMinPages = Math.max(
+          effectiveMinPages,
+          inboxStateRef.current?.sessionKey === reqSessionKey && inboxStateRef.current?.queryKey === reqQueryKey
+            ? inboxStateRef.current.loadedPages
+            : 1,
+        )
+        const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
+        reconcileRetryStateRef.current = nextRetryState
+        setReconcileRetryState(nextRetryState)
+        setLoadMoreError('会话状态已更新，请点击重试同步列表')
       }
       return true
     }
@@ -1099,6 +1132,8 @@ export default function SupportPage() {
       syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
       setLoadMoreError(null)
+      reconcileRetryStateRef.current = null
+      setReconcileRetryState(null)
       // R14-02 / R17-01: If a later page OR external unread summary exceeded page 1's unread count
       // while reaching the end of the cursor range (`!combinedHasMore`), a brand-new conversation
       // arrived above page 1 during the batch. Schedule a trailing refresh immediately so the new
@@ -1185,6 +1220,17 @@ export default function SupportPage() {
       if (!background) {
         setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '列表加载失败') })
       } else if (effectiveReportLoadMoreError) {
+        // R18-02: Preserve retryable reconciliation depth independently of cursor availability so
+        // failed top reconciliations still offer an explicit retry action when `hasMore` is false.
+        const retryMinPages = Math.max(
+          effectiveMinPages,
+          inboxStateRef.current?.sessionKey === reqSessionKey && inboxStateRef.current?.queryKey === reqQueryKey
+            ? inboxStateRef.current.loadedPages
+            : 1,
+        )
+        const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
+        reconcileRetryStateRef.current = nextRetryState
+        setReconcileRetryState(nextRetryState)
         setLoadMoreError(getApiErrorMessage(err, '加载更多失败，请重试'))
       }
     } finally {
@@ -1293,12 +1339,21 @@ export default function SupportPage() {
     setLoadingMore(true)
     setLoadMoreError(null)
 
-    // R8-02 / R14-01 / R15-02: If the currently rendered pages were already invalidated by a
-    // demonstrated unread decrease OR have a confirmed unfetched top-of-list arrival, NEVER append
-    // onto them via the old cursor; latch monotonic invalidation when invalidated so older in-flight
-    // background batches abort cleanly, and require top reconciliation covering `loadedPages + 1`.
+    // R8-02 / R14-01 / R15-02 / R18-02: If the currently rendered pages were already invalidated by a
+    // demonstrated unread decrease, have a confirmed unfetched top-of-list arrival, OR have a failed
+    // top reconciliation awaiting retry, NEVER append onto them via the old cursor; latch monotonic
+    // invalidation when invalidated so older in-flight background batches abort cleanly, and require
+    // top reconciliation covering at least `loadedPages + 1` (and any prior failed retry depth).
     const invalidatedBeforeRequest = isSnapshotInvalidatedByUnread(current)
-    if (invalidatedBeforeRequest || current.snapshotHasUnfetchedTopArrival) {
+    const pendingRetryMinPages =
+      reconcileRetryStateRef.current
+      && reconcileRetryStateRef.current.sessionKey === reqSessionKey
+      && reconcileRetryStateRef.current.queryKey === reqQueryKey
+        ? reconcileRetryStateRef.current.minPages
+        : 0
+    if (invalidatedBeforeRequest || current.snapshotHasUnfetchedTopArrival || pendingRetryMinPages > 0) {
+      reconcileRetryStateRef.current = null
+      setReconcileRetryState(null)
       if (
         invalidatedBeforeRequest
         && snapshotInvalidationSeqRef.current === reconciledInvalidationSeqRef.current
@@ -1308,7 +1363,7 @@ export default function SupportPage() {
       try {
         await loadInboxRef.current({
           background: true,
-          minPages: current.loadedPages + 1,
+          minPages: Math.max(current.loadedPages + 1, pendingRetryMinPages),
           reportLoadMoreError: true,
         })
       } finally {
@@ -1418,9 +1473,12 @@ export default function SupportPage() {
         //    truly stale pre-drop responses like R2 P1-03 where `next === baseline` and token is stale),
         //    preserve the higher unread peak on `latest` and reconcile directly from the top regardless
         //    of `latest.loadedPages` or `latest.hasMore` (R16-01 / R16-02).
-        // 2) Otherwise, if `latest.snapshotHasUnfetchedTopArrival` is set OR `latest` reached
-        //    `hasMore: false` before covering `startLoadedPages + 1` across an invalidation/arrival,
-        //    top-reconcile instead of silently dropping the load intent (R14-02).
+        // 2) Otherwise, if `latest` already has a confirmed unfetched top-of-list arrival — either
+        //    recorded during its commit (`latest.snapshotHasUnfetchedTopArrival`) OR demonstrated by
+        //    a newer authoritative store/observed peak above `latest.snapshotFirstPageUnreadSummary`
+        //    (e.g. post-commit 42 -> 43 rebound, R18-01) — OR `latest` reached `hasMore: false` before
+        //    covering `startLoadedPages + 1` across an invalidation/arrival, top-reconcile instead of
+        //    silently dropping the load intent (R14-02 / R17-01 / R18-01).
         // 3) Otherwise transparently refetch against `latest.nextCursor` (bounded to 2 retries).
         const manualRevealsNewerArrival =
           hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotFirstPageUnreadSummary)
@@ -1429,13 +1487,16 @@ export default function SupportPage() {
             || sameRenderedSnapshot
             || hasAnyUnreadDecrease(next.unreadSummary, resolvedBaselinePeak)
           )
+        const latestHasUnfetchedTopArrival =
+          Boolean(latest.snapshotHasUnfetchedTopArrival)
+          || hasAnyUnreadDecrease(latestEffectivePeak, latest.snapshotFirstPageUnreadSummary)
         if (manualRevealsNewerArrival) {
           recordObservedPeakForSnapshot(reqSessionKey, reqQueryKey, next.unreadSummary, unreadToken)
           if (!isSupportUnreadRequestStale(unreadToken)) {
             syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
           }
           reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
-        } else if (latest.snapshotHasUnfetchedTopArrival) {
+        } else if (latestHasUnfetchedTopArrival) {
           reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
         } else if (retryDepth < 2 && latest.hasMore && latest.nextCursor) {
           shouldRefetchFresh = true
@@ -1540,6 +1601,48 @@ export default function SupportPage() {
 
   const loadMore = useCallback(() => loadMoreInternal(0), [loadMoreInternal])
 
+  // R18-02: Explicit retry action when a top reconciliation fails after cursor exhaustion (`hasMore=false`),
+  // preserving the requested pagination depth without requiring a remaining cursor.
+  const retryFailedReconciliation = useCallback(async () => {
+    const current = inboxStateRef.current
+    const reqQueryKey = buildInboxQueryKey({ channel, status, unreadOnly, q: debouncedQuery })
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const retryState = reconcileRetryStateRef.current
+    if (
+      !current
+      || current.sessionKey !== reqSessionKey
+      || current.queryKey !== reqQueryKey
+      || !retryState
+      || retryState.sessionKey !== reqSessionKey
+      || retryState.queryKey !== reqQueryKey
+      || activeLoadMoreTokenRef.current !== null
+      || foregroundLoadingRef.current
+    ) {
+      return
+    }
+    const token = ++loadMoreTokenRef.current
+    activeLoadMoreTokenRef.current = token
+    if (!backgroundInFlightRef.current) {
+      staleBackgroundRetriesRef.current = 0
+    }
+    setLoadingMore(true)
+    setLoadMoreError(null)
+    reconcileRetryStateRef.current = null
+    setReconcileRetryState(null)
+    try {
+      await loadInboxRef.current({
+        background: true,
+        minPages: Math.max(retryState.minPages, current.loadedPages),
+        reportLoadMoreError: true,
+      })
+    } finally {
+      if (activeLoadMoreTokenRef.current === token) {
+        activeLoadMoreTokenRef.current = null
+        setLoadingMore(false)
+      }
+    }
+  }, [channel, status, unreadOnly, debouncedQuery])
+
   const handleBuyerSync = useCallback(() => {
     if (!backgroundInFlightRef.current) {
       staleBackgroundRetriesRef.current = 0
@@ -1565,6 +1668,7 @@ export default function SupportPage() {
       reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
       loadMoreTokenRef.current += 1
       activeLoadMoreTokenRef.current = null
+      reconcileRetryStateRef.current = null
       foregroundLoadingRef.current = false
       deferredBackgroundRefreshRef.current = false
     }
@@ -1853,7 +1957,7 @@ export default function SupportPage() {
             </p>
           )}
 
-          {activeInbox.hasMore && activeInbox.nextCursor && (
+          {activeInbox.hasMore && activeInbox.nextCursor ? (
             <div className="mt-4 flex justify-center">
               <button
                 type="button"
@@ -1865,7 +1969,19 @@ export default function SupportPage() {
                 {loadingMore ? '正在加载…' : '加载更多'}
               </button>
             </div>
-          )}
+          ) : pendingReconcileRetryMinPages !== null ? (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void retryFailedReconciliation()}
+                data-testid="support-inbox-retry-reconcile"
+                className="btn-secondary btn-sm"
+              >
+                {loadingMore ? '正在重试…' : '重试同步'}
+              </button>
+            </div>
+          ) : null}
 
           {/* Temporary bottom scroll-compensation spacer allocated only when scrolled to maxScrollY and a bottom row jumps above the reading anchor with no further pages to fetch (R4-01). */}
           <div

@@ -8870,8 +8870,11 @@ test('Phase 2 PR 5 R18: external unread peak committed during background refresh
   let variant: Variant = 'v1_43_indep'
   let stage: 'init' | 'bg_run' | 'bg_hold' | 'trailing_500' | 'fresh' = 'init'
   let summaryTotal = 41
+  let summaryCalls = 0
+  let releaseSummary1Hold: (() => void) | null = null
   let releaseBgHold: (() => void) | null = null
   let releaseManualHold: (() => void) | null = null
+  let postBgInboxCalls: Array<number | null> = []
   let postManualFirstCursor: number | null | undefined = undefined
 
   try {
@@ -8892,6 +8895,20 @@ test('Phase 2 PR 5 R18: external unread peak committed during background refresh
       if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
       if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
       if (p === '/api/support/unread-summary') {
+        summaryCalls += 1
+        // R18-03: In independent variants (v1_43_indep & v3_42_indep), hold the initial mount
+        // summary request so the first `all.visible` queues `appStore`'s own trailing
+        // `refreshSupportUnread()`. Releasing summary #1 later dispatches a strictly independent
+        // summary #2 (`seq > bg & manual tokens`) with ZERO second `all.visible` event!
+        const isIndepVariant = variant === 'v1_43_indep' || variant === 'v3_42_indep'
+        if (isIndepVariant && summaryCalls === 1) {
+          await new Promise<void>((res) => {
+            releaseSummary1Hold = res
+          })
+          return route.fulfill({
+            json: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+          })
+        }
         return route.fulfill({
           json: { preSalesUnread: 0, afterSalesUnread: summaryTotal, platformTicketUnread: 0, totalUnread: summaryTotal },
         })
@@ -8960,6 +8977,7 @@ test('Phase 2 PR 5 R18: external unread peak committed during background refresh
           return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '尾随刷新500' } } })
         }
 
+        postBgInboxCalls.push(decoded?.id ?? null)
         if (postManualFirstCursor === undefined) {
           postManualFirstCursor = decoded?.id ?? null
         }
@@ -8977,62 +8995,101 @@ test('Phase 2 PR 5 R18: external unread peak committed during background refresh
       variant = v
       stage = 'init'
       summaryTotal = 41
+      summaryCalls = 0
+      releaseSummary1Hold = null
       releaseBgHold = null
       releaseManualHold = null
+      postBgInboxCalls = []
       postManualFirstCursor = undefined
 
       const is43Scenario = v === 'v1_43_indep' || v === 'v2_43_trailing500'
+      const isIndepVariant = v === 'v1_43_indep' || v === 'v3_42_indep'
       const needsTrailing500 = v === 'v2_43_trailing500' || v === 'v4_42_trailing500'
       const expectedTotal = is43Scenario ? 43 : 42
       const expectedHeadKey = is43Scenario ? 'support:103' : 'support:102'
 
-      const initSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
-      await page.goto('/support?unreadOnly=true')
-      await Promise.all([
-        initSum,
-        expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
-      ])
+      if (isIndepVariant) {
+        await page.goto('/support?unreadOnly=true')
+        await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1)
+        await expect.poll(() => releaseSummary1Hold !== null).toBe(true)
+      } else {
+        const initSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+        await page.goto('/support?unreadOnly=true')
+        await Promise.all([
+          initSum,
+          expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+        ])
+      }
       await page.getByTestId('support-inbox-load-more').click()
       await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
 
-      // Start bg refresh (holds last page)
+      // Start bg refresh (holds last page); in indep variants this ALSO queues appStore's trailing summary!
       stage = 'bg_run'
       summaryTotal = is43Scenario ? 42 : 41
-      const navStart = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
-      await page.evaluate(() => {
-        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-        document.dispatchEvent(new Event('visibilitychange'))
-      })
-      await navStart
+      if (isIndepVariant) {
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+      } else {
+        const navStart = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+        await navStart
+      }
       await expect.poll(() => releaseBgHold !== null).toBe(true)
 
       // Click Load More (holds manual #738)
       await page.getByTestId('support-inbox-load-more').click()
       await expect.poll(() => releaseManualHold !== null).toBe(true)
 
-      // External badge commits higher count (43 or 42) BEFORE bg commits!
+      // Commit external higher unread summary BEFORE bg commits:
+      // - Indep variants: release held summary #1 -> triggers independent summary #2 with ZERO `all.visible`!
+      // - Trailing-500 variants: dispatch `all.visible` (its trailing inbox refresh returns 500).
       summaryTotal = expectedTotal
-      const extBadge = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
-      await page.evaluate(() => {
-        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-        document.dispatchEvent(new Event('visibilitychange'))
-      })
-      await extBadge
+      if (isIndepVariant) {
+        const indepSum2 = page.waitForResponse(
+          (res) => res.url().includes('/api/support/unread-summary') && summaryCalls >= 2,
+        )
+        releaseSummary1Hold!()
+        await indepSum2
+      } else {
+        const extBadge = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+        await extBadge
+      }
       await expect(page.getByTestId('support-all-unread')).toHaveText(String(expectedTotal))
 
-      // Release bg hold; if trailing500 variant, wait for trailing 500 to fail BEFORE releasing manual!
+      // Release bg hold and verify intermediate state BEFORE releasing manual:
       if (needsTrailing500) {
         const trailing500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
         releaseBgHold!()
         await trailing500
         await expect(page.locator('[data-inbox-key]')).toHaveCount(is43Scenario ? 42 : 40)
         await expect(page.locator(`[data-inbox-key="${expectedHeadKey}"]`)).toHaveCount(0)
-      } else {
+        postManualFirstCursor = undefined
+      } else if (v === 'v3_42_indep') {
+        // hasMore=true + strictly independent refreshSupportUnread -> ZERO trailing refresh fires on bg commit!
         releaseBgHold!()
-        await page.waitForTimeout(80)
+        await page.waitForTimeout(100)
+        await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+        await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(0)
+        expect(postBgInboxCalls, 'R18-03 v3_42_indep: zero trailing inbox requests before manual resolves').toEqual([])
+        postManualFirstCursor = undefined
+      } else {
+        // v1_43_indep: hasMore=false + strictly independent refreshSupportUnread -> bg commit ITSELF
+        // detects `hasUnfetchedTopArrival` and reconciles from top (null cursor) with ZERO `all.visible`!
+        releaseBgHold!()
+        await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+        expect(postBgInboxCalls[0], 'R18-03 v1_43_indep: bg commit itself triggers top reconciliation').toBeNull()
       }
 
-      // Release manual (returns 43 or 42) -> MUST reconcile from top to full expectedTotal headed by expectedHeadKey!
+      // Release manual -> MUST converge to full expectedTotal headed by expectedHeadKey from top!
       releaseManualHold!()
       await expect(page.locator(`[data-inbox-key="${expectedHeadKey}"]`)).toHaveCount(1, { timeout: 5_000 })
       await expect(page.locator('[data-inbox-key]')).toHaveCount(expectedTotal)
@@ -9041,6 +9098,403 @@ test('Phase 2 PR 5 R18: external unread peak committed during background refresh
       expect(postManualFirstCursor, `R17-01 (${v}): reconciliation MUST start from top (null cursor)`).toBeNull()
     }
   } finally {
+    releaseSummary1Hold?.()
+    releaseBgHold?.()
+    releaseManualHold?.()
+    await ctx.close()
+  }
+})
+
+test('Phase 2 PR 5 R19: post-commit unread rebound (43 -> 42 -> 43) reconciles cleanly and reversed response order keeps explicit retry button after coalesced 500', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6219,
+    email: 'pr5-r19@test.local',
+    nickname: 'R18反弹与重试按钮测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6219, role: 'user', sid: 'sid-pr5-r19', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R19-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R19-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 99_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 15, 0, 0)
+  const base42 = Array.from({ length: 42 }, (_, i) => makeRow(700 + i, `R19项 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(101, 'R19首条101', baseTs + 120_000)
+  const row102 = makeRow(102, 'R19新到102', baseTs + 180_000)
+  const row103 = makeRow(103, 'R19再新到103', baseTs + 240_000)
+  const ds43Initial = [row101, ...base42]
+  const ds41Old = [row101, ...base42.slice(0, 40)]
+  const ds42Mid = [row102, row101, ...base42.slice(0, 40)]
+  const ds43Rebound = [row103, row102, row101, ...base42.slice(0, 40)]
+
+  type Scenario = 'r1801_indep' | 'r1801_trailing500' | 'r1802_reverse_retry'
+  let scenario: Scenario = 'r1801_indep'
+  let stage: 'init' | 'hold_manual' | 'bg42' | 'bg_hold' | 'trailing_500' | 'fresh' = 'init'
+  let summaryTotal = 43
+  let summaryCalls = 0
+  let releaseSummary1Hold: (() => void) | null = null
+  let releaseBgHold: (() => void) | null = null
+  let releaseManualHold: (() => void) | null = null
+  let postTriggerFirstCursor: number | null | undefined = undefined
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        summaryCalls += 1
+        if ((scenario === 'r1801_indep' || scenario === 'r1802_reverse_retry') && summaryCalls === 1) {
+          await new Promise<void>((res) => {
+            releaseSummary1Hold = res
+          })
+          const initSum = scenario === 'r1802_reverse_retry' ? 41 : 43
+          return route.fulfill({
+            json: { preSalesUnread: 0, afterSalesUnread: initSum, platformTicketUnread: 0, totalUnread: initSum },
+          })
+        }
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: summaryTotal, platformTicketUnread: 0, totalUnread: summaryTotal },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+        const decoded = decodeBackendCursor(cursor)
+
+        if (stage === 'init') {
+          const ds = scenario === 'r1802_reverse_retry' ? ds41Old : ds43Initial
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: ds.length, platformTicketUnread: 0, totalUnread: ds.length },
+            },
+          })
+        }
+
+        if (scenario !== 'r1802_reverse_retry') {
+          if (decoded?.id === 738 && releaseManualHold === null) {
+            await new Promise<void>((res) => {
+              releaseManualHold = res
+            })
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds43Initial, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+              },
+            })
+          }
+          if (stage === 'bg42') {
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds42Mid, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+              },
+            })
+          }
+          if (stage === 'trailing_500' && !cursor) {
+            stage = 'fresh'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '反弹尾随500' } } })
+          }
+          if (postTriggerFirstCursor === undefined) {
+            postTriggerFirstCursor = decoded?.id ?? null
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43Rebound, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+
+        // scenario === 'r1802_reverse_retry'
+        if (stage === 'bg42') {
+          if (decoded?.id === 737) {
+            stage = 'bg_hold'
+            await new Promise<void>((res) => {
+              releaseBgHold = res
+            })
+            stage = 'trailing_500'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds42Mid, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+              },
+            })
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds42Mid, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+            },
+          })
+        }
+        if (stage === 'bg_hold' && decoded?.id === 738 && releaseManualHold === null) {
+          await new Promise<void>((res) => {
+            releaseManualHold = res
+          })
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43Rebound, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+        if (stage === 'trailing_500' && !cursor) {
+          stage = 'fresh'
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '尾随刷新500' } } })
+        }
+        if (postTriggerFirstCursor === undefined) {
+          postTriggerFirstCursor = decoded?.id ?? null
+        }
+        return route.fulfill({
+          json: {
+            ...sliceBackend(ds43Rebound, cursor, limit),
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R18-01 (independent refreshSupportUnread AND all.visible + trailing 500)
+    for (const s of ['r1801_indep', 'r1801_trailing500'] as const) {
+      scenario = s
+      stage = 'init'
+      summaryTotal = 43
+      summaryCalls = 0
+      releaseSummary1Hold = null
+      releaseBgHold = null
+      releaseManualHold = null
+      postTriggerFirstCursor = undefined
+
+      if (s === 'r1801_indep') {
+        await page.goto('/support?unreadOnly=true')
+        await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1)
+        await expect.poll(() => releaseSummary1Hold !== null).toBe(true)
+      } else {
+        const initSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+        await page.goto('/support?unreadOnly=true')
+        await Promise.all([
+          initSum,
+          expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+        ])
+      }
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+      // Hold old manual page 3 (#738, returning 43)
+      stage = 'hold_manual'
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect.poll(() => releaseManualHold !== null).toBe(true)
+
+      // Bg commits 42 across 3 pages (hasMore=false)
+      stage = 'bg42'
+      summaryTotal = 42
+      if (s === 'r1801_indep') {
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+      } else {
+        const bgSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+        await bgSum
+      }
+      await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+      await expect(page.getByTestId('support-inbox-load-more')).toHaveCount(0)
+
+      // Post-commit #103 arrives -> external summary commits 43 (ZERO trailing bg in indep variant!)
+      summaryTotal = 43
+      if (s === 'r1801_indep') {
+        stage = 'fresh'
+        const indepSum2 = page.waitForResponse(
+          (res) => res.url().includes('/api/support/unread-summary') && summaryCalls >= 2,
+        )
+        releaseSummary1Hold!()
+        await indepSum2
+      } else {
+        stage = 'trailing_500'
+        const trailing500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+        await trailing500
+      }
+      await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+      await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(0)
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+      postTriggerFirstCursor = undefined
+
+      // Release old manual (43) -> MUST reconcile from top to 43 rows headed by #103!
+      releaseManualHold!()
+      await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+      await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:103')
+      await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+      expect(postTriggerFirstCursor, `R18-01 (${s}): must reconcile from top (null cursor)`).toBeNull()
+    }
+
+    // 2) R18-02: Reversed response order (manual resolves BEFORE bg commits 42 hasMore=false) ->
+    //    coalesced trailing refresh returns 500 -> explicit retry button recovers all 43 rows headed by #103!
+    scenario = 'r1802_reverse_retry'
+    stage = 'init'
+    summaryTotal = 41
+    summaryCalls = 0
+    releaseSummary1Hold = null
+    releaseBgHold = null
+    releaseManualHold = null
+    postTriggerFirstCursor = undefined
+
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1)
+    await expect.poll(() => releaseSummary1Hold !== null).toBe(true)
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+    stage = 'bg42'
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => releaseBgHold !== null).toBe(true)
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseManualHold !== null).toBe(true)
+
+    summaryTotal = 43
+    const indepSum2 = page.waitForResponse(
+      (res) => res.url().includes('/api/support/unread-summary') && summaryCalls >= 2,
+    )
+    releaseSummary1Hold!()
+    await indepSum2
+    await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+
+    // Reverse order: release manual FIRST so its reconciliation coalesces into in-flight bg
+    releaseManualHold!()
+    await page.waitForTimeout(80)
+
+    // Release bg p3 -> commits 42 (hasMore=false), then coalesced trailing refresh fails 500!
+    const trailing500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseBgHold!()
+    await trailing500
+
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:102')
+    await expect(page.getByRole('alert')).toContainText('尾随刷新500')
+    await expect(page.getByTestId('support-inbox-load-more')).toHaveCount(0)
+    const retryBtn = page.getByTestId('support-inbox-retry-reconcile')
+    await expect(retryBtn).toBeVisible()
+
+    // Click explicit retry button -> recovers all 43 rows headed by #103 and clears error/button!
+    postTriggerFirstCursor = undefined
+    await retryBtn.click()
+    await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:103')
+    await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+    await expect(page.getByTestId('support-inbox-retry-reconcile')).toHaveCount(0)
+    expect(postTriggerFirstCursor, 'R18-02: retry button must reconcile from top (null cursor)').toBeNull()
+  } finally {
+    releaseSummary1Hold?.()
     releaseBgHold?.()
     releaseManualHold?.()
     await ctx.close()
