@@ -489,6 +489,9 @@ describe('Phase 2 · PR 4 — Unified Multi-Channel Inbox API (GET /api/support/
       'limit=',
       `q=${'a'.repeat(101)}`,
       `q=${encodeURIComponent(' '.repeat(201))}`,
+      'q=%00',
+      'q=probe%00one',
+      'q=%20%00%20',
       'q=a&q=b',
       'cursor=',
     ]) {
@@ -663,13 +666,31 @@ describe('Phase 2 · PR 4 — Unified Multi-Channel Inbox API (GET /api/support/
       .field('internal', 'true')
       .expect(200)
 
-    // Push the 5 READ threads to newer timestamps so unread items sit strictly deeper than page 1!
-    const tFuture = new Date('2026-12-25T10:00:00.000Z')
-    await prisma.preSalesConversation.update({ where: { conversationNo: psGrace.conversationNo }, data: { lastActivityAt: tFuture } })
-    await prisma.preSalesConversation.update({ where: { conversationNo: psLogicallyClosed.conversationNo }, data: { lastActivityAt: tFuture } })
-    await prisma.supportTicket.update({ where: { ticketNo: asInternalOnly.ticketNo }, data: { lastVisibleActivityAt: tFuture } })
-    await prisma.supportTicket.update({ where: { ticketNo: asClosed.ticketNo }, data: { lastVisibleActivityAt: tFuture } })
-    await prisma.supportTicket.update({ where: { ticketNo: ptClosed.ticketNo }, data: { lastVisibleActivityAt: tFuture } })
+    // Push the 5 READ threads strictly ahead of the maximum actual unread activity timestamp
+    // (derived dynamically rather than a fixed future calendar date so the test never expires).
+    const [unreadPsRow, unreadAsRow, unreadPtRow] = await Promise.all([
+      prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: psActive.conversationNo }, select: { lastActivityAt: true } }),
+      prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: asActive.ticketNo }, select: { lastVisibleActivityAt: true } }),
+      prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: ptOpen.ticketNo }, select: { lastVisibleActivityAt: true } }),
+    ])
+    const maxUnreadMs = Math.max(
+      unreadPsRow.lastActivityAt.getTime(),
+      unreadAsRow.lastVisibleActivityAt.getTime(),
+      unreadPtRow.lastVisibleActivityAt.getTime(),
+      Date.now(),
+    )
+    const tAheadOfUnread = new Date(maxUnreadMs + 60_000)
+    await prisma.preSalesConversation.update({ where: { conversationNo: psGrace.conversationNo }, data: { lastActivityAt: tAheadOfUnread } })
+    await prisma.preSalesConversation.update({ where: { conversationNo: psLogicallyClosed.conversationNo }, data: { lastActivityAt: tAheadOfUnread } })
+    await prisma.supportTicket.update({ where: { ticketNo: asInternalOnly.ticketNo }, data: { lastVisibleActivityAt: tAheadOfUnread } })
+    await prisma.supportTicket.update({ where: { ticketNo: asClosed.ticketNo }, data: { lastVisibleActivityAt: tAheadOfUnread } })
+    await prisma.supportTicket.update({ where: { ticketNo: ptClosed.ticketNo }, data: { lastVisibleActivityAt: tAheadOfUnread } })
+
+    // Precondition proof: unfiltered page 1 (`limit=2`) MUST contain strictly read items (`unreadCount === 0`),
+    // ensuring `unreadOnly=true` must filter in SQL before candidate truncation rather than post-filtering page 1.
+    const unfilteredP1 = await api.get('/api/support/inbox?limit=2').set(buyer.h).expect(200)
+    expect(unfilteredP1.body.items).toHaveLength(2)
+    expect(unfilteredP1.body.items.map((i: { unreadCount: number }) => i.unreadCount)).toEqual([0, 0])
 
     const unreadP1 = await api.get('/api/support/inbox?unreadOnly=true&limit=2').set(buyer.h).expect(200)
     expect(unreadP1.body.items).toHaveLength(2)
@@ -1134,7 +1155,7 @@ describe('Phase 2 · PR 4 — Unified Multi-Channel Inbox API (GET /api/support/
     ])
 
     // Seed background rows + ANALYZE + run all 6 production EXPLAIN (ANALYZE, FORMAT JSON) checks
-    // inside a rolled-back transaction so PostgreSQL chooses covering Index Only Scans naturally
+    // inside a rolled-back transaction so PostgreSQL chooses index-backed candidate plans naturally
     // WITHOUT disabling seqscan AND leaves zero stale `pg_statistic` pollution for subsequent test files!
     const ROLLBACK_EXPLAIN = Symbol('rollback-explain')
     type PlanNode = { nodeType: string; indexName?: string }

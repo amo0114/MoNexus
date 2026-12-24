@@ -146,6 +146,7 @@ export const inboxQuerySchema = z.object({
   q: z
     .string()
     .max(200, '搜索关键词过长')
+    .refine((s) => !s.includes('\u0000'), '搜索关键词包含无效字符')
     .transform((s) => s.trim())
     .pipe(z.string().max(100, '搜索关键词最多 100 字'))
     .optional(),
