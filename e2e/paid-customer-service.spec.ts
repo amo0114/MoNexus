@@ -6989,3 +6989,355 @@ test('Phase 2 PR 5 R12: single-page bg refresh preserves intervening unread evid
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R13: rejected background page preserves first-page vs authoritative-summary decrease evidence across failed retry (Variants A & B)', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6213,
+    email: 'pr5-r13@test.local',
+    nickname: 'R12拒绝背景页减量证据保留测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6213, role: 'user', sid: 'sid-pr5-r13', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R13-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R13-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 80_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 9, 0, 0)
+  const base20 = Array.from({ length: 20 }, (_, i) => makeRow(700 + i, `R13项 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(9101, 'R13已读101', baseTs + 120_000)
+  const row102 = makeRow(9102, 'R13新到102', baseTs + 180_000)
+  const ds21Old = [row101, ...base20]
+  const ds20AfterRead = [...base20]
+  const ds22Both = [row102, row101, ...base20]
+  const ds21Fresh = [row102, ...base20]
+
+  let mode: 'variant_a' | 'variant_b' = 'variant_a'
+  let stageA: 'init' | 'hold_bg' | 'retry_500' | 'fresh' = 'init'
+  let holdNavA = false
+  let releaseNavA: (() => void) | null = null
+  let releaseBgA: (() => void) | null = null
+  let variantAFirstClickHadCursor: boolean | null = null
+
+  let stageB: 'init' | 'hold_bg' | 'retry_500' | 'fresh' = 'init'
+  let releaseBgB: (() => void) | null = null
+  let variantBFirstClickHadCursor: boolean | null = null
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        if (mode === 'variant_a' && holdNavA) {
+          holdNavA = false
+          await new Promise<void>((res) => {
+            releaseNavA = res
+          })
+          return route.fulfill({
+            json: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+          })
+        }
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+
+        if (mode === 'variant_a') {
+          if (stageA === 'init') {
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds21Old, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+              },
+            })
+          }
+          if (stageA === 'hold_bg' && !cursor) {
+            stageA = 'retry_500'
+            await new Promise<void>((res) => {
+              releaseBgA = res
+            })
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds20AfterRead, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+              },
+            })
+          }
+          if (stageA === 'retry_500' && !cursor) {
+            stageA = 'fresh'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '变体A重试500' } } })
+          }
+          if (stageA === 'fresh') {
+            if (variantAFirstClickHadCursor === null) {
+              variantAFirstClickHadCursor = Boolean(cursor)
+            }
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds21Fresh, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+              },
+            })
+          }
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'unexpected A' } } })
+        }
+
+        // variant_b
+        if (stageB === 'init') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds21Old, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+        if (stageB === 'hold_bg' && !cursor) {
+          stageB = 'retry_500'
+          await new Promise<void>((res) => {
+            releaseBgB = res
+          })
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds22Both, null, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 22, platformTicketUnread: 0, totalUnread: 22 },
+            },
+          })
+        }
+        if (stageB === 'retry_500' && !cursor) {
+          stageB = 'fresh'
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '变体B重试500' } } })
+        }
+        if (stageB === 'fresh') {
+          if (variantBFirstClickHadCursor === null) {
+            variantBFirstClickHadCursor = Boolean(cursor)
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds21Fresh, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+        return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'unexpected B' } } })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R12-01 Variant A: earlier navbar commits unchanged 21 while bg page 1 returns 20 (excluding #101),
+    //    automatic retry returns 500, #102 arrives restoring 21 -> Load More starts from top (zero cursor)!
+    mode = 'variant_a'
+    stageA = 'init'
+    const initSumA = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSumA,
+      expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1),
+    ])
+    await page.evaluate(() => {
+      const w = window as unknown as { __r12aBadMix?: boolean; __r12aObs?: MutationObserver }
+      w.__r12aBadMix = false
+      w.__r12aObs?.disconnect()
+      w.__r12aObs = new MutationObserver(() => {
+        if (
+          document.querySelector('[data-inbox-key="support:9101"]')
+          && document.querySelector('[data-inbox-key="support:719"]')
+        ) {
+          w.__r12aBadMix = true
+        }
+      })
+      w.__r12aObs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    stageA = 'hold_bg'
+    holdNavA = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => releaseNavA !== null && releaseBgA !== null).toBe(true)
+
+    const navA21 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    releaseNavA!()
+    await navA21
+
+    const retryA500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseBgA!()
+    await retryA500
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="support:9102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:719"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(21)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:9102')
+
+    const r12aBadMix = await page.evaluate(() => {
+      const w = window as unknown as { __r12aBadMix?: boolean; __r12aObs?: MutationObserver }
+      w.__r12aObs?.disconnect()
+      return Boolean(w.__r12aBadMix)
+    })
+    expect(variantAFirstClickHadCursor, 'R12-01A: first request after failed retry must have NO cursor').toBe(false)
+    expect(r12aBadMix, 'R12-01A: stale #101 must NEVER coexist with appended #19').toBe(false)
+
+    // 2) R12-01 Variant B: bg page 1 captures 22 (#102 + #101), subsequent visibility commits 21 after #101 read,
+    //    release bg page 1 -> automatic retry returns 500 -> Load More starts from top (zero cursor)!
+    mode = 'variant_b'
+    stageB = 'init'
+    const initSumB = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSumB,
+      expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1),
+    ])
+    await page.evaluate(() => {
+      const w = window as unknown as { __r12bBadMix?: boolean; __r12bObs?: MutationObserver }
+      w.__r12bBadMix = false
+      w.__r12bObs?.disconnect()
+      w.__r12bObs = new MutationObserver(() => {
+        if (
+          document.querySelector('[data-inbox-key="support:9101"]')
+          && document.querySelector('[data-inbox-key="support:719"]')
+        ) {
+          w.__r12bBadMix = true
+        }
+      })
+      w.__r12bObs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    stageB = 'hold_bg'
+    const firstVisSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await firstVisSum
+    await expect.poll(() => releaseBgB !== null).toBe(true)
+
+    // Subsequent visibility event commits 21 after #101 read (tokenStale=true, store stays 21->21)
+    const secondVisSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await secondVisSum
+
+    const retryB500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseBgB!()
+    await retryB500
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="support:9102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:719"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(21)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:9102')
+
+    const r12bBadMix = await page.evaluate(() => {
+      const w = window as unknown as { __r12bBadMix?: boolean; __r12bObs?: MutationObserver }
+      w.__r12bObs?.disconnect()
+      return Boolean(w.__r12bBadMix)
+    })
+    expect(variantBFirstClickHadCursor, 'R12-01B: first request after failed retry must have NO cursor').toBe(false)
+    expect(r12bBadMix, 'R12-01B: stale #101 must NEVER coexist with appended #19').toBe(false)
+  } finally {
+    releaseNavA?.()
+    releaseBgA?.()
+    releaseBgB?.()
+    await ctx.close()
+  }
+})

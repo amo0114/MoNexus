@@ -146,6 +146,7 @@ export default function SupportPage() {
   const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
   const hasSupportUnreadDecreasedSince = useAppStore((s) => s.hasSupportUnreadDecreasedSince)
   const hasSupportUnreadDecreasedSinceCommitVersion = useAppStore((s) => s.hasSupportUnreadDecreasedSinceCommitVersion)
+  const hasSupportUnreadCommittedBelowSince = useAppStore((s) => s.hasSupportUnreadCommittedBelowSince)
   const hasSupportUnreadNonIncreasingSince = useAppStore((s) => s.hasSupportUnreadNonIncreasingSince)
   const getSupportUnreadCommitVersion = useAppStore((s) => s.getSupportUnreadCommitVersion)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
@@ -636,12 +637,23 @@ export default function SupportPage() {
       // channel's unread count (seq > batchStartUnreadToken, so same-tick concurrent triggers
       // with seq < batchStartUnreadToken never self-poison).
       if (hasSupportUnreadDecreasedSince(batchStartUnreadToken)) return true
-      if (batchStartSummary !== null && hasAnyUnreadDecrease(batchStartSummary, latest)) return true
+      if (
+        batchStartSummary !== null
+        && (
+          hasAnyUnreadDecrease(batchStartSummary, latest)
+          || hasSupportUnreadCommittedBelowSince(batchStartUnreadToken, batchStartSummary)
+        )
+      ) {
+        return true
+      }
       if (
         pageStartUnreadToken > 0
         && isSupportUnreadRequestStale(pageStartUnreadToken)
         && batchPeakUnread !== null
-        && hasAnyUnreadDecrease(batchPeakUnread, latest)
+        && (
+          hasAnyUnreadDecrease(batchPeakUnread, latest)
+          || hasSupportUnreadCommittedBelowSince(pageStartUnreadToken, batchPeakUnread)
+        )
       ) {
         return true
       }
@@ -668,31 +680,79 @@ export default function SupportPage() {
       }
       return false
     }
+    const hasDemonstratedBatchUnreadDecrease = (): boolean => {
+      if (intraBatchUnreadDecreased) return true
+      if (batchStartUnreadToken > 0 && hasSupportUnreadDecreasedSince(batchStartUnreadToken)) return true
+      if (hasSupportUnreadDecreasedSinceCommitVersion(startCommitVersion)) return true
+      const latestSummary = useAppStore.getState().supportUnreadSummary
+      const commitAdvanced = getSupportUnreadCommitVersion() !== startCommitVersion
+      const tokenStale = batchStartUnreadToken > 0 && isSupportUnreadRequestStale(batchStartUnreadToken)
+      if (
+        batchStartSummary !== null
+        && (
+          hasAnyUnreadDecrease(startStoreSummary, batchStartSummary)
+          || (
+            tokenStale
+            && (
+              hasAnyUnreadDecrease(batchStartSummary, latestSummary)
+              || hasSupportUnreadCommittedBelowSince(batchStartUnreadToken, batchStartSummary)
+            )
+          )
+          || (commitAdvanced && !tokenStale && hasAnyUnreadDecrease(latestSummary, batchStartSummary))
+        )
+      ) {
+        return true
+      }
+      if (
+        batchPeakUnread !== null
+        && (
+          (tokenStale && hasAnyUnreadDecrease(batchPeakUnread, latestSummary))
+          || (
+            pageStartUnreadToken > 0
+            && isSupportUnreadRequestStale(pageStartUnreadToken)
+            && (
+              hasAnyUnreadDecrease(batchPeakUnread, latestSummary)
+              || hasSupportUnreadCommittedBelowSince(pageStartUnreadToken, batchPeakUnread)
+            )
+          )
+        )
+      ) {
+        return true
+      }
+      const renderedSnap = inboxStateRef.current
+      if (
+        renderedSnap
+        && renderedSnap.sessionKey === reqSessionKey
+        && renderedSnap.queryKey === reqQueryKey
+        && batchStartSummary !== null
+        && hasAnyUnreadDecrease(renderedSnap.snapshotUnreadSummary, batchStartSummary)
+      ) {
+        return true
+      }
+      return false
+    }
     const abortIfStaleBatch = (): boolean => {
       if (!background) return false
-      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02 / R10-02 / R11-01:
+      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02 / R10-02 / R11-01 / R12-01:
       // 1) Reject whenever a manual `loadMore` committed a newer snapshot mid-batch OR a newer
       //    snapshot invalidation was demonstrated after this batch started (`R10-02`).
       // 2) Reject whenever `isUnreadSnapshotStale()` detects an intra-batch decrease (R7-02 / R8-01 / R9-01),
-      //    an external unread decrease or same-dispatch higher peak (R6-02 / R11-01), OR an intervening
-      //    non-increasing summary commit on `unreadOnly=true` (incl. `46 -> 47 -> 47` R7-01 and
-      //    `47 -> 47` R5-02), while permitting pure arrival streams to progress (R4-02 / R6-01).
+      //    an external unread decrease or conflicting first-page/summary pair (R6-02 / R11-01 / R12-01),
+      //    OR an intervening non-increasing summary commit on `unreadOnly=true` (incl. `46 -> 47 -> 47` R7-01
+      //    and `47 -> 47` R5-02), while permitting pure arrival streams to progress (R4-02 / R6-01).
       // 3) Retry budget ONLY bounds automatic immediate restarts — NEVER admits a known-stale
       //    batch into the DOM (R5-01).
+      // 4) Whenever a background batch is rejected for unread staleness OR already observed a
+      //    demonstrated decrease relative to the rendered/authoritative summary, latch monotonic
+      //    `snapshotInvalidationSeqRef` so if the automatic retry fails (500) and a rebound arrival
+      //    restores the original total, manual pagination still requires top reconciliation first (R12-01).
       const loadMoreAdvanced = loadMoreCommitSeqRef.current !== startLoadMoreCommitSeq
       const invalidationAdvanced = snapshotInvalidationSeqRef.current !== startInvalidationSeq
       const unreadStale = !loadMoreAdvanced && !invalidationAdvanced && isUnreadSnapshotStale()
       if (!loadMoreAdvanced && !invalidationAdvanced && !unreadStale) {
         return false
       }
-      if (
-        unreadStale
-        && (
-          intraBatchUnreadDecreased
-          || hasSupportUnreadDecreasedSince(batchStartUnreadToken)
-          || hasSupportUnreadDecreasedSinceCommitVersion(startCommitVersion)
-        )
-      ) {
+      if (!invalidationAdvanced && (unreadStale || hasDemonstratedBatchUnreadDecrease())) {
         snapshotInvalidationSeqRef.current += 1
       }
       if (invalidationAdvanced || staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
@@ -759,6 +819,10 @@ export default function SupportPage() {
 
         refreshEpochRef.current += 1
         reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
+        const committedFgPeak =
+          isSupportUnreadRequestStale(unreadToken) || getSupportUnreadCommitVersion() !== startCommitVersion
+            ? mergePeakUnreadSummary(fgFirstPage.unreadSummary, useAppStore.getState().supportUnreadSummary)
+            : { ...fgFirstPage.unreadSummary }
         syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
         const nextInboxState: ScopedInboxState = {
@@ -768,7 +832,7 @@ export default function SupportPage() {
           nextCursor: fgFirstPage.nextCursor,
           hasMore: fgFirstPage.hasMore,
           loadedPages: 1,
-          snapshotUnreadSummary: { ...fgFirstPage.unreadSummary },
+          snapshotUnreadSummary: committedFgPeak,
           snapshotUnreadToken: unreadToken,
           snapshotCommitVersion: getSupportUnreadCommitVersion(),
         }
@@ -1001,6 +1065,13 @@ export default function SupportPage() {
       if (!background) {
         foregroundLoadingRef.current = false
         deferredBackgroundRefreshRef.current = false
+      } else if (
+        snapshotInvalidationSeqRef.current === startInvalidationSeq
+        && hasDemonstratedBatchUnreadDecrease()
+      ) {
+        // R12-01: Preserve demonstrated unread decrease observed on an earlier page even if a later
+        // page in this background batch fails (e.g. page 1 observed 20 < 21, then page 2 failed 500).
+        snapshotInvalidationSeqRef.current += 1
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
@@ -1030,6 +1101,7 @@ export default function SupportPage() {
     captureVisibleAnchors,
     evictOnAccessError,
     getSupportUnreadCommitVersion,
+    hasSupportUnreadCommittedBelowSince,
     hasSupportUnreadDecreasedSince,
     hasSupportUnreadDecreasedSinceCommitVersion,
     hasSupportUnreadNonIncreasingSince,
@@ -1049,6 +1121,7 @@ export default function SupportPage() {
   const isSnapshotInvalidatedByUnread = useCallback((snap: ScopedInboxState): boolean => {
     if (snapshotInvalidationSeqRef.current > reconciledInvalidationSeqRef.current) return true
     if (hasSupportUnreadDecreasedSince(snap.snapshotUnreadToken)) return true
+    if (hasSupportUnreadDecreasedSinceCommitVersion(snap.snapshotCommitVersion)) return true
     if (
       isSupportUnreadRequestStale(snap.snapshotUnreadToken)
       && hasAnyUnreadDecrease(snap.snapshotUnreadSummary, useAppStore.getState().supportUnreadSummary)
@@ -1058,6 +1131,7 @@ export default function SupportPage() {
     return false
   }, [
     hasSupportUnreadDecreasedSince,
+    hasSupportUnreadDecreasedSinceCommitVersion,
     isSupportUnreadRequestStale,
   ])
 
@@ -1155,7 +1229,19 @@ export default function SupportPage() {
       const renderedInvalidated =
         isSnapshotInvalidatedByUnread(latest)
         || hasAnyUnreadDecrease(latestEffectivePeak, next.unreadSummary)
-        || (sameRenderedSnapshot && hasAnyUnreadDecrease(resolvedBaselinePeak, next.unreadSummary))
+        || (
+          sameRenderedSnapshot
+          && (
+            hasAnyUnreadDecrease(resolvedBaselinePeak, next.unreadSummary)
+            || (
+              isSupportUnreadRequestStale(unreadToken)
+              && (
+                hasAnyUnreadDecrease(next.unreadSummary, useAppStore.getState().supportUnreadSummary)
+                || hasSupportUnreadCommittedBelowSince(unreadToken, next.unreadSummary)
+              )
+            )
+          )
+        )
 
       if (renderedInvalidated) {
         // R7-02 / R8-02 / R9-02 / R10-02: Earlier rendered pages are invalidated by a demonstrated
@@ -1236,6 +1322,7 @@ export default function SupportPage() {
     beginSupportUnreadRequest,
     evictOnAccessError,
     getSupportUnreadCommitVersion,
+    hasSupportUnreadCommittedBelowSince,
     isSnapshotInvalidatedByUnread,
     isSupportUnreadRequestStale,
     syncSupportUnreadSummary,

@@ -3143,15 +3143,9 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
         }))
         // Call 2: held single-page bg1 (old #101 snapshot, summary 21)
         .mockImplementationOnce(() => heldBgP1.promise)
-        // Call 3: trailing bg2 fails 500 so store peak 22 MUST still guard next Load More!
+        // Call 3: trailing bg2 fails 500 so invalidation + store peak 22 MUST still guard next Load More!
         .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '后续500' } } } })
-        // Call 4: manual Load More page 2 returns 21 (< 22!) after #101 read & #102 arrived
-        .mockResolvedValueOnce(inboxResponse([base20[19]], {
-          hasMore: false,
-          nextCursor: null,
-          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
-        }))
-        // Call 5 & 6: required top reconciliation returns fresh [row102, base20[0..18]] + [base20[19]]
+        // Call 4 & 5: Load More reconciles directly from top (no cursor!) returning fresh [row102, base20[0..18]] + [base20[19]]
         .mockResolvedValueOnce(inboxResponse(ds21Fresh.slice(0, 20), {
           hasMore: true,
           nextCursor: ds21Fresh[19].key,
@@ -3202,11 +3196,15 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
       expect(screen.getByTestId('support-all-unread')).toHaveTextContent('22')
 
-      // Click Load More after #101 read & #102 arrived -> page 2 returns 21 (< 22) -> top reconciles!
+      // Click Load More after #101 read & #102 arrived -> starts directly from top (no cursor)!
       fireEvent.click(screen.getByTestId('support-inbox-load-more'))
       expect(await screen.findByText('R11单页新到 #102')).toBeInTheDocument()
       await waitFor(() => expect(screen.queryByText('R11单页已读 #101')).toBeNull())
       obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        4,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
       expect(sawStaleMix, 'R11-01A: stale #101 must NEVER coexist with appended #19').toBe(false)
       expect(screen.getByText('R11单页项 19')).toBeInTheDocument()
       expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(21)
@@ -3410,5 +3408,256 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
 
     await runReversedVariant(false)
     await runReversedVariant(true)
+  })
+
+  it('R13 R12-01: rejected background page preserves first-page vs authoritative-summary decrease evidence across failed retry (Variants A & B), failed multi-page bg, and manual-page 22->21 drop', async () => {
+    const base20 = Array.from({ length: 20 }, (_, i) => makeRow(i, { title: `R12证据项 ${i}` }))
+    const row101 = makeRow(9101, {
+      key: 'support:9101',
+      sourceId: 9101,
+      title: 'R12证据已读 #101',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const row102 = makeRow(9102, {
+      key: 'support:9102',
+      sourceId: 9102,
+      title: 'R12证据新到 #102',
+      lastVisibleActivityAt: '2026-12-24T10:05:00.000Z',
+    })
+    const ds21Old = [row101, ...base20]
+    const ds20AfterRead = [...base20]
+    const ds22Both = [row102, row101, ...base20]
+    const ds21Fresh = [row102, ...base20]
+
+    // Variant A: earlier navbar commits unchanged 21 while held bg page 1 returns 20 (excluding read #101).
+    // Automatic retry fails 500; #102 arrives restoring 21. Clicking Load More MUST start from top (no cursor)!
+    {
+      vi.resetAllMocks()
+      const heldNav21 = deferred<{
+        preSalesUnread: number
+        afterSalesUnread: number
+        platformTicketUnread: number
+        totalUnread: number
+      }>()
+      const heldBgP1 = deferred<UnifiedInboxResponse>()
+      supportApi.getSupportUnreadSummary.mockImplementationOnce(() => heldNav21.promise)
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockImplementationOnce(() => heldBgP1.promise)
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '变体A重试500' } } } })
+        .mockResolvedValueOnce(inboxResponse(ds21Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockResolvedValueOnce(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R12证据已读 #101') && text.includes('R12证据项 19')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R12证据已读 #101')).toBeInTheDocument()
+
+      let pendingNav!: Promise<void>
+      await act(async () => {
+        pendingNav = useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+      // Earlier navbar commits unchanged 21 while bg page 1 is held
+      await act(async () => {
+        heldNav21.resolve({ preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 })
+        await pendingNav
+      })
+
+      // Release bg page 1 returning 20 (excluding read #101) -> rejected, trailing retry returns 500
+      await act(async () => {
+        heldBgP1.resolve(inboxResponse(ds20AfterRead, {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+        }))
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      // #102 arrives restoring 21; Load More MUST start from top (no cursor)!
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R12证据新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R12证据已读 #101')).toBeNull())
+      obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        4,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, 'R12-01A: stale #101 must NEVER coexist with appended #19').toBe(false)
+      expect(screen.getByText('R12证据项 19')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(21)
+      r.unmount()
+    }
+
+    // Variant B: bg page 1 captures 22 (#102 + #101), subsequent visibility commits 21 after #101 read
+    // (store stays 21 -> 21), release bg page 1 -> rejected, automatic retry returns 500 -> Load More
+    // MUST start from top (no cursor)!
+    {
+      vi.resetAllMocks()
+      const heldBgP1 = deferred<UnifiedInboxResponse>()
+      supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+        preSalesUnread: 0,
+        afterSalesUnread: 21,
+        platformTicketUnread: 0,
+        totalUnread: 21,
+      })
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockImplementationOnce(() => heldBgP1.promise)
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '变体B重试500' } } } })
+        .mockResolvedValueOnce(inboxResponse(ds21Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockResolvedValueOnce(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R12证据已读 #101') && text.includes('R12证据项 19')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R12证据已读 #101')).toBeInTheDocument()
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+      // Subsequent visibility event commits 21 after #101 read (store stays 21 -> 21, tokenStale=true)
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+      })
+
+      // Release bg page 1 returning 22 -> rejected (22 > latest 21), trailing retry returns 500
+      await act(async () => {
+        heldBgP1.resolve(inboxResponse(ds22Both.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds22Both[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 22, platformTicketUnread: 0, totalUnread: 22 },
+        }))
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R12证据新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R12证据已读 #101')).toBeNull())
+      obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        4,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, 'R12-01B: stale #101 must NEVER coexist with appended #19').toBe(false)
+      expect(screen.getByText('R12证据项 19')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(21)
+      r.unmount()
+    }
+
+    // Variant C (manual twin): manual page 2 captures 22, subsequent summary commits 21 (store 21 -> 21)
+    // and even rebounds to 22 -> manual page 2 MUST trigger top reconciliation (no cursor), NOT cursor retry!
+    {
+      vi.resetAllMocks()
+      const heldManualP2 = deferred<UnifiedInboxResponse>()
+      supportApi.getSupportUnreadSummary
+        .mockResolvedValueOnce({ preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 })
+        .mockResolvedValueOnce({ preSalesUnread: 0, afterSalesUnread: 22, platformTicketUnread: 0, totalUnread: 22 })
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds21Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockImplementationOnce(() => heldManualP2.promise)
+        .mockResolvedValueOnce(inboxResponse(ds21Fresh.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21Fresh[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+        .mockResolvedValueOnce(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R12证据已读 #101') && text.includes('R12证据项 19')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R12证据已读 #101')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+      // Intervening summary commits 21 (store 21->21) then rebounds to 22 while manual page 2 (22) is held
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        await useAppStore.getState().refreshSupportUnread()
+      })
+
+      await act(async () => {
+        heldManualP2.resolve(inboxResponse([base20[19]], {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 22, platformTicketUnread: 0, totalUnread: 22 },
+        }))
+      })
+      expect(await screen.findByText('R12证据新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R12证据已读 #101')).toBeNull())
+      obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        3,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, 'R12-01C: stale #101 must NEVER coexist with appended #19').toBe(false)
+      expect(screen.getByText('R12证据项 19')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(21)
+      r.unmount()
+    }
   })
 })

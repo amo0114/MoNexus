@@ -541,6 +541,24 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     slowRefresh.resolve({ preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 })
     await pendingRefresh
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(44)
+
+    // 4) R12-01: hasSupportUnreadCommittedBelowSince detects a post-token commit strictly below
+    //    a candidate summary (even after a rebound restores the store count!), while never flagging
+    //    unchanged 46 -> 46 calibration or strictly increasing arrival streams.
+    const tAnchor = useAppStore.getState().beginSupportUnreadRequest()
+    const summary46 = { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 }
+    const summary47 = { preSalesUnread: 0, afterSalesUnread: 47, platformTicketUnread: 0, totalUnread: 47 }
+    getSupportUnreadSummary.mockResolvedValueOnce(summary46)
+    await useAppStore.getState().refreshSupportUnread()
+    // Unchanged 46 vs 46 is NOT below 46
+    expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary46)).toBe(false)
+    // Pure arrival 46 -> 47 is NOT below 46
+    getSupportUnreadSummary.mockResolvedValueOnce(summary47)
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary46)).toBe(false)
+    // Candidate 47 vs intervening commit 46 (followed by rebound 47) IS detected as strictly below!
+    expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary47)).toBe(true)
+
     await flush()
   })
 })
