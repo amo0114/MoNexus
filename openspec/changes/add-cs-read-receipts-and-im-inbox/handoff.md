@@ -23,8 +23,9 @@
 - **Verified Round 18 Code Commit SHA**: `6b28b36f863fb2c6d2d753ffe82affea80245375` (fixed Round 18 HEAD `8857c5206318e0c8e263d752d992e29b8a2607d8`)
 - **Verified Round 19 Code Commit SHA**: `0ebe37824222dc217ecb526911ea8f0f35333bc9` (fixed Round 19 HEAD `328c90560fc6b368a624692f2d4fdea46455352f`)
 - **Verified Round 20 Code Commit SHA**: `92bf6ba9a28b8ff882b9ba18d1d6c121a5003b6a` (`7b9ccb18` fixes + `92bf6ba9` StrictMode-idempotent R9/R10 E2E init handlers; fixed Round 20 HEAD `ea8db1280d9c293a033fa37587bb831f156b8439`)
-- **Verified Round 21 Code Commit SHA**: `fbfb606da55a09fee2b8d9fa444b7a4024254865`
-- **Status**: Ready for Round 21 independent review (`Astra`)
+- **Verified Round 21 Code Commit SHA**: `fbfb606da55a09fee2b8d9fa444b7a4024254865` (fixed Round 21 HEAD `b1514071ab34a8fefd35ff44a4813cabaf57f74f`)
+- **Verified Round 22 Code Commit SHA**: `89e01ddda6f7dfb896986638351a310af28b1844`
+- **Status**: Ready for Round 22 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -252,9 +253,33 @@ All 4 original Round 19 findings (`R19-01`–`R19-04`, incl. strict-order 200 & 
 | R20-02 | P2 | `loadMoreInternal`'s `catch` checked historical `snapshotInvalidationSeqRef.current !== startInvalidationSeq` even after a newer successful reconciliation had already advanced `reconciledInvalidationSeqRef` and delivered all 43 rows (`#103`), causing a late obsolete manual HTTP 500 to display a misleading alert and retry button. Removed the historical `snapshotInvalidationSeqRef.current !== startInvalidationSeq` clause so `needsReconcileRetry` evaluates only outstanding unreconciled invalidation (`isSnapshotInvalidatedByUnread(latest)`), `snapshotHasUnfetchedTopArrival`, and `latestEffectivePeak > snapshotFirstPageUnreadSummary`. | `SupportPage.test.tsx` (`R21 R20-01 & R20-02` Part 2), Chromium E2E `Phase 2 PR 5 R21` (`r2002_obsolete_500`) |
 | R20-03 | P3 | Replaced fixed `waitForTimeout(80)` in `Phase 2 PR 5 R20` (`r1901_late_summary`) with explicit `waitForResponse` + `response.finished()` + two animation frames before releasing independent summary #2, guaranteeing strict HTTP completion ordering. | Chromium E2E `Phase 2 PR 5 R20` (`r1901_late_summary`) |
 
+### Round 21 Findings Closed (in `89e01ddda6f7dfb896986638351a310af28b1844`)
+
+| Finding | Severity | Root Cause & Fix | Regression Coverage |
+|---|---|---|---|
+| R21-01 | P2 | `getMatchingUnresolvedForFailure()` hand-rolled a partial snapshot-needs-reconcile predicate that omitted `observedSnapshotPeakRef`, so when navbar remained at `42`, background page 1 observed `43` (`#103`), and background page 2 failed 500, unresolved manual intent lost its retry action (`rows=42, badge=42, alerts=0, retry=0`). Extracted unified `getEffectivePeakForSnapshot(snap)` and `doesSnapshotNeedTopReconcile(snap)` shared by both `loadInbox` and `loadMoreInternal` so earlier-page observed arrival peaks (`observedSnapshotPeakRef`) surface `重试同步` on page-2 failure. | `SupportPage.test.tsx` (`R22 R21-01, R21-02 & R21-03` Part 1), Chromium E2E `Phase 2 PR 5 R22` (`r2101`) |
+| R21-02 | P2 | When an obsolete manual pagination request failed HTTP 500 against a newer exhausted 42-row snapshot while an overlapping `all.visible` refresh held both summary (`43`) and concurrent inbox (`500`), `loadMoreInternal`'s `catch` suppressed the obsolete error without recording latent `unresolvedManualReconcileRef`, causing the subsequent summary commit (`43`) and concurrent inbox 500 to lose retry ownership. Added `recordUnresolvedManualIntent(...)` in `loadMoreInternal`'s `catch` `else` branch (symmetric with the `try` path), preserving zero-alert suppression after clean recovery (`R20-02`) while retaining latent manual intent if the overlapping refresh proves behind and fails. | `SupportPage.test.tsx` (`R22 R21-01, R21-02 & R21-03` Part 2), Chromium E2E `Phase 2 PR 5 R22` (`r2102`) |
+| R21-03 | P2 | When an explicit `重试同步` button was already visible (`reconcileRetryStateRef`) and a subsequent automatic refresh committed an incomplete intermediate exhausted snapshot (page 1 = `42`, pages 2–3 = `43`, `hasMore=false`) whose automatically chained top refresh failed HTTP 500, the intermediate commit cleared `reconcileRetryStateRef` without carrying existing retry ownership or `minPages` into the chained trailing refresh. Inherited matching `reconcileRetryStateRef` ownership and depth at background start, inside the pagination loop, across incomplete intermediate commit chaining (and already-coalesced trailing refreshes), and in the exhausted-snapshot summary effect; retry clears cleanly once reconciliation succeeds. | `SupportPage.test.tsx` (`R22 R21-01, R21-02 & R21-03` Parts 3 & 4 clean control), Chromium E2E `Phase 2 PR 5 R22` (`r2103`) |
+
 ## Verification Ledger
 
-### Bound to Round 21 Code SHA `fbfb606da55a09fee2b8d9fa444b7a4024254865` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 22 Code SHA `89e01ddda6f7dfb896986638351a310af28b1844` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..89e01ddd` | 0 | Clean |
+| `git diff --exit-code origin/develop..89e01ddd -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts .github/` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,905/2,905 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (19.2s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **60/60 passed** (20 specs × 3 repeats, 0 flakes, 5.4m) |
+
+### Bound to Round 21 Code SHA `fbfb606da55a09fee2b8d9fa444b7a4024254865` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
