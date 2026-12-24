@@ -445,8 +445,8 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     )
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
 
-    // 2) Independent refreshSupportUnread() marks an earlier pagination token stale and tracks unread decreases (R2-01 / R5-02 / R6-02).
-    const epochBefore = useAppStore.getState().getSupportUnreadDecreaseEpoch()
+    // 2) Independent refreshSupportUnread() marks an earlier pagination token stale and tracks
+    // seq-scoped unread decreases & non-increasing commits (R2-01 / R5-02 / R6-02 / R7-01).
     const tokenBeforeRefresh = useAppStore.getState().beginSupportUnreadRequest()
     getSupportUnreadSummary.mockResolvedValueOnce({
       preSalesUnread: 0,
@@ -457,7 +457,53 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     await useAppStore.getState().refreshSupportUnread()
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(46)
     expect(useAppStore.getState().isSupportUnreadRequestStale(tokenBeforeRefresh)).toBe(true)
-    expect(useAppStore.getState().getSupportUnreadDecreaseEpoch()).toBe(epochBefore)
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSince(tokenBeforeRefresh)).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(tokenBeforeRefresh, 'all')).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(tokenBeforeRefresh, 'after_sales')).toBe(false)
+
+    // Same-tick earlier refreshSupportUnread() (seq < batchToken) resolving LATER with a same-total
+    // 46 -> 46 commit MUST NOT self-poison `batchToken`!
+    const earlierSameTickRefresh = deferred<{
+      preSalesUnread: number
+      afterSalesUnread: number
+      platformTicketUnread: number
+      totalUnread: number
+    }>()
+    getSupportUnreadSummary.mockImplementationOnce(() => earlierSameTickRefresh.promise)
+    const earlierPending = useAppStore.getState().refreshSupportUnread()
+    const batchToken = useAppStore.getState().beginSupportUnreadRequest()
+    earlierSameTickRefresh.resolve({
+      preSalesUnread: 0,
+      afterSalesUnread: 46,
+      platformTicketUnread: 0,
+      totalUnread: 46,
+    })
+    await earlierPending
+    expect(useAppStore.getState().isSupportUnreadRequestStale(batchToken)).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(false)
+
+    // Same-total 46 -> 46 commit strictly AFTER `batchToken` (e.g. +1 arrival & -1 read) MUST trip
+    // `hasSupportUnreadNonIncreasingSince(batchToken, 'all')` even if followed by 46 -> 47 (R7-01).
+    getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 46,
+      platformTicketUnread: 0,
+      totalUnread: 46,
+    })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSince(batchToken)).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'after_sales')).toBe(true)
+
+    getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 47,
+      platformTicketUnread: 0,
+      totalUnread: 47,
+    })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(47)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
 
     getSupportUnreadSummary.mockResolvedValueOnce({
       preSalesUnread: 0,
@@ -467,7 +513,8 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     })
     await useAppStore.getState().refreshSupportUnread()
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(43)
-    expect(useAppStore.getState().getSupportUnreadDecreaseEpoch()).toBe(epochBefore + 1)
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSince(batchToken)).toBe(true)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
 
     // 3) Concurrent refreshSupportUnread() starts before a newer inbox sync applies 44 -> delayed refresh (45) MUST BE REJECTED!
     const slowRefresh = deferred<{

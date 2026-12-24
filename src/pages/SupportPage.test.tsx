@@ -1931,4 +1931,313 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(screen.queryByText('活跃项 25')).toBeNull()
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(0)
   })
+
+  it('R8 R7-01: earlier arrival (45->46->47) never masks subsequent same-total +1/-1 cancellation (47->47 or 47->47->48) via cs.buyer or independent refreshSupportUnread', async () => {
+    const base45 = Array.from({ length: 45 }, (_, i) => makeRow(i, { title: `混合测试项 ${i}` }))
+    const arrival46 = makeRow(460, {
+      key: 'support:4600',
+      sourceId: 4600,
+      title: '首到 46',
+      lastVisibleActivityAt: '2026-12-24T09:00:00.000Z',
+    })
+    const arrival47 = makeRow(470, {
+      key: 'support:4700',
+      sourceId: 4700,
+      title: '二到 47',
+      lastVisibleActivityAt: '2026-12-24T09:01:00.000Z',
+    })
+    const ds46 = [arrival46, ...base45]
+    const ds47Stale = [arrival47, arrival46, ...base45]
+
+    let currentScrollY = 500
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') currentScrollY = opts.top
+    })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.inboxKey && this.parentElement) {
+        const idx = Array.from(this.parentElement.children).indexOf(this)
+        const top = idx * 70 - currentScrollY + 100
+        return { x: 0, y: top, top, bottom: top + 70, left: 0, right: 600, width: 600, height: 70, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    const sliceOf = (ds: UnifiedInboxItem[], cursor?: string) => {
+      let start = 0
+      if (cursor) {
+        const idx = ds.findIndex((r) => r.key === cursor)
+        start = idx >= 0 ? idx + 1 : ds.length
+      }
+      const slice = ds.slice(start, start + 20)
+      const hasMore = start + 20 < ds.length
+      return inboxResponse(slice, {
+        hasMore,
+        nextCursor: hasMore && slice.length > 0 ? slice[slice.length - 1].key : null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: ds.length, platformTicketUnread: 0, totalUnread: ds.length },
+      })
+    }
+
+    const runVariant = async (variant: 'cs_buyer' | 'independent_refresh' | 'cancel_then_48') => {
+      vi.resetAllMocks()
+      const heldP1 = deferred<UnifiedInboxResponse>()
+      const heldP2 = deferred<UnifiedInboxResponse>()
+      let phase: 'init' | 'hold_p1' | 'hold_p2' | 'fail' = 'init'
+
+      supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string }) => {
+        if (phase === 'init') return sliceOf(base45, params?.cursor)
+        if (phase === 'hold_p1' && !params?.cursor) {
+          phase = 'hold_p2'
+          return heldP1.promise
+        }
+        if (phase === 'hold_p2' && params?.cursor === ds46[19].key) {
+          phase = 'fail'
+          return heldP2.promise
+        }
+        throw { response: { status: 500, data: { error: { message: 'trailing 500' } } } }
+      })
+
+      let sawRow25 = false
+      const observer = new MutationObserver(() => {
+        if (document.body.textContent?.includes('混合测试项 25')) {
+          sawRow25 = true
+        }
+      })
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const rendered = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('混合测试项 0')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(20)
+
+      // 1) Arrival #1 (45->46) starts bg page 1 (held at summary 46)
+      phase = 'hold_p1'
+      supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+        preSalesUnread: 0,
+        afterSalesUnread: 46,
+        platformTicketUnread: 0,
+        totalUnread: 46,
+      })
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('cs.buyer')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+      // 2) Arrival #2 commits summary 47 (46->47) before page 1 releases
+      supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+        preSalesUnread: 0,
+        afterSalesUnread: 47,
+        platformTicketUnread: 0,
+        totalUnread: 47,
+      })
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('cs.buyer')
+      })
+
+      // 3) Release page 1 (summary 46) -> proceeds to held page 2 (contains stale unread #25, summary 47)
+      await act(async () => {
+        heldP1.resolve(sliceOf(ds46))
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      // 4) Mark #25 read + insert arrival #3 (total stays 47 -> 47 cancellation!)
+      supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+        preSalesUnread: 0,
+        afterSalesUnread: 47,
+        platformTicketUnread: 0,
+        totalUnread: 47,
+      })
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        if (variant === 'cs_buyer') {
+          getInvalidationScheduler().publishNow('cs.buyer')
+        }
+      })
+
+      if (variant === 'cancel_then_48') {
+        // Even a subsequent 47 -> 48 arrival before page 2 resolves MUST NOT mask the intervening 47 -> 47!
+        supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+          preSalesUnread: 0,
+          afterSalesUnread: 48,
+          platformTicketUnread: 0,
+          totalUnread: 48,
+        })
+        await act(async () => {
+          await useAppStore.getState().refreshSupportUnread()
+        })
+      }
+
+      // 5) Release held stale page 2 (containing #25) while trailing refresh returns 500 -> MUST reject!
+      await act(async () => {
+        heldP2.resolve(sliceOf(ds47Stale, ds46[19].key))
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox.mock.calls.length).toBeGreaterThanOrEqual(4))
+
+      observer.disconnect()
+      expect(sawRow25, `R7-01 (${variant}): stale row #25 must NEVER enter DOM`).toBe(false)
+      expect(screen.queryByText('混合测试项 25')).toBeNull()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(20)
+      rendered.unmount()
+    }
+
+    await runVariant('cs_buyer')
+    await runVariant('independent_refresh')
+    await runVariant('cancel_then_48')
+    currentScrollY = 0
+  })
+
+  it('R8 R7-02: rejects intra-batch unread decrease (21 -> 20 on page 2 without external summary commits) in both background refresh and manual loadMore with zero transient stale admission', async () => {
+    const base20 = Array.from({ length: 20 }, (_, i) => makeRow(i, { title: `旧未读 ${i}` }))
+    const row101 = makeRow(9101, {
+      key: 'support:9101',
+      sourceId: 9101,
+      title: '瞬时已读 #101',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const ds21 = [row101, ...base20]
+
+    let currentScrollY = 500
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') currentScrollY = opts.top
+    })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.inboxKey && this.parentElement) {
+        const idx = Array.from(this.parentElement.children).indexOf(this)
+        const top = idx * 70 - currentScrollY + 100
+        return { x: 0, y: top, top, bottom: top + 70, left: 0, right: 600, width: 600, height: 70, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    // --- Variant A: Background multi-page reconciliation (no external refreshSupportUnread commit) ---
+    const heldBgP2 = deferred<UnifiedInboxResponse>()
+    let bgPhase: 'init' | 'bg_p1' | 'bg_p2' | 'fresh' = 'init'
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string }) => {
+      if (bgPhase === 'init') {
+        return inboxResponse(base20, {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+        })
+      }
+      if (bgPhase === 'bg_p1' && !params?.cursor) {
+        bgPhase = 'bg_p2'
+        return inboxResponse(ds21.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds21[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+        })
+      }
+      if (bgPhase === 'bg_p2' && params?.cursor === ds21[19].key) {
+        bgPhase = 'fresh'
+        return heldBgP2.promise
+      }
+      return inboxResponse(base20, {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+      })
+    })
+
+    let sawRow101InBg = false
+    let maxRowsObservedInBg = 0
+    const bgObserver = new MutationObserver(() => {
+      if (document.body.textContent?.includes('瞬时已读 #101')) {
+        sawRow101InBg = true
+      }
+      maxRowsObservedInBg = Math.max(
+        maxRowsObservedInBg,
+        document.querySelectorAll('[data-testid="support-ticket-row"]').length,
+      )
+    })
+    bgObserver.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+    const rBg = render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('旧未读 0')).toBeInTheDocument()
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(20)
+
+    // Arrival #101 triggers background page 1 (21 unread) -> holds page 2
+    bgPhase = 'bg_p1'
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+    // #101 marked read BEFORE page 2 resolves (NO external refreshSupportUnread commit!)
+    // Page 2 returns remaining older row [base20[19]] with summary=20 -> MUST reject batch!
+    await act(async () => {
+      heldBgP2.resolve(inboxResponse([base20[19]], {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+      }))
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+
+    bgObserver.disconnect()
+    expect(sawRow101InBg, 'R7-02 bg: already-read #101 must NEVER transiently enter DOM').toBe(false)
+    expect(maxRowsObservedInBg, 'R7-02 bg: must NEVER display 21 unread rows alongside summary 20').toBeLessThanOrEqual(20)
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(20)
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(20)
+    rBg.unmount()
+
+    // --- Variant B: Manual loadMore intra-batch decrease (page 1 = 21 with #101, page 2 returns summary 20) ---
+    vi.resetAllMocks()
+    currentScrollY = 0
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse(ds21.slice(0, 20), {
+        hasMore: true,
+        nextCursor: ds21[19].key,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+      }))
+      // Manual loadMore page 2 returns remaining older row with summary 20 (proving #101 was read!)
+      .mockResolvedValueOnce(inboxResponse([base20[19]], {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+      }))
+      // Automatic top reconciliation fetches fresh page 1 without #101
+      .mockResolvedValueOnce(inboxResponse(base20, {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+      }))
+
+    let maxRowsObservedInLoadMore = 0
+    const lmObserver = new MutationObserver(() => {
+      maxRowsObservedInLoadMore = Math.max(
+        maxRowsObservedInLoadMore,
+        document.querySelectorAll('[data-testid="support-ticket-row"]').length,
+      )
+    })
+    lmObserver.observe(document.body, { childList: true, subtree: true })
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('瞬时已读 #101')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.queryByText('瞬时已读 #101')).toBeNull())
+
+    lmObserver.disconnect()
+    expect(maxRowsObservedInLoadMore, 'R7-02 loadMore: must NEVER render 21 unread rows alongside summary 20').toBeLessThanOrEqual(20)
+    expect(screen.getByText('旧未读 19')).toBeInTheDocument()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(20)
+  })
 })

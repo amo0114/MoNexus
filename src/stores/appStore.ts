@@ -248,8 +248,10 @@ interface AppState {
   beginSupportUnreadRequest: () => number
   /** True when a newer unread summary (from refreshSupportUnread or inbox sync) has already committed past `requestToken`. */
   isSupportUnreadRequestStale: (requestToken: number) => boolean
-  /** Monotonic counter incremented whenever any support unread counter decreases (detects mark-read mid-batch, R6-02 / R6-03). */
-  getSupportUnreadDecreaseEpoch: () => number
+  /** True when a summary commit strictly after `requestToken` decreased any channel's unread count (R6-02 / R6-03). */
+  hasSupportUnreadDecreasedSince: (requestToken: number) => boolean
+  /** True when a summary commit strictly after `requestToken` did not strictly increase `channel`'s unread count (detects same-total +1/-1 cancellation, R7-01). */
+  hasSupportUnreadNonIncreasingSince: (requestToken: number, channel: 'all' | 'pre_sales' | 'after_sales' | 'platform') => boolean
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
 }
@@ -268,17 +270,49 @@ let notificationUnreadTrailingScope: string | null = null
 /** 客服未读汇总刷新的单飞/代际状态（P0-15 切号立清 + 请求发起单调令牌防旧响应回写）。 */
 let supportUnreadRequestSeq = 0
 let supportUnreadAppliedSeq = 0
-let supportUnreadDecreaseEpoch = 0
+let supportUnreadLastDecreaseSeq = 0
+const supportUnreadLastNonIncreasingSeq: Record<'all' | 'pre_sales' | 'after_sales' | 'platform', number> = {
+  all: 0,
+  pre_sales: 0,
+  after_sales: 0,
+  platform: 0,
+}
 let supportUnreadInFlightScope: string | null = null
 let supportUnreadTrailingScope: string | null = null
 
-function hasSupportUnreadDecrease(prev: SupportUnreadSummary, next: SupportUnreadSummary): boolean {
-  return (
+function recordSupportUnreadTransition(
+  prev: SupportUnreadSummary,
+  next: SupportUnreadSummary,
+  commitSeq: number,
+): void {
+  if (
     next.totalUnread < prev.totalUnread
     || next.preSalesUnread < prev.preSalesUnread
     || next.afterSalesUnread < prev.afterSalesUnread
     || next.platformTicketUnread < prev.platformTicketUnread
-  )
+  ) {
+    supportUnreadLastDecreaseSeq = Math.max(supportUnreadLastDecreaseSeq, commitSeq)
+  }
+  if (next.totalUnread <= prev.totalUnread) {
+    supportUnreadLastNonIncreasingSeq.all = Math.max(supportUnreadLastNonIncreasingSeq.all, commitSeq)
+  }
+  if (next.preSalesUnread <= prev.preSalesUnread) {
+    supportUnreadLastNonIncreasingSeq.pre_sales = Math.max(supportUnreadLastNonIncreasingSeq.pre_sales, commitSeq)
+  }
+  if (next.afterSalesUnread <= prev.afterSalesUnread) {
+    supportUnreadLastNonIncreasingSeq.after_sales = Math.max(supportUnreadLastNonIncreasingSeq.after_sales, commitSeq)
+  }
+  if (next.platformTicketUnread <= prev.platformTicketUnread) {
+    supportUnreadLastNonIncreasingSeq.platform = Math.max(supportUnreadLastNonIncreasingSeq.platform, commitSeq)
+  }
+}
+
+function markAllSupportUnreadTransitionsAt(commitSeq: number): void {
+  supportUnreadLastDecreaseSeq = Math.max(supportUnreadLastDecreaseSeq, commitSeq)
+  supportUnreadLastNonIncreasingSeq.all = Math.max(supportUnreadLastNonIncreasingSeq.all, commitSeq)
+  supportUnreadLastNonIncreasingSeq.pre_sales = Math.max(supportUnreadLastNonIncreasingSeq.pre_sales, commitSeq)
+  supportUnreadLastNonIncreasingSeq.after_sales = Math.max(supportUnreadLastNonIncreasingSeq.after_sales, commitSeq)
+  supportUnreadLastNonIncreasingSeq.platform = Math.max(supportUnreadLastNonIncreasingSeq.platform, commitSeq)
 }
 
 const EMPTY_SUPPORT_UNREAD: SupportUnreadSummary = {
@@ -786,7 +820,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   isSupportUnreadRequestStale: (requestToken) => requestToken < supportUnreadAppliedSeq,
 
-  getSupportUnreadDecreaseEpoch: () => supportUnreadDecreaseEpoch,
+  hasSupportUnreadDecreasedSince: (requestToken) => supportUnreadLastDecreaseSeq > requestToken,
+
+  hasSupportUnreadNonIncreasingSince: (requestToken, channel) =>
+    supportUnreadLastNonIncreasingSeq[channel] > requestToken,
 
   syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
     const authState = useAuthStore.getState()
@@ -808,9 +845,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       platformTicketUnread,
       totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
     }
-    if (hasSupportUnreadDecrease(get().supportUnreadSummary, nextSummary)) {
-      supportUnreadDecreaseEpoch += 1
-    }
+    recordSupportUnreadTransition(get().supportUnreadSummary, nextSummary, supportUnreadAppliedSeq)
     set({ supportUnreadSummary: nextSummary })
   },
 
@@ -819,7 +854,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (!authState.user) {
       supportUnreadRequestSeq++
       supportUnreadAppliedSeq = supportUnreadRequestSeq
-      supportUnreadDecreaseEpoch += 1
+      markAllSupportUnreadTransitionsAt(supportUnreadAppliedSeq)
       supportUnreadInFlightScope = null
       supportUnreadTrailingScope = null
       set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
@@ -852,9 +887,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           platformTicketUnread,
           totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
         }
-        if (hasSupportUnreadDecrease(get().supportUnreadSummary, nextSummary)) {
-          supportUnreadDecreaseEpoch += 1
-        }
+        recordSupportUnreadTransition(get().supportUnreadSummary, nextSummary, seq)
         set({ supportUnreadSummary: nextSummary })
       }
     } catch (err) {
@@ -868,7 +901,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         && useAuthStore.getState().user?.id === userId
       ) {
         supportUnreadAppliedSeq = seq
-        supportUnreadDecreaseEpoch += 1
+        markAllSupportUnreadTransitionsAt(seq)
         set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
       }
     } finally {
@@ -915,7 +948,7 @@ useAuthStore.subscribe((authState) => {
   notificationUnreadTrailingScope = null
   supportUnreadRequestSeq++
   supportUnreadAppliedSeq = supportUnreadRequestSeq
-  supportUnreadDecreaseEpoch += 1
+  markAllSupportUnreadTransitionsAt(supportUnreadAppliedSeq)
   supportUnreadInFlightScope = null
   supportUnreadTrailingScope = null
   useAppStore.setState((state) => ({

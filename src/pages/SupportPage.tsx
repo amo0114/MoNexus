@@ -140,7 +140,8 @@ export default function SupportPage() {
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
   const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
   const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
-  const getSupportUnreadDecreaseEpoch = useAppStore((s) => s.getSupportUnreadDecreaseEpoch)
+  const hasSupportUnreadDecreasedSince = useAppStore((s) => s.hasSupportUnreadDecreasedSince)
+  const hasSupportUnreadNonIncreasingSince = useAppStore((s) => s.hasSupportUnreadNonIncreasingSince)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
   const [channel, setChannel] = useState<InboxChannelFilter>(() => parseInboxChannelParam(searchParams))
@@ -182,6 +183,7 @@ export default function SupportPage() {
   const backgroundSeqRef = useRef(0)
   const backgroundInFlightRef = useRef(false)
   const trailingBackgroundRefreshRef = useRef(false)
+  const pendingBackgroundMinPagesRef = useRef(0)
   const staleBackgroundRetriesRef = useRef(0)
   const refreshEpochRef = useRef(0)
   const loadMoreCommitSeqRef = useRef(0)
@@ -300,6 +302,7 @@ export default function SupportPage() {
     backgroundSeqRef.current += 1
     backgroundInFlightRef.current = false
     trailingBackgroundRefreshRef.current = false
+    pendingBackgroundMinPagesRef.current = 0
     staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
     loadMoreTokenRef.current += 1
@@ -333,6 +336,7 @@ export default function SupportPage() {
     backgroundSeqRef.current += 1
     backgroundInFlightRef.current = false
     trailingBackgroundRefreshRef.current = false
+    pendingBackgroundMinPagesRef.current = 0
     staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
     loadMoreTokenRef.current += 1
@@ -489,10 +493,11 @@ export default function SupportPage() {
     return () => window.removeEventListener('scroll', handleScroll)
   }, [hasNewActivity, setBottomSpacerPx, setHasNewActivity])
 
-  const loadInboxRef = useRef<(opts?: { background?: boolean }) => Promise<void>>(async () => {})
+  const loadInboxRef = useRef<(opts?: { background?: boolean; minPages?: number }) => Promise<void>>(async () => {})
 
-  const loadInbox = useCallback(async (opts?: { background?: boolean }) => {
+  const loadInbox = useCallback(async (opts?: { background?: boolean; minPages?: number }) => {
     const background = opts?.background === true
+    const requestedMinPages = opts?.minPages ?? 0
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqQueryKey = buildInboxQueryKey({ channel, status, unreadOnly, q: debouncedQuery })
 
@@ -500,6 +505,7 @@ export default function SupportPage() {
       // P1-02: Never allow a background refresh to race or invalidate an in-flight foreground query.
       if (foregroundLoadingRef.current) {
         deferredBackgroundRefreshRef.current = true
+        pendingBackgroundMinPagesRef.current = Math.max(pendingBackgroundMinPagesRef.current, requestedMinPages)
         return
       }
       // Never reconcile a background refresh against a missing or mismatched query snapshot.
@@ -512,22 +518,27 @@ export default function SupportPage() {
       // stale-retry bounds so continuous event streams never starve multi-page refreshes.
       if (backgroundInFlightRef.current) {
         trailingBackgroundRefreshRef.current = true
+        pendingBackgroundMinPagesRef.current = Math.max(pendingBackgroundMinPagesRef.current, requestedMinPages)
         return
       }
     }
 
     let reqGen: number
     let bgSeq: number
+    let effectiveMinPages = 0
     if (background) {
       reqGen = queryGenRef.current
       bgSeq = ++backgroundSeqRef.current
       backgroundInFlightRef.current = true
       trailingBackgroundRefreshRef.current = false
+      effectiveMinPages = Math.max(requestedMinPages, pendingBackgroundMinPagesRef.current)
+      pendingBackgroundMinPagesRef.current = 0
     } else {
       reqGen = ++queryGenRef.current
       bgSeq = ++backgroundSeqRef.current
       backgroundInFlightRef.current = false
       trailingBackgroundRefreshRef.current = false
+      pendingBackgroundMinPagesRef.current = 0
       staleBackgroundRetriesRef.current = 0
       foregroundLoadingRef.current = true
       deferredBackgroundRefreshRef.current = false
@@ -542,10 +553,12 @@ export default function SupportPage() {
     }
 
     let batchStartUnreadToken = 0
-    let startUnreadDecreaseEpoch = 0
+    let pageStartUnreadToken = 0
     let unreadToken = 0
     let batchStartSummary: SupportUnreadSummary | null = null
     let batchPeakUnread: SupportUnreadSummary | null = null
+    let pagePeakBeforeRequest: SupportUnreadSummary | null = null
+    let intraBatchUnreadDecreased = false
     const startLoadMoreCommitSeq = loadMoreCommitSeqRef.current
     const isStillValid = () => {
       if (reqGen !== queryGenRef.current) return false
@@ -554,27 +567,55 @@ export default function SupportPage() {
       return true
     }
     const isUnreadSnapshotStale = (): boolean => {
+      // R7-02: Direct intra-batch evidence that a later page observed fewer unread conversations
+      // than an earlier page in the same batch (independent of external summary commits).
+      if (intraBatchUnreadDecreased) return true
       if (!isSupportUnreadRequestStale(batchStartUnreadToken)) return false
-      if (getSupportUnreadDecreaseEpoch() !== startUnreadDecreaseEpoch) return true
+      // R6-02 / R6-03: Any summary commit strictly after this batch started that decreased ANY
+      // channel's unread count (seq > batchStartUnreadToken, so same-tick concurrent triggers
+      // with seq < batchStartUnreadToken never self-poison).
+      if (hasSupportUnreadDecreasedSince(batchStartUnreadToken)) return true
       const latest = useAppStore.getState().supportUnreadSummary
-      if (batchPeakUnread !== null && hasAnyUnreadDecrease(batchPeakUnread, latest)) return true
+      if (batchStartSummary !== null && hasAnyUnreadDecrease(batchStartSummary, latest)) return true
+      if (
+        pageStartUnreadToken > 0
+        && isSupportUnreadRequestStale(pageStartUnreadToken)
+        && batchPeakUnread !== null
+        && hasAnyUnreadDecrease(batchPeakUnread, latest)
+      ) {
+        return true
+      }
       if (unreadOnly) {
+        // R7-01: Any intervening non-increasing summary commit on this channel strictly after this
+        // batch started (e.g. 46 -> 47 -> 47, or 46 -> 47 -> 47 -> 48) detects a same-total +1/-1
+        // cancellation even after an earlier arrival, while pure strictly-increasing arrival
+        // streams keep `lastNonIncreasingSeq[channel] <= batchStartUnreadToken` (R6-01).
+        if (hasSupportUnreadNonIncreasingSince(batchStartUnreadToken, channel)) return true
         if (!batchStartSummary) return true
-        // Under unreadOnly=true, require strict channel unread increase relative to the batch start
-        // snapshot so pure arrival streams commit forward progress (R6-01), while same-total
-        // +1/-1 cancellations (47 -> 47, R5-02) are rejected cleanly.
-        return !hasChannelStrictUnreadIncrease(channel, batchStartSummary, latest)
+        // R5-02: Require strict channel unread increase relative to the batch start snapshot.
+        if (!hasChannelStrictUnreadIncrease(channel, batchStartSummary, latest)) return true
+        // R7-01 (page-level): If a summary commit occurred strictly after a subsequent page
+        // started (`pageStartUnreadToken`), also require strict increase relative to the peak
+        // already observed by earlier pages in this batch (`pagePeakBeforeRequest`).
+        if (
+          pageStartUnreadToken > 0
+          && pagePeakBeforeRequest !== null
+          && isSupportUnreadRequestStale(pageStartUnreadToken)
+          && !hasChannelStrictUnreadIncrease(channel, pagePeakBeforeRequest, latest)
+        ) {
+          return true
+        }
       }
       return false
     }
     const abortIfStaleBatch = (): boolean => {
       if (!background) return false
-      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02:
+      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02:
       // 1) Reject whenever a manual `loadMore` committed a newer snapshot mid-batch.
-      // 2) Reject whenever `isUnreadSnapshotStale()` detects a confirmed unread decrease
-      //    (all views, incl. `status=active` R6-02) OR a non-increasing summary update on
-      //    `unreadOnly=true` (incl. `47 -> 47` cancellation R5-02), while permitting pure
-      //    arrival streams to make uninterrupted forward progress (R4-02 / R6-01).
+      // 2) Reject whenever `isUnreadSnapshotStale()` detects an intra-batch decrease (R7-02),
+      //    an external unread decrease (all views, incl. `status=active` R6-02), OR an intervening
+      //    non-increasing summary commit on `unreadOnly=true` (incl. `46 -> 47 -> 47` R7-01 and
+      //    `47 -> 47` R5-02), while permitting pure arrival streams to progress (R4-02 / R6-01).
       // 3) Retry budget ONLY bounds automatic immediate restarts — NEVER admits a known-stale
       //    batch into the DOM (R5-01).
       const loadMoreAdvanced = loadMoreCommitSeqRef.current !== startLoadMoreCommitSeq
@@ -584,6 +625,7 @@ export default function SupportPage() {
       if (staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
         staleBackgroundRetriesRef.current += 1
         trailingBackgroundRefreshRef.current = true
+        pendingBackgroundMinPagesRef.current = Math.max(pendingBackgroundMinPagesRef.current, effectiveMinPages)
       }
       return true
     }
@@ -602,10 +644,12 @@ export default function SupportPage() {
         let fgFirstPage: UnifiedInboxResponse | null = null
         for (let fgAttempt = 0; fgAttempt <= MAX_STALE_FG_RETRIES; fgAttempt += 1) {
           batchStartUnreadToken = beginSupportUnreadRequest()
-          startUnreadDecreaseEpoch = getSupportUnreadDecreaseEpoch()
+          pageStartUnreadToken = 0
           unreadToken = batchStartUnreadToken
           batchStartSummary = null
           batchPeakUnread = null
+          pagePeakBeforeRequest = null
+          intraBatchUnreadDecreased = false
 
           const candidatePage = await listSupportInbox({
             channel,
@@ -654,7 +698,7 @@ export default function SupportPage() {
       }
 
       batchStartUnreadToken = beginSupportUnreadRequest()
-      startUnreadDecreaseEpoch = getSupportUnreadDecreaseEpoch()
+      pageStartUnreadToken = 0
       unreadToken = batchStartUnreadToken
 
       const firstPage = await listSupportInbox({
@@ -683,14 +727,16 @@ export default function SupportPage() {
           return
         }
         const currentScrollTop = getWindowScrollTop()
+        const needsMinPages = effectiveMinPages > 1 && fetchedPages < effectiveMinPages
         const needsPrevTailCoverage =
-          prevNow.loadedPages > 1
+          needsMinPages
+          || prevNow.loadedPages > 1
           || currentScrollTop > TOP_SCROLL_THRESHOLD_PX
           || activeLoadMoreTokenRef.current !== null
         if (!needsPrevTailCoverage) {
           break
         }
-        const maxPages = prevNow.loadedPages + MAX_BURST_EXTRA_PAGES
+        const maxPages = Math.max(prevNow.loadedPages, effectiveMinPages) + MAX_BURST_EXTRA_PAGES
         if (fetchedPages >= maxPages) {
           break
         }
@@ -733,12 +779,14 @@ export default function SupportPage() {
             }
           }
         }
-        if (isContinuous && reachedPrevTail && !needsBottomScrollRoom) {
+        if (isContinuous && reachedPrevTail && !needsBottomScrollRoom && !needsMinPages) {
           break
         }
 
         const prevCursor = combinedNextCursor
-        unreadToken = beginSupportUnreadRequest()
+        pagePeakBeforeRequest = batchPeakUnread
+        pageStartUnreadToken = beginSupportUnreadRequest()
+        unreadToken = pageStartUnreadToken
         const nextPage: UnifiedInboxResponse = await listSupportInbox({
           channel,
           status,
@@ -748,6 +796,9 @@ export default function SupportPage() {
           cursor: prevCursor,
         })
         if (!isStillValid()) return
+        if (batchPeakUnread !== null && hasAnyUnreadDecrease(batchPeakUnread, nextPage.unreadSummary)) {
+          intraBatchUnreadDecreased = true
+        }
         batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, nextPage.unreadSummary)
         if (abortIfStaleBatch()) return
 
@@ -854,7 +905,8 @@ export default function SupportPage() {
     beginSupportUnreadRequest,
     captureVisibleAnchors,
     evictOnAccessError,
-    getSupportUnreadDecreaseEpoch,
+    hasSupportUnreadDecreasedSince,
+    hasSupportUnreadNonIncreasingSince,
     isSupportUnreadRequestStale,
     setBottomSpacerPx,
     setHasNewActivity,
@@ -882,11 +934,13 @@ export default function SupportPage() {
     const token = ++loadMoreTokenRef.current
     activeLoadMoreTokenRef.current = token
     const startRefreshEpoch = refreshEpochRef.current
+    const startUnreadSummary = useAppStore.getState().supportUnreadSummary
     const unreadToken = beginSupportUnreadRequest()
     setLoadingMore(true)
     setLoadMoreError(null)
 
     let shouldRefetchFresh = false
+    let reconcileMinPages = 0
     try {
       const next = await listSupportInbox({
         channel,
@@ -920,6 +974,12 @@ export default function SupportPage() {
         ) {
           shouldRefetchFresh = true
         }
+      } else if (hasAnyUnreadDecrease(startUnreadSummary, next.unreadSummary)) {
+        // R7-02 symmetry for manual pagination: page k+1 itself proved an unread count dropped
+        // since the already-rendered pages were loaded, so NEVER append page k+1 onto potentially
+        // stale earlier pages. Sync the authoritative lower summary and reconcile freshly from top.
+        syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
+        reconcileMinPages = current.loadedPages + 1
       } else {
         loadMoreCommitSeqRef.current += 1
         syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
@@ -963,6 +1023,8 @@ export default function SupportPage() {
 
     if (shouldRefetchFresh) {
       await loadMoreInternal(retryDepth + 1)
+    } else if (reconcileMinPages > 0) {
+      await loadInboxRef.current({ background: true, minPages: reconcileMinPages })
     }
   }, [
     channel,

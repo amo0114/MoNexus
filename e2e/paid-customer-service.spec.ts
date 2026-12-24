@@ -5189,3 +5189,356 @@ test('Phase 2 PR 5 R7: unreadOnly arrival stream progresses mid-stream, status=a
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R8: mixed arrival then same-total cancellation (46->47->47) and intra-batch page-2 unread decrease (21->20) admit zero stale rows with tuple cursors', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6208,
+    email: 'pr5-r8@test.local',
+    nickname: '并发去噪与页内降序测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6208, role: 'user', sid: 'sid-pr5-r8', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeTupleCursor = (item: { lastVisibleActivityAt: string; sourceType: string; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({
+        t: item.lastVisibleActivityAt,
+        k: item.sourceType,
+        id: item.sourceId,
+      }),
+    ).toString('base64url')
+
+  const decodeTupleCursor = (cursor: string | null): { t: string; k: string; id: number } | null => {
+    if (!cursor) return null
+    try {
+      return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { t: string; k: string; id: number }
+    } catch {
+      return null
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R8-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R8-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 50_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceByTupleCursor = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeTupleCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.t)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.k) return item.sourceType < decoded.k
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeTupleCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 5, 0, 0)
+  const base45 = Array.from({ length: 45 }, (_, i) => makeRow(100 + i, `混合项 ${i}`, baseTs - i * 60_000))
+  const arrival46 = makeRow(460, '新到46', baseTs + 60_000)
+  const arrival47 = makeRow(470, '新到47', baseTs + 120_000)
+  const ds46 = [arrival46, ...base45]
+  const ds47Stale = [arrival47, arrival46, ...base45]
+
+  const base20 = Array.from({ length: 20 }, (_, i) => makeRow(200 + i, `原未读 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(9101, '瞬时已读101', baseTs + 180_000)
+  const ds21 = [row101, ...base20]
+
+  let mode: 'r701_mixed' | 'r702_intra_drop' = 'r701_mixed'
+  let r701SummaryTotal = 45
+  let r701Stage: 'init' | 'hold_p1' | 'hold_p2' | 'fail' = 'init'
+  let releaseR701P1: (() => void) | null = null
+  let releaseR701P2: (() => void) | null = null
+
+  let r702Stage: 'init' | 'bg_p1' | 'hold_p2' | 'fresh' = 'init'
+  let r702SummaryTotal = 20
+  let releaseR702P2: (() => void) | null = null
+  let r702FreshServed = false
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        const total = mode === 'r701_mixed' ? r701SummaryTotal : r702SummaryTotal
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+
+        if (mode === 'r701_mixed') {
+          if (r701Stage === 'init') {
+            const pageData = sliceByTupleCursor(base45, cursor, limit)
+            return route.fulfill({
+              json: {
+                ...pageData,
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 },
+              },
+            })
+          }
+          if (r701Stage === 'hold_p1' && !cursor) {
+            r701Stage = 'hold_p2'
+            await new Promise<void>((res) => {
+              releaseR701P1 = res
+            })
+            const pageData = sliceByTupleCursor(ds46, null, limit)
+            return route.fulfill({
+              json: {
+                ...pageData,
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+              },
+            })
+          }
+          if (r701Stage === 'hold_p2' && cursor) {
+            r701Stage = 'fail'
+            await new Promise<void>((res) => {
+              releaseR701P2 = res
+            })
+            const pageData = sliceByTupleCursor(ds47Stale, cursor, limit)
+            return route.fulfill({
+              json: {
+                ...pageData,
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 47, platformTicketUnread: 0, totalUnread: 47 },
+              },
+            })
+          }
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'trailing 500' } } })
+        }
+
+        // r702_intra_drop
+        if (r702Stage === 'init') {
+          const pageData = sliceByTupleCursor(base20, cursor, limit)
+          return route.fulfill({
+            json: {
+              ...pageData,
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+            },
+          })
+        }
+        if (r702Stage === 'bg_p1' && !cursor) {
+          r702Stage = 'hold_p2'
+          const pageData = sliceByTupleCursor(ds21, null, limit)
+          return route.fulfill({
+            json: {
+              ...pageData,
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+        if (r702Stage === 'hold_p2' && cursor) {
+          r702Stage = 'fresh'
+          await new Promise<void>((res) => {
+            releaseR702P2 = res
+          })
+          // Fresh page 2 after #101 is marked read -> remaining older row [base20[19]] with summary=20!
+          const pageData = sliceByTupleCursor(base20, cursor, limit)
+          return route.fulfill({
+            json: {
+              ...pageData,
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+            },
+          })
+        }
+        r702FreshServed = true
+        const pageData = sliceByTupleCursor(base20, cursor, limit)
+        return route.fulfill({
+          json: {
+            ...pageData,
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R7-01: 45 -> 46 (held p1) -> 47 (arrival #2) -> release p1 -> held p2 (contains #25, 47) ->
+    //    47 -> 47 (+1/-1 cancellation) -> release p2 + trailing 500 -> ZERO transient admission of #25!
+    mode = 'r701_mixed'
+    r701SummaryTotal = 45
+    r701Stage = 'init'
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => {
+      window.scrollTo({ top: 500, behavior: 'auto' })
+      const w = window as unknown as { __r701Saw25?: boolean; __r701Obs?: MutationObserver }
+      w.__r701Saw25 = false
+      w.__r701Obs?.disconnect()
+      w.__r701Obs = new MutationObserver(() => {
+        if (document.querySelector('[data-inbox-key="support:125"]')) {
+          w.__r701Saw25 = true
+        }
+      })
+      w.__r701Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    // Arrival #1: summary -> 46, hold page 1
+    r701Stage = 'hold_p1'
+    r701SummaryTotal = 46
+    const sum46 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum46
+    await expect.poll(() => releaseR701P1 !== null).toBe(true)
+
+    // Arrival #2: summary -> 47 before page 1 releases
+    r701SummaryTotal = 47
+    const sum47First = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum47First
+    await expect(page.getByTestId('support-all-unread')).toHaveText('47')
+
+    // Release page 1 (46) -> proceeds to held page 2 (contains unread #25 with summary 47)
+    releaseR701P1!()
+    await expect.poll(() => releaseR701P2 !== null).toBe(true)
+
+    // Mark #25 read + insert arrival #3 (total stays 47 -> 47 cancellation!)
+    const sum47Cancel = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum47Cancel
+    await page.waitForTimeout(50)
+
+    // Release held page 2 -> MUST reject (trailing 500) with ZERO admission of #25!
+    releaseR701P2!()
+    await page.waitForTimeout(250)
+    const r701Saw25 = await page.evaluate(() => {
+      const w = window as unknown as { __r701Saw25?: boolean; __r701Obs?: MutationObserver }
+      w.__r701Obs?.disconnect()
+      return Boolean(w.__r701Saw25)
+    })
+    expect(r701Saw25, 'R7-01: stale row #25 must NEVER transiently enter DOM').toBe(false)
+    await expect(page.locator('[data-inbox-key="support:125"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+
+    // 2) R7-02: Background page 1 sees 21 unread (incl. #101), #101 marked read BEFORE page 2 resolves
+    //    (with zero external summary commit!), page 2 returns remaining older row with summary=20 ->
+    //    MUST reject batch before committing, ZERO transient admission of #101 or 21 rows!
+    mode = 'r702_intra_drop'
+    r702Stage = 'init'
+    r702SummaryTotal = 20
+    releaseR702P2 = null
+    r702FreshServed = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => {
+      window.scrollTo({ top: 500, behavior: 'auto' })
+      const w = window as unknown as { __r702Saw101?: boolean; __r702MaxRows?: number; __r702Obs?: MutationObserver }
+      w.__r702Saw101 = false
+      w.__r702MaxRows = document.querySelectorAll('[data-inbox-key]').length
+      w.__r702Obs?.disconnect()
+      w.__r702Obs = new MutationObserver(() => {
+        if (document.querySelector('[data-inbox-key="support:9101"]')) {
+          w.__r702Saw101 = true
+        }
+        w.__r702MaxRows = Math.max(w.__r702MaxRows ?? 0, document.querySelectorAll('[data-inbox-key]').length)
+      })
+      w.__r702Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    // Trigger arrival #101 (summary 21) -> page 1 returns 20 rows (#101 + 19 older, summary 21), holds page 2
+    r702Stage = 'bg_p1'
+    r702SummaryTotal = 21
+    const sum21 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum21
+    await expect.poll(() => releaseR702P2 !== null).toBe(true)
+
+    // #101 is now read on server (NO external summary request fired!) -> release page 2 returning summary 20
+    r702SummaryTotal = 20
+    releaseR702P2!()
+    await expect.poll(() => r702FreshServed).toBe(true)
+    await expect(page.getByTestId('support-all-unread')).toHaveText('20')
+    await page.waitForTimeout(150)
+
+    const r702Audit = await page.evaluate(() => {
+      const w = window as unknown as { __r702Saw101?: boolean; __r702MaxRows?: number; __r702Obs?: MutationObserver }
+      w.__r702Obs?.disconnect()
+      return { saw101: Boolean(w.__r702Saw101), maxRows: w.__r702MaxRows ?? 0 }
+    })
+    expect(r702Audit.saw101, 'R7-02: already-read #101 must NEVER transiently enter DOM').toBe(false)
+    expect(r702Audit.maxRows, 'R7-02: must NEVER render 21 unread rows alongside summary 20').toBeLessThanOrEqual(20)
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+  } finally {
+    await ctx.close()
+  }
+})
