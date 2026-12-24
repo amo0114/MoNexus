@@ -4,8 +4,9 @@
 - **Branch**: `feat/cs-unified-inbox-backend`
 - **Base (`origin/develop`)**: `4090a860621a000b6ab14462e1001ddf8dc4de87` (includes merged PR #512, PR #514, PR #515)
 - **Round 1 Snapshot**: `27ce2de4d87c51a4a9b45e74f669d697fd155e7c` (code `cf91a36dd2af4b2163cc637bfd1cbb105a176528`)
-- **Verified Round 2 Code Commit SHA**: `4ffde2b71d195033f26c5bc568a0539e90f0f6f9`
-- **Status**: Ready for Round 2 independent review (`Astra`)
+- **Round 2 Snapshot**: `190ce1776775cc3e761d8f13a7738d9a9b39d21f` (code `4ffde2b71d195033f26c5bc568a0539e90f0f6f9`)
+- **Verified Round 3 Code Commit SHA**: `18c0657b4f87dd51b40c8b0e525db22407bb240e` (test-only delta from `190ce177`; zero production-code diff from `4ffde2b7`)
+- **Status**: Ready for Round 3 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–3 of 6)
 
@@ -54,23 +55,29 @@ Implements `tasks.md` items `4.1`–`4.2` (Phase 2 Unified Multi-Channel Inbox B
 | `P2-02`: Deep `unreadOnly` pagination test used hardcoded `2026-12-25T10:00:00.000Z`, expiring after that date | P2 | Derived `tAheadOfUnread = new Date(Math.max(maxActualUnreadMs, Date.now()) + 60_000)` dynamically from the actual timestamps of the three unread items and added an explicit precondition assertion that unfiltered `GET /api/support/inbox?limit=2` returns two read items (`[0, 0]`) before exercising `unreadOnly=true`. | `server/src/__tests__/cs-unified-inbox.test.ts`: dynamic relative ordering + unfiltered page-1 precondition proof. |
 | `P3-01`: Handoff overstated all six candidate EXPLAIN assertions as `Index Only Scan` (5 are `Index Only Scan`, `pre_sales status=active` is `Index Scan`) | P3 | Updated `handoff.md` and the test comment in `cs-unified-inbox.test.ts` to accurately describe the checks as six index-backed candidate plans with zero explicit `Sort`. | Verified in `handoff.md` and `cs-unified-inbox.test.ts`. |
 
+### Round 2 Finding Closed (`190ce177..18c0657b`)
+
+| Finding | Severity | Fix Summary | Regression Coverage |
+|---|---|---|---|
+| `P2-03`: Total HTTP request SQL count in `cs-unified-inbox.test.ts` intermittently differed by 1 (`28` vs `27`) when global 1s-TTL middleware `refreshOptionalFulfillment()` refreshed `IntegrationConfig` between the small and large requests | P2 | Added `extractRepeatableReadTxQueries(queries)` in `server/src/__tests__/cs-unified-inbox.test.ts` to extract the single `REPEATABLE READ` .. `COMMIT` transaction slice, assert strictly one `REPEATABLE READ` transaction with valid `COMMIT` boundary, assert zero `SupportTicket` / `PreSalesConversation` / `PreSalesMessage` / `ConversationReadState` / `ConversationReceiptState` queries escape outside the transaction, and enforce strict equality `largeInboxTxQueries.length === smallInboxTxQueries.length` (`> 0`). | `server/src/__tests__/cs-unified-inbox.test.ts` (`keeps constant O(1) SQL query count (zero N+1)...`) |
+
 ## Verification Ledger
 
-### Bound to Round 2 Code SHA `4ffde2b71d195033f26c5bc568a0539e90f0f6f9` (Node v22.23.1, npm 10.9.8)
+### Bound to Round 3 Code SHA `18c0657b4f87dd51b40c8b0e525db22407bb240e` (Node v22.23.1, npm 10.9.8)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
 | `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
-| `git diff --check origin/develop..4ffde2b7` | 0 | Clean |
-| `git diff --exit-code origin/develop..4ffde2b7 -- src/` | 0 | Zero `src/` changes |
+| `git diff --check origin/develop..18c0657b` | 0 | Clean |
+| `git diff --exit-code origin/develop..18c0657b -- src/` | 0 | Zero `src/` changes |
 | `npm run check:migrations` | 0 | Migration safety passed (2/2 tests + history check) |
 | `npm run test:architecture` | 0 | 23/23 passed (AG-01..AG-05, FE-01..FE-03, zero new cycles) |
 | `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | `tsc` + `check:build` passed |
-| `npm run build` | 0 | Frontend `tsc -b` + `vite build` passed |
 | PG 16 `cs-unified-inbox.test.ts` + `cs-im-list-backend.test.ts` | 0 | 2/2 files, 12/12 tests passed (zero `pg_statistic` pollution) |
 
-### Prior Round 1 Full Checks (Unchanged Migrations, Schema, `inbox.ts`, and Other Suites between `cf91a36d` and `4ffde2b7`)
+### Prior Round 1–2 Full Checks (Zero Production-Code / Schema / Migration / Frontend Diff Since `4ffde2b7`)
+- `npm run build` (frontend `tsc -b` + `vite build`): exit 0 on `4ffde2b7` (zero `src/` changes).
 - PG 16 `db:migrate:deploy` (167 migrations) & PG 16 `prisma migrate diff` Base vs HEAD (`diff -u`): exit 0, zero new schema drift (zero migration/schema diff since `cf91a36d`).
 - PG 16 7-suite run (`cs-unified-inbox`, `cs-im-list-backend`, `cs-read-receipts`, `cs-realtime-and-auth`, `pre-sales-conversations`, `support-merchant-conversations`, `support-tickets`): exit 0, 7/7 files, 44/44 tests passed.
 - PG 14 `cs-m1-migrations-and-backup.test.ts`: exit 0, 3/3 tests passed.
