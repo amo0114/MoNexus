@@ -6,8 +6,9 @@
 - **Verified Round 1 Code Commit SHA**: `018db211214abf097c2e9ab2a472225fea5711cf` (fixed Round 1 HEAD `c17ef996dfc8b1ac6129dca1f8b0741dae0376b2`)
 - **Verified Round 2 Code Commit SHA**: `55096941b3a9e55cf475ae27e7388e0e5a856a6a` (fixed Round 2 HEAD `c3d578dc97c9a6759fd03f49144c40c414eb2bf4`)
 - **Verified Round 3 Code Commit SHA**: `3b7e44ab539565750957705d3ae6d05b71ff4cfe` (fixed Round 3 HEAD `cf16f4c8e1fe0819ce27a48ae0d46859ed6b8a24`)
-- **Verified Round 4 Code Commit SHA**: `8bf003a52c5da2831152742d80ab6971937d98d3`
-- **Status**: Ready for Round 4 independent review (`Astra`)
+- **Verified Round 4 Code Commit SHA**: `8bf003a52c5da2831152742d80ab6971937d98d3` (fixed Round 4 HEAD `51c2948684f8380cf0efc38facc871788da43de8`)
+- **Verified Round 5 Code Commit SHA**: `f2247f4a139f052361e0d1317c8eb205ad904789`
+- **Status**: Ready for Round 5 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -78,9 +79,34 @@ All 6 Round 2 findings (`R2-01`–`R2-06`) passed in Round 3; Round 4 addresses 
 | R3-03 | P1 | Overlapping degraded polling ticks incremented `backgroundSeqRef` and repeatedly aborted deep multi-page refreshes (7 pages × 1.7s > 10s poll). Converted background reconciliation to single-flight (`backgroundInFlightRef`) per query/session with coalesced trailing refresh (`trailingBackgroundRefreshRef`), while preserving immediate invalidation on query changes, account switches, unmount, and 401/403/404 access eviction. | `SupportPage.test.tsx` (`R4 R3-03`), Chromium E2E `Phase 2 PR 5 R4` (`R3-03`) |
 | R3-04 | P3 | Removed unused `preserveTail` stitching branch & obsolete comments in `inboxReconciliation.ts`, aligned `inboxReconciliation.test.ts`, and updated `SupportPage.tsx` burst comment (`loadedPages + MAX_BURST_EXTRA_PAGES`). | `inboxReconciliation.test.ts`, `SupportPage.tsx` |
 
+## Round 4 Review Closure (`REQUEST_CHANGES`: 2 P1 → Round 5 Fixes)
+
+All 4 Round 3 findings (`R3-01`–`R3-04`) passed in Round 4; Round 5 addresses both new Round 4 findings (`R4-01`–`R4-02`):
+
+| Finding | Severity | Root Cause & Round 5 Fix (`f2247f4a`) | Regression Coverage |
+|---|---|---|---|
+| R4-01 | P1 | Scrolled to the bottom (`scrollY = maxScrollY`), promoting an existing row below the reading anchor to index 0 left `reachedPrevTail` satisfied with unchanged list height (`hasMore=true`) or had no further page (`hasMore=false`), clamping scroll compensation and shifting the anchor `+69px`. Added `needsBottomScrollRoom` check in background refresh loop (fetching 1 more real page when `hasMore=true` and `neededDeltaPx > remainingRoom`) plus synchronous temporary bottom spacer allocation (`bottomSpacerRef` in `useLayoutEffect`, auto-collapsing smoothly on upward scroll / return-to-top / `loadMore`) for `hasMore=false`. | Chromium E2E `Phase 2 PR 5 R5` (`R4-01a` `hasMore=true` & `R4-01b` `hasMore=false`, both `<= 1.5px` shift + spacer resets to `0px` on top return) |
+| R4-02 | P1 | Continuous `cs.buyer` arrivals triggered concurrent `useNavBadgeSync` `refreshSupportUnread()`, advancing `supportUnreadAppliedSeq` while coalesced events kept resetting `staleBackgroundRetriesRef`, starving slow multi-page refreshes until events stopped. Added monotonic `supportUnreadDecreaseEpoch` in `appStore.ts`, `loadMoreCommitSeqRef` and `batchPeakUnread` in `SupportPage.tsx`, and refined `abortIfStaleBatch()` to abort only when a manual `loadMore` committed OR an unread counter decreased (preserving `R3-01` stale rejection without aborting pure arrival streams), plus bounded `MAX_STALE_BG_RETRIES` without resetting on coalesced events. | `appStore.test.ts` (`getSupportUnreadDecreaseEpoch`), `SupportPage.test.tsx` (`R5 R4-02`), Chromium E2E `Phase 2 PR 5 R5` (`R4-02` commits mid-stream without starving) |
+
 ## Verification Ledger
 
-### Bound to Round 4 Code SHA `8bf003a52c5da2831152742d80ab6971937d98d3` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 5 Code SHA `f2247f4a139f052361e0d1317c8eb205ad904789` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..f2247f4a` | 0 | Clean |
+| `git diff --exit-code origin/develop..f2247f4a -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run` (full frontend Vitest suite) | 0 | **322/322 files, 2,883/2,883 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (14.2s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **12/12 passed** (4 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 4 Code SHA `8bf003a52c5da2831152742d80ab6971937d98d3` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
