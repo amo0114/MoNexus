@@ -28,8 +28,8 @@
 
 ## 5. Phase 2 · PR 5 — Unified Inbox Frontend (`feat/cs-unified-inbox-ui`)
 
-- [ ] 5.1 Switch `/support` to `GET /api/support/inbox` with channel tabs (`全部 / 售前 / 售后 / 平台`), search bar, compact filter sheet, scroll anchor preservation, "有新消息" pill, and realtime `cs.sync`
-- [ ] 5.2 Add frontend unit tests and Playwright E2E coverage for unified inbox filtering, search, scroll anchoring, and realtime updates
+- [x] 5.1 Switch `/support` to `GET /api/support/inbox` with channel tabs (`全部 / 售前 / 售后 / 平台`), search bar, compact filter sheet, scroll anchor preservation, "有新消息" pill, and realtime `cs.sync`
+- [x] 5.2 Add frontend unit tests and Playwright E2E coverage for unified inbox filtering, search, scroll anchoring, and realtime updates
 
 ## 6. Phase 2 · PR 6 — Desktop Multi-Column Workspace (`feat/cs-desktop-workspace`)
 

@@ -3222,6 +3222,131 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       if (p.startsWith('/api/support/tickets/') && p.endsWith('/read') && req.method() === 'POST') {
         return route.fulfill({ json: { ticketNo, lastReadMessageId: 301, lastReadAt: '2026-12-24T02:03:00.000Z' } })
       }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const ch = url.searchParams.get('channel') ?? 'all'
+        if (ch === 'pre_sales') {
+          preSalesListQueries.push(url.search)
+        } else {
+          ticketListQueries.push(url.search)
+        }
+        const preSalesItem = {
+          key: 'pre_sales:88',
+          sourceType: 'pre_sales',
+          sourceId: 88,
+          channel: 'pre_sales',
+          businessNo: convNo,
+          routePath: `/pre-sales/${convNo}`,
+          title: '星河严选',
+          subtitle: '尊享加速卡',
+          merchantId: 88,
+          merchantName: '星河严选',
+          merchantAvatarUrl: null,
+          requesterRole: null,
+          category: null,
+          subject: null,
+          order: null,
+          sourceProduct: { id: 9, name: '尊享加速卡', imageUrl: null, price: 88 },
+          status: 'open',
+          receptionStatus: 'human_active',
+          escalatedAt: null,
+          closedAt: null,
+          graceCloseAt: null,
+          createdAt: '2026-12-24T01:00:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T02:10:00.000Z',
+          unreadCount: 120,
+          lastMessage: {
+            id: 18,
+            kind: 'message',
+            author: 'merchant',
+            senderType: 'human',
+            preview: '亲，支持全平台客户端自动开通。',
+            hasAttachments: false,
+            createdAt: '2026-12-24T02:10:00.000Z',
+          },
+          readByCounterparty: true,
+        }
+        const afterSalesItem = {
+          key: 'support:101',
+          sourceType: 'support',
+          sourceId: 101,
+          channel: 'after_sales',
+          businessNo: ticketNo,
+          routePath: `/support/${ticketNo}`,
+          title: '星河严选',
+          subtitle: '订单交付咨询',
+          merchantId: 88,
+          merchantName: '星河严选',
+          merchantAvatarUrl: null,
+          requesterRole: 'user',
+          category: 'delivery',
+          subject: '订单交付咨询',
+          order: { id: 1, orderNo: 'MN-PR3-001', productName: '尊享加速卡' },
+          sourceProduct: null,
+          status: 'open',
+          receptionStatus: 'waiting_human',
+          escalatedAt: null,
+          closedAt: null,
+          graceCloseAt: null,
+          createdAt: '2026-12-24T01:00:00.000Z',
+          lastVisibleActivityAt: '2026-12-24T02:05:00.000Z',
+          unreadCount: 0,
+          lastMessage: {
+            id: 201,
+            kind: 'message',
+            author: 'requester',
+            senderType: 'human',
+            preview: '这是一条非常长的公开消息预览用来验证单行截断不会撑出第三行且保持紧凑两行密度。',
+            hasAttachments: false,
+            createdAt: '2026-12-24T02:05:00.000Z',
+          },
+          readByCounterparty: true,
+        }
+        const platformItem = {
+          key: 'support:102',
+          sourceType: 'support',
+          sourceId: 102,
+          channel: 'platform',
+          businessNo: platformTicketNo,
+          routePath: `/support/${platformTicketNo}`,
+          title: '账号异常工单',
+          subtitle: '平台客服',
+          merchantId: null,
+          merchantName: null,
+          merchantAvatarUrl: null,
+          requesterRole: 'user',
+          category: 'account',
+          subject: '账号异常工单',
+          order: null,
+          sourceProduct: null,
+          status: 'resolved',
+          receptionStatus: 'unclaimed',
+          escalatedAt: null,
+          closedAt: null,
+          graceCloseAt: null,
+          createdAt: '2026-12-23T01:00:00.000Z',
+          lastVisibleActivityAt: '2026-12-23T06:00:00.000Z',
+          unreadCount: 2,
+          lastMessage: {
+            id: 302,
+            kind: 'message',
+            author: 'platform',
+            senderType: 'human',
+            preview: '已为您核实并解除异常，请确认。',
+            hasAttachments: false,
+            createdAt: '2026-12-23T06:00:00.000Z',
+          },
+          readByCounterparty: null,
+        }
+        const items = ch === 'pre_sales' ? [preSalesItem] : [preSalesItem, afterSalesItem, platformItem]
+        return route.fulfill({
+          json: {
+            items,
+            nextCursor: null,
+            hasMore: false,
+            unreadSummary: { preSalesUnread: 120, afterSalesUnread: 0, platformTicketUnread: 2, totalUnread: 122 },
+          },
+        })
+      }
       if (p === '/api/support/tickets' && req.method() === 'GET') {
         ticketListQueries.push(url.search)
         return route.fulfill({
@@ -3515,6 +3640,233 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
     expect(preSalesListQueries[0]).toContain('status=all')
     await expect(page.getByTestId('presales-conversation-row').getByTestId('im-row-unread')).toHaveText('99+')
     await expect(page.getByTestId('presales-conversation-row').getByTestId('im-row-read-cue')).toHaveCount(0)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, pagination, and scroll-anchored realtime updates', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6201,
+    email: 'pr5-inbox@test.local',
+    nickname: '统一收件箱买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6201, role: 'user', sid: 'sid-pr5', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const makeInboxRow = (idx: number, overrides: Record<string, unknown> = {}) => {
+    const channel = (overrides.channel as string) ?? (idx % 3 === 0 ? 'pre_sales' : idx % 3 === 1 ? 'after_sales' : 'platform')
+    const sourceType = channel === 'pre_sales' ? 'pre_sales' : 'support'
+    const sourceId = 100 + idx
+    const businessNo = channel === 'pre_sales' ? `MNPS20261224-R${String(idx).padStart(3, '0')}` : `MNTK20261224-R${String(idx).padStart(3, '0')}`
+    const ts = new Date(Date.UTC(2026, 11, 24, 2, 0, 0) - idx * 60_000).toISOString()
+    return {
+      key: `${sourceType}:${sourceId}`,
+      sourceType,
+      sourceId,
+      channel,
+      businessNo,
+      routePath: channel === 'pre_sales' ? `/pre-sales/${businessNo}` : `/support/${businessNo}`,
+      title: channel === 'platform' ? `平台工单主题 ${idx}` : `测试店铺 ${idx}`,
+      subtitle: channel === 'pre_sales' ? `商品套餐 ${idx}` : channel === 'after_sales' ? `售后订单 ${idx}` : '平台客服',
+      merchantId: channel === 'platform' ? null : idx + 1,
+      merchantName: channel === 'platform' ? null : `测试店铺 ${idx}`,
+      merchantAvatarUrl: null,
+      requesterRole: sourceType === 'support' ? 'user' : null,
+      category: sourceType === 'support' ? 'delivery' : null,
+      subject: sourceType === 'support' ? `主题 ${idx}` : null,
+      order: channel === 'after_sales' ? { id: idx + 1, orderNo: `MN-PR5-${idx}`, productName: `商品 ${idx}` } : null,
+      sourceProduct: channel === 'pre_sales' ? { id: idx + 1, name: `商品套餐 ${idx}`, imageUrl: null, price: 88 } : null,
+      status: idx === 5 ? 'closed' : 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: idx === 5 ? ts : null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: idx < 3 ? 1 : 0,
+      lastMessage: {
+        id: 500 - idx,
+        kind: 'message',
+        author: channel === 'pre_sales' ? 'merchant' : channel === 'platform' ? 'platform' : 'merchant',
+        senderType: 'human',
+        preview: `公开消息预览 #${idx}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+      ...overrides,
+    }
+  }
+
+  const page1Items = Array.from({ length: 18 }, (_, idx) => makeInboxRow(idx))
+  const page2Items = [makeInboxRow(18), makeInboxRow(19)]
+  const realtimeNewItem = makeInboxRow(0, {
+    key: 'pre_sales:999',
+    sourceType: 'pre_sales',
+    sourceId: 999,
+    channel: 'pre_sales',
+    businessNo: 'MNPS20261224-NEW999',
+    routePath: '/pre-sales/MNPS20261224-NEW999',
+    title: '实时新到旗舰店',
+    merchantName: '实时新到旗舰店',
+    subtitle: '秒发年度卡',
+    lastVisibleActivityAt: '2026-12-24T05:30:00.000Z',
+    unreadCount: 2,
+    lastMessage: {
+      id: 999,
+      kind: 'message',
+      author: 'merchant',
+      senderType: 'human',
+      preview: '您好，新回复已到达！',
+      hasAttachments: false,
+      createdAt: '2026-12-24T05:30:00.000Z',
+    },
+  })
+
+  let injectRealtimeArrival = false
+  const inboxRequests: Array<Record<string, string>> = []
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 1, afterSalesUnread: 1, platformTicketUnread: 1, totalUnread: 3 } })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const paramsObj = Object.fromEntries(url.searchParams.entries())
+        inboxRequests.push(paramsObj)
+
+        const ch = url.searchParams.get('channel') ?? 'all'
+        const st = url.searchParams.get('status') ?? 'all'
+        const unreadOnly = url.searchParams.get('unreadOnly') === 'true'
+        const q = (url.searchParams.get('q') ?? '').trim()
+        const cursor = url.searchParams.get('cursor')
+
+        const baseSummary = injectRealtimeArrival
+          ? { preSalesUnread: 3, afterSalesUnread: 1, platformTicketUnread: 1, totalUnread: 5 }
+          : { preSalesUnread: 1, afterSalesUnread: 1, platformTicketUnread: 1, totalUnread: 3 }
+
+        if (cursor === 'cursor-p1') {
+          return route.fulfill({
+            json: { items: page2Items, nextCursor: null, hasMore: false, unreadSummary: baseSummary },
+          })
+        }
+
+        const source = injectRealtimeArrival ? [realtimeNewItem, ...page1Items] : page1Items
+        const filtered = source.filter((item) => {
+          if (ch !== 'all' && item.channel !== ch) return false
+          if (st === 'active' && item.status === 'closed') return false
+          if (st === 'closed' && item.status !== 'closed') return false
+          if (unreadOnly && item.unreadCount <= 0) return false
+          if (q && !`${item.title} ${item.subtitle ?? ''} ${item.businessNo}`.includes(q)) return false
+          return true
+        })
+
+        const hasMore = !q && ch === 'all' && st === 'all' && !unreadOnly
+        return route.fulfill({
+          json: {
+            items: filtered.slice(0, 18),
+            nextCursor: hasMore ? 'cursor-p1' : null,
+            hasMore,
+            unreadSummary: baseSummary,
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1. Open /support -> unified multi-channel list + channel unread pills
+    await page.goto('/support')
+    await expect(page.getByTestId('support-im-list')).toBeVisible()
+    await expect(page.getByTestId('support-channel-all')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('support-all-unread')).toHaveText('3')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(18)
+
+    // 2. Scroll down, then trigger realtime arrival (via visibilitychange -> all.visible invalidation):
+    //    Anchor row MUST stay at exact same viewport pixel AND clickable "有新消息" pill appears!
+    await page.evaluate(() => window.scrollTo({ top: 420, behavior: 'auto' }))
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
+
+    const anchorLocator = page.locator('[data-inbox-key="support:110"]')
+    await expect(anchorLocator).toBeVisible()
+    const anchorTopBefore = await anchorLocator.evaluate((el) => el.getBoundingClientRect().top)
+
+    injectRealtimeArrival = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    const anchorTopAfter = await anchorLocator.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(anchorTopAfter - anchorTopBefore)).toBeLessThanOrEqual(1.5)
+
+    // Click "有新消息" pill -> returns to top, surfaces new conversation at top, dismisses pill
+    await page.getByTestId('support-inbox-new-pill').click()
+    await expect(page.getByTestId('support-inbox-new-pill')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(48)
+    await expect(page.locator('[data-inbox-key]').first()).toContainText('实时新到旗舰店')
+
+    // 3. Cursor load-more appends page 2 cleanly
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="pre_sales:118"]')).toBeVisible()
+    await expect(page.getByTestId('support-inbox-load-more')).toHaveCount(0)
+
+    // 4. Channel switching (平台)
+    await page.getByTestId('support-channel-platform').click()
+    await expect(page.getByTestId('support-channel-platform')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('[data-inbox-key]').first()).toContainText('平台工单主题')
+
+    // 5. Business-field search + clear
+    await page.getByTestId('support-channel-all').click()
+    await page.getByTestId('support-inbox-search').fill('实时新到')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]').first()).toContainText('实时新到旗舰店')
+    await page.getByTestId('support-inbox-search-clear').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(18)
+
+    // 6. Compact filter sheet (进行中 + 只看未读) -> applies cleanly -> active chips + 1-tap reset
+    await page.getByTestId('support-inbox-filter-btn').click()
+    await expect(page.getByTestId('support-inbox-filter-sheet')).toBeVisible()
+    await page.getByTestId('inbox-filter-status-active').click()
+    await page.getByTestId('inbox-filter-unread-only').click()
+    await page.getByTestId('inbox-filter-apply').click()
+    await expect(page.getByTestId('support-inbox-filter-sheet')).toHaveCount(0)
+    await expect(page.getByTestId('support-inbox-filter-badge')).toHaveText('2')
+    await expect(page.getByTestId('support-inbox-active-filters')).toContainText('进行中')
+    await expect(page.getByTestId('support-inbox-active-filters')).toContainText('只看未读')
+    expect(inboxRequests.some((r) => r.status === 'active' && r.unreadOnly === 'true')).toBe(true)
+
+    await page.getByTestId('support-inbox-clear-filters').click()
+    await expect(page.getByTestId('support-inbox-active-filters')).toHaveCount(0)
+    await expect(page.getByTestId('support-inbox-filter-badge')).toHaveCount(0)
   } finally {
     await ctx.close()
   }

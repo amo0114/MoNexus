@@ -244,6 +244,8 @@ interface AppState {
   /** add-paid-customer-service-v1：全站客服消息未读汇总（售前 + 售后 + 平台工单，切号即清） */
   supportUnreadSummary: SupportUnreadSummary
   refreshSupportUnread: () => Promise<void>
+  /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope gating. */
+  syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null) => void
 }
 
 let toastId = 0
@@ -758,6 +760,24 @@ export const useAppStore = create<AppState>()((set, get) => ({
         }
       }
     }
+  },
+
+  syncSupportUnreadSummary: (summary, expectedSessionKey) => {
+    const authState = useAuthStore.getState()
+    if (!authState.user) return
+    if (getAuthSessionScopeKey(authState) !== expectedSessionKey) return
+    supportUnreadRequestSeq += 1
+    const preSalesUnread = Math.max(0, summary.preSalesUnread ?? 0)
+    const afterSalesUnread = Math.max(0, summary.afterSalesUnread ?? 0)
+    const platformTicketUnread = Math.max(0, summary.platformTicketUnread ?? 0)
+    set({
+      supportUnreadSummary: {
+        preSalesUnread,
+        afterSalesUnread,
+        platformTicketUnread,
+        totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
+      },
+    })
   },
 
   refreshSupportUnread: async () => {
