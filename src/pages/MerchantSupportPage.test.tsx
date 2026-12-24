@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import MerchantSupportPage from './MerchantSupportPage'
 import type { MemberTicket } from '../types/support'
 
@@ -875,7 +875,7 @@ describe('MerchantSupportPage', () => {
     }
   })
 
-  it('P0-01: immediately clears Shop 1 list, unread badges, and CS summary on same-session shop switch to Shop 2 while Shop 2 requests are pending', async () => {
+  it('P0-01: immediately closes open after-sales drawer, clears Shop 1 list/unread/CS summary/assignable members on same-session shop switch to Shop 2', async () => {
     useAuthStore.setState({
       user: {
         id: 55,
@@ -890,6 +890,34 @@ describe('MerchantSupportPage', () => {
       sessionId: 'sid-same-session',
       isLoggedIn: true,
       authEpoch: 1,
+    })
+
+    const makeShopTicket = (ticketNo: string, merchantName: string, body: string): MemberTicket => ({
+      ticketNo,
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: `${merchantName}工单`,
+      status: 'open',
+      buyer: { id: 91, nickname: `${merchantName}-BUYER`, email: 'buyer@test.local' },
+      assignee: null,
+      claimedBy: null,
+      receptionStatus: 'unclaimed',
+      order: { id: 1, orderNo: `ORD-${ticketNo}`, productNameSnapshot: `${merchantName}-PRODUCT`, offerNameSnapshot: '默认', price: 10, status: 'paid', createdAt: '2026-12-24T00:00:00Z' },
+      escalatedAt: null,
+      overdue: false,
+      firstResponseDueAt: '2026-12-25T00:00:00Z',
+      firstRespondedAt: null,
+      createdAt: '2026-12-24T00:00:00Z',
+      lastActivityAt: '2026-12-24T01:00:00Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      merchantName,
+      receiptEffectiveAt: null,
+      messages: [
+        { id: 701, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body, eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+      ],
     })
 
     let resolveLateShop1List!: (v: unknown) => void
@@ -907,6 +935,13 @@ describe('MerchantSupportPage', () => {
         switches: { aiPaused: false, preSalesAiEnabled: true, afterSalesAiEnabled: true },
       })
       .mockReturnValue(new Promise(() => {}))
+    api.listAssignableMembers
+      .mockResolvedValueOnce([{ id: 10, nickname: 'SHOP1-MEMBER', email: 'm1@test.local', role: 'staff' }])
+      .mockReturnValue(new Promise(() => {})) // Shop 2 assignable members stays pending
+    api.getMemberTicket.mockImplementation(async (ticketNo: string) => {
+      if (ticketNo === 'T-SHOP1-1') return makeShopTicket('T-SHOP1-1', 'SHOP-1', 'SHOP1-TICKET-BODY')
+      return makeShopTicket('T-SHOP2-1', 'SHOP-2', 'SHOP2-TICKET-BODY')
+    })
     api.listMemberTickets.mockImplementation(() => {
       listCallCount += 1
       if (listCallCount === 1) {
@@ -929,31 +964,60 @@ describe('MerchantSupportPage', () => {
         })
       }
       if (listCallCount === 2) {
-        // Concurrent sync fetch started while still in Shop 1 — resolves AFTER Shop 2 self commits
         return new Promise((resolve) => { resolveLateShop1List = resolve })
       }
-      // Shop 2 foreground list stays pending
-      return new Promise(() => {})
+      // Shop 2 list stays pending initially, then resolves when we open Shop 2's ticket
+      if (listCallCount === 3) {
+        return new Promise(() => {})
+      }
+      return Promise.resolve({ items: [], total: 0, page: 1, pageSize: 20 })
     })
 
-    renderPage()
+    let latestSearch = ''
+    let navigateFn!: ReturnType<typeof useNavigate>
+    function LocationProbe() {
+      latestSearch = useLocation().search
+      navigateFn = useNavigate()
+      return null
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support?ticket=T-SHOP1-1']}>
+        <LocationProbe />
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
     expect(await screen.findByText('SHOP1-SECRET-BUYER')).toBeInTheDocument()
-    expect(screen.getByText(/SHOP-1/)).toBeInTheDocument()
+    expect(await screen.findByText('SHOP1-TICKET-BODY')).toBeInTheDocument()
+    expect(await screen.findByRole('option', { name: 'SHOP1-MEMBER' })).toBeInTheDocument()
+    expect(within(screen.getByTestId('merchant-channel-after-sales')).getByText('5')).toBeInTheDocument()
+    expect(within(screen.getByTestId('merchant-channel-pre-sales')).getByText('7')).toBeInTheDocument()
     expect(screen.getByText(/SHOP1-HOURS-ONLY/)).toBeInTheDocument()
 
-    // Trigger cs.merchant with the EXACT SAME session (userId/sessionId/authEpoch unchanged); /self switches to SHOP-2
+    // Trigger cs.merchant with the EXACT SAME login session; /self switches from SHOP-1 -> SHOP-2
     await act(async () => {
       getInvalidationScheduler().publishNow('cs.merchant')
     })
 
     expect(await screen.findByText(/SHOP-2/)).toBeInTheDocument()
-    // Shop 1 list rows, unread badge, and CS summary MUST be gone immediately while Shop 2 list is pending
+    // 1) After-sales drawer MUST close and URL `ticket` param MUST be removed atomically
+    expect(latestSearch).not.toContain('ticket=')
+    expect(screen.queryByTestId('merchant-support-sheet')).toBeNull()
+    expect(screen.queryByText('SHOP1-TICKET-BODY')).toBeNull()
+    // 2) Shop 1 list rows, unread badges, and CS summary MUST vanish immediately while Shop 2 fetches are pending
     expect(screen.queryByText('SHOP1-SECRET-BUYER')).toBeNull()
     expect(screen.queryByText('SHOP1-SECRET-PRODUCT')).toBeNull()
+    expect(within(screen.getByTestId('merchant-channel-after-sales')).queryByText('5')).toBeNull()
+    expect(within(screen.getByTestId('merchant-channel-pre-sales')).queryByText('7')).toBeNull()
     expect(screen.queryByText(/SHOP1-HOURS-ONLY/)).toBeNull()
     expect(screen.queryByTestId('merchant-cs-status-strip')).toBeNull()
 
-    // Even if the in-flight Shop 1 list request now resolves, it MUST be discarded
+    // 3) No extra getMemberTicket('T-SHOP1-1') call may fire under Shop 2
+    const shop1TicketCallsAfterSwitch = api.getMemberTicket.mock.calls.filter((args) => args[0] === 'T-SHOP1-1' && !args[1])
+    expect(shop1TicketCallsAfterSwitch).toHaveLength(1)
+
+    // 4) Late Shop 1 list response MUST be discarded
     await act(async () => {
       resolveLateShop1List({
         items: [{
@@ -975,6 +1039,17 @@ describe('MerchantSupportPage', () => {
     })
     expect(screen.queryByText('SHOP1-LATE-BUYER')).toBeNull()
     expect(screen.queryByText('SHOP1-LATE-LEAK')).toBeNull()
+
+    // 5) In-place history navigation to a Shop 2 ticket on the SAME mounted workbench while Shop 2's
+    // assignable members request is still pending MUST NOT leak SHOP1-MEMBER into Shop 2's select!
+    await act(async () => {
+      navigateFn('/merchant-support?ticket=T-SHOP2-1')
+    })
+    const sheet2 = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(sheet2).findByText('SHOP2-TICKET-BODY')).toBeInTheDocument()
+    const assigneeSelect = within(sheet2).getByLabelText('处理人')
+    expect(assigneeSelect.textContent).toBe('未分派')
+    expect(assigneeSelect.textContent).not.toContain('SHOP1-MEMBER')
   })
 
   it('P1-02: personal /read 404 immediately evicts both after-sales and pre-sales sheets and never sends publicReceiptMessageId', async () => {
@@ -1184,15 +1259,18 @@ describe('MerchantSupportPage', () => {
       await act(async () => { vi.advanceTimersByTime(1000) })
       expect(api.markMemberTicketRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
 
-      // Delayed earlier claim resolves with stale non-null receiptEffectiveAt -> MUST NOT re-enable dwell!
+      // Delayed earlier claim resolves with stale non-null receiptEffectiveAt -> MUST NOT re-enable dwell,
+      // while STILL applying the successful claim's receptionStatus & claimedBy!
       await act(async () => {
         resolveSupportClaim({
           ...baseTicket,
           claimedBy: { id: 1, nickname: '店主' },
           receptionStatus: 'human_active',
+          lastActivityAt: '2026-12-24T01:02:00Z',
           receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
         })
       })
+      expect(screen.getByTestId('merchant-ticket-reception')).toHaveTextContent('人工客服接待中 · 店主')
       await act(async () => { vi.advanceTimersByTime(1200) })
       expect(api.markMemberTicketRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
       view1.unmount()
@@ -1265,6 +1343,8 @@ describe('MerchantSupportPage', () => {
       await act(async () => { vi.advanceTimersByTime(1000) })
       expect(preSalesApi.markMerchantPreSalesRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
 
+      // Delayed earlier pre-sales claim (keeps lastActivityAt unchanged per D5/P2-01!) MUST keep dwell off
+      // while STILL updating receptionStatus & claimedBy!
       await act(async () => {
         resolvePreSalesClaim({
           ...basePreSales,
@@ -1273,6 +1353,7 @@ describe('MerchantSupportPage', () => {
           receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
         })
       })
+      expect(screen.getByTestId('merchant-pre-sales-reception')).toHaveTextContent('人工客服接待中 · 店主')
       await act(async () => { vi.advanceTimersByTime(1200) })
       expect(preSalesApi.markMerchantPreSalesRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
     } finally {

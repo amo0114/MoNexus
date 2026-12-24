@@ -3388,7 +3388,7 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       'Off-screen top buyer message #101 must NOT commit while scrolled at bottom',
     ).toBe(false)
 
-    // Inject plain opaque DOM overlay (not a ConfirmDialog) over viewport, scroll #101 into view -> MUST NOT commit
+    // Inject opaque plain DOM overlay with pointer-events:auto -> scroll #101 into view -> MUST NOT commit
     await page.evaluate(() => {
       const cover = document.createElement('div')
       cover.id = 'e2e-plain-occlusion-cover'
@@ -3396,7 +3396,7 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
         position: 'fixed',
         inset: '0',
         zIndex: '2147483647',
-        background: 'rgba(0,0,0,0.6)',
+        background: 'rgb(0, 0, 0)',
         pointerEvents: 'auto',
       })
       document.body.appendChild(cover)
@@ -3408,7 +3408,21 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
     await page.waitForTimeout(1100)
     expect(
       supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
-      'Plain DOM overlay covering message #101 must block publicReceiptMessageId',
+      'Opaque pointer-events:auto DOM overlay covering message #101 must block publicReceiptMessageId',
+    ).toBe(false)
+
+    // Switch overlay to opaque pointer-events:none (click-through, skipped by elementsFromPoint) ->
+    // MUST STILL block publicReceiptMessageId!
+    await page.evaluate(() => {
+      const cover = document.getElementById('e2e-plain-occlusion-cover')
+      if (cover) {
+        cover.style.pointerEvents = 'none'
+      }
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Opaque pointer-events:none DOM overlay covering message #101 must also block publicReceiptMessageId',
     ).toBe(false)
 
     // Remove plain DOM overlay WITHOUT any scroll/resize event -> must auto-recover and commit #101

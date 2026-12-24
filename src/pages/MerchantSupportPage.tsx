@@ -104,6 +104,7 @@ function mergeMemberTicket(
   incoming: MemberTicket,
   opts: {
     incremental?: boolean
+    isMutation?: boolean
     headerSupersededByOrder?: boolean
     receiptSupersededByOrder?: boolean
   } = {},
@@ -116,7 +117,7 @@ function mergeMemberTicket(
   const incomingMaxId = maxMessageIdOf(incoming.messages)
   const prevActivityMs = Date.parse(prev.lastActivityAt) || 0
   const incomingActivityMs = Date.parse(incoming.lastActivityAt) || 0
-  const incomingHasNewerMessages = incomingMaxId > prevMaxId
+  const incomingStrictlyNewer = incomingMaxId > prevMaxId || incomingActivityMs > prevActivityMs
   const incomingStrictlyOlder =
     (!opts.incremental && incoming.messages.length > 0 && incomingMaxId < prevMaxId)
     || incomingActivityMs < prevActivityMs
@@ -125,9 +126,16 @@ function mergeMemberTicket(
     ? (prev.receiptEffectiveAt !== undefined ? prev.receiptEffectiveAt : incoming.receiptEffectiveAt)
     : (incoming.receiptEffectiveAt !== undefined ? incoming.receiptEffectiveAt : prev.receiptEffectiveAt)
 
-  const headerIsStale = opts.headerSupersededByOrder
-    ? !incomingHasNewerMessages
-    : incomingStrictlyOlder
+  // Separate config-level `receiptEffectiveAt` sequence gating from business header freshness
+  // so a successful claim/assign mutation updates reception status even if a newer sync turned off receipts.
+  const headerIsStale =
+    incomingStrictlyNewer && !incomingStrictlyOlder
+      ? false
+      : incomingStrictlyOlder
+        ? true
+        : opts.isMutation
+          ? false
+          : Boolean(opts.headerSupersededByOrder)
 
   if (headerIsStale) {
     const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
@@ -234,8 +242,32 @@ export default function MerchantSupportPage() {
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  const [staleSheetGuard, setStaleSheetGuard] = useState<{
+    merchantId: number
+    ticketNo: string | null
+    preSalesNo: string | null
+  } | null>(null)
   const openNo = params.get('ticket')
   const openPreSalesNo = params.get('preSales')
+  const openNoRef = useRef<string | null>(openNo)
+  openNoRef.current = openNo
+  const openPreSalesNoRef = useRef<string | null>(openPreSalesNo)
+  openPreSalesNoRef.current = openPreSalesNo
+
+  const effectiveOpenNo =
+    staleSheetGuard && self && staleSheetGuard.merchantId === self.merchantId && staleSheetGuard.ticketNo === openNo
+      ? null
+      : openNo
+  const effectiveOpenPreSalesNo =
+    staleSheetGuard && self && staleSheetGuard.merchantId === self.merchantId && staleSheetGuard.preSalesNo === openPreSalesNo
+      ? null
+      : openPreSalesNo
+
+  useEffect(() => {
+    if (staleSheetGuard && openNo === null && openPreSalesNo === null) {
+      setStaleSheetGuard(null)
+    }
+  }, [staleSheetGuard, openNo, openPreSalesNo])
 
   const accessGenRef = useRef(0)
   const selfRequestRef = useRef(0)
@@ -257,6 +289,7 @@ export default function MerchantSupportPage() {
   channelRef.current = channel
   const selfRef = useRef<MerchantMemberSelf | null>(self)
   selfRef.current = self
+  const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -321,6 +354,20 @@ export default function MerchantSupportPage() {
   const setOpenPreSalesNoRef = useRef(setOpenPreSalesNo)
   setOpenPreSalesNoRef.current = setOpenPreSalesNo
 
+  // Atomic single-transaction query-param clear so clearing both `ticket` and `preSales`
+  // during shop switch or revocation never lets a second setParams call restore the first param.
+  const clearOpenSheets = useCallback(() => {
+    setParams((prev) => {
+      if (!prev.has('ticket') && !prev.has('preSales')) return prev
+      const next = new URLSearchParams(prev)
+      next.delete('ticket')
+      next.delete('preSales')
+      return next
+    }, { replace: true })
+  }, [setParams])
+  const clearOpenSheetsRef = useRef(clearOpenSheets)
+  clearOpenSheetsRef.current = clearOpenSheets
+
   const selectChannel = useCallback((nextChannel: WorkbenchChannel) => {
     setChannelState(nextChannel)
     setParams((prev) => {
@@ -355,8 +402,7 @@ export default function MerchantSupportPage() {
     setPreSalesErrorState(null)
     setStaffOpen(false)
     setLeaveOpen(false)
-    setOpenNoRef.current(null)
-    setOpenPreSalesNoRef.current(null)
+    clearOpenSheetsRef.current()
     setFatalState({ sessionKey: activeSessionKey, message, retryable: false })
   }, [])
 
@@ -425,8 +471,14 @@ export default function MerchantSupportPage() {
         setPreSalesErrorState(null)
         setStaffOpen(false)
         setLeaveOpen(false)
-        setOpenNoRef.current(null)
-        setOpenPreSalesNoRef.current(null)
+        if (openNoRef.current || openPreSalesNoRef.current) {
+          setStaleSheetGuard({
+            merchantId: next.merchantId,
+            ticketNo: openNoRef.current,
+            preSalesNo: openPreSalesNoRef.current,
+          })
+        }
+        clearOpenSheetsRef.current()
       }
       selfRef.current = next
       setSelfState((prev) => (
@@ -468,6 +520,8 @@ export default function MerchantSupportPage() {
 
   useEffect(() => {
     // P0-15: synchronously invalidate all prior account/shop state when switching accounts on /merchant-support.
+    const sessionChanged = prevSessionKeyRef.current !== currentSessionKey
+    prevSessionKeyRef.current = currentSessionKey
     accessGenRef.current += 1
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
@@ -489,6 +543,9 @@ export default function MerchantSupportPage() {
     setPreSalesErrorState(null)
     setStaffOpen(false)
     setLeaveOpen(false)
+    if (sessionChanged) {
+      clearOpenSheetsRef.current()
+    }
     void loadSelf()
     return () => {
       accessGenRef.current += 1
@@ -1015,8 +1072,9 @@ export default function MerchantSupportPage() {
       )}
 
       <ConversationSheet
+        key={`conv:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
         self={self}
-        ticketNo={openNo}
+        ticketNo={effectiveOpenNo}
         accessGenRef={accessGenRef}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenNo(null)}
@@ -1024,8 +1082,9 @@ export default function MerchantSupportPage() {
         onAccessDenied={evictRevokedView}
       />
       <MerchantPreSalesSheet
+        key={`presales:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
         self={self}
-        conversationNo={openPreSalesNo}
+        conversationNo={effectiveOpenPreSalesNo}
         accessGenRef={accessGenRef}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenPreSalesNo(null)}
@@ -1033,7 +1092,7 @@ export default function MerchantSupportPage() {
         onAccessDenied={evictRevokedView}
       />
       {self.memberRole === 'owner' && self.canWrite && (
-        <StaffSheet key={`${currentSessionKey ?? 'guest'}:${self.merchantId}`} open={staffOpen} onOpenChange={setStaffOpen} />
+        <StaffSheet key={`staff:${currentSessionKey ?? 'guest'}:${self.merchantId}`} open={staffOpen} onOpenChange={setStaffOpen} />
       )}
       {leaveDialog}
     </div>,
@@ -1065,7 +1124,11 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     message: string
     notFound: boolean
   } | null>(null)
-  const [members, setMembers] = useState<AssignableMember[]>([])
+  const [membersState, setMembersState] = useState<{
+    sessionKey: string | null
+    merchantId: number
+    members: AssignableMember[]
+  } | null>(null)
   const [internal, setInternal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [closeReason, setCloseReason] = useState('')
@@ -1129,6 +1192,10 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     && errorState.merchantId === self.merchantId
       ? errorState
       : null
+  const members =
+    membersState && membersState.sessionKey === currentSessionKey && membersState.merchantId === self.merchantId
+      ? membersState.members
+      : []
   ticketRef.current =
     ticketNo
     && latestTicketSnapshotRef.current?.ticketNo === ticketNo
@@ -1153,7 +1220,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
-      setMembers([])
+      setMembersState(null)
       setBusy(false)
       onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
       return true
@@ -1166,7 +1233,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
-      setMembers([])
+      setMembersState(null)
       setBusy(false)
       setErrorState({
         ticketNo: targetNo,
@@ -1185,7 +1252,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
-      setMembers([])
+      setMembersState(null)
       setBusy(false)
       return true
     }
@@ -1197,7 +1264,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     reqSessionKey: string | null,
     reqMerchantId: number,
     incoming: MemberTicket,
-    opts: { seq: number; incremental?: boolean },
+    opts: { seq: number; incremental?: boolean; isMutation?: boolean },
   ): MemberTicket => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
@@ -1210,6 +1277,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         : null
     const syncResult = mergeMemberTicket(syncBase, incoming, {
       incremental: opts.incremental,
+      isMutation: opts.isMutation,
       headerSupersededByOrder,
       receiptSupersededByOrder,
     })
@@ -1240,6 +1308,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
           : null
       const { merged } = mergeMemberTicket(samePrev, incoming, {
         incremental: opts.incremental,
+        isMutation: opts.isMutation,
         headerSupersededByOrder,
         receiptSupersededByOrder,
       })
@@ -1399,7 +1468,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
-      setMembers([])
+      setMembersState(null)
       return
     }
     const targetNo = ticketNo
@@ -1427,8 +1496,16 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
       if (!background) {
         listAssignableMembers()
-          .then((list) => { if (stillCurrent()) setMembers(list) })
-          .catch(() => { if (stillCurrent()) setMembers([]) })
+          .then((list) => {
+            if (stillCurrent()) {
+              setMembersState({ sessionKey: reqSessionKey, merchantId: reqMerchantId, members: list })
+            }
+          })
+          .catch(() => {
+            if (stillCurrent()) {
+              setMembersState({ sessionKey: reqSessionKey, merchantId: reqMerchantId, members: [] })
+            }
+          })
       }
     } catch (err) {
       if (!stillCurrent()) return
@@ -1461,6 +1538,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestTicketSnapshotRef.current = null
+    setMembersState(null)
     replyIntent.current.reset()
     setInternal(false)
     setCloseReason('')
@@ -1494,7 +1572,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     try {
       const updated = await run()
       if (ownsTarget()) {
-        const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq })
+        const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
         reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
       }
       if (
@@ -1551,7 +1629,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       })
       const updated = await memberReply(targetNo, { body, internal, ...(takeover ? { takeover: true } : {}) }, files, key)
       if (ownsTarget()) {
-        const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq })
+        const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
         reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
         replyIntent.current.reset()
         scrollThreadToBottom()

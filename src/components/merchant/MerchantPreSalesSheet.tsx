@@ -67,6 +67,7 @@ function mergeMerchantPreSalesDetail(
   incoming: PreSalesMerchantDetail,
   opts: {
     incremental?: boolean
+    isMutation?: boolean
     headerSupersededByOrder?: boolean
     receiptSupersededByOrder?: boolean
   } = {},
@@ -79,7 +80,7 @@ function mergeMerchantPreSalesDetail(
   const incomingMaxId = maxMessageIdOf(incoming.messages)
   const prevActivityMs = Date.parse(prev.lastActivityAt) || 0
   const incomingActivityMs = Date.parse(incoming.lastActivityAt) || 0
-  const incomingHasNewerMessages = incomingMaxId > prevMaxId
+  const incomingStrictlyNewer = incomingMaxId > prevMaxId || incomingActivityMs > prevActivityMs
   const incomingStrictlyOlder =
     (!opts.incremental && incoming.messages.length > 0 && incomingMaxId < prevMaxId)
     || incomingActivityMs < prevActivityMs
@@ -88,9 +89,17 @@ function mergeMerchantPreSalesDetail(
     ? (prev.receiptEffectiveAt !== undefined ? prev.receiptEffectiveAt : incoming.receiptEffectiveAt)
     : (incoming.receiptEffectiveAt !== undefined ? incoming.receiptEffectiveAt : prev.receiptEffectiveAt)
 
-  const headerIsStale = opts.headerSupersededByOrder
-    ? !incomingHasNewerMessages
-    : incomingStrictlyOlder
+  // Separate config-level `receiptEffectiveAt` sequence gating from business header freshness:
+  // ordinary pre-sales claim intentionally does not bump `lastActivityAt` or add a message,
+  // so equal-progress mutations still apply their business state while respecting `receiptSupersededByOrder`.
+  const headerIsStale =
+    incomingStrictlyNewer && !incomingStrictlyOlder
+      ? false
+      : incomingStrictlyOlder
+        ? true
+        : opts.isMutation
+          ? false
+          : Boolean(opts.headerSupersededByOrder)
 
   if (headerIsStale) {
     const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
@@ -295,7 +304,7 @@ export default function MerchantPreSalesSheet({
     reqSessionKey: string | null,
     reqMerchantId: number,
     incoming: PreSalesMerchantDetail,
-    opts: { seq: number; incremental?: boolean },
+    opts: { seq: number; incremental?: boolean; isMutation?: boolean },
   ): PreSalesMerchantDetail => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
@@ -308,6 +317,7 @@ export default function MerchantPreSalesSheet({
         : null
     const syncResult = mergeMerchantPreSalesDetail(syncBase, incoming, {
       incremental: opts.incremental,
+      isMutation: opts.isMutation,
       headerSupersededByOrder,
       receiptSupersededByOrder,
     })
@@ -338,6 +348,7 @@ export default function MerchantPreSalesSheet({
           : null
       const { merged } = mergeMerchantPreSalesDetail(samePrev, incoming, {
         incremental: opts.incremental,
+        isMutation: opts.isMutation,
         headerSupersededByOrder,
         receiptSupersededByOrder,
       })
@@ -577,7 +588,7 @@ export default function MerchantPreSalesSheet({
     reqMerchantId: number,
     seq: number,
   ) => {
-    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq })
+    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
     reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
   }, [commitDetailSnapshot, reportReadIfVisible])
 

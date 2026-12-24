@@ -431,4 +431,60 @@ describe('useMerchantReadReceiptDwell (Phase 1 PR 3)', () => {
 
     overlay.remove()
   })
+
+  it('R3-P1: blocks dwell under an opaque pointer-events:none overlay painted above the bubble (even when elementsFromPoint hits the bubble) and auto-recovers upon removal', async () => {
+    const onCommit = vi.fn().mockResolvedValue('ok')
+    const clickThroughCover = document.createElement('div')
+    Object.assign(clickThroughCover.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '2147483647',
+      backgroundColor: 'rgb(0, 0, 0)',
+      pointerEvents: 'none',
+    })
+    clickThroughCover.getBoundingClientRect = () => makeRect(0, 0, 1024, 768)
+
+    const transparentWrapper = document.createElement('div')
+    Object.assign(transparentWrapper.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '2147483646',
+      backgroundColor: 'rgba(0, 0, 0, 0)',
+      pointerEvents: 'none',
+    })
+    transparentWrapper.getBoundingClientRect = () => makeRect(0, 0, 1024, 768)
+
+    const { getByTestId } = render(
+      <Harness
+        scopeKey="u1:m1:support:T-PTR-NONE-COVER"
+        candidates={[{ id: 66, eligible: true }]}
+        bubbleRects={{ 66: makeRect(20, 80, 200, 40) }}
+        onCommitReceipt={onCommit}
+      />,
+    )
+    const bubbleEl = getByTestId('bubble-66')
+    // Simulate real browser CSSOM View: elementsFromPoint skips pointer-events:none elements and returns bubbleEl
+    document.elementsFromPoint = () => [bubbleEl]
+    document.body.appendChild(transparentWrapper)
+    document.body.appendChild(clickThroughCover)
+
+    // Opaque pointer-events:none overlay MUST block commits
+    await act(async () => {
+      window.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersByTime(1400)
+    })
+    expect(onCommit).not.toHaveBeenCalled()
+
+    // Remove ONLY the opaque cover (transparent pointer-events:none wrapper remains!) WITHOUT scrolling ->
+    // MUST NOT falsely block on the transparent wrapper and MUST auto-recover and commit after dwell
+    clickThroughCover.remove()
+    await act(async () => { vi.advanceTimersByTime(600) })
+    expect(onCommit).not.toHaveBeenCalled()
+
+    await act(async () => { vi.advanceTimersByTime(700) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expect(onCommit).toHaveBeenCalledWith(66)
+
+    transparentWrapper.remove()
+  })
 })
