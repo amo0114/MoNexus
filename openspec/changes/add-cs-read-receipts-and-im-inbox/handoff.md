@@ -1,72 +1,68 @@
-# Handoff — Phase 1 · PR 3: Customer Service Read Receipts & IM List UI
+# Handoff — Phase 2 · PR 4: Unified Multi-Channel Inbox Backend
 
 - **Change**: `openspec/changes/add-cs-read-receipts-and-im-inbox`
-- **Branch**: `feat/cs-read-receipts-and-im-list-ui`
-- **Base (`origin/develop`)**: `ee06f674990bbae8df67f38e37f7461d789541b4` (includes merged PR #512 & PR #514)
-- **Round 1 Snapshot**: `88e51a31c5fdc1a995797525c1919b1988e5852e` (code `a4734fad057706075af46a6ceb4b6c2b473f5c53`)
-- **Round 2 Snapshot**: `e9295bb5cdac28deabbb5bf480351e7c66b147fc` (code `3ad247aa556e6d6bac27b9e0b2c15e972c6d140c`)
-- **Round 3 Snapshot**: `85e1ceee2e0bfff9fd521c9af895352c63772326` (code `283338a684b1ba96b58650b6f821ae3c673506a4`)
-- **Round 4 Snapshot**: `c7112e4c17ea38f4bbe10261fe290f563daaa479` (code `1245a2a280fbec47a7e5cc6a8cefc992bb48fc13`)
-- **Round 5 Snapshot**: `449daf3ac611b9111ec4d369e5e23609d4f9fdad` (code `b9623154354aeadd13265b6294d4badccdf866a9`)
-- **Round 6 Snapshot**: `e36c0a11e6c3996d866d06c43e880a9142c9aa7a` (code `0a4bca04ff04cba8c25ac1c3d93bcee81b9cfcf1`)
-- **Verified Round 7 Code Commit SHA**: `f936276e65bcb64960d5a42988f5b2735aac1f69`
-- **Status**: Ready for Round 7 independent review (`Astra`)
+- **Branch**: `feat/cs-unified-inbox-backend`
+- **Base (`origin/develop`)**: `4090a860621a000b6ab14462e1001ddf8dc4de87` (includes merged PR #512, PR #514, PR #515)
+- **Round 1 Code Commit SHA**: `cf91a36dd2af4b2163cc637bfd1cbb105a176528`
+- **Status**: Ready for Round 1 independent review (`Astra`)
 
-## Prior Milestone Terminal Records (PR 1–2 of 6)
+## Prior Milestone Terminal Records (PR 1–3 of 6)
+
 - **PR #512 (`feat/cs-read-receipts-foundation`)**: Squash-merged to `develop` at `19615daebb78c4b23ef6fe2dfbe58fd595ead298` (Astra R3 APPROVE, CI 21/21 green).
-- **PR #514 (`feat/cs-im-list-backend`)**: Squash-merged to `develop` at `ee06f674990bbae8df67f38e37f7461d789541b4` (Astra R3 APPROVE on PG 14 & PG 16, CI 22/22 green including all Playwright E2E suites).
+- **PR #514 (`feat/cs-im-list-backend`)**: Squash-merged to `develop` at `ee06f674990bbae8df67f38e37f7461d789541b4` (Astra R3 APPROVE on PG 14 & PG 16, CI 22/22 green).
+- **PR #515 (`feat/cs-read-receipts-and-im-list-ui`)**: Squash-merged to `develop` at `4090a860621a000b6ab14462e1001ddf8dc4de87` (Astra R7 APPROVE, CI 16/16 settled: 14 passed incl. all 4 Playwright E2E jobs + CodeQL + `CI OK`, 2 backend-only skipped).
 
-## Scope Summary (PR 3 of 6)
+## Scope Summary (PR 4 of 6)
 
-Implements `tasks.md` items `3.1`–`3.3` (Phase 1 Read Receipts & IM List UI — pure frontend + E2E, zero `server/` or DB migration changes):
+Implements `tasks.md` items `4.1`–`4.2` (Phase 2 Unified Multi-Channel Inbox Backend — pure backend + DB indexes, zero `src/` frontend changes):
 
-1. **Shared 2D Real-Visibility + ~800ms Dwell Gate (`tasks.md` 3.1)**:
-   - `src/utils/viewportVisibility.ts`: 3-state `getElement2DVisibilityState` (`'visible' | 'occluded' | 'outside'`) + `isElementActuallyVisibleIn2D`, enforcing CSS visibility, `visualViewport` + CSS Positioned Layout containing-block-aware dual-axis overflow/`contain: paint` clipping (`getContainingBlockAncestor` + `establishesFixedContainingBlock`), minimum visible area threshold, interactive top-layer hit-test (`document.elementsFromPoint` / `elementFromPoint`), AND CSS 2.2 Appendix E stacking-order detection for visually opaque `pointer-events: none` overlays painted above the message bubble. Reused by `PreSalesChatPanel.tsx`.
-   - `src/hooks/useMerchantReadReceiptDwell.ts`: per-message continuous visibility tracking (~800ms dwell, 200ms mid-dwell occlusion re-verify, 250ms bounded recovery polling strictly while an uncommitted geometrically visible candidate is `'occluded'`), immediate cancellation on tab hide, scroll-away, dialog/overlay occlusion, `receiptEffectiveAt === null` kill-switch off, or conversation/account/shop switch; monotonic highest-ID commit, retryable backoff (`3000ms`), and persistent `haltedRef` stop on `401`/`403`/`404` for the active `scopeKey`.
-   - `src/api/preSales.ts` (`markMerchantPreSalesRead`) & `src/api/merchantSupport.ts` (`markMemberTicketRead`): additive optional `{ publicReceiptMessageId?: number }` third parameter; buyer and admin `/read` APIs remain strictly unchanged.
-   - `src/components/merchant/MerchantPreSalesSheet.tsx` & `src/pages/MerchantSupportPage.tsx` (`ConversationSheet` + workbench):
-     - Personal `/read` stays decoupled (`lastReadMessageId` only on open/sync) and shares `handleTerminalAccessError` with public receipt commits and detail loaders/mutations so `401`/`403`/`404` on personal `/read` immediately evicts the sheet, resets `lastReadSentRef.current = 0`, and halts dwell before any `publicReceiptMessageId` can fire.
-     - Re-authorization boundary after `404`: once evicted to `notFound`, `detail` is cleared (stopping degraded polling, visibility retries, and dwell completely); if a subsequent explicit sync/retry GET returns `200`, the fresh detail snapshot re-mounts, triggers one-time `listAssignableMembers()` loading via `membersLoadedScopeRef`, resumes personal `/read` cleanly even for the same latest message ID, and does not duplicate personal `/read` on subsequent syncs.
-     - Workbench lists, errors, unread badges, CS status summary, assignable members (`membersState` with dedicated `membersRequestRef` + `membersLoadedScopeRef`), and both sheets enforce render-time `sessionKey` + `merchantId` isolation; switching shops within the same login session atomically deletes both `ticket` and `preSales` query params in a single `setParams` update, applies a synchronous `staleSheetGuard`, keys `<ConversationSheet>` / `<MerchantPreSalesSheet>` / `<StaffSheet>` distinctly per `(prefix, sessionKey, merchantId)`, and clears all Shop-1 state.
-     - Both sheets separate config-level `receiptEffectiveAt` sequence gating (`lastReceiptConfigSeqRef`) from business header freshness (`isMutation` + `maxMessageId` / `lastActivityAt`) so delayed earlier `claim` responses cannot re-enable a turned-off `receiptEffectiveAt: null` gate while still applying successful `claimedBy` / `receptionStatus` updates.
-2. **Buyer Single Latest `商家已读` Watermark (`tasks.md` 3.2)**:
-   - `src/components/support/readReceipt.ts`: `findLatestReadWatermarkMessageId` selects strictly the single latest eligible buyer human message with `id <= peerReadReceipt.lastReadMessageId`.
-   - `src/components/preSales/PreSalesChatPanel.tsx` & `src/pages/SupportTicketPage.tsx` (`src/components/support/TicketThread.tsx`): render at most ONE `商家已读` label (`data-testid="cs-read-receipt-watermark"`), never rendering `未读`, `✓✓`, read timestamps, or staff identities; platform tickets (`channel === 'platform'`) never render watermarks. `SupportTicketPage.tsx` evaluates actual business progress (`maxMessageId` / `lastVisibleActivityAt`) before request-start order ties and writes all snapshots via synchronous `latestSnapshotRef` + functional `commitTicketSnapshot`.
-3. **Compact 2-Line IM Message List Rows on `/support` (`tasks.md` 3.3)**:
-   - `src/components/support/imListFormatters.ts`: Asia/Shanghai relative timestamp formatter (`HH:mm` / `昨天` / `周X` / `M月D日` / `YYYY/M/D`, separate from untouched global `formatTime`), unread pill clamp (`1–99`/`99+`), and single priority status prefix (`已关闭` > `已介入` > `待确认` > `等待人工`).
-   - `src/components/support/ConversationAvatar.tsx`: deterministic shop-initial brand avatar (Unicode-safe, theme-verified tokens, zero Tailwind `var()/opacity` modifiers) with optional `merchantAvatarUrl` image slot + `onError` fallback, plus platform `Headset` icon variant.
-   - `src/components/support/ImConversationRow.tsx` & `src/pages/SupportPage.tsx`: default status filter `'all'` (`全部` / `进行中` / `已关闭`), compact 2-line rows using `lastVisibleActivityAt ?? lastActivityAt`, single-line `lastMessage` preview with max 1 status prefix, mutually exclusive unread pill vs subtle `已读` cue (merchant channels only when `unreadCount === 0 && readByCounterparty === true`), and render-time `sessionKey` gating.
+1. **Unified Multi-Channel Inbox Endpoint `GET /api/support/inbox` (`tasks.md` 4.1)**:
+   - `server/src/modules/support/routes.ts` & `server/src/modules/support/controller.ts`: mounts `GET /api/support/inbox` behind `authenticate`, `requireActiveUser`, and `validate({ query: inboxQuerySchema })`.
+   - `server/src/modules/support/schema.ts`: adds `inboxQuerySchema` validating:
+     - `channel`: `'all' | 'pre_sales' | 'after_sales' | 'platform'` (default `'all'`)
+     - `status`: `'all' | 'active' | 'closed'` (default `'all'`)
+     - `unreadOnly`: strict boolean string (`'true' | 'false'`, default `false`; rejects invalid strings with 400)
+     - `q`: string trimmed up to 100 chars (rejects >200 raw / >100 trimmed / repeated array params with 400; whitespace-only treated as empty)
+     - `limit`: strict integer `1..50` (default `20`; rejects floats/scientific/non-digits/out-of-range with 400)
+     - `cursor`: opaque base64url tuple cursor validated by `decodeInboxCursor` (`v: 1`, exact UTC ms ISO-8601 round-trip, `t: 'support' | 'pre_sales'`, `id: 1..2147483647`, canonical base64url round-trip, strict JSON keys; rejects malformed inputs with 400).
+   - `server/src/modules/support/inbox.ts`:
+     - Executes the entire read (clock, `csReadReceiptsEnabled` kill-switch, global cross-channel `unreadSummary`, logical period-group states for pre-sales `active`/`closed` parity, top-`(limit+1)` candidate queries, batch hydration, batch unread counts, batch public previews, and verified `readByCounterparty`) inside ONE `Prisma.TransactionIsolationLevel.RepeatableRead` transaction snapshot.
+     - Cross-table top-K slice merge ordered strictly by `(lastVisibleActivityAt DESC, sourceType DESC, sourceId DESC)` (`'support' > 'pre_sales'`), keeping zero module import edge from `support` to `preSales` (zero circular dependencies).
+     - `SupportTicket.lastVisibleActivityAt` is compared bare against `(${ts}::timestamptz AT TIME ZONE 'UTC')` and returned via `(t."lastVisibleActivityAt" AT TIME ZONE 'UTC')` so covering B-tree Index Only Scans apply AND non-UTC PostgreSQL session `TimeZone` cannot skew sorting or cursors.
+     - `status=active|closed` evaluates real-time logical status (`readPeriodGroupLogicalStatesBatch`) of the buyer's open/grace pre-sales period groups before SQL candidate selection so expired-grace pre-sales threads never leak into `status=active` or disappear from `status=closed` prior to lifecycle cron.
+     - `unreadOnly=true` filters inside SQL via `LEFT JOIN "ConversationReadState"` + `EXISTS (...)` matching AG-01 requester unread predicates, preventing short/empty pages when unread items sit below page 1 while excluding internal notes, system events, and own messages.
+     - Business-field search `q` escapes `\`, `%`, `_` (`ILIKE ... ESCAPE '\'`) and matches strictly:
+       - `PreSalesConversation`: `conversationNo`, `Merchant.name`, `sourceProduct.name`, `initialProduct.name` (never `PreSalesMessage.body`).
+       - `SupportTicket`: `ticketNo`, `subject`, `channel = 'merchant' AND Merchant.name` (never hidden `merchantId` on `channel = 'platform'` merchant-requester tickets), `Order.orderNo`, `COALESCE(Order.productNameSnapshot, Product.name)` (never `SupportTicketMessage.body` or internal notes).
+     - Exports the exact parameterized `Prisma.Sql` builders (`buildInboxSupportCandidatesQuery`, `buildInboxPreSalesCandidatesQuery`, `buildInboxUnreadSummaryPreSalesQuery`, `buildInboxUnreadSummarySupportQuery`) so `EXPLAIN (ANALYZE, FORMAT JSON)` tests validate actual production SQL with zero drift.
 
-## Review Finding Closure History
-
-### Round 1–5 Findings Verified Closed (`88e51a31..e36c0a11`)
-- R1–R4 findings (`P0-01` / `R3-P0`, `P1-01..04`, `P2-01..02`, `R3-P2`, `R3-P3`, `R4-P1-01`, `R4-P2-01`) verified closed across Astra Rounds 3–5.
-- R5 findings (`R5-P1-01` `container-type: inline-size | size` fixed-CB removal, `R5-P2-01` `membersLoadedScopeRef` early-sync & 404-recovery member loading) verified closed by Astra Round 6 (`e36c0a11`), with 0 P0 / 0 P1 / 0 P3 remaining.
-
-### Round 6 Finding Closed (`e36c0a11..f936276e`)
-
-| Finding | Severity | Fix Summary | Regression Coverage |
-|---|---|---|---|
-| `R6-P2-01`: Personal `/read(601)` returning `404` left `lastReadSentRef.current = 601`, preventing personal `/read` from resuming when the same conversation re-authorized with the same latest message ID `601` | P2 | Synchronously reset `lastReadSentRef.current = 0` inside all terminal `401`/`403`/`404` branches of `handleTerminalAccessError` in both `src/pages/MerchantSupportPage.tsx` (`ConversationSheet`) and `src/components/merchant/MerchantPreSalesSheet.tsx`. While evicted (`detail === null`), visibilitychange/scroll/dwell remain strictly halted with zero retries or public receipts; upon re-authorization (`200` GET), personal `/read(601)` submits once and subsequent syncs do not duplicate it. | `src/pages/MerchantSupportPage.test.tsx` (`R6-P2` test covering BOTH after-sales & pre-sales: 404 eviction -> zero visibilitychange retry -> `cs.merchant` re-auth 200 resumes `/read(601)` once -> subsequent incremental sync + `visibilitychange` produces zero duplicates) |
+2. **Supporting Composite Indexes & Backend Integration Tests (`tasks.md` 4.2)**:
+   - `server/prisma/schema.prisma` + two standalone single-statement `CREATE INDEX CONCURRENTLY` migrations with explicit `<63`-byte identifier names:
+     - `20261224130000_support_ticket_requester_channel_visible_id_idx`: `SupportTicket_requester_channel_visible_id_idx` on `SupportTicket("requesterUserId", "channel", "lastVisibleActivityAt" DESC, "id" DESC)`
+     - `20261224130100_presales_buyer_status_activity_id_idx`: `PreSalesConversation_buyer_status_activity_id_idx` on `PreSalesConversation("buyerUserId", "status", "lastActivityAt" DESC, "id" DESC)`
+   - `server/src/__tests__/cs-unified-inbox.test.ts`: 7 comprehensive integration tests covering auth/ban/ownership isolation, 4-way exact millisecond tie-breaking across all page sizes & cross-channel cursors, strict parameter/cursor validation, channel/status (incl. logically-closed & grace pre-sales)/`unreadOnly` deep pagination, business-field search with LIKE escaping & frozen snapshot priority & zero body/internal/hidden-merchant leakage, internal-note isolation + read receipts + kill-switch + non-UTC TZ parity + `REPEATABLE READ` concurrent reply injection (both after-sales & pre-sales), O(1) Prisma query-event counting (zero N+1), and 6 production `EXPLAIN (ANALYZE, FORMAT JSON)` Index Only Scan checks inside a rolled-back transaction (zero `pg_statistic` pollution across test files).
+   - `server/src/__tests__/cs-m1-migrations-and-backup.test.ts`: updated the synthetic M1 rollback helper to strip the two PR 4 indexes alongside PR 2 indexes and assert both are recreated by post-restore `prisma migrate deploy`.
 
 ## Verification Ledger
 
-### Bound to Round 7 Code SHA `f936276e65bcb64960d5a42988f5b2735aac1f69` (Node v22.23.1, npm 10.9.8)
+### Verified on Code SHA `cf91a36dd2af4b2163cc637bfd1cbb105a176528` (Node v22.23.1, npm 10.9.8)
+
+Note: The PG 16 7-suite run and PG 16 Base-vs-HEAD schema drift check executed right before the final test-fixture-only edit to `cs-m1-migrations-and-backup.test.ts` (zero production/schema/migration/`cs-unified-inbox.test.ts` diff between that run and `cf91a36d`); `server run build`, `cs-m1-migrations-and-backup.test.ts` (PG 14), and `git diff --check` executed after that edit.
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
 | `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
-| `git diff --check ee06f674..f936276e` | 0 | Clean |
-| `git diff --exit-code ee06f674..f936276e -- server/` | 0 | Zero `server/` changes |
-| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `git diff --check origin/develop..cf91a36d` | 0 | Clean |
+| `git diff --exit-code origin/develop..cf91a36d -- src/` | 0 | Zero `src/` changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2 tests + history check) |
+| `npm run test:architecture` | 0 | 23/23 passed (AG-01..AG-05, FE-01..FE-03, zero new cycles) |
 | `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
-| `npm run check:migrations` | 0 | Migration safety passed |
-| `npx eslint --max-warnings 0 <all 21 touched src/ files>` | 0 | 0 errors, 0 warnings |
-| `npm run build` | 0 | `tsc -b` + `vite build` passed |
-| `npm test -- --run` (full frontend test suite) | 0 | 321/321 files, 2,859/2,859 tests passed |
-| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --repeat-each=3 --retries=0` | 0 | 3/3 passed (51.3s) |
-| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "mobile full-screen pre-sales chat\|mobile chat composer" --retries=0` | 0 | 2/2 passed (48.1s) |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | `tsc` + `check:build` passed |
+| `npm run build` | 0 | Frontend `tsc -b` + `vite build` passed |
+| PG 16 `db:migrate:deploy` (167 migrations) | 0 | Clean deploy including both `CREATE INDEX CONCURRENTLY` migrations |
+| PG 16 `prisma migrate diff` Base vs HEAD (`diff -u`) | 0 | Zero new schema drift |
+| PG 16 7 backend suites (`cs-unified-inbox`, `cs-im-list-backend`, `cs-read-receipts`, `cs-realtime-and-auth`, `pre-sales-conversations`, `support-merchant-conversations`, `support-tickets`) | 0 | 7/7 files, 44/44 tests passed (`cs-unified-inbox` ran immediately before `cs-im-list-backend`, proving zero `pg_statistic` pollution) |
+| PG 14 `cs-m1-migrations-and-backup.test.ts` (matches host `pg_dump` v14) | 0 | 3/3 tests passed (direct + v3 restore + rollback + PR 4 index recreation) |
 
 ### Not Run Locally (Deferred to GitHub Actions CI)
-- Backend integration test shards (zero `server/` files modified in PR 3).
-- Full Playwright E2E suite across unrelated specs, Firefox/WebKit, and GitHub Actions `CI OK` / CodeQL (PR 3 will carry the `run-e2e` label).
+- Full 6-shard backend test suite across unrelated modules, frontend Vitest suite (zero `src/` changes), Playwright E2E suite, CodeQL, and `CI OK` (PR 4 will carry the `run-e2e` label).
