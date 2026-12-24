@@ -60,7 +60,7 @@
     "@tiptap/react": "3.31.3",
     "@tiptap/starter-kit": "3.31.3",
     "altcha": "2.3.0",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "canvas-confetti": "^1.9.4",
     "dompurify": "^3.5.0",
     "lucide-react": "^0.460.0",
