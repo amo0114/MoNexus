@@ -19,7 +19,8 @@ import {
   emitSupportTicketCsSyncInTx,
   lockTicket,
   notifySupport,
-  touchData,
+  touchInternalData,
+  touchVisibleData,
   type Tx,
 } from './core.js'
 import { BAN_APPEAL_CATEGORY, ESCALATION_RESPONSE_MS, type adminListQuerySchema } from './schema.js'
@@ -225,14 +226,15 @@ export async function reply(
             kind: 'message',
             visibility: input.internal ? 'internal' : 'public',
             body: input.body,
+            createdAt: now,
           },
         })
         await recordAttachments(tx, ticket.id, message.id, uploads)
         await tx.supportTicket.update({
           where: { id: ticket.id },
           data: input.internal
-            ? touchData(now)
-            : { ...touchData(now), status: 'waiting_requester', ...platformResponded(ticket, now) },
+            ? touchInternalData(now)
+            : { ...touchVisibleData(now), status: 'waiting_requester', ...platformResponded(ticket, now) },
         })
         if (!input.internal && ticket.channel === 'merchant') {
           await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_admin_reply', now)
@@ -269,7 +271,7 @@ export async function assign(adminId: number, ticketNo: string, assigneeUserId: 
       assigneeUserId === null ? '已取消分派' : `已分派给管理员 #${assigneeUserId}`,
       'internal',
     )
-    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), assigneeUserId } })
+    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchInternalData(), assigneeUserId } })
     if (assigneeUserId !== null && assigneeUserId !== adminId)
       await notifySupport(tx, ticket, 'support.assigned_admin', { userId: assigneeUserId, role: 'admin' }, event.id)
     await emitSupportTicketCsSyncInTx(tx, { ...ticket, assigneeUserId }, 'support_admin_assigned')
@@ -281,7 +283,7 @@ export async function setPriority(adminId: number, ticketNo: string, priority: '
   return adminCommand(adminId, ticketNo, 'support.ticket.priority', key, { priority }, async (tx, ticket) => {
     assertPlatformMayAct(ticket)
     assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能调整优先级')
-    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), priority } })
+    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchInternalData(), priority } })
     return { priority }
   })
 }
@@ -325,7 +327,7 @@ export async function resolve(
     const now = new Date()
     if (note) {
       await tx.supportTicketMessage.create({
-        data: { ticketId: ticket.id, authorUserId: adminId, authorRole: 'admin', kind: 'message', visibility: 'public', body: note },
+        data: { ticketId: ticket.id, authorUserId: adminId, authorRole: 'admin', kind: 'message', visibility: 'public', body: note, createdAt: now },
       })
     }
     const event = await appendEvent(
@@ -333,11 +335,13 @@ export async function resolve(
       ticket.id,
       'resolved',
       isAppeal ? APPEAL_RESOLVED_TEXT[appealOutcome!] : '平台已标记为已解决，3 天内无回复将自动关闭',
+      'public',
+      now,
     )
     await tx.supportTicket.update({
       where: { id: ticket.id },
       data: {
-        ...touchData(now),
+        ...touchVisibleData(now),
         status: 'resolved',
         resolvedAt: now,
         ...platformResponded(ticket, now),
@@ -365,13 +369,13 @@ export async function close(adminId: number, ticketNo: string, reason: string, k
     const now = new Date()
     // The reason is for staff; the requester only sees that the platform closed it.
     await tx.supportTicketMessage.create({
-      data: { ticketId: ticket.id, authorUserId: adminId, authorRole: 'admin', kind: 'message', visibility: 'internal', body: `关闭原因：${reason}` },
+      data: { ticketId: ticket.id, authorUserId: adminId, authorRole: 'admin', kind: 'message', visibility: 'internal', body: `关闭原因：${reason}`, createdAt: now },
     })
-    await appendEvent(tx, ticket.id, 'closed_by_platform', '平台已关闭该工单')
+    await appendEvent(tx, ticket.id, 'closed_by_platform', '平台已关闭该工单', 'public', now)
     await tx.supportTicket.update({
       where: { id: ticket.id },
       data: {
-        ...touchData(now),
+        ...touchVisibleData(now),
         status: 'closed',
         closedAt: now,
         closeReason: 'admin_closed',

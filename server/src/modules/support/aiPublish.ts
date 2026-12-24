@@ -52,6 +52,7 @@ export async function publishAfterSalesAiMessageInTx(tx: Tx, input: PublishAfter
       clarifyConsecutive: input.action === 'reply' ? 0 : { increment: 1 },
       ...(input.action === 'clarify' ? { clarifyCountTotal: { increment: 1 } } : {}),
       lastActivityAt: input.dbNow,
+      lastVisibleActivityAt: input.dbNow,
       version: { increment: 1 },
     },
   })

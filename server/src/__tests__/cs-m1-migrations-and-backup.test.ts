@@ -240,11 +240,15 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "knowledgeVersionId",
           DROP COLUMN IF EXISTS "citedKnowledgeItemIds",
           DROP COLUMN IF EXISTS "aiGenerationId";
+        DROP INDEX IF EXISTS public."SupportTicketMessage_ticketId_visibility_id_idx";
+        DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_last_visible_activity_trg" ON public."SupportTicketMessage";
+        DROP FUNCTION IF EXISTS public.support_ticket_message_sync_last_visible_activity();
         DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_sender_type_trg" ON public."SupportTicketMessage";
         DROP FUNCTION IF EXISTS public.support_ticket_message_sync_sender_type();
         ALTER TABLE public."SupportTicket"
           DROP CONSTRAINT IF EXISTS "SupportTicket_claimedByUserId_fkey",
           DROP CONSTRAINT IF EXISTS "SupportTicket_receptionStatus_check",
+          DROP COLUMN IF EXISTS "lastVisibleActivityAt",
           DROP COLUMN IF EXISTS "receptionStatus",
           DROP COLUMN IF EXISTS "claimedByUserId",
           DROP COLUMN IF EXISTS "claimedAt",
@@ -253,6 +257,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "buyerMessageEpoch",
           DROP COLUMN IF EXISTS "clarifyCountTotal",
           DROP COLUMN IF EXISTS "clarifyConsecutive";
+        DROP INDEX IF EXISTS public."SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx";
         ALTER TABLE public."AiGeneration"
           DROP CONSTRAINT IF EXISTS "AiGeneration_merchantId_fkey",
           DROP COLUMN IF EXISTS "merchantId";
@@ -366,9 +371,16 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseMigrationsSql], { env: pgEnv })
       }
 
-      // Keep ALL M1 tables intact; remove ONLY ConversationReceiptState + its migration row.
+      // Keep ALL M1 tables intact; remove ONLY post-M1 PR1/PR2 objects (ConversationReceiptState,
+      // SupportTicket.lastVisibleActivityAt, sync trigger/function, PR 2 indexes) + their migration rows.
       await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c', `
         DROP TABLE public."ConversationReceiptState";
+        DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_last_visible_activity_trg" ON public."SupportTicketMessage";
+        DROP FUNCTION IF EXISTS public.support_ticket_message_sync_last_visible_activity();
+        DROP INDEX IF EXISTS public."SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx";
+        DROP INDEX IF EXISTS public."SupportTicketMessage_ticketId_visibility_id_idx";
+        DROP INDEX IF EXISTS public."PreSalesConversation_buyerUserId_lastActivityAt_id_idx";
+        ALTER TABLE public."SupportTicket" DROP COLUMN IF EXISTS "lastVisibleActivityAt";
         DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261223120000_add_conversation_receipt_state';
         INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
         VALUES ('m1-pre-receipt-backup@test.local', 'hash-placeholder', 'M1PreReceipt', 'admin', 'active', NOW(), NOW());
@@ -387,11 +399,35 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'm1-pre-receipt-backup@test.local'`)).toBe('m1-pre-receipt-backup@test.local')
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupportTicket' AND column_name='lastVisibleActivityAt')`,
+        ),
+      ).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'SupportTicketMessage_sync_last_visible_activity_trg' AND NOT tgisinternal)`,
+        ),
+      ).toBe('t')
 
       // v3 restore + post-restore migrate deploy.
       await restoreDatabase(m1Dump, [], { databaseUrl: dstUrl })
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupportTicket' AND column_name='lastVisibleActivityAt')`,
+        ),
+      ).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'SupportTicketMessage_sync_last_visible_activity_trg' AND NOT tgisinternal)`,
+        ),
+      ).toBe('t')
 
       // Mid-transaction failure rolls back atomically, preserving target ConversationReceiptState canary row.
       await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dstUrlNoPass, '-c', `

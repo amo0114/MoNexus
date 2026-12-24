@@ -8,7 +8,7 @@ import { isAccountBanned } from '../accountGovernance/status.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 import { merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
 import { NotificationDispatcher } from '../notifications/dispatcher.js'
-import { appendEvent, emitSupportTicketCsSyncInTx, lockTicket, touchData } from './core.js'
+import { appendEvent, emitSupportTicketCsSyncInTx, lockTicket, touchInternalData } from './core.js'
 import { merchantMemberIds, notifyMerchantSide } from './merchantMembers.js'
 
 const BATCH_SIZE = 200
@@ -66,7 +66,7 @@ export async function releaseExpiredReceptionClaims(nowOverride?: Date): Promise
       await tx.supportTicket.update({
         where: { id: ticket.id },
         data: {
-          ...touchData(txNow),
+          ...touchInternalData(txNow),
           receptionStatus: 'waiting_human',
           claimedByUserId: null,
           claimedAt: null,

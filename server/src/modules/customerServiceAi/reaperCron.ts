@@ -205,6 +205,7 @@ export async function reapExpiredCsAiTasksOnce(
                 claimedAt: null,
                 claimExpiresAt: null,
                 lastActivityAt: dbNow,
+                lastVisibleActivityAt: dbNow,
                 version: { increment: 1 },
               },
             })

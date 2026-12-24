@@ -226,7 +226,9 @@ export async function claimPreSalesConversation(
         claimedAt: dbNow,
         claimExpiresAt,
         clarifyConsecutive: 0,
-        lastActivityAt: dbNow,
+        // P2-01: ordinary claim emits no public PreSalesMessage, so never bump buyer-visible lastActivityAt;
+        // owner takeover writes a public `owner_takeover` event below and advances lastActivityAt.
+        ...(claimedByOther && takeover ? { lastActivityAt: dbNow } : {}),
         version: { increment: 1 },
       },
     })

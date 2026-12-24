@@ -15,7 +15,7 @@ import {
   emitSupportTicketCsSyncInTx,
   lockTicket,
   notifySupport,
-  touchData,
+  touchInternalData,
   type Tx,
 } from './core.js'
 import { MAX_MERCHANT_STAFF, STAFF_INVITE_TTL_MS } from './schema.js'
@@ -428,7 +428,7 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
         await tx.supportTicket.update({
           where: { id: ticket.id },
           data: {
-            ...touchData(now),
+            ...touchInternalData(now),
             receptionStatus: 'waiting_human',
             claimedByUserId: null,
             claimedAt: null,

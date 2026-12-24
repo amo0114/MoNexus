@@ -1,74 +1,75 @@
-# Handoff — Phase 1 · PR 1: Customer Service Read Receipts Foundation
+# Handoff — Phase 1 · PR 2: Customer Service IM List Backend
 
 - **Change**: `openspec/changes/add-cs-read-receipts-and-im-inbox`
-- **Branch**: `feat/cs-read-receipts-foundation`
-- **Base (`origin/develop`)**: `497d4463cdd3be5d3bddacce04cb26b176a5807c`
-- **Round 1 Snapshot**: `c752f6f3c282cbda03a910c2c93a19dabe11a79d`
-- **Round 2 Snapshot**: `70675e2317cbe3b7b61fbb187899c54fc61307a5` (code `552ddf64830c60b7f61a904231a09121b911c320`)
-- **Verified Code Commit SHA**: `e6e7769e62ca19b1c546959b13eeba0c3a5ba605`
+- **Branch**: `feat/cs-im-list-backend`
+- **Base (`origin/develop`)**: `19615daebb78c4b23ef6fe2dfbe58fd595ead298` (includes merged PR #512 — Phase 1 · PR 1)
+- **Round 1 Snapshot**: `f1ee1e04eea50f28b82b76593fe0ebf20c781b1e` (code `969a0778072b32c5d088bf80ef7f0b360130184e`)
+- **Round 2 Snapshot**: `d0903a4bd91f8785447503c8148c16967a2b79f5` (code `7b0a00dcce1f41220048b99a6d00fea93edd2231`)
+- **Verified Round 3 Code Commit SHA**: `ec3b924998d1acb80524889bc41381fd181e0ca8`
 - **Status**: Ready for Round 3 independent review (`Astra`)
 
-## Scope Summary (PR 1 of 6)
+## Prior Milestone Terminal Record (PR 1 of 6)
+- **PR #512 (`feat/cs-read-receipts-foundation`)**: Squash-merged to `develop` at `19615daebb78c4b23ef6fe2dfbe58fd595ead298` after Astra Round 3 APPROVE (`fb4c4e50`) and 21/21 GitHub Actions CI green.
 
-Owner approved D1–D10 as recommended (2026-12-23 20:36 CST), executed sequentially across Phase 1 (PR 1–3) + Phase 2 (PR 4–6). PR 1 delivers the read-receipt foundation:
+## Scope Summary (PR 2 of 6)
 
-1. **OpenSpec (`openspec/changes/add-cs-read-receipts-and-im-inbox/`)**: Complete `proposal.md`, `design.md`, `specs/cs-read-receipts/spec.md`, `specs/cs-im-inbox/spec.md`, and `tasks.md` (validated cleanly with `openspec validate --strict`).
-2. **Privacy Policy `v1.3` + Cutoff + Versioned AI Disclosure Links + Kill-Switch**:
-   - `server/src/modules/legal/documents.ts`: added `CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT = new Date('2026-12-23T00:00:00+08:00')` and Privacy Policy `v1.3` (`updatedAt: '2026-12-23'`, `currentVersion: '1.3'`). Strictly preserved `CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION = '1.2'`, `CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT`, and `privacy` `v1.0`/`v1.1`/`v1.2` byte-for-byte.
-   - `src/components/support/AiDisclosureBanner.tsx`, `src/components/merchant/MerchantCsKnowledgeTab.tsx`, `src/pages/legal/LegalDocumentPage.tsx`: pinned AI disclosure and merchant publish links to `/privacy?version=1.2`; `LegalDocumentPage` parses & validates `?version=`, isolates `(slug, version)` at render time, drops stale responses, and passes `version` to `getLegalDocument`.
-   - `server/src/lib/systemConfig.ts`, `src/api/adminConfig.ts`, `src/components/admin/adminConfigMeta.ts`, `src/components/admin/AdminConfigPanel.tsx`: added boolean `0/1` runtime kill-switch `csReadReceiptsEnabled` (default `1`, group `'AI 辅助'`, UI-level `settingsManageAccessible: true` so `settings.manage`-only admins can see/toggle it in the UI without rendering `ai.manage`-gated panels/keys). Zero Docker/env modifications.
-3. **Database Schema, Migration & Portable Backup Compatibility**:
-   - `server/prisma/schema.prisma` + `server/prisma/migrations/20261223120000_add_conversation_receipt_state/migration.sql`: added independent table `ConversationReceiptState` with `CHECK` constraints and `UNIQUE("conversationType", "readerSide", "conversationId")`.
-   - Registered `ConversationReceiptState` in `server/src/modules/portable-backups/service.ts` (`TARGET_ONLY_LEGACY_TABLES`), `server/src/__tests__/setup.ts`, and `server/src/__tests__/cs-m1-migrations-and-backup.test.ts` (covering both pre-M1 and M1-only-missing-receipt backups).
-4. **Atomic Monotonic `/read` + Strict Eligibility + Kill-Switch Serialization + Post-Commit Metrics**:
-   - `server/src/lib/csLocks.ts`: added Slot 2 `lockCsReadReceiptsConfigShared` / `lockCsReadReceiptsConfigExclusive` (`CS_PLATFORM_CONFIG_LOCK_CLASS, 2`).
-   - `server/src/lib/conversationReadState.ts`: conditional `ON CONFLICT DO UPDATE ... WHERE existing < EXCLUDED RETURNING` returning `advanced: boolean` for both `ConversationReadState` and `ConversationReceiptState`.
-   - `server/src/lib/realtimeCsSync.ts`: added `PendingCsSyncMetric`, `recordCsSyncMetrics`, and `options.deferMetrics` on `emitCsSyncInTx` so `pg_notify` stays transactional while `monexus_cs_sync_signals_total` increments only after commit succeeds.
-   - `server/src/modules/preSales/*` & `server/src/modules/support/*`: Slot 2 → 3 → 3.5 → 4 shared locks + live membership check (`assertActiveMerchantMemberReadInTx`), exact message eligibility & cutoff checks, and minimal buyer `peerReadReceipt` / merchant `receiptEffectiveAt` projections.
+Implements `tasks.md` items `2.1`–`2.3` (Phase 1 IM List Backend):
 
-## Review Findings Closed Across Rounds
+1. **Non-Blocking 5-Migration Sequence & Legacy Rolling-Deploy Compatibility**:
+   - `20261224120000_add_support_ticket_last_visible_activity_at`: instant metadata-only `ALTER TABLE "SupportTicket" ADD COLUMN "lastVisibleActivityAt" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)` (explicit UTC default immune to non-UTC PG sessions; matches `@default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))` in `schema.prisma` with zero PR 2 drift) + `AFTER INSERT` trigger `SupportTicketMessage_sync_last_visible_activity_trg` that acquires `FOR NO KEY UPDATE` on the parent `SupportTicket` row before comparing and advancing `lastVisibleActivityAt` strictly when `NEW."visibility" = 'public'`.
+   - `20261224120100_support_ticket_message_visibility_id_idx`: standalone `CREATE INDEX CONCURRENTLY` on `SupportTicketMessage("ticketId", "visibility", "id" DESC)`.
+   - `20261224120200_backfill_support_ticket_last_visible_activity_at`: standalone single-statement `DO $$` backfill committing every 1000-ID batch independently (`COMMIT` per batch, bounded retry on `lock_not_available` / `deadlock_detected`, zero `AccessExclusiveLock`, zero cross-batch row locks), locking each batch in deterministic `id ASC` order (`FOR NO KEY UPDATE`) BEFORE executing a separate `READ COMMITTED` `UPDATE` statement with a fresh post-lock MVCC snapshot over `SupportTicketMessage`.
+   - `20261224120300_support_ticket_requester_visible_activity_idx`: standalone `CREATE INDEX CONCURRENTLY` on `SupportTicket("requesterUserId", "lastVisibleActivityAt" DESC, "id" DESC)`.
+   - `20261224120400_presales_buyer_activity_id_idx`: standalone `CREATE INDEX CONCURRENTLY` on `PreSalesConversation("buyerUserId", "lastActivityAt" DESC, "id" DESC)`.
+2. **Complete Public vs. Internal Write-Path Isolation**:
+   - Replaced ambiguous `touchData` in `server/src/modules/support/core.ts` with explicit `touchVisibleData` vs. `touchInternalData`.
+   - Public support paths bump `lastVisibleActivityAt`; internal notes, triage (`assign`, `priority`), claims, releases, claim timeouts, and staff revocations never bump `lastVisibleActivityAt`.
+   - `autoCloseCron.ts` explicitly casts `(${now}::timestamptz AT TIME ZONE 'UTC')` and `(${cutoff}::timestamptz AT TIME ZONE 'UTC')` so raw SQL writes/comparisons against `TIMESTAMP(3)` are immune to non-UTC PG sessions.
+   - `preSales/merchantService.ts:claimPreSalesConversation`: ordinary claim writes no `PreSalesMessage` and no longer bumps `lastActivityAt` (`claimedAt` remains tracked independently); owner takeover (which appends public `owner_takeover` event) continues to advance `lastActivityAt`.
+   - Buyer/requester views (`serializeRequesterListItem`, `serializeRequesterTicket`) project `lastVisibleActivityAt` onto both `lastVisibleActivityAt` and `lastActivityAt`, while merchant and admin endpoints retain raw `lastActivityAt`.
+3. **Single-Snapshot Batch Previews & Defense-in-Depth `readByCounterparty`**:
+   - Both `listMyTickets` (`server/src/modules/support/tickets.ts`) and `listBuyerConversations` (`server/src/modules/preSales/service.ts`) execute all list queries inside a single `Prisma.TransactionIsolationLevel.RepeatableRead` transaction so concurrent replies never produce torn status/unread/preview state.
+   - `server/src/lib/conversationListSummaries.ts`: zero imports from `server/src/modules/`, exports 4 parameterized `Prisma.Sql` builders (`buildPreSalesLatestMessagesQuery`, `buildPreSalesVerifiedReceiptsQuery`, `buildSupportLatestPublicMessagesQuery`, `buildSupportVerifiedReceiptsQuery`) shared identically between production batch queries and `EXPLAIN (ANALYZE, FORMAT JSON)` regression tests.
 
-### Round 1 Findings (`c752f6f3..552ddf64`, 5/6 closed in R2; P1-01 production locks verified, test hardened in R3)
+## Round 1 Findings Closed (`f1ee1e04..7b0a00dc`)
+
+| ID | Level | Status |
+|---|---|---|
+| P1-02 | P1 | Closed in R2 (`RepeatableRead` single-snapshot list transactions on both endpoints) |
+| P2-01 | P2 | Closed in R2 (ordinary pre-sales claim no longer bumps `lastActivityAt`) |
+| P2-02 (table lock) | P2 | Closed in R2 (split instant DDL and backfill; zero `AccessExclusiveLock`) |
+| P3-01 | P3 | Closed in R2 (fixed emoji boundary assertions independent of implementation) |
+
+## Round 2 Findings Closed (`d0903a4b..ec3b9249`)
 
 | ID | Level | Fix Summary | Regression Coverage |
 |---|---|---|---|
-| P1-01 | P1 | Added Slot 2 advisory lock (`lockCsReadReceiptsConfigShared` on merchant `/read` before Slot 3→3.5→4; `lockCsReadReceiptsConfigExclusive` in `updateSystemConfig` for `csReadReceiptsEnabled`), covering missing-row default `1` and real `FOR UPDATE` row-lock contention. | `server/src/__tests__/cs-read-receipts.test.ts` (hardened in R3, see R2-01 below) |
-| P1-02 | P1 | Updated `AiDisclosureBanner` & `MerchantCsKnowledgeTab` to link `/privacy?version=1.2`; updated `LegalDocumentPage` to read/validate `?version=`, isolate `(slug, version)` render state, ignore stale responses, and pass `version` to `getLegalDocument`. | `src/pages/legal/LegalDocumentPage.test.tsx`, `src/components/support/TicketThread.test.tsx`, `src/pages/merchant/MerchantCustomerServicePage.test.tsx`, `e2e/paid-customer-service.spec.ts` |
-| P2-01 | P2 | Added `deferMetrics` option to `emitCsSyncInTx` + `recordCsSyncMetrics` called strictly after `prisma.$transaction` commits in both merchant `/read` services. | `server/src/__tests__/cs-read-receipts.test.ts` (deferred constraint trigger failing at COMMIT on pre-sales & after-sales; 0 metric delta) |
-| P2-02 | P2 | Added UI-level `settingsManageAccessible: true` on `csReadReceiptsEnabled` in `adminConfigMeta.ts`; `AdminConfigPanel` renders `AI 辅助` tab for `settings.manage`-only admins showing only `settingsManageAccessible` keys while keeping `AdminAiSettingsPanel` & AI-exclusive keys gated by `ai.manage` in the UI. (Note: backend generic `/api/admin/config/:key` remains route-level `settings.manage` from baseline `routesPolicy.ts:142–143`; out-of-scope follow-up suggestion recorded below.) | `src/components/admin/AdminConfigPanel.test.tsx` (`['settings.manage']` vs `['settings.manage', 'ai.manage']`) |
-| P3-01 | P3 | Pinned exact SHA-256 baseline hashes for historical `privacy` `v1.0`, `v1.1`, and `v1.2`. | `server/src/__tests__/legal-pages.test.ts` |
-| P3-02 | P3 | Added dedicated restore/migrate/rollback test for an M1-migrated backup missing only `ConversationReceiptState` (verifying `legacyTargetOnlyDropPrefix` contains strictly that one table drop with zero pre-M1 preamble). Raised backup test timeouts (`240_000`/`180_000`) to avoid 120s edge flakiness across 160 migrations. | `server/src/__tests__/cs-m1-migrations-and-backup.test.ts` |
-
-### Round 2 Finding (`70675e23..e6e7769e`)
-
-| ID | Level | Fix Summary | Regression & Mutation Proof |
-|---|---|---|---|
-| R2-01 | P1 | Fixed `serializes csReadReceiptsEnabled kill-switch toggles against in-flight merchant /read in both directions (P1-01)` in `server/src/__tests__/cs-read-receipts.test.ts`: (1) Direction 2 now dispatches both pre-sales & after-sales Supertest requests (`Promise.all` + `.then`) strictly BEFORE `blocker` commits, polls `pg_locks` scoped to `current_database()`, `classid`, `objid=2`, `objsubid=2`, `mode='ShareLock'`, `granted=false`, and `blockerPid2 = ANY(pg_blocking_pids(l.pid))`, and explicitly asserts 2 waiters and `psDone`/`asDone === false` before `COMMIT`; (2) Direction 1 now uses deterministic bounded `pg_locks` + `pg_blocking_pids` assertions for both the merchant Slot 2 `ShareLock` (blocked by `blockerPid1`) and the real admin `PUT` Slot 2 `ExclusiveLock` waiter (blocked by `merchantTxPid`), failing explicitly on timeout without relying on fixed sleeps or HTTP response callback ordering; (3) `finally` rolls back `blocker` and settles `pendingRequests` cleanly on failure. | Mutation probe removing `lockCsReadReceiptsConfigShared` in `server/src/modules/support/readState.ts` failed deterministically at `expect(waitingShareLockPids).toHaveLength(2)` (received `1`, exit code `1`, clean teardown); restored clean suite passed 6/6. |
-
-## Out-of-Scope Follow-Up Recommendations
-- Baseline `server/src/modules/adminAuthorization/routesPolicy.ts:142–143` authorizes `/api/admin/config/:key` at route level via `settings.manage` (not per-key RBAC for AI-specific config keys). Consider evaluating key-level backend authorization in a separate dedicated change if desired.
+| R2-P1-01 (completing P1-01) | P1 | Rewrote `20261224120200` backfill to run Step 1 (`SELECT ... ORDER BY st."id" ASC FOR NO KEY UPDATE`) BEFORE a separate `READ COMMITTED` Step 2 `UPDATE` so the message aggregation takes a brand-new post-lock MVCC snapshot after any in-flight legacy/new writer commits; updated `20261224120000` trigger to acquire `FOR NO KEY UPDATE` on the parent `SupportTicket` before comparing `lastVisibleActivityAt < NEW."createdAt"` so clock skew cannot bypass backfill locking. | `server/src/__tests__/cs-im-list-backend.test.ts` (Test 4: real 4-connection `pg.Client` race verifying `pg_blocking_pids()` wait on in-flight legacy public reply, commit, and preservation of `tConcurrentPublic` without reverting to `tHist`) |
+| R2-P2-01 | P2 | Made `20261224120200` a single-statement `DO $$` committing every 1000-ID batch (`COMMIT` per batch, `ROLLBACK` + bounded retry on `lock_not_available` / `deadlock_detected`), verified under `npm --prefix server run db:migrate:deploy` (Prisma 6 executes single-statement `DO $$` in autocommit mode). | `server/src/__tests__/cs-im-list-backend.test.ts` (Test 4: sparse IDs `100101` in Batch 1 and `101101` in Batch 2; while Batch 2 is blocked via `pg_blocking_pids()`, `FOR UPDATE NOWAIT` on Batch 1 ticket `100101` succeeds immediately with zero `55P03`) |
+| R2-P2-02 | P2 | Exported the 4 parameterized `Prisma.Sql` builders from `server/src/lib/conversationListSummaries.ts` and called them directly inside `EXPLAIN (ANALYZE, FORMAT JSON)` assertions in `cs-im-list-backend.test.ts` (zero duplicated SQL). | `server/src/__tests__/cs-im-list-backend.test.ts` (Test 3) + independent mutation check (`ORDER BY pm."id" DESC` -> `ORDER BY (pm."id" + 0) DESC` exited `1` at `cs-im-list-backend.test.ts:973` detecting `Sort`) |
 
 ## Verification Ledger
 
-### Bound to Round 3 Code SHA `e6e7769e62ca19b1c546959b13eeba0c3a5ba605` (Node v22.23.1, npm 10.9.8, PG 14)
+### Bound to Round 3 Code SHA `ec3b924998d1acb80524889bc41381fd181e0ca8` (Node v22.23.1, npm 10.9.8, PG 14.25)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
-| `git diff --check` | 0 | Clean (`70675e23..e6e7769e` touches only `server/src/__tests__/cs-read-receipts.test.ts`) |
+| `npm --prefix server run db:migrate:deploy` | 0 | All 165 migrations applied cleanly (including per-batch `COMMIT` `DO $$` backfill) |
+| Mutation probe (`ORDER BY (pm."id" + 0) DESC` in `conversationListSummaries.ts`) | 1 (expected) | Caught at `cs-im-list-backend.test.ts:973` (`Sort` detected), then cleanly restored |
 | `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
-| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | `tsc` + `check:build` passed |
-| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `git diff --check` | 0 | Clean |
 | `npm run test:architecture` | 0 | 23/23 passed |
 | `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
 | `npm run check:migrations` | 0 | Migration safety passed |
-| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/cs-read-receipts.test.ts` | 0 | 6/6 passed |
-| Mutation probe (temporary removal of `lockCsReadReceiptsConfigShared` in `readState.ts`, then restored via `git checkout --`) | 1 (expected) | Failed at `waitingShareLockPids` (`1` vs `2`) with clean exit |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | `tsc` + `check:build` passed |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| Backend 8 suites (`cs-im-list-backend`, `cs-m1-migrations-and-backup`, `cs-read-receipts`, `pre-sales-conversations`, `support-tickets`, `support-merchant-conversations`, `support-after-sales-ai`, `support-ban-appeals`) | 0 | 8/8 files, 46/46 tests passed |
+| Frontend 2 suites (`SupportTicketPage.test.tsx`, `PreSalesAndBuyerSync.test.tsx`) | 0 | 2/2 files, 78/78 tests passed |
 
-### Previously Verified on Identical Production Code (`552ddf64830c60b7f61a904231a09121b911c320`, zero non-test diff in `552ddf64..e6e7769e`)
-- Frontend 4 suites (`AdminConfigPanel.test.tsx`, `TicketThread.test.tsx`, `LegalDocumentPage.test.tsx`, `MerchantCustomerServicePage.test.tsx`): 24/24 passed (exit 0).
-- Backend 5 additional suites (`cs-m1-migrations-and-backup.test.ts`, `legal-pages.test.ts`, `system-config.test.ts`, `pre-sales-conversations.test.ts`, `support-after-sales-ai.test.ts`): 61/61 passed (exit 0).
+### Previously Verified on Unchanged Modules (`969a0778` / `7b0a00dc`, untouched in `d0903a4b..ec3b9249`)
+- Prisma `migrate diff` vs. Base (`7b0a00dc`): zero PR 2 schema drift (`schema.prisma` unchanged in `7b0a00dc..ec3b9249`).
+- Backend 3 additional suites (`customer-service-ai-runtime.test.ts`, `cs-m1-review-fixes.test.ts`, `cs-realtime-and-auth.test.ts`): passed at `969a0778`.
 
 ### Not Run Locally (Deferred to GitHub Actions CI)
-- PostgreSQL 16 verification (local PostgreSQL is 14.25; GitHub Actions runs PG 16).
-- Full Playwright E2E suite (including `e2e/legal-pages.spec.ts` and `e2e/paid-customer-service.spec.ts`) — PR 1 will carry `run-e2e` label so full CI + CodeQL + E2E run on GitHub Actions.
-- Unrelated backend/frontend suites outside customer service / legal / admin config / backup — covered by GitHub Actions CI (`CI OK`).
+- PostgreSQL 16 verification (local host runs PG 14.25; Astra verifies PG 16 independently and GitHub Actions CI runs PG 16).
+- Full Playwright E2E suite and unrelated backend/frontend suites — covered by GitHub Actions CI (`CI OK`, PR 2 will carry `run-e2e` label).

@@ -2,6 +2,11 @@ import { Prisma } from '@prisma/client'
 import { aiCustomerServiceEnabled, getAiRuntimeConfig } from '../../lib/ai/runtimeConfig.js'
 import { businessNumber } from '../../lib/businessNumber.js'
 import {
+  loadPreSalesBuyerListSummariesBatch,
+  type ConversationListSummary,
+  type PreSalesLastMessagePreview,
+} from '../../lib/conversationListSummaries.js'
+import {
   countPreSalesUnreadByConversationIds,
   getPublicReceiptMessageId,
   type PeerReadReceipt,
@@ -37,6 +42,7 @@ import {
   readMerchantActiveServicePeriod,
   readPeriodGroupLogicalState,
   readPeriodGroupLogicalStatesBatch,
+  type LogicalPeriodGroupState,
 } from '../customerServiceBilling/index.js'
 import { enqueueCsAiTaskInTx, supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 import {
@@ -292,8 +298,6 @@ export async function listBuyerConversations(
   query: { status: 'active' | 'closed' | 'all'; page?: number; pageSize?: number },
 ) {
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
-  const dbNow = await readDbClockTimestamp(prisma)
-
   const where: Prisma.PreSalesConversationWhereInput = {
     buyerUserId,
     ...(query.status === 'active'
@@ -303,22 +307,48 @@ export async function listBuyerConversations(
         : {}),
   }
 
-  const [rows, total] = await Promise.all([
-    prisma.preSalesConversation.findMany({
-      where,
-      include: PRE_SALES_CONVERSATION_INCLUDE,
-      orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-    prisma.preSalesConversation.count({ where }),
-  ])
+  // P1-02: read conversation rows, logical states, unread counts, previews, and receipts within a single
+  // REPEATABLE READ snapshot so concurrent merchant replies never yield torn status/unread/lastMessage state.
+  const { rows, total, logicalStates, serviceHours, unreadCounts, summaryMap } = await prisma.$transaction(
+    async (tx) => {
+      const [dbNow, rows, total, receiptsEnabled] = await Promise.all([
+        readDbClockTimestamp(tx),
+        tx.preSalesConversation.findMany({
+          where,
+          include: PRE_SALES_CONVERSATION_INCLUDE,
+          orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.preSalesConversation.count({ where }),
+        getSystemConfigValue('csReadReceiptsEnabled', tx),
+      ])
 
-  const [logicalStates, serviceHours, unreadCounts] = await Promise.all([
-    readPeriodGroupLogicalStatesBatch(prisma, rows.map((r) => r.servicePeriodGroupId), dbNow),
-    readMerchantCsServiceHoursBatch(prisma, rows.map((r) => r.merchantId)),
-    countPreSalesUnreadByConversationIds(prisma, buyerUserId, 'buyer', rows.map((r) => r.id)),
-  ])
+      if (rows.length === 0) {
+        return {
+          rows,
+          total,
+          logicalStates: new Map<number, LogicalPeriodGroupState>(),
+          serviceHours: new Map<number, string | null>(),
+          unreadCounts: new Map<number, number>(),
+          summaryMap: new Map<number, ConversationListSummary<PreSalesLastMessagePreview>>(),
+        }
+      }
+
+      const [logicalStates, serviceHours, unreadCounts, summaryMap] = await Promise.all([
+        readPeriodGroupLogicalStatesBatch(tx, rows.map((r) => r.servicePeriodGroupId), dbNow),
+        readMerchantCsServiceHoursBatch(tx, rows.map((r) => r.merchantId)),
+        countPreSalesUnreadByConversationIds(tx, buyerUserId, 'buyer', rows.map((r) => r.id)),
+        loadPreSalesBuyerListSummariesBatch(tx, {
+          conversations: rows,
+          receiptsEnabled: receiptsEnabled === 1,
+          receiptEffectiveAt: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+        }),
+      ])
+      return { rows, total, logicalStates, serviceHours, unreadCounts, summaryMap }
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+  )
 
   return {
     items: rows.map((conv) =>
@@ -327,6 +357,7 @@ export async function listBuyerConversations(
         logicalStates.get(conv.servicePeriodGroupId),
         serviceHours.get(conv.merchantId) ?? null,
         unreadCounts.get(conv.id) ?? 0,
+        summaryMap.get(conv.id) ?? { lastMessage: null, readByCounterparty: null },
       ),
     ),
     total,

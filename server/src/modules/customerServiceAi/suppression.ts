@@ -414,6 +414,14 @@ export async function applyDeterministicSuppression(params: {
           handoffEvent.id,
           { everyone: true },
         )
+      } else if (eventWritten) {
+        await tx.preSalesConversation.update({
+          where: { id: conv.id },
+          data: {
+            lastActivityAt: dbNow,
+            version: { increment: 1 },
+          },
+        })
       }
 
       await emitPreSalesCsSyncInTx(tx, conv, escalatedToHuman ? 'presales_ai_handoff' : 'presales_ai_suppressed')
@@ -517,6 +525,7 @@ export async function applyDeterministicSuppression(params: {
           claimedAt: null,
           claimExpiresAt: null,
           lastActivityAt: dbNow,
+          lastVisibleActivityAt: dbNow,
           version: { increment: 1 },
         },
       })
@@ -530,6 +539,15 @@ export async function applyDeterministicSuppression(params: {
       )
       await notifyMerchantSide(tx, ticket, 'support.ai_handoff_merchant', handoffEvent.id, {
         everyone: true,
+      })
+    } else if (eventWritten) {
+      await tx.supportTicket.update({
+        where: { id: ticket.id },
+        data: {
+          lastActivityAt: dbNow,
+          lastVisibleActivityAt: dbNow,
+          version: { increment: 1 },
+        },
       })
     }
 
