@@ -5739,8 +5739,7 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
         }
 
         if (mode === 'r802_manual_fail') {
-          if (r802FailStage === 'init') {
-            r802FailStage = 'hold_p2'
+          if (r802FailStage === 'init' && !cursor) {
             return route.fulfill({
               json: {
                 ...sliceBackend(ds21, null, limit),
@@ -5748,7 +5747,7 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
               },
             })
           }
-          if (r802FailStage === 'hold_p2' && cursor) {
+          if (r802FailStage === 'init' && cursor) {
             r802FailStage = 'bg_500'
             await new Promise<void>((res) => {
               releaseR802FailP2 = res
@@ -5784,8 +5783,7 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
         }
 
         // r802_manual_delayed_bg
-        if (r802DelayedStage === 'init') {
-          r802DelayedStage = 'hold_p2'
+        if (r802DelayedStage === 'init' && !cursor) {
           return route.fulfill({
             json: {
               ...sliceBackend(ds21, null, limit),
@@ -5793,7 +5791,7 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
             },
           })
         }
-        if (r802DelayedStage === 'hold_p2' && cursor) {
+        if (r802DelayedStage === 'init' && cursor) {
           r802DelayedStage = 'hold_bg'
           await new Promise<void>((res) => {
             releaseR802DelayedP2 = res
@@ -5831,8 +5829,9 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
     mode = 'r801_peak'
     summaryTotal = 20
     r801Stage = 'init'
+    const initSum1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
     await page.goto('/support?unreadOnly=true')
-    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await Promise.all([initSum1, expect(page.locator('[data-inbox-key]')).toHaveCount(20)])
     await page.evaluate(() => {
       window.scrollTo({ top: 500, behavior: 'auto' })
       const w = window as unknown as { __r801Saw101?: boolean; __r801Obs?: MutationObserver }
@@ -5877,11 +5876,13 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
     await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
 
     // 2) R8-02 (bg 500 + reconcile 500 + 2nd loadMore 500 + recovery 200): ZERO 21/20 mismatch!
+    await page.goto('about:blank')
     mode = 'r802_manual_fail'
     summaryTotal = 21
     r802FailStage = 'init'
+    const initSum2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
     await page.goto('/support?unreadOnly=true')
-    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)
+    await Promise.all([initSum2, expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)])
     await page.evaluate(() => {
       const w = window as unknown as { __r802MaxRows?: number; __r802Obs?: MutationObserver }
       w.__r802MaxRows = document.querySelectorAll('[data-inbox-key]').length
@@ -5927,11 +5928,13 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
     expect(r802FailMaxRows, 'R8-02 fail/retry: must NEVER show 21 unread rows alongside summary 20').toBeLessThanOrEqual(20)
 
     // 3) R8-02 (all-200 delayed bg refresh): ZERO transient 21/20 mismatch!
+    await page.goto('about:blank')
     mode = 'r802_manual_delayed_bg'
     summaryTotal = 21
     r802DelayedStage = 'init'
+    const initSum3 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
     await page.goto('/support?unreadOnly=true')
-    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)
+    await Promise.all([initSum3, expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)])
     await page.evaluate(() => {
       const w = window as unknown as { __r802DelayMax?: number; __r802DelayObs?: MutationObserver }
       w.__r802DelayMax = document.querySelectorAll('[data-inbox-key]').length
@@ -5970,6 +5973,10 @@ test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch 
     })
     expect(r802DelayMax, 'R8-02 delayed bg: ZERO transient 21/20 mismatch').toBeLessThanOrEqual(20)
   } finally {
+    releaseR801P1?.()
+    releaseR802FailP2?.()
+    releaseR802DelayedP2?.()
+    releaseR802DelayedBg?.()
     await ctx.close()
   }
 })
@@ -6154,8 +6161,7 @@ test('Phase 2 PR 5 R10: same-dispatch unread peak rejects stale bg batch and fai
         }
 
         // r902_rebound
-        if (r902Stage === 'init') {
-          r902Stage = 'hold_p2'
+        if (r902Stage === 'init' && !cursor) {
           return route.fulfill({
             json: {
               ...sliceBackend(ds21Old, null, limit),
@@ -6163,7 +6169,7 @@ test('Phase 2 PR 5 R10: same-dispatch unread peak rejects stale bg batch and fai
             },
           })
         }
-        if (r902Stage === 'hold_p2' && cursor) {
+        if (r902Stage === 'init' && cursor) {
           r902Stage = 'bg_skip_or_500'
           await new Promise<void>((res) => {
             releaseR902P2 = res
@@ -6245,10 +6251,12 @@ test('Phase 2 PR 5 R10: same-dispatch unread peak rejects stale bg batch and fai
     // 2) R9-02: Held manual page 2 -> unchanged 21 summary advances appliedSeq -> page 2 returns 20 ->
     //    top reconcile fails 500 -> rebound arrival #102 restores total 21 -> 2nd Load More MUST start
     //    from top (NO cursor!), drop #101, show #102 & #19 cleanly!
+    await page.goto('about:blank')
     mode = 'r902_rebound'
     r902Stage = 'init'
+    const initSumR902 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
     await page.goto('/support?unreadOnly=true')
-    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)
+    await Promise.all([initSumR902, expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)])
     await page.evaluate(() => {
       const w = window as unknown as { __r902BadMix?: boolean; __r902Obs?: MutationObserver }
       w.__r902BadMix = false
@@ -6297,6 +6305,9 @@ test('Phase 2 PR 5 R10: same-dispatch unread peak rejects stale bg batch and fai
     expect(r902ReboundRequestHadCursor, 'R9-02: 2nd Load More must start from top (no cursor)').toBe(false)
     expect(r902BadMix, 'R9-02: stale #101 must NEVER coexist with appended #19').toBe(false)
   } finally {
+    releaseSameDispatchSummary?.()
+    releaseR901P1?.()
+    releaseR902P2?.()
     await ctx.close()
   }
 })
