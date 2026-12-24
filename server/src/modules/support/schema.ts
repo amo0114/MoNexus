@@ -116,6 +116,45 @@ export const listMineQuerySchema = z.object({
   pageSize: z.coerce.number().int().positive().optional(),
 })
 
+export const INBOX_CHANNELS = ['all', 'pre_sales', 'after_sales', 'platform'] as const
+export type InboxChannelFilter = (typeof INBOX_CHANNELS)[number]
+export const INBOX_STATUSES = ['all', 'active', 'closed'] as const
+export type InboxStatusFilter = (typeof INBOX_STATUSES)[number]
+
+function strictQueryBoolean() {
+  return z.preprocess(
+    (v) => (v === undefined ? false : v === 'true' ? true : v === 'false' ? false : v),
+    z.boolean({ message: '布尔字段仅接受 true 或 false' }),
+  )
+}
+
+function strictInboxLimit() {
+  return z.preprocess(
+    (v) => {
+      if (v === undefined) return 20
+      if (typeof v === 'string' && /^\d+$/.test(v)) return Number(v)
+      return v
+    },
+    z.number({ message: '每页数量必须是 1–50 的整数' }).int('每页数量必须是整数').min(1, '每页数量至少为 1').max(50, '每页数量最多为 50'),
+  )
+}
+
+export const inboxQuerySchema = z.object({
+  channel: z.enum(INBOX_CHANNELS).default('all'),
+  status: z.enum(INBOX_STATUSES).default('all'),
+  unreadOnly: strictQueryBoolean(),
+  q: z
+    .string()
+    .max(200, '搜索关键词过长')
+    .refine((s) => !s.includes('\u0000'), '搜索关键词包含无效字符')
+    .transform((s) => s.trim())
+    .pipe(z.string().max(100, '搜索关键词最多 100 字'))
+    .optional(),
+  limit: strictInboxLimit(),
+  cursor: z.string().min(1, '游标参数无效').max(512, '游标参数无效').optional(),
+})
+export type InboxQueryInput = z.infer<typeof inboxQuerySchema>
+
 export const adminListQuerySchema = z.object({
   status: z.enum([...TICKET_STATUSES, 'active', 'all']).default('active'),
   assignee: z.enum(['me', 'unassigned', 'all']).default('all'),

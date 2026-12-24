@@ -20,6 +20,7 @@ import {
   createConversationSchema,
   createTicketSchema,
   detailQuerySchema,
+  inboxQuerySchema,
   joinStaffSchema,
   markReadSchema,
   merchantAssignSchema,
@@ -42,6 +43,7 @@ const params = { params: ticketNoParamSchema }
 // Authorization runs before multer so unauthenticated uploads are never buffered.
 router.use(authenticate, requireActiveUser)
 router.get('/unread-summary', controller.unreadSummary)
+router.get('/inbox', validate({ query: inboxQuerySchema }), controller.inbox)
 router.get('/tickets', validate({ query: listMineQuerySchema }), controller.list)
 router.post('/tickets', requireVerifiedEmail, parseAttachments, validate({ body: createTicketSchema }), controller.create)
 router.get('/tickets/:ticketNo', validate({ ...params, query: detailQuerySchema }), controller.detail)
