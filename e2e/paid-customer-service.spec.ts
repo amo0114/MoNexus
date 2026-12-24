@@ -8059,3 +8059,370 @@ test('Phase 2 PR 5 R15: in-flight background peak 42 guards concurrent manual pa
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R16: cross-batch peak drop (42 -> 500 -> 41 -> rebound 42) blocks stale append across both navbar variants and post-commit Load More recovers unfetched top arrivals when hasMore=true', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6216,
+    email: 'pr5-r16@test.local',
+    nickname: 'R15跨批峰值下降与顶部到达补齐测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6216, role: 'user', sid: 'sid-pr5-r16', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R16-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R16-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 92_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 12, 0, 0)
+  const base41 = Array.from({ length: 41 }, (_, i) => makeRow(700 + i, `R16项 ${i}`, baseTs - i * 60_000))
+  const base40 = base41.slice(0, 40)
+  const row101 = makeRow(101, 'R16已读101', baseTs + 120_000)
+  const row102 = makeRow(102, 'R16新到102', baseTs + 180_000)
+  const row103 = makeRow(103, 'R16反弹103', baseTs + 240_000)
+  const ds41Old = [row101, ...base40]
+  const ds42BatchA = [row102, row101, ...base40]
+  const ds41BatchB = [row102, ...base40]
+  const ds42Rebound = [row103, row102, ...base40]
+
+  const ds42InitPost = [row101, ...base41]
+  const ds41MidPost = [...base41]
+  const ds42TopPost = [row102, ...base41]
+
+  let mode: 'r1501_nav500' | 'r1501_nav42' | 'r1502_postclick' = 'r1501_nav500'
+  let stage: 'init' | 'batch_a_p1' | 'batch_a_p2_500' | 'batch_b_p1' | 'batch_b_p2_hold' | 'fresh' | 'post_bg_p1' | 'post_bg_p2' = 'init'
+  let holdBatchBNav = false
+  let releaseBatchBNav: (() => void) | null = null
+  let releaseBatchBP2: (() => void) | null = null
+  let sawCursor738InR1501 = false
+  let r1502FirstClickHadCursor: boolean | null = null
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        if (holdBatchBNav) {
+          holdBatchBNav = false
+          await new Promise<void>((res) => {
+            releaseBatchBNav = res
+          })
+          if (mode === 'r1501_nav500') {
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'nav500' } } })
+          }
+          return route.fulfill({
+            json: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+          })
+        }
+        const total = mode === 'r1502_postclick' ? (stage === 'post_bg_p1' ? 41 : 42) : 41
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+        const decoded = decodeBackendCursor(cursor)
+
+        if (mode === 'r1501_nav500' || mode === 'r1501_nav42') {
+          if (stage === 'init') {
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds41Old, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+              },
+            })
+          }
+          if (stage === 'batch_a_p1' && !cursor) {
+            stage = 'batch_a_p2_500'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds42BatchA, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+              },
+            })
+          }
+          if (stage === 'batch_a_p2_500' && decoded?.id === 717) {
+            stage = 'batch_b_p1'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'batchA p2 500' } } })
+          }
+          if (stage === 'batch_b_p1' && !cursor) {
+            stage = 'batch_b_p2_hold'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds41BatchB, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+              },
+            })
+          }
+          if (stage === 'batch_b_p2_hold' && decoded?.id === 718) {
+            await new Promise<void>((res) => {
+              releaseBatchBP2 = res
+            })
+            stage = 'fresh'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'batchB p2 500' } } })
+          }
+          if (stage === 'batch_b_p2_hold' && decoded?.id === 738) {
+            sawCursor738InR1501 = true
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds42Rebound, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+            },
+          })
+        }
+
+        // r1502_postclick
+        if (stage === 'init') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds42InitPost, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+            },
+          })
+        }
+        if (stage === 'post_bg_p1' && !cursor) {
+          stage = 'post_bg_p2'
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds41MidPost, null, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+            },
+          })
+        }
+        if (stage === 'post_bg_p2' && decoded?.id === 719) {
+          stage = 'fresh'
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds41MidPost, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+            },
+          })
+        }
+        if (r1502FirstClickHadCursor === null) {
+          r1502FirstClickHadCursor = Boolean(cursor)
+        }
+        return route.fulfill({
+          json: {
+            ...sliceBackend(ds42TopPost, cursor, limit),
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R15-01: Batch A sees 42 -> p2 500 -> Batch B sees 41 -> #103 rebounds 42 (both nav500 & nav42) ->
+    //    ZERO #738 cursor, ZERO #101 + #739 mix, final 42 rows headed by #103 with #102 present!
+    for (const variant of ['r1501_nav500', 'r1501_nav42'] as const) {
+      mode = variant
+      stage = 'init'
+      holdBatchBNav = false
+      releaseBatchBNav = null
+      releaseBatchBP2 = null
+      sawCursor738InR1501 = false
+
+      const initSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      await page.goto('/support?unreadOnly=true')
+      await Promise.all([
+        initSum,
+        expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+      ])
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+      await expect(page.locator('[data-inbox-key="support:738"]')).toHaveCount(1)
+
+      await page.evaluate(() => {
+        const w = window as unknown as { __r1501BadMix?: boolean; __r1501Obs?: MutationObserver }
+        w.__r1501BadMix = false
+        w.__r1501Obs?.disconnect()
+        w.__r1501Obs = new MutationObserver(() => {
+          if (
+            document.querySelector('[data-inbox-key="support:101"]')
+            && document.querySelector('[data-inbox-key="support:739"]')
+          ) {
+            w.__r1501BadMix = true
+          }
+        })
+        w.__r1501Obs.observe(document.body, { childList: true, subtree: true })
+      })
+
+      // Batch A: page 1 returns 42, page 2 fails 500
+      stage = 'batch_a_p1'
+      const batchAFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+      const batchANav = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await Promise.all([batchAFail, batchANav])
+
+      // Batch B: page 1 returns 41 (cross-batch drop 42 -> 41!), page 2 (#718) held, nav held
+      holdBatchBNav = true
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await expect.poll(() => releaseBatchBNav !== null && releaseBatchBP2 !== null).toBe(true)
+
+      const navBSettled = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      releaseBatchBNav!()
+      await navBSettled
+
+      // Click Load More while Batch B page 2 is held -> MUST NOT send stale #738 cursor!
+      await page.getByTestId('support-inbox-load-more').click()
+      await page.waitForTimeout(80)
+      expect(sawCursor738InR1501, `R15-01 (${variant}): must NOT send stale cursor #738`).toBe(false)
+      await expect(page.locator('[data-inbox-key="support:739"]')).toHaveCount(0)
+
+      // Release Batch B page 2 (500) -> coalesced top reconciliation renders 42 rows headed by #103!
+      const batchBFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+      releaseBatchBP2!()
+      await batchBFail
+
+      await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+      await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1)
+      await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(0)
+      await expect(page.locator('[data-inbox-key="support:739"]')).toHaveCount(1)
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+      await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:103')
+
+      const badMix = await page.evaluate(() => {
+        const w = window as unknown as { __r1501BadMix?: boolean; __r1501Obs?: MutationObserver }
+        w.__r1501Obs?.disconnect()
+        return Boolean(w.__r1501BadMix)
+      })
+      expect(badMix, `R15-01 (${variant}): stale #101 must NEVER coexist with #739`).toBe(false)
+    }
+
+    // 2) R15-02: bg commits 40 rows (#700..#739, hasMore=true, snapshotHasUnfetchedTopArrival=true),
+    //    then user clicks Load More -> starts from top (zero cursor!), renders 42 rows headed by #102 ending at #740!
+    mode = 'r1502_postclick'
+    stage = 'init'
+    r1502FirstClickHadCursor = null
+    const initSumPost = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSumPost,
+      expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+    ])
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+    stage = 'post_bg_p1'
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(0, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:739"]')).toHaveCount(1)
+    await expect(page.getByTestId('support-inbox-load-more')).toBeVisible()
+
+    // Click Load More AFTER bg commits -> MUST reconcile from top (no cursor!) and surface #102 + #740!
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:740"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:102')
+    await expect(page.locator('[data-inbox-key]').last()).toHaveAttribute('data-inbox-key', 'support:740')
+    expect(r1502FirstClickHadCursor, 'R15-02: post-commit Load More must top-reconcile with NO cursor').toBe(false)
+  } finally {
+    releaseBatchBNav?.()
+    releaseBatchBP2?.()
+    await ctx.close()
+  }
+})

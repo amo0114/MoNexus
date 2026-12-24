@@ -4246,4 +4246,233 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       r.unmount()
     }
   })
+
+  it('R16 R15-01 & R15-02: cross-batch peak drop (42 -> 500 -> 41 -> rebound 42) latches invalidation across both navbar variants, and post-commit Load More reconciles confirmed unfetched top arrivals when hasMore=true', async () => {
+    const base41 = Array.from({ length: 41 }, (_, i) => makeRow(700 + i, { title: `R15跨批项 ${i}` }))
+    const base40 = base41.slice(0, 40)
+    const row101 = makeRow(101, {
+      key: 'support:101',
+      sourceId: 101,
+      title: 'R15跨批已读 #101',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const row102 = makeRow(102, {
+      key: 'support:102',
+      sourceId: 102,
+      title: 'R15跨批新到 #102',
+      lastVisibleActivityAt: '2026-12-24T10:05:00.000Z',
+    })
+    const row103 = makeRow(103, {
+      key: 'support:103',
+      sourceId: 103,
+      title: 'R15跨批反弹 #103',
+      lastVisibleActivityAt: '2026-12-24T10:10:00.000Z',
+    })
+    const ds41Old = [row101, ...base40]
+    const ds42BatchA = [row102, row101, ...base40]
+    const ds41BatchB = [row102, ...base40]
+    const ds42Rebound = [row103, row102, ...base40]
+
+    // 1) R15-01: Batch A page 1 sees 42 then page 2 fails 500; #101 read -> Batch B page 1 sees 41
+    //    (MUST latch cross-batch 42 -> 41 drop immediately!), page 2 held; #103 arrives rebounding to 42;
+    //    test BOTH Batch B navbar=500 AND Batch B navbar=42 -> Load More MUST NOT issue #738 cursor!
+    for (const batchBNavbarMode of ['fail500', 'return42'] as const) {
+      vi.resetAllMocks()
+      const heldBatchBP2 = deferred<UnifiedInboxResponse>()
+      const heldBatchBNav = deferred<{
+        preSalesUnread: number
+        afterSalesUnread: number
+        platformTicketUnread: number
+        totalUnread: number
+      }>()
+      supportApi.getSupportUnreadSummary.mockImplementationOnce(() => heldBatchBNav.promise)
+      supportApi.listSupportInbox
+        // Calls 1 & 2: initial 2 pages (40/41 incl. #101, ending at #738)
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Call 3: Batch A page 1 observes peak 42 (#102 + #101)
+        .mockResolvedValueOnce(inboxResponse(ds42BatchA.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42BatchA[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        // Call 4: Batch A page 2 fails 500
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '批次A页2失败' } } } })
+        // Call 5: Batch B page 1 returns 41 (#102, excluding #101) -> MUST latch cross-batch 42 -> 41 drop!
+        .mockResolvedValueOnce(inboxResponse(ds41BatchB.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41BatchB[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Call 6: Batch B page 2 held (later rejects 500)
+        .mockImplementationOnce(() => heldBatchBP2.promise)
+        // Calls 7..9: coalesced 3-page top reconciliation returns ds42Rebound (42 rows headed by #103)
+        .mockResolvedValueOnce(inboxResponse(ds42Rebound.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Rebound[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Rebound.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Rebound[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Rebound.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R15跨批已读 #101') && text.includes('R15跨批项 39')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R15跨批已读 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R15跨批项 38')).toBeInTheDocument()
+
+      // Batch A: page 1 sees 42, page 2 fails 500
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+
+      // Batch B: page 1 sees 41 (cross-batch 42 -> 41 drop!), page 2 held
+      let pendingNav!: Promise<void>
+      await act(async () => {
+        pendingNav = useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(6))
+
+      // #103 arrives rebounding total to 42; settle Batch B navbar
+      await act(async () => {
+        if (batchBNavbarMode === 'fail500') {
+          heldBatchBNav.reject({ response: { status: 500 } })
+        } else {
+          heldBatchBNav.resolve({ preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 })
+        }
+        await pendingNav
+      })
+
+      // Click Load More while Batch B page 2 is held -> MUST NOT send stale #738 cursor!
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(6)
+      expect(screen.queryByText('R15跨批项 39')).toBeNull()
+
+      // Fail Batch B page 2 (500) -> coalesced top reconciliation fetches 42 rows headed by #103!
+      await act(async () => {
+        heldBatchBP2.reject({ response: { status: 500, data: { error: { message: '批次B页2失败' } } } })
+      })
+
+      expect(await screen.findByText('R15跨批反弹 #103')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R15跨批已读 #101')).toBeNull())
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42))
+      obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        7,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, `R15-01 (${batchBNavbarMode}): ZERO #101 + #739 coexistence`).toBe(false)
+      expect(screen.getByText('R15跨批新到 #102')).toBeInTheDocument()
+      expect(screen.getByText('R15跨批项 39')).toBeInTheDocument()
+      r.unmount()
+    }
+
+    // 2) R15-02: bg commits 2 pages with hasMore=true and confirmed unfetched top arrival (p1=41, p2=42);
+    //    user clicks Load More AFTER bg commits -> MUST top-reconcile from page 1 (NO #739 cursor!) ->
+    //    42 rows headed by #102 ending at #740!
+    {
+      vi.resetAllMocks()
+      const ds42Init = [row101, ...base41]
+      const ds41Mid = [...base41]
+      const ds42Top = [row102, ...base41]
+      supportApi.listSupportInbox
+        // Calls 1 & 2: initial 2 pages (40/42 incl. #101)
+        .mockResolvedValueOnce(inboxResponse(ds42Init.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Init[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Init.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Init[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        // Call 3: bg page 1 returns 41 (#700..#719, #101 gone)
+        .mockResolvedValueOnce(inboxResponse(ds41Mid.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Mid[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Call 4: bg page 2 returns #720..#739 with summary 42 & hasMore=true (top arrival #102!)
+        .mockResolvedValueOnce(inboxResponse(ds41Mid.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Mid[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        // Calls 5..7: post-commit Load More starts from top (NO #739 cursor!) -> 42 rows headed by #102!
+        .mockResolvedValueOnce(inboxResponse(ds42Top.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Top[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Top.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Top[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Top.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R15跨批已读 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R15跨批项 38')).toBeInTheDocument()
+
+      // Wait for bg commit (40 rows #700..#739, hasMore=true, snapshotHasUnfetchedTopArrival=true)
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(screen.queryByText('R15跨批已读 #101')).toBeNull())
+      expect(screen.getByTestId('support-inbox-load-more')).toBeInTheDocument()
+
+      // Click Load More AFTER bg commits -> MUST top-reconcile (Call 5 has NO cursor!) and include #102 + #740!
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R15跨批新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42))
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        5,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(screen.getByText('R15跨批项 40')).toBeInTheDocument()
+      r.unmount()
+    }
+  })
 })

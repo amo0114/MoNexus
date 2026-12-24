@@ -613,6 +613,7 @@ export default function SupportPage() {
     let batchPeakUnread: SupportUnreadSummary | null = null
     let pagePeakBeforeRequest: SupportUnreadSummary | null = null
     let intraBatchUnreadDecreased = false
+    let crossBatchPeakDecreased = false
     const startLoadMoreCommitSeq = loadMoreCommitSeqRef.current
     const isStillValid = () => {
       if (reqGen !== queryGenRef.current) return false
@@ -623,9 +624,9 @@ export default function SupportPage() {
     const recordObservedPeakForRenderedSnapshot = (
       obs: SupportUnreadSummary,
       obsToken: number,
-    ): void => {
+    ): boolean => {
       const rendered = inboxStateRef.current
-      if (!rendered || rendered.sessionKey !== reqSessionKey || rendered.queryKey !== reqQueryKey) return
+      if (!rendered || rendered.sessionKey !== reqSessionKey || rendered.queryKey !== reqQueryKey) return false
       const epoch = refreshEpochRef.current
       const prev = observedSnapshotPeakRef.current
       const sameEpoch =
@@ -634,17 +635,20 @@ export default function SupportPage() {
         && prev.queryKey === reqQueryKey
         && prev.refreshEpoch === epoch
       const basePeak = sameEpoch ? prev.peak : rendered.snapshotUnreadSummary
+      const decreasedBelowPriorPeak = sameEpoch && hasAnyUnreadDecrease(prev.peak, obs)
       const merged = mergePeakUnreadSummary(basePeak, obs)
       const peakAdvanced = hasAnyUnreadDecrease(merged, basePeak)
-      if (!sameEpoch && !peakAdvanced) return
-      observedSnapshotPeakRef.current = {
-        sessionKey: reqSessionKey,
-        queryKey: reqQueryKey,
-        refreshEpoch: epoch,
-        peak: merged,
-        peakToken: peakAdvanced || !sameEpoch ? obsToken : prev.peakToken,
-        peakCommitVersion: peakAdvanced || !sameEpoch ? getSupportUnreadCommitVersion() : prev.peakCommitVersion,
+      if (sameEpoch || peakAdvanced) {
+        observedSnapshotPeakRef.current = {
+          sessionKey: reqSessionKey,
+          queryKey: reqQueryKey,
+          refreshEpoch: epoch,
+          peak: merged,
+          peakToken: peakAdvanced || !sameEpoch ? obsToken : prev.peakToken,
+          peakCommitVersion: peakAdvanced || !sameEpoch ? getSupportUnreadCommitVersion() : prev.peakCommitVersion,
+        }
       }
+      return decreasedBelowPriorPeak
     }
     const isUnreadSnapshotStale = (): boolean => {
       // R7-02 / R8-01 / R9-01: Direct intra-batch evidence that a later page observed fewer unread
@@ -730,7 +734,7 @@ export default function SupportPage() {
       return false
     }
     const hasDemonstratedBatchUnreadDecrease = (): boolean => {
-      if (intraBatchUnreadDecreased) return true
+      if (intraBatchUnreadDecreased || crossBatchPeakDecreased) return true
       if (batchStartUnreadToken > 0 && hasSupportUnreadDecreasedSince(batchStartUnreadToken)) return true
       if (hasSupportUnreadDecreasedSinceCommitVersion(startCommitVersion)) return true
       const latestSummary = useAppStore.getState().supportUnreadSummary
@@ -910,7 +914,9 @@ export default function SupportPage() {
 
       batchStartSummary = { ...firstPage.unreadSummary }
       batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, firstPage.unreadSummary)
-      recordObservedPeakForRenderedSnapshot(firstPage.unreadSummary, batchStartUnreadToken)
+      if (recordObservedPeakForRenderedSnapshot(firstPage.unreadSummary, batchStartUnreadToken)) {
+        crossBatchPeakDecreased = true
+      }
       if (abortIfStaleBatch()) return
       if (
         !selfLatchedInvalidation
@@ -1039,7 +1045,9 @@ export default function SupportPage() {
           intraBatchUnreadDecreased = true
         }
         batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, nextPage.unreadSummary)
-        recordObservedPeakForRenderedSnapshot(nextPage.unreadSummary, pageStartUnreadToken)
+        if (recordObservedPeakForRenderedSnapshot(nextPage.unreadSummary, pageStartUnreadToken)) {
+          crossBatchPeakDecreased = true
+        }
         if (abortIfStaleBatch()) return
 
         const beforeLen = combinedItems.length
@@ -1273,12 +1281,16 @@ export default function SupportPage() {
     setLoadingMore(true)
     setLoadMoreError(null)
 
-    // R8-02 / R14-01: If the currently rendered pages were already invalidated by a demonstrated
-    // unread decrease, NEVER append another page onto them (even after an earlier reconciliation
-    // 500); latch monotonic invalidation if not yet latched so any older in-flight background batch
-    // aborts cleanly, and require top reconciliation first.
-    if (isSnapshotInvalidatedByUnread(current)) {
-      if (snapshotInvalidationSeqRef.current === reconciledInvalidationSeqRef.current) {
+    // R8-02 / R14-01 / R15-02: If the currently rendered pages were already invalidated by a
+    // demonstrated unread decrease OR have a confirmed unfetched top-of-list arrival, NEVER append
+    // onto them via the old cursor; latch monotonic invalidation when invalidated so older in-flight
+    // background batches abort cleanly, and require top reconciliation covering `loadedPages + 1`.
+    const invalidatedBeforeRequest = isSnapshotInvalidatedByUnread(current)
+    if (invalidatedBeforeRequest || current.snapshotHasUnfetchedTopArrival) {
+      if (
+        invalidatedBeforeRequest
+        && snapshotInvalidationSeqRef.current === reconciledInvalidationSeqRef.current
+      ) {
         snapshotInvalidationSeqRef.current += 1
       }
       try {
@@ -1414,27 +1426,37 @@ export default function SupportPage() {
           reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
         }
       } else {
-        loadMoreCommitSeqRef.current += 1
-        syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
-        const nextCommitVersion = getSupportUnreadCommitVersion()
-        setInboxState((prev) => {
-          if (!prev || prev.sessionKey !== reqSessionKey || prev.queryKey !== reqQueryKey || !prev.hasMore) {
-            return prev
-          }
-          const nextState: ScopedInboxState = {
-            sessionKey: reqSessionKey,
-            queryKey: reqQueryKey,
-            items: appendInboxPage(prev.items, next.items),
-            nextCursor: next.nextCursor,
-            hasMore: next.hasMore,
-            loadedPages: prev.loadedPages + 1,
-            snapshotUnreadSummary: mergePeakUnreadSummary(prev.snapshotUnreadSummary, next.unreadSummary),
-            snapshotUnreadToken: unreadToken,
-            snapshotCommitVersion: nextCommitVersion,
-          }
-          inboxStateRef.current = nextState
-          return nextState
-        })
+        const manualHasUnfetchedTopArrival = hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotUnreadSummary)
+        if (!next.hasMore && manualHasUnfetchedTopArrival) {
+          // R15-02 (manual twin): Reaching cursor exhaustion (`hasMore: false`) while unreadSummary
+          // strictly increased above the rendered snapshot proves a new top-of-list arrival was
+          // missed by earlier pages. Top-reconcile instead of stranding it with "加载更多" hidden.
+          syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
+          reconcileMinPages = Math.max(latest.loadedPages + 1, startLoadedPages + 1)
+        } else {
+          loadMoreCommitSeqRef.current += 1
+          syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
+          const nextCommitVersion = getSupportUnreadCommitVersion()
+          setInboxState((prev) => {
+            if (!prev || prev.sessionKey !== reqSessionKey || prev.queryKey !== reqQueryKey || !prev.hasMore) {
+              return prev
+            }
+            const nextState: ScopedInboxState = {
+              sessionKey: reqSessionKey,
+              queryKey: reqQueryKey,
+              items: appendInboxPage(prev.items, next.items),
+              nextCursor: next.nextCursor,
+              hasMore: next.hasMore,
+              loadedPages: prev.loadedPages + 1,
+              snapshotUnreadSummary: mergePeakUnreadSummary(prev.snapshotUnreadSummary, next.unreadSummary),
+              snapshotUnreadToken: unreadToken,
+              snapshotCommitVersion: nextCommitVersion,
+              snapshotHasUnfetchedTopArrival: prev.snapshotHasUnfetchedTopArrival || manualHasUnfetchedTopArrival,
+            }
+            inboxStateRef.current = nextState
+            return nextState
+          })
+        }
       }
     } catch (err) {
       if (
