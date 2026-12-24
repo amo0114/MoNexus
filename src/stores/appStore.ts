@@ -246,6 +246,8 @@ interface AppState {
   refreshSupportUnread: () => Promise<void>
   /** Reserve a monotonic request-start token so older in-flight inbox/summary responses cannot clobber newer ones. */
   beginSupportUnreadRequest: () => number
+  /** True when a newer unread summary (from refreshSupportUnread or inbox sync) has already committed past `requestToken`. */
+  isSupportUnreadRequestStale: (requestToken: number) => boolean
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
 }
@@ -769,6 +771,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
     supportUnreadRequestSeq += 1
     return supportUnreadRequestSeq
   },
+
+  isSupportUnreadRequestStale: (requestToken) => requestToken < supportUnreadAppliedSeq,
 
   syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
     const authState = useAuthStore.getState()

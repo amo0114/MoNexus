@@ -3711,8 +3711,7 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
     }
   }
 
-  const page1Items = Array.from({ length: 18 }, (_, idx) => makeInboxRow(idx))
-  const page2Items = [makeInboxRow(18), makeInboxRow(19)]
+  const allBaseItems = Array.from({ length: 42 }, (_, idx) => makeInboxRow(idx))
   const realtimeNewItem = makeInboxRow(0, {
     key: 'pre_sales:999',
     sourceType: 'pre_sales',
@@ -3738,6 +3737,16 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
 
   let injectRealtimeArrival = false
   const inboxRequests: Array<Record<string, string>> = []
+
+  const waitForSupportEntranceAnimations = async () => {
+    await page.evaluate(async () => {
+      const root = document.querySelector('[data-testid="support-page"]')
+      if (!root) return
+      const anims = root.getAnimations({ subtree: true })
+      await Promise.all(anims.map((a) => a.finished.catch(() => {})))
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    })
+  }
 
   try {
     await page.addInitScript(({ token, user }) => {
@@ -3768,18 +3777,13 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
         const unreadOnly = url.searchParams.get('unreadOnly') === 'true'
         const q = (url.searchParams.get('q') ?? '').trim()
         const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
 
         const baseSummary = injectRealtimeArrival
           ? { preSalesUnread: 3, afterSalesUnread: 1, platformTicketUnread: 1, totalUnread: 5 }
           : { preSalesUnread: 1, afterSalesUnread: 1, platformTicketUnread: 1, totalUnread: 3 }
 
-        if (cursor === 'cursor-p1') {
-          return route.fulfill({
-            json: { items: page2Items, nextCursor: null, hasMore: false, unreadSummary: baseSummary },
-          })
-        }
-
-        const source = injectRealtimeArrival ? [realtimeNewItem, ...page1Items] : page1Items
+        const source = injectRealtimeArrival ? [realtimeNewItem, ...allBaseItems] : allBaseItems
         const filtered = source.filter((item) => {
           if (ch !== 'all' && item.channel !== ch) return false
           if (st === 'active' && item.status === 'closed') return false
@@ -3789,11 +3793,21 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
           return true
         })
 
-        const hasMore = !q && ch === 'all' && st === 'all' && !unreadOnly
+        let startIdx = 0
+        if (cursor) {
+          const m = /^after:(.+)$/.exec(cursor)
+          if (m) {
+            const found = filtered.findIndex((item) => item.key === m[1])
+            startIdx = found >= 0 ? found + 1 : filtered.length
+          }
+        }
+        const slice = filtered.slice(startIdx, startIdx + limit)
+        const hasMore = startIdx + limit < filtered.length
+        const nextCursor = hasMore && slice.length > 0 ? `after:${slice[slice.length - 1].key}` : null
         return route.fulfill({
           json: {
-            items: filtered.slice(0, 18),
-            nextCursor: hasMore ? 'cursor-p1' : null,
+            items: slice,
+            nextCursor,
             hasMore,
             unreadSummary: baseSummary,
           },
@@ -3805,9 +3819,10 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
     // 1. Open /support -> unified multi-channel list + channel unread pills
     await page.goto('/support')
     await expect(page.getByTestId('support-im-list')).toBeVisible()
+    await waitForSupportEntranceAnimations()
     await expect(page.getByTestId('support-channel-all')).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('support-all-unread')).toHaveText('3')
-    await expect(page.locator('[data-inbox-key]')).toHaveCount(18)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
 
     // 2. Scroll down, then trigger realtime arrival (via visibilitychange -> all.visible invalidation):
     //    Anchor row MUST stay at exact same viewport pixel AND clickable "有新消息" pill appears!
@@ -3834,9 +3849,9 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(48)
     await expect(page.locator('[data-inbox-key]').first()).toContainText('实时新到旗舰店')
 
-    // 3. Cursor load-more appends page 2 cleanly
+    // 3. Cursor load-more appends remaining tail page cleanly
     await page.getByTestId('support-inbox-load-more').click()
-    await expect(page.locator('[data-inbox-key="pre_sales:118"]')).toBeVisible()
+    await expect(page.locator('[data-inbox-key="support:141"]')).toBeVisible()
     await expect(page.getByTestId('support-inbox-load-more')).toHaveCount(0)
 
     // 4. Channel switching (平台)
@@ -3850,7 +3865,7 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
     await expect(page.locator('[data-inbox-key]')).toHaveCount(1)
     await expect(page.locator('[data-inbox-key]').first()).toContainText('实时新到旗舰店')
     await page.getByTestId('support-inbox-search-clear').click()
-    await expect(page.locator('[data-inbox-key]')).toHaveCount(18)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
 
     // 6. Compact filter sheet (进行中 + 只看未读) -> applies cleanly -> active chips + 1-tap reset
     await page.getByTestId('support-inbox-filter-btn').click()
@@ -3940,10 +3955,23 @@ test('Phase 2 PR 5 R2: gap-free >1-page arrival bridging, removal scroll stabili
   const baseTs = Date.UTC(2026, 11, 24, 4, 0, 0)
   const oldRows = Array.from({ length: 46 }, (_, i) => makeRow(100 + i, `存量店铺 ${i}`, baseTs - i * 60_000))
   const arrivalRows = Array.from({ length: 21 }, (_, i) => makeRow(500 + i, `爆发新会话 ${i}`, baseTs + (25 - i) * 60_000))
+  const deepActiveRows = Array.from({ length: 160 }, (_, i) => makeRow(1000 + i, `深度进行中 ${i}`, baseTs - i * 60_000))
 
-  let mode: 'old46' | 'burst67' | 'unreadRemoval' = 'old46'
+  let mode: 'old46' | 'burst67' | 'unreadRemoval' | 'bottomArrival' | 'deep160' | 'page2Update' = 'old46'
   let row0MarkedRead = false
+  let injectBottomArrival = false
+  let row25Updated = false
   const seenQueries: Array<Record<string, string>> = []
+
+  const waitForSupportEntranceAnimations = async () => {
+    await page.evaluate(async () => {
+      const root = document.querySelector('[data-testid="support-page"]')
+      if (!root) return
+      const anims = root.getAnimations({ subtree: true })
+      await Promise.all(anims.map((a) => a.finished.catch(() => {})))
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    })
+  }
 
   try {
     await page.addInitScript(({ token, user }) => {
@@ -3975,7 +4003,17 @@ test('Phase 2 PR 5 R2: gap-free >1-page arrival bridging, removal scroll stabili
           ? [...arrivalRows, ...oldRows]
           : mode === 'unreadRemoval' && row0MarkedRead
             ? oldRows.slice(1)
-            : oldRows
+            : mode === 'bottomArrival'
+              ? (injectBottomArrival ? [arrivalRows[0], ...oldRows] : oldRows)
+              : mode === 'deep160'
+                ? deepActiveRows
+                : mode === 'page2Update'
+                  ? oldRows.slice(0, 40).map((row, idx) =>
+                      idx === 25 && row25Updated
+                        ? { ...row, unreadCount: 0, readByCounterparty: true }
+                        : row,
+                    )
+                  : oldRows
 
         if (q) {
           dataset = dataset.filter((item) => item.title.includes(q))
@@ -4008,6 +4046,7 @@ test('Phase 2 PR 5 R2: gap-free >1-page arrival bridging, removal scroll stabili
     //    auto-bridge via fresh cursor and keep ALL 67 conversations reachable with zero gap!
     await page.goto('/support')
     await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForSupportEntranceAnimations()
     await page.evaluate(() => window.scrollTo({ top: 500, behavior: 'auto' }))
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
 
@@ -4040,6 +4079,7 @@ test('Phase 2 PR 5 R2: gap-free >1-page arrival bridging, removal scroll stabili
     row0MarkedRead = false
     await page.goto('/support?unreadOnly=true')
     await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForSupportEntranceAnimations()
     await page.evaluate(() => window.scrollTo({ top: 770, behavior: 'auto' }))
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
 
@@ -4057,6 +4097,72 @@ test('Phase 2 PR 5 R2: gap-free >1-page arrival bridging, removal scroll stabili
     const unreadAnchorTopAfter = await unreadAnchor.evaluate((el) => el.getBoundingClientRect().top)
     expect(Math.abs(unreadAnchorTopAfter - unreadAnchorTopBefore)).toBeLessThanOrEqual(1.5)
     await expect(page.getByTestId('support-inbox-new-pill')).toHaveCount(0)
+
+    // 2b) R2-02: Bottom-of-page-1 filtered arrival (BOTH unreadOnly=true AND status=active) preserves 0px anchor!
+    for (const filteredUrl of ['/support?unreadOnly=true', '/support?status=active']) {
+      mode = 'bottomArrival'
+      injectBottomArrival = false
+      await page.goto(filteredUrl)
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+      await waitForSupportEntranceAnimations()
+      await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' }))
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(600)
+
+      const bottomAnchor = page.locator('[data-inbox-key="support:114"]')
+      await expect(bottomAnchor).toBeVisible()
+      const topBefore = await bottomAnchor.evaluate((el) => el.getBoundingClientRect().top)
+
+      injectBottomArrival = true
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+      const topAfter = await bottomAnchor.evaluate((el) => el.getBoundingClientRect().top)
+      expect(Math.abs(topAfter - topBefore), `R2-02 ${filteredUrl} bottom arrival shift`).toBeLessThanOrEqual(1.5)
+    }
+
+    // 2c) R2-04: Deep 7-page filtered list (140 of 160) scrolled to bottom stays at 140 rows with <= 1.5px shift on sync!
+    mode = 'deep160'
+    await page.goto('/support?status=active')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForSupportEntranceAnimations()
+    for (let p = 2; p <= 7; p += 1) {
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(p * 20)
+    }
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' }))
+    const deepAnchor = page.locator('[data-inbox-key="support:1135"]')
+    await expect(deepAnchor).toBeVisible()
+    const deepTopBefore = await deepAnchor.evaluate((el) => el.getBoundingClientRect().top)
+    const callsBeforeDeepSync = seenQueries.length
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => seenQueries.length).toBeGreaterThanOrEqual(callsBeforeDeepSync + 7)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(140)
+    const deepTopAfter = await deepAnchor.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(deepTopAfter - deepTopBefore), 'R2-04 7-page deep sync shift').toBeLessThanOrEqual(1.5)
+
+    // 2d) R2-05: Unfiltered page-2 row unread badge and readByCounterparty cue update on sync!
+    mode = 'page2Update'
+    row25Updated = false
+    await page.goto('/support')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+    const row25 = page.locator('[data-inbox-key="support:125"]')
+    await expect(row25.getByTestId('im-row-unread')).toHaveText('1')
+    await expect(row25.getByTestId('im-row-read-cue')).toHaveCount(0)
+
+    row25Updated = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(row25.getByTestId('im-row-unread')).toHaveCount(0)
+    await expect(row25.getByTestId('im-row-read-cue')).toHaveText('已读')
 
     // 3) P2-07: URL `q` bidirectional sync on clear AND live SPA history navigation (without remounting)
     mode = 'old46'

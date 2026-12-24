@@ -54,8 +54,12 @@ import type {
 const PAGE_LIMIT = 20
 const SEARCH_DEBOUNCE_MS = 250
 const TOP_SCROLL_THRESHOLD_PX = 48
-/** Max pages fetched during a single background refresh to bridge >1-page arrival bursts or revalidate loaded filtered pages. */
-const MAX_BACKGROUND_FETCH_PAGES = 6
+/**
+ * Maximum extra pages beyond currently loaded pages fetched in a single background refresh
+ * to bridge sudden >1-page arrival bursts (e.g. 1 loaded page -> up to 6 pages / 120 rows;
+ * 7 loaded pages -> up to 12 pages so ordinary deep revalidation never truncates loaded pages, R2-04).
+ */
+const MAX_BURST_EXTRA_PAGES = 5
 
 interface ScopedInboxState {
   sessionKey: string | null
@@ -94,6 +98,7 @@ export default function SupportPage() {
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
   const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
+  const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
   const [channel, setChannel] = useState<InboxChannelFilter>(() => parseInboxChannelParam(searchParams))
@@ -426,47 +431,52 @@ export default function SupportPage() {
         return
       }
 
-      // Background reconciliation:
-      const prevAtArrival = inboxStateRef.current
-      if (!prevAtArrival || prevAtArrival.sessionKey !== reqSessionKey || prevAtArrival.queryKey !== reqQueryKey) {
-        return
-      }
-
-      // P1-03 + P1-04:
-      // 1) Under filtered views (`unreadOnly` or `status !== 'all'`), always revalidate from fresh pages
-      //    (covering all previously loaded pages and any scrolled viewport anchor) so items marked
-      //    read/closed on page 2+ never linger as stale ghosts and newly-matching rows are never skipped.
-      // 2) When >1 full page of newer items arrived above `prevAtArrival.items[0]` (discontinuous range),
-      //    bridge forward using fresh cursors until continuity is restored (eliminating permanent gaps).
+      // Background reconciliation (R1-03, R1-04, R2-02, R2-03, R2-04, R2-05):
+      // Revalidate fresh server pages dynamically against the LIVE `inboxStateRef.current` on every
+      // iteration so:
+      // 1) All currently loaded pages (`loadedPages > 1`) — filtered AND unfiltered — receive fresh
+      //    badges, read receipts, and removals without truncation (even >6 loaded pages, R2-04 / R2-05).
+      // 2) Scrolled-down viewports (including bottom-of-page-1 filtered views, R2-02) fetch fresh rows
+      //    through `prevTail` so the document grows cleanly and scroll anchoring maintains 0px shift.
+      // 3) If pagination loads a newer page while background refresh is in flight (R2-03), the next
+      //    loop check observes the updated `prevNow.loadedPages` and `prevTail` and extends coverage
+      //    instead of discarding the newly loaded page.
+      // 4) Sudden >1-page arrival bursts bridge continuously via fresh cursors up to
+      //    `prevNow.loadedPages + MAX_BURST_EXTRA_PAGES`, falling back cleanly to `fresh.nextCursor`
+      //    on extreme bursts with zero permanent pagination gaps (R1-04).
       let combinedItems = firstPage.items.slice()
       let combinedNextCursor = firstPage.nextCursor
       let combinedHasMore = firstPage.hasMore
       let combinedSummary = firstPage.unreadSummary
       let fetchedPages = 1
 
-      const isFilteredView = unreadOnly || status !== 'all'
-      const targetRevalidatePages = isFilteredView
-        ? Math.min(Math.max(1, prevAtArrival.loadedPages), MAX_BACKGROUND_FETCH_PAGES)
-        : 1
-      const initialAnchorSnapshot = captureVisibleAnchors(prevAtArrival.items)
-      const anchorTargetItem = initialAnchorSnapshot
-        ? (prevAtArrival.items[initialAnchorSnapshot.candidates[0].oldIndex] ?? null)
-        : null
-
-      while (combinedHasMore && combinedNextCursor && fetchedPages < MAX_BACKGROUND_FETCH_PAGES) {
+      while (combinedHasMore && combinedNextCursor) {
         const prevNow = inboxStateRef.current
         if (!prevNow || prevNow.sessionKey !== reqSessionKey || prevNow.queryKey !== reqQueryKey) {
           return
         }
-        const isContinuous = isFreshRangeContinuousWithPrev(combinedItems, combinedHasMore, prevNow.items)
-        const reachedAnchor =
-          !isFilteredView
-          || !anchorTargetItem
-          || combinedItems.length === 0
-          || compareInboxItemsDesc(combinedItems[combinedItems.length - 1], anchorTargetItem) >= 0
-        if (isContinuous && fetchedPages >= targetRevalidatePages && reachedAnchor) {
+        const needsPrevTailCoverage =
+          prevNow.loadedPages > 1
+          || getWindowScrollTop() > TOP_SCROLL_THRESHOLD_PX
+          || activeLoadMoreTokenRef.current !== null
+        if (!needsPrevTailCoverage) {
           break
         }
+        const maxPages = prevNow.loadedPages + MAX_BURST_EXTRA_PAGES
+        if (fetchedPages >= maxPages) {
+          break
+        }
+        const prevTail = prevNow.items.length > 0 ? prevNow.items[prevNow.items.length - 1] : null
+        const isContinuous = isFreshRangeContinuousWithPrev(combinedItems, combinedHasMore, prevNow.items)
+        const reachedPrevTail =
+          !prevTail
+          || combinedItems.length === 0
+          || compareInboxItemsDesc(combinedItems[combinedItems.length - 1], prevTail) >= 0
+        if (isContinuous && reachedPrevTail) {
+          break
+        }
+
+        const prevCursor = combinedNextCursor
         unreadToken = beginSupportUnreadRequest()
         const nextPage: UnifiedInboxResponse = await listSupportInbox({
           channel,
@@ -474,14 +484,24 @@ export default function SupportPage() {
           unreadOnly,
           q: debouncedQuery || undefined,
           limit: PAGE_LIMIT,
-          cursor: combinedNextCursor,
+          cursor: prevCursor,
         })
         if (!isStillValid()) return
+
+        const beforeLen = combinedItems.length
         combinedItems = appendInboxPage(combinedItems, nextPage.items)
         combinedNextCursor = nextPage.nextCursor
         combinedHasMore = nextPage.hasMore
         combinedSummary = nextPage.unreadSummary
         fetchedPages += 1
+
+        if (
+          nextPage.items.length === 0
+          || combinedItems.length === beforeLen
+          || (combinedHasMore && combinedNextCursor === prevCursor)
+        ) {
+          break
+        }
       }
 
       const prevLatest = inboxStateRef.current
@@ -494,18 +514,12 @@ export default function SupportPage() {
       setErrorState(null)
 
       const anchorSnapshot = captureVisibleAnchors(prevLatest.items)
-      // Under filtered views (`unreadOnly` / `status !== 'all'`), rely exclusively on freshly
-      // revalidated server pages (never stitch un-revalidated stale filtered tail rows).
-      const preserveTail =
-        !isFilteredView
-        && (prevLatest.loadedPages > 1 || activeLoadMoreTokenRef.current !== null || anchorSnapshot !== null)
-
       const reconciled = reconcileInboxRefresh({
         prevItems: prevLatest.items,
         prevNextCursor: prevLatest.nextCursor,
         prevHasMore: prevLatest.hasMore,
         prevLoadedPages: prevLatest.loadedPages,
-        preserveTail,
+        preserveTail: false,
         freshPageCount: fetchedPages,
         fresh: {
           items: combinedItems,
@@ -609,13 +623,14 @@ export default function SupportPage() {
         return
       }
 
-      // P1-03: If a newer background refresh committed while this page-2 request was in flight,
-      // reject this stale page (never regress unreadSummary or resurrect read/closed rows!) and
-      // transparently refetch page 2 against the latest cursor snapshot (bounded to 1 retry).
-      if (refreshEpochRef.current !== startRefreshEpoch) {
+      // R1-03 / R2-01: If a newer background refresh OR an independent `refreshSupportUnread()`
+      // committed while this pagination request was in flight, reject this stale page (never
+      // regress unreadSummary or resurrect already-read / closed rows!) and transparently refetch
+      // against the latest cursor snapshot (bounded to 2 retries).
+      if (refreshEpochRef.current !== startRefreshEpoch || isSupportUnreadRequestStale(unreadToken)) {
         const latest = inboxStateRef.current
         if (
-          retryDepth < 1
+          retryDepth < 2
           && latest
           && latest.sessionKey === reqSessionKey
           && latest.queryKey === reqQueryKey
@@ -674,6 +689,7 @@ export default function SupportPage() {
     debouncedQuery,
     beginSupportUnreadRequest,
     evictOnAccessError,
+    isSupportUnreadRequestStale,
     syncSupportUnreadSummary,
   ])
 

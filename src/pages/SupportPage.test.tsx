@@ -10,6 +10,7 @@ import type { UnifiedInboxItem, UnifiedInboxResponse } from '../types/support'
 
 const supportApi = vi.hoisted(() => ({
   listSupportInbox: vi.fn(),
+  getSupportUnreadSummary: vi.fn(),
 }))
 vi.mock('../api/support', () => supportApi)
 
@@ -375,11 +376,12 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     const itemC: UnifiedInboxItem = { ...baseAfterSales, key: 'support:8', sourceId: 8, title: '会话C', lastVisibleActivityAt: '2026-12-24T03:00:00.000Z' }
     const itemNew: UnifiedInboxItem = { ...basePreSales, key: 'pre_sales:999', sourceId: 999, title: '新到实时会话', lastVisibleActivityAt: '2026-12-24T06:00:00.000Z', unreadCount: 1 }
 
-    // Initial load -> receipt-only sync (no pill) -> new arrival sync (anchored + pill shown)
+    // Initial load -> receipt-only sync (no pill) -> new arrival sync (page 1 + fresh page 2 revalidation, anchored + pill shown)
     supportApi.listSupportInbox
       .mockResolvedValueOnce(inboxResponse([itemA, itemB, itemC], { hasMore: true, nextCursor: 'c-1' }))
       .mockResolvedValueOnce(inboxResponse([{ ...itemA, readByCounterparty: true }, itemB, itemC], { hasMore: true, nextCursor: 'c-1' }))
       .mockResolvedValueOnce(inboxResponse([itemNew, itemA, itemB], { hasMore: true, nextCursor: 'c-2' }))
+      .mockResolvedValueOnce(inboxResponse([itemC], { hasMore: false, nextCursor: null }))
 
     let currentScrollY = 240
     Object.defineProperty(window, 'scrollY', {
@@ -744,12 +746,12 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       .mockResolvedValueOnce(inboxResponse(oldRows.slice(0, 20), { hasMore: true, nextCursor: 'old-c1' }))
       // Background refresh page 1: 20 brand-new arrivals (discontinuous with oldRows[0]!)
       .mockResolvedValueOnce(inboxResponse(all67.slice(0, 20), { hasMore: true, nextCursor: 'fresh-c1' }))
-      // Auto gap-bridge page 2 via fresh-c1: [newArrivals[20], oldRows[0..18]] -> continuous!
+      // Auto gap-bridge page 2 via fresh-c1: [newArrivals[20], oldRows[0..18]]
       .mockResolvedValueOnce(inboxResponse(all67.slice(20, 40), { hasMore: true, nextCursor: 'fresh-c2' }))
-      // Remaining loadMore via old-c1 -> oldRows[20..39]
-      .mockResolvedValueOnce(inboxResponse(oldRows.slice(20, 40), { hasMore: true, nextCursor: 'old-c2' }))
-      // Final loadMore via old-c2 -> oldRows[40..45]
-      .mockResolvedValueOnce(inboxResponse(oldRows.slice(40, 46), { hasMore: false, nextCursor: null }))
+      // Auto prevTail revalidation page 3 via fresh-c2: [oldRows[19..38]] -> covers prevTail (oldRows[19])!
+      .mockResolvedValueOnce(inboxResponse(all67.slice(40, 60), { hasMore: true, nextCursor: 'fresh-c3' }))
+      // Final loadMore via fresh-c3 -> oldRows[39..45]
+      .mockResolvedValueOnce(inboxResponse(all67.slice(60, 67), { hasMore: false, nextCursor: null }))
 
     render(
       <MemoryRouter initialEntries={['/support']}>
@@ -764,13 +766,11 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     })
 
     await screen.findByTestId('support-inbox-new-pill')
-    // 21st new arrival MUST be bridged immediately (not skipped in a gap!)
+    // 21st new arrival AND old bottom row MUST both be freshly bridged immediately (zero gap!)
     expect(screen.getByText('新到达 20')).toBeInTheDocument()
     expect(screen.getByText('旧会话 19')).toBeInTheDocument()
 
     // Continue loading until hasMore=false -> ALL 67 rows present!
-    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
-    await screen.findByText('旧会话 39')
     fireEvent.click(screen.getByTestId('support-inbox-load-more'))
     await screen.findByText('旧会话 45')
     expect(screen.queryByTestId('support-inbox-load-more')).toBeNull()
@@ -968,5 +968,205 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(screen.getByTestId('support-inbox-search')).toHaveValue('')
     // Account B's request MUST NOT carry Account A's `?q=SECRET_URL_Q`
     expect(supportApi.listSupportInbox).toHaveBeenLastCalledWith(expect.objectContaining({ q: undefined }))
+  })
+
+  it('R3 R2-01: independent refreshSupportUnread() (even when background inbox 500s) invalidates held page-2 pagination and refetches fresh rows', async () => {
+    const page1 = Array.from({ length: 20 }, (_, i) => makeRow(i))
+    const staleReadRow = makeRow(25, { title: '独立汇总刷新前已读工单25' })
+    const stalePage2 = [makeRow(20), staleReadRow, makeRow(26)]
+    const freshPage2 = [makeRow(20), makeRow(26)]
+    const page2Deferred = deferred<UnifiedInboxResponse>()
+
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse(page1, {
+        hasMore: true,
+        nextCursor: 'c-1',
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+      }))
+      // Held stale page 2
+      .mockImplementationOnce(() => page2Deferred.promise)
+      // Accompanying background inbox refresh fails with 500
+      .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '临时失败' } } } })
+      // Automatic fresh refetch of page 2 after stale detection
+      .mockResolvedValueOnce(inboxResponse(freshPage2, {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 },
+      }))
+
+    supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 45,
+      platformTicketUnread: 0,
+      totalUnread: 45,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('support-all-unread')).toHaveTextContent('46')
+
+    // Start page 2 (held)
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+    // Independent refreshSupportUnread succeeds (45) while background inbox refresh returns 500
+    await act(async () => {
+      await useAppStore.getState().refreshSupportUnread()
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+    expect(screen.getByTestId('support-all-unread')).toHaveTextContent('45')
+
+    // Release stale page 2 (46 unread, contains read row 25) -> MUST NOT render row 25, MUST refetch page 2!
+    await act(async () => {
+      page2Deferred.resolve(inboxResponse(stalePage2, {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+      }))
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+    expect(screen.getByTestId('support-all-unread')).toHaveTextContent('45')
+    expect(screen.queryByText('独立汇总刷新前已读工单25')).toBeNull()
+    expect(screen.getByText('会话店铺 26')).toBeInTheDocument()
+  })
+
+  it('R3 R2-03: background refresh extends coverage instead of discarding a newer page 3 loaded while background page 2 was delayed', async () => {
+    const all60 = Array.from({ length: 60 }, (_, i) => makeRow(i, { title: `会话 ${i}` }))
+    const bgPage2Deferred = deferred<UnifiedInboxResponse>()
+
+    supportApi.listSupportInbox
+      // Initial page 1 + user loadMore page 2 (40 rows)
+      .mockResolvedValueOnce(inboxResponse(all60.slice(0, 20), { hasMore: true, nextCursor: 'after:19' }))
+      .mockResolvedValueOnce(inboxResponse(all60.slice(20, 40), { hasMore: true, nextCursor: 'after:39' }))
+      // Background refresh page 1 succeeds, background page 2 is held!
+      .mockResolvedValueOnce(inboxResponse(all60.slice(0, 20), { hasMore: true, nextCursor: 'after:19' }))
+      .mockImplementationOnce(() => bgPage2Deferred.promise)
+      // While bg page 2 is held, user clicks loadMore -> page 3 succeeds (60 rows, including 会话 55)!
+      .mockResolvedValueOnce(inboxResponse(all60.slice(40, 60), { hasMore: false, nextCursor: null }))
+      // After bg page 2 resolves, bg refresh dynamically detects loadedPages=3 and fetches page 3 too!
+      .mockResolvedValueOnce(inboxResponse(all60.slice(40, 60), { hasMore: false, nextCursor: null }))
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('会话 0')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    expect(await screen.findByText('会话 39')).toBeInTheDocument()
+
+    // Trigger background refresh (page 1 resolves, page 2 is held)
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+
+    // User loads page 3 while bg page 2 is still in flight -> 60 rows displayed
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    expect(await screen.findByText('会话 55')).toBeInTheDocument()
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(60)
+
+    // Release delayed bg page 2 -> MUST extend to page 3 and keep all 60 rows (会话 55 stays present)!
+    await act(async () => {
+      bgPage2Deferred.resolve(inboxResponse(all60.slice(20, 40), { hasMore: true, nextCursor: 'after:39' }))
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(6))
+    expect(screen.getByText('会话 55')).toBeInTheDocument()
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(60)
+  })
+
+  it('R3 R2-04: ordinary refresh preserves all 7 loaded pages (140 rows) under status=active without truncating to 6 pages', async () => {
+    const all160 = Array.from({ length: 160 }, (_, i) => makeRow(i, { title: `进行中会话 ${i}` }))
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string; limit?: number }) => {
+      const limit = params?.limit ?? 20
+      let start = 0
+      if (params?.cursor) {
+        const m = /^after:(\d+)$/.exec(params.cursor)
+        start = m ? Number(m[1]) + 1 : all160.length
+      }
+      const slice = all160.slice(start, start + limit)
+      const hasMore = start + limit < all160.length
+      const nextCursor = hasMore && slice.length > 0 ? `after:${start + slice.length - 1}` : null
+      return inboxResponse(slice, { hasMore, nextCursor })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?status=active']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('进行中会话 0')).toBeInTheDocument()
+    for (let page = 2; page <= 7; page += 1) {
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText(`进行中会话 ${page * 20 - 1}`)).toBeInTheDocument()
+    }
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(140)
+
+    const callsBefore = supportApi.listSupportInbox.mock.calls.length
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox.mock.calls.length).toBe(callsBefore + 7))
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(140)
+    expect(screen.getByText('进行中会话 139')).toBeInTheDocument()
+  })
+
+  it('R3 R2-05: unfiltered multi-page refresh revalidates page-2 unread badges and readByCounterparty cues', async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => makeRow(i, {
+      title: `全量会话 ${i}`,
+      unreadCount: i === 25 ? 2 : 0,
+      readByCounterparty: false,
+    }))
+    let updatedRow25 = false
+
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string; limit?: number }) => {
+      const limit = params?.limit ?? 20
+      const start = params?.cursor === 'after:19' ? 20 : 0
+      const dataset = rows.map((row, idx) =>
+        idx === 25 && updatedRow25
+          ? { ...row, unreadCount: 0, readByCounterparty: true }
+          : row,
+      )
+      const slice = dataset.slice(start, start + limit)
+      const hasMore = start + limit < dataset.length
+      return inboxResponse(slice, {
+        hasMore,
+        nextCursor: hasMore ? 'after:19' : null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: updatedRow25 ? 0 : 2, platformTicketUnread: 0, totalUnread: updatedRow25 ? 0 : 2 },
+      })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('全量会话 0')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    expect(await screen.findByText('全量会话 25')).toBeInTheDocument()
+
+    const row25Before = screen.getByText('全量会话 25').closest('li')!
+    expect(within(row25Before).getByTestId('im-row-unread')).toHaveTextContent('2')
+    expect(within(row25Before).queryByTestId('im-row-read-cue')).toBeNull()
+
+    // Mark row 25 read & counterparty-read without changing its timestamp/order -> cs.buyer must update page 2!
+    updatedRow25 = true
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+
+    await waitFor(() => {
+      const row25After = screen.getByText('全量会话 25').closest('li')!
+      expect(within(row25After).queryByTestId('im-row-unread')).toBeNull()
+      expect(within(row25After).getByTestId('im-row-read-cue')).toHaveTextContent('已读')
+    })
   })
 })

@@ -427,12 +427,15 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     // 1) Page-2 pagination begins (token1), then newer background refresh begins (token2) and finishes with 45.
     const token1 = useAppStore.getState().beginSupportUnreadRequest()
     const token2 = useAppStore.getState().beginSupportUnreadRequest()
+    expect(useAppStore.getState().isSupportUnreadRequestStale(token1)).toBe(false)
     useAppStore.getState().syncSupportUnreadSummary(
       { preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 },
       scopeA,
       token2,
     )
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
+    expect(useAppStore.getState().isSupportUnreadRequestStale(token1)).toBe(true)
+    expect(useAppStore.getState().isSupportUnreadRequestStale(token2)).toBe(false)
 
     // Delayed token1 arrives with stale 46 -> MUST BE REJECTED!
     useAppStore.getState().syncSupportUnreadSummary(
@@ -442,7 +445,19 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     )
     expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
 
-    // 2) Concurrent refreshSupportUnread() starts before a newer inbox sync applies 44 -> delayed refresh (45) MUST BE REJECTED!
+    // 2) Independent refreshSupportUnread() marks an earlier pagination token stale (R2-01).
+    const tokenBeforeRefresh = useAppStore.getState().beginSupportUnreadRequest()
+    getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 43,
+      platformTicketUnread: 0,
+      totalUnread: 43,
+    })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(43)
+    expect(useAppStore.getState().isSupportUnreadRequestStale(tokenBeforeRefresh)).toBe(true)
+
+    // 3) Concurrent refreshSupportUnread() starts before a newer inbox sync applies 44 -> delayed refresh (45) MUST BE REJECTED!
     const slowRefresh = deferred<{
       preSalesUnread: number
       afterSalesUnread: number
