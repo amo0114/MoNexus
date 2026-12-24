@@ -18,8 +18,9 @@
 - **Verified Round 13 Code Commit SHA**: `67a357c8f31d6e8eab733fd19f49db0e6c63a806` (fixed Round 13 HEAD `497f02d88ce64e131a5723ce1e80403031db252a`)
 - **Verified Round 14 Code Commit SHA**: `c20cecf2c911a6bfba9e9560b9391d878f839af4` (fixed Round 14 HEAD `db3b1473c263d93e4886cc5e0b3e35953a9c4505`)
 - **Verified Round 15 Code Commit SHA**: `be31188c2d58d3e1668b1ea2798c0c3580d6bce8` (code `315107dc` + E2E alignment `be31188c`; fixed Round 15 HEAD `a4f7620277864b719fc891ebda73da10059275c0`)
-- **Verified Round 16 Code Commit SHA**: `60cf92e11f96a02acf3da0686fbaf4e275f1d6b2`
-- **Status**: Ready for Round 16 independent review (`Astra`)
+- **Verified Round 16 Code Commit SHA**: `60cf92e11f96a02acf3da0686fbaf4e275f1d6b2` (fixed Round 16 HEAD `825a72a6828b2243b6e71b02a2398ab98c66948b`)
+- **Verified Round 17 Code Commit SHA**: `045f5a0cce5d5fdcbbbb1b725d2c54e0a247dddc`
+- **Status**: Ready for Round 17 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -199,9 +200,34 @@ Both original Round 11 findings (`R11-01` A/B & `R11-02` Variants 1/2), `46 -> 4
 | R15-01 | P1 | When Batch A observed peak `42` on page 1 and failed 500 on page 2, and Batch B subsequently observed `41` on page 1 for the same rendered epoch, `recordObservedPeakForRenderedSnapshot` merged `42` and `41` to `42` without recording the demonstrated cross-batch decrease, so a rebound to `42` let concurrent manual pagination append via the stale `#738` cursor. Updated `recordObservedPeakForRenderedSnapshot` to detect `sameEpoch && hasAnyUnreadDecrease(prev.peak, obs)` before merging and return `true`, setting `crossBatchPeakDecreased = true` inside `loadInbox` and feeding it into `hasDemonstratedBatchUnreadDecrease()` so Batch B immediately latches `snapshotInvalidationSeqRef` (while advancing its own `startInvalidationSeq` so Batch B itself can still commit cleanly) — closing both Batch B navbar `500` and `42` variants while keeping `46 -> 46` calibration and strictly increasing streams unaffected. | `SupportPage.test.tsx` (`R16 R15-01 & R15-02` both `fail500` & `return42` variants with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R16` (`r1501_nav500` & `r1501_nav42` with backend tuple cursors & live `MutationObserver`) |
 | R15-02 | P1 | When background commit left `hasMore: true` alongside `snapshotHasUnfetchedTopArrival: true` (`p1 = 41`, `p2 = 42`), a subsequent Load More click entered the normal cursor-append path instead of reconciling from the top, stranding `#102` once the final cursor page returned `hasMore: false`. Checked `current.snapshotHasUnfetchedTopArrival` directly at `loadMoreInternal` entry to trigger top reconciliation covering `current.loadedPages + 1` (without unnecessarily bumping `snapshotInvalidationSeqRef` when not decrease-invalidated), and also guarded the normal manual-append path (`manualHasUnfetchedTopArrival`) so cursor exhaustion (`!next.hasMore`) on an unread-count increase top-reconciles instead of dropping a top-of-list arrival (and propagates `snapshotHasUnfetchedTopArrival` when `next.hasMore` remains true). | `SupportPage.test.tsx` (`R16 R15-01 & R15-02` Sub-case 2 verifying Call 5 has zero cursor & renders 42 rows headed by `#102`), Chromium E2E `Phase 2 PR 5 R16` (`r1502_postclick` verifying zero cursor & 42 rows `#102..#740`) |
 
+## Round 16 Review Closure (`REQUEST_CHANGES`: 2 P1 → Round 17 Fixes)
+
+`R15-01` (navbar 500, navbar 42, and Batch B page-2 200 commit), `R15-02` (post-commit click and ordinary manual append), `46 -> 46` calibration, `R3-01`, `R4-02` & `R6-01` 14-event arrival streams (`160 -> 174`), `R14-01`–`R1-02`, and `R2 P1-03` were verified closed in Round 16; Round 17 resolves both new Round 16 findings (`R16-01`–`R16-02`) with a unified cross-epoch arrival check:
+
+| Finding | Severity | Root Cause & Round 17 Fix (`045f5a0c`) | Regression Coverage |
+|---|---|---|---|
+| R16-01 | P1 | When a background refresh committed (`41`) before a concurrent manual pagination response resolved with a higher unread count (`42`), `sameRenderedSnapshot` became `false`, discarding the `42` peak and recursively retrying via cursor `#738` against the `41` baseline — missing a subsequent `42 -> 41` read of `#101`. Hoisted `recordObservedPeakForSnapshot` as a shared callback and added `manualRevealsNewerArrival = hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotUnreadSummary) && (!isSupportUnreadRequestStale(unreadToken) || hasAnyUnreadDecrease(next.unreadSummary, resolvedBaselinePeak))` at the top of the `!sameRenderedSnapshot \|\| isSupportUnreadRequestStale(unreadToken)` branch: preserving the observed higher peak on `latest`, syncing store if non-stale, and reconciling directly from the top (no cursor retry) while keeping `R2 P1-03`'s truly stale pre-drop `46` (`next === baseline` & stale token) strictly isolated. | `SupportPage.test.tsx` (`R17 R16-01 & R16-02` Sub-case 1 with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R17` (`r1601` verifying null cursor & 41 rows headed by `#102` with zero `#101 + #739` mix) |
+| R16-02 | P1 | When a background refresh already covered `loadedPages = 3` (`hasMore: false`, 42 rows) before a concurrent manual response resolved with `43`, `latest.loadedPages < startLoadedPages + 1` (`3 < 3`) blocked the top-arrival branch and silently dropped `#103`. Evaluating `manualRevealsNewerArrival` BEFORE `latest.loadedPages < startLoadedPages + 1` decouples confirmed top-of-list arrival reconciliation from pagination depth so `43 > 42` triggers immediate top reconciliation delivering all 43 rows headed by `#103` and badge `43`. | `SupportPage.test.tsx` (`R17 R16-01 & R16-02` Sub-case 2 verifying Call 7 has zero cursor & renders 43 rows headed by `#103`), Chromium E2E `Phase 2 PR 5 R17` (`r1602` verifying 43 rows headed by `#103` & badge `43`) |
+
 ## Verification Ledger
 
-### Bound to Round 16 Code SHA `60cf92e11f96a02acf3da0686fbaf4e275f1d6b2` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 17 Code SHA `045f5a0cce5d5fdcbbbb1b725d2c54e0a247dddc` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..045f5a0c` | 0 | Clean |
+| `git diff --exit-code origin/develop..045f5a0c -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,900/2,900 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (23.4s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **45/45 passed** (15 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 16 Code SHA `60cf92e11f96a02acf3da0686fbaf4e275f1d6b2` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
