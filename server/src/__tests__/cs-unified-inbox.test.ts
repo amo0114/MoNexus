@@ -274,6 +274,28 @@ function collectPlanNodes(plan: Record<string, unknown>, acc: Array<{ nodeType: 
   return acc
 }
 
+/**
+ * Extract the exact SQL sequence belonging to the single `REPEATABLE READ` inbox transaction.
+ * Scoping the strict O(1) equality assertion to the inbox transaction avoids intermittent 1-query
+ * jitter from unrelated global 1s-TTL middleware (`refreshOptionalFulfillment` -> `IntegrationConfig`)
+ * while still catching any ORM or `$queryRaw` N+1 inside `listUnifiedInbox` AND verifying zero
+ * inbox-domain queries escape outside the transaction snapshot.
+ */
+function extractRepeatableReadTxQueries(queries: readonly string[]): string[] {
+  const rrStart = queries.findIndex((q) => /REPEATABLE READ/i.test(q))
+  expect(rrStart).toBeGreaterThanOrEqual(0)
+  expect(queries.slice(rrStart + 1).some((q) => /REPEATABLE READ/i.test(q))).toBe(false)
+  const commitIdx = queries.findIndex((q, idx) => idx > rrStart && /^\s*COMMIT\b/i.test(q))
+  expect(commitIdx).toBeGreaterThan(rrStart)
+  const outsideTx = [...queries.slice(0, rrStart), ...queries.slice(commitIdx + 1)]
+  expect(
+    outsideTx.some((q) =>
+      /SupportTicket|PreSalesConversation|PreSalesMessage|ConversationReadState|ConversationReceiptState/i.test(q),
+    ),
+  ).toBe(false)
+  return queries.slice(rrStart, commitIdx + 1)
+}
+
 describe('Phase 2 · PR 4 — Unified Multi-Channel Inbox API (GET /api/support/inbox)', () => {
   it('enforces auth, banned-user guard, cross-user isolation, and hides shop customer threads from merchant buyer inbox', async () => {
     const admin = await verifiedSession('inbox-iso-admin@test.local', 'admin')
@@ -1132,8 +1154,10 @@ describe('Phase 2 · PR 4 — Unified Multi-Channel Inbox API (GET /api/support/
       api.get('/api/support/inbox?limit=20').set(buyer.h).expect(200),
     )
     expect(largeRes.body.items).toHaveLength(12)
-    expect(largeQueries.length).toBe(smallQueries.length)
-    expect(largeQueries.some((q) => /REPEATABLE READ/i.test(q))).toBe(true)
+    const smallInboxTxQueries = extractRepeatableReadTxQueries(smallQueries)
+    const largeInboxTxQueries = extractRepeatableReadTxQueries(largeQueries)
+    expect(largeInboxTxQueries.length).toBeGreaterThan(0)
+    expect(largeInboxTxQueries.length).toBe(smallInboxTxQueries.length)
 
     // Verify all 4 inbox indexes exist in pg_indexes
     const indexes = await prisma.$queryRaw<Array<{ indexname: string }>>`
