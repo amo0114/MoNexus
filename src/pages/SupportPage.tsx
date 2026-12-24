@@ -192,7 +192,8 @@ export default function SupportPage() {
   const pendingBackgroundReportLoadMoreErrorRef = useRef(false)
   const staleBackgroundRetriesRef = useRef(0)
   const refreshEpochRef = useRef(0)
-  const invalidatedSnapshotEpochRef = useRef<number | null>(null)
+  const snapshotInvalidationSeqRef = useRef(0)
+  const reconciledInvalidationSeqRef = useRef(0)
   const loadMoreCommitSeqRef = useRef(0)
   const loadMoreTokenRef = useRef(0)
   const activeLoadMoreTokenRef = useRef<number | null>(null)
@@ -313,7 +314,7 @@ export default function SupportPage() {
     pendingBackgroundReportLoadMoreErrorRef.current = false
     staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
-    invalidatedSnapshotEpochRef.current = null
+    reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
     loadMoreTokenRef.current += 1
     activeLoadMoreTokenRef.current = null
     foregroundLoadingRef.current = false
@@ -349,7 +350,7 @@ export default function SupportPage() {
     pendingBackgroundReportLoadMoreErrorRef.current = false
     staleBackgroundRetriesRef.current = 0
     refreshEpochRef.current += 1
-    invalidatedSnapshotEpochRef.current = null
+    reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
     loadMoreTokenRef.current += 1
     activeLoadMoreTokenRef.current = null
     foregroundLoadingRef.current = false
@@ -564,7 +565,7 @@ export default function SupportPage() {
       pendingBackgroundMinPagesRef.current = 0
       pendingBackgroundReportLoadMoreErrorRef.current = false
       staleBackgroundRetriesRef.current = 0
-      invalidatedSnapshotEpochRef.current = null
+      reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
       foregroundLoadingRef.current = true
       deferredBackgroundRefreshRef.current = false
       loadMoreTokenRef.current += 1
@@ -578,6 +579,7 @@ export default function SupportPage() {
     }
 
     const startCommitVersion = getSupportUnreadCommitVersion()
+    const startInvalidationSeq = snapshotInvalidationSeqRef.current
     let batchStartUnreadToken = 0
     let pageStartUnreadToken = 0
     let unreadToken = 0
@@ -636,24 +638,28 @@ export default function SupportPage() {
     }
     const abortIfStaleBatch = (): boolean => {
       if (!background) return false
-      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02:
-      // 1) Reject whenever a manual `loadMore` committed a newer snapshot mid-batch.
-      // 2) Reject whenever `isUnreadSnapshotStale()` detects an intra-batch decrease (R7-02),
+      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02 / R10-02:
+      // 1) Reject whenever a manual `loadMore` committed a newer snapshot mid-batch OR a newer
+      //    snapshot invalidation was demonstrated after this batch started (`R10-02`).
+      // 2) Reject whenever `isUnreadSnapshotStale()` detects an intra-batch decrease (R7-02 / R8-01 / R9-01),
       //    an external unread decrease (all views, incl. `status=active` R6-02), OR an intervening
       //    non-increasing summary commit on `unreadOnly=true` (incl. `46 -> 47 -> 47` R7-01 and
       //    `47 -> 47` R5-02), while permitting pure arrival streams to progress (R4-02 / R6-01).
       // 3) Retry budget ONLY bounds automatic immediate restarts — NEVER admits a known-stale
       //    batch into the DOM (R5-01).
       const loadMoreAdvanced = loadMoreCommitSeqRef.current !== startLoadMoreCommitSeq
-      const unreadStale = !loadMoreAdvanced && isUnreadSnapshotStale()
-      if (!loadMoreAdvanced && !unreadStale) {
+      const invalidationAdvanced = snapshotInvalidationSeqRef.current !== startInvalidationSeq
+      const unreadStale = !loadMoreAdvanced && !invalidationAdvanced && isUnreadSnapshotStale()
+      if (!loadMoreAdvanced && !invalidationAdvanced && !unreadStale) {
         return false
       }
       if (unreadStale && (intraBatchUnreadDecreased || hasSupportUnreadDecreasedSince(batchStartUnreadToken))) {
-        invalidatedSnapshotEpochRef.current = refreshEpochRef.current
+        snapshotInvalidationSeqRef.current += 1
       }
-      if (staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
-        staleBackgroundRetriesRef.current += 1
+      if (invalidationAdvanced || staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
+        if (!invalidationAdvanced) {
+          staleBackgroundRetriesRef.current += 1
+        }
         trailingBackgroundRefreshRef.current = true
         pendingBackgroundMinPagesRef.current = Math.max(pendingBackgroundMinPagesRef.current, effectiveMinPages)
         if (effectiveReportLoadMoreError) pendingBackgroundReportLoadMoreErrorRef.current = true
@@ -709,7 +715,7 @@ export default function SupportPage() {
         }
 
         refreshEpochRef.current += 1
-        invalidatedSnapshotEpochRef.current = null
+        reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
         syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
         const nextInboxState: ScopedInboxState = {
@@ -889,7 +895,7 @@ export default function SupportPage() {
 
       staleBackgroundRetriesRef.current = 0
       refreshEpochRef.current += 1
-      invalidatedSnapshotEpochRef.current = null
+      reconciledInvalidationSeqRef.current = Math.max(reconciledInvalidationSeqRef.current, startInvalidationSeq)
       syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
       setLoadMoreError(null)
@@ -983,13 +989,14 @@ export default function SupportPage() {
   ])
   loadInboxRef.current = loadInbox
 
-  // R8-02 / R9-02: True whenever a demonstrated unread decrease invalidated the currently rendered
-  // snapshot — either latched persistently on `refreshEpochRef` (surviving stale-token skips,
-  // reconciliation 500s, and rebound arrivals!), or detected via store decrease commits strictly
-  // after `snap.snapshotUnreadToken`. Intentionally does NOT treat unchanged tab-focus commits
-  // (e.g. 46 -> 46) as invalidating manual pagination while a background refresh is in flight.
+  // R8-02 / R9-02 / R10-02: True whenever a demonstrated unread decrease invalidated the currently
+  // rendered snapshot — either tracked via monotonic `snapshotInvalidationSeqRef > reconciledInvalidationSeqRef`
+  // (immune to stale-token skips, overlapping older background refreshes, reconciliation 500s, and
+  // rebound arrivals), or detected via store decrease commits strictly after `snap.snapshotUnreadToken`.
+  // Intentionally does NOT treat unchanged tab-focus commits (e.g. 46 -> 46) as invalidating manual
+  // pagination while a background refresh is in flight.
   const isSnapshotInvalidatedByUnread = useCallback((snap: ScopedInboxState): boolean => {
-    if (invalidatedSnapshotEpochRef.current === refreshEpochRef.current) return true
+    if (snapshotInvalidationSeqRef.current > reconciledInvalidationSeqRef.current) return true
     if (hasSupportUnreadDecreasedSince(snap.snapshotUnreadToken)) return true
     if (
       isSupportUnreadRequestStale(snap.snapshotUnreadToken)
@@ -1045,9 +1052,10 @@ export default function SupportPage() {
     }
 
     const startRefreshEpoch = refreshEpochRef.current
+    const startCommitVersion = getSupportUnreadCommitVersion()
     const baselinePeakBeforePage =
       isSupportUnreadRequestStale(current.snapshotUnreadToken)
-      || getSupportUnreadCommitVersion() !== current.snapshotCommitVersion
+      || startCommitVersion !== current.snapshotCommitVersion
         ? mergePeakUnreadSummary(current.snapshotUnreadSummary, useAppStore.getState().supportUnreadSummary)
         : current.snapshotUnreadSummary
     const unreadToken = beginSupportUnreadRequest()
@@ -1076,16 +1084,24 @@ export default function SupportPage() {
         return
       }
       const sameRenderedSnapshot = refreshEpochRef.current === startRefreshEpoch
+      // R10-01: If an earlier-requested summary (`seq < unreadToken`) committed a higher peak
+      // while this manual page was in flight (`commitVersion !== startCommitVersion`), fold it
+      // into the comparison baseline before deciding whether `next.unreadSummary` proves a drop.
+      const resolvedBaselinePeak =
+        getSupportUnreadCommitVersion() !== startCommitVersion
+        && !isSupportUnreadRequestStale(unreadToken)
+          ? mergePeakUnreadSummary(baselinePeakBeforePage, useAppStore.getState().supportUnreadSummary)
+          : baselinePeakBeforePage
       const renderedInvalidated =
         isSnapshotInvalidatedByUnread(latest)
-        || (sameRenderedSnapshot && hasAnyUnreadDecrease(baselinePeakBeforePage, next.unreadSummary))
+        || (sameRenderedSnapshot && hasAnyUnreadDecrease(resolvedBaselinePeak, next.unreadSummary))
 
       if (renderedInvalidated) {
-        // R7-02 / R8-02 / R9-02: Earlier rendered pages are invalidated by a demonstrated unread
-        // decrease. Persist invalidation on the current rendered epoch independently of summary
-        // write eligibility (so failed reconciliation + rebound arrival still requires top
-        // reconciliation on the next Load More click), and trigger top reconciliation.
-        invalidatedSnapshotEpochRef.current = refreshEpochRef.current
+        // R7-02 / R8-02 / R9-02 / R10-02: Earlier rendered pages are invalidated by a demonstrated
+        // unread decrease. Bump monotonic `snapshotInvalidationSeqRef` so any already-running older
+        // background refresh aborts instead of committing stale rows or clearing this invalidation,
+        // and require fresh top reconciliation covering `loadedPages + 1` pages.
+        snapshotInvalidationSeqRef.current += 1
         if (!isSupportUnreadRequestStale(unreadToken)) {
           syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
         }
@@ -1187,7 +1203,7 @@ export default function SupportPage() {
       pendingBackgroundMinPagesRef.current = 0
       pendingBackgroundReportLoadMoreErrorRef.current = false
       staleBackgroundRetriesRef.current = 0
-      invalidatedSnapshotEpochRef.current = null
+      reconciledInvalidationSeqRef.current = snapshotInvalidationSeqRef.current
       loadMoreTokenRef.current += 1
       activeLoadMoreTokenRef.current = null
       foregroundLoadingRef.current = false
