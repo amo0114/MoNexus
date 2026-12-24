@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   appendInboxPage,
+  buildInboxQueryKey,
   compareInboxItemsDesc,
   detectNewActivityAboveAnchor,
+  isFreshRangeContinuousWithPrev,
+  isRowPromotedByActivity,
+  normalizeInboxSearchQuery,
   parseInboxChannelParam,
+  parseInboxSearchParam,
   parseInboxStatusParam,
   parseInboxUnreadOnlyParam,
   pickSurvivingScrollAnchor,
@@ -61,6 +66,13 @@ describe('inboxReconciliation helpers (Phase 2 PR 5)', () => {
     expect(parseInboxUnreadOnlyParam(new URLSearchParams(''))).toBe(false)
     expect(parseInboxUnreadOnlyParam(new URLSearchParams('unreadOnly=true'))).toBe(true)
     expect(parseInboxUnreadOnlyParam(new URLSearchParams('unreadOnly=false'))).toBe(false)
+
+    expect(parseInboxSearchParam(new URLSearchParams('q=+%E5%BA%97%E9%93%BA+1+'))).toBe('店铺 1')
+    expect(parseInboxSearchParam(new URLSearchParams('q=abc%00def'))).toBe('abcdef')
+    expect(normalizeInboxSearchQuery('  \u0000  ')).toBe('')
+    expect(buildInboxQueryKey({ channel: 'all', status: 'all', unreadOnly: false, q: '  foo  ' })).toBe(
+      buildInboxQueryKey({ channel: 'all', status: 'all', unreadOnly: false, q: 'foo' }),
+    )
   })
 
   it('orders items identically to backend (lastVisibleActivityAt DESC, sourceType DESC, sourceId DESC)', () => {
@@ -135,29 +147,81 @@ describe('inboxReconciliation helpers (Phase 2 PR 5)', () => {
     expect(shrunk.items.map((i) => i.key)).toEqual(['support:4'])
     expect(shrunk.hasMore).toBe(false)
     expect(shrunk.nextCursor).toBeNull()
+
+    // 5) P1-04: Discontinuous fresh page (>1 full page of arrivals above prev[0], even if an old row jumped upward)
+    //    MUST NOT stitch prevItems with prevNextCursor (would create permanent pagination gap)!
+    const n1 = makeItem({ key: 'support:101', sourceId: 101, lastVisibleActivityAt: '2026-12-24T13:00:00.000Z' })
+    const n2 = makeItem({ key: 'support:100', sourceId: 100, lastVisibleActivityAt: '2026-12-24T12:00:00.000Z' })
+    const aBumped = { ...a, lastVisibleActivityAt: '2026-12-24T14:00:00.000Z', unreadCount: 1 }
+    expect(isFreshRangeContinuousWithPrev([n1, n2], true, [a, b, c, d])).toBe(false)
+    expect(isFreshRangeContinuousWithPrev([aBumped, n2], true, [a, b, c, d])).toBe(false)
+
+    const discont = reconcileInboxRefresh({
+      prevItems: [a, b, c, d],
+      prevNextCursor: 'cursor-d',
+      prevHasMore: true,
+      prevLoadedPages: 2,
+      preserveTail: true,
+      fresh: { items: [aBumped, n2], nextCursor: 'cursor-n2', hasMore: true },
+    })
+    expect(discont.discontinuousReset).toBe(true)
+    expect(discont.items.map((i) => i.key)).toEqual(['support:4', 'support:100'])
+    expect(discont.nextCursor).toBe('cursor-n2')
+    expect(discont.hasMore).toBe(true)
+
+    // 6) P1-03: Explicit preserveTail=false on multi-page filtered revalidation drops un-revalidated stale tail!
+    const revalidated = reconcileInboxRefresh({
+      prevItems: [a, b, c, d],
+      prevNextCursor: 'cursor-d',
+      prevHasMore: true,
+      prevLoadedPages: 2,
+      preserveTail: false,
+      freshPageCount: 2,
+      fresh: { items: [a, b, d], nextCursor: 'cursor-d-fresh', hasMore: true },
+    })
+    expect(revalidated.items.map((i) => i.key)).toEqual(['support:4', 'support:3', 'support:1'])
+    expect(revalidated.nextCursor).toBe('cursor-d-fresh')
+    expect(revalidated.discontinuousReset).toBe(false)
   })
 
-  it('picks surviving scroll anchor skipping rows that jumped upward and accurately detects new activity above anchor', () => {
+  it('picks surviving scroll anchor skipping genuinely promoted rows, anchors cleanly after removals, and never fires false-positive pills', () => {
     const rows = [
-      makeItem({ key: 'support:5', sourceId: 5, lastVisibleActivityAt: '2026-12-24T05:00:00.000Z', unreadCount: 0 }),
-      makeItem({ key: 'support:4', sourceId: 4, lastVisibleActivityAt: '2026-12-24T04:00:00.000Z', unreadCount: 0 }),
-      makeItem({ key: 'support:3', sourceId: 3, lastVisibleActivityAt: '2026-12-24T03:00:00.000Z', unreadCount: 0 }),
-      makeItem({ key: 'support:2', sourceId: 2, lastVisibleActivityAt: '2026-12-24T02:00:00.000Z', unreadCount: 0 }),
+      makeItem({ key: 'support:5', sourceId: 5, lastVisibleActivityAt: '2026-12-24T05:00:00.000Z', unreadCount: 1 }),
+      makeItem({ key: 'support:4', sourceId: 4, lastVisibleActivityAt: '2026-12-24T04:00:00.000Z', unreadCount: 1 }),
+      makeItem({ key: 'support:3', sourceId: 3, lastVisibleActivityAt: '2026-12-24T03:00:00.000Z', unreadCount: 1 }),
+      makeItem({ key: 'support:2', sourceId: 2, lastVisibleActivityAt: '2026-12-24T02:00:00.000Z', unreadCount: 1 }),
     ]
 
     // User was scrolled looking at index 2 (support:3) and index 3 (support:2).
     // Now support:3 receives a new message and jumps to index 0!
-    const jumped = { ...rows[2], lastVisibleActivityAt: '2026-12-24T06:00:00.000Z', unreadCount: 1 }
+    const jumped = { ...rows[2], lastVisibleActivityAt: '2026-12-24T06:00:00.000Z', unreadCount: 2 }
+    expect(isRowPromotedByActivity(rows[2], jumped)).toBe(true)
+    expect(isRowPromotedByActivity(rows[2], rows[2])).toBe(false)
     const nextAfterJump = [jumped, rows[0], rows[1], rows[3]]
     const candidates = [
       { key: 'support:3', oldIndex: 2, topOffset: 10 },
       { key: 'support:2', oldIndex: 3, topOffset: 78 },
     ]
-    const picked = pickSurvivingScrollAnchor(candidates, nextAfterJump)
+    const picked = pickSurvivingScrollAnchor(candidates, rows, nextAfterJump)
     expect(picked?.candidate.key).toBe('support:2')
     expect(detectNewActivityAboveAnchor(rows, nextAfterJump, picked!.candidate.key)).toBe(true)
 
-    // Read-receipt-only or mark-read update above anchor MUST NOT trigger false-positive "有新消息" pill!
+    // P1-05: Row 0 (support:5) is marked read and removed under unreadOnly=true -> every surviving row shifts
+    // index by -1 (2 -> 1, 3 -> 2). Anchor MUST still pick unchanged support:3 (for -height scroll compensation)
+    // and detectNewActivityAboveAnchor MUST return false (zero false "有新消息" pill)!
+    const olderPage2Row = makeItem({ key: 'support:1', sourceId: 1, lastVisibleActivityAt: '2026-12-24T01:00:00.000Z', unreadCount: 1 })
+    const afterMarkReadRemoval = [rows[1], rows[2], rows[3], olderPage2Row]
+    const pickedAfterRemoval = pickSurvivingScrollAnchor(candidates, rows, afterMarkReadRemoval)
+    expect(pickedAfterRemoval?.candidate.key).toBe('support:3')
+    expect(pickedAfterRemoval?.newIndex).toBe(1)
+    expect(detectNewActivityAboveAnchor(rows, afterMarkReadRemoval, pickedAfterRemoval!.candidate.key)).toBe(false)
+
+    // Even if ALL anchor candidates were removed and older page-2 rows slid up, older rows must NOT trigger false pill!
+    const allMarkedRead = [olderPage2Row]
+    expect(pickSurvivingScrollAnchor(candidates, rows, allMarkedRead)).toBeNull()
+    expect(detectNewActivityAboveAnchor(rows, allMarkedRead, 'support:3')).toBe(false)
+
+    // Read-receipt-only update above anchor MUST NOT trigger false-positive "有新消息" pill!
     const receiptOnly = [
       { ...rows[0], readByCounterparty: true },
       rows[1],

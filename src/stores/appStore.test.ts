@@ -10,12 +10,17 @@ const getUnreadCount = vi.fn()
 vi.mock('../api/notifications', () => ({
   getUnreadCount: (...args: unknown[]) => getUnreadCount(...args),
 }))
+const getSupportUnreadSummary = vi.fn()
+vi.mock('../api/support', () => ({
+  getSupportUnreadSummary: (...args: unknown[]) => getSupportUnreadSummary(...args),
+}))
 vi.mock('../api/registry', () => ({
   getConfigRegistry: vi.fn(async () => ({ capabilities: {} })),
 }))
 
 import { isQuietFeedback, useAppStore } from './appStore'
 import { useAuthStore } from './authStore'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { AuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 
@@ -411,5 +416,53 @@ describe('mobile feedback routing', () => {
     expect(state.adminNavDrawerOpen).toBe(false)
     expect(state.panelNavHasPending).toBe(false)
     expect(state.adminNavHasPending).toBe(false)
+  })
+})
+
+describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P1-03)', () => {
+  it('prevents older inbox/pagination responses and older refreshSupportUnread responses from overwriting newer totals', async () => {
+    useAuthStore.setState({ user: userA as never, sessionId: 'sid-a', isLoggedIn: true, authEpoch: 1 })
+    const scopeA = getAuthSessionScopeKey(useAuthStore.getState())
+
+    // 1) Page-2 pagination begins (token1), then newer background refresh begins (token2) and finishes with 45.
+    const token1 = useAppStore.getState().beginSupportUnreadRequest()
+    const token2 = useAppStore.getState().beginSupportUnreadRequest()
+    useAppStore.getState().syncSupportUnreadSummary(
+      { preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 },
+      scopeA,
+      token2,
+    )
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
+
+    // Delayed token1 arrives with stale 46 -> MUST BE REJECTED!
+    useAppStore.getState().syncSupportUnreadSummary(
+      { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+      scopeA,
+      token1,
+    )
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
+
+    // 2) Concurrent refreshSupportUnread() starts before a newer inbox sync applies 44 -> delayed refresh (45) MUST BE REJECTED!
+    const slowRefresh = deferred<{
+      preSalesUnread: number
+      afterSalesUnread: number
+      platformTicketUnread: number
+      totalUnread: number
+    }>()
+    getSupportUnreadSummary.mockImplementationOnce(() => slowRefresh.promise)
+    const pendingRefresh = useAppStore.getState().refreshSupportUnread()
+
+    const token3 = useAppStore.getState().beginSupportUnreadRequest()
+    useAppStore.getState().syncSupportUnreadSummary(
+      { preSalesUnread: 0, afterSalesUnread: 44, platformTicketUnread: 0, totalUnread: 44 },
+      scopeA,
+      token3,
+    )
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(44)
+
+    slowRefresh.resolve({ preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 })
+    await pendingRefresh
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(44)
+    await flush()
   })
 })

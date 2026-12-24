@@ -244,8 +244,10 @@ interface AppState {
   /** add-paid-customer-service-v1：全站客服消息未读汇总（售前 + 售后 + 平台工单，切号即清） */
   supportUnreadSummary: SupportUnreadSummary
   refreshSupportUnread: () => Promise<void>
-  /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope gating. */
-  syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null) => void
+  /** Reserve a monotonic request-start token so older in-flight inbox/summary responses cannot clobber newer ones. */
+  beginSupportUnreadRequest: () => number
+  /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
+  syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
 }
 
 let toastId = 0
@@ -259,8 +261,9 @@ let orderAttentionLastFetchAt = 0
 let notificationUnreadRequestSeq = 0
 let notificationUnreadInFlightScope: string | null = null
 let notificationUnreadTrailingScope: string | null = null
-/** 客服未读汇总刷新的单飞/代际状态（P0-15 切号立清 + 代际防串号）。 */
+/** 客服未读汇总刷新的单飞/代际状态（P0-15 切号立清 + 请求发起单调令牌防旧响应回写）。 */
 let supportUnreadRequestSeq = 0
+let supportUnreadAppliedSeq = 0
 let supportUnreadInFlightScope: string | null = null
 let supportUnreadTrailingScope: string | null = null
 
@@ -762,11 +765,22 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  syncSupportUnreadSummary: (summary, expectedSessionKey) => {
+  beginSupportUnreadRequest: () => {
+    supportUnreadRequestSeq += 1
+    return supportUnreadRequestSeq
+  },
+
+  syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
     const authState = useAuthStore.getState()
     if (!authState.user) return
     if (getAuthSessionScopeKey(authState) !== expectedSessionKey) return
-    supportUnreadRequestSeq += 1
+    if (requestToken !== undefined) {
+      if (requestToken < supportUnreadAppliedSeq) return
+      supportUnreadAppliedSeq = requestToken
+    } else {
+      supportUnreadRequestSeq += 1
+      supportUnreadAppliedSeq = supportUnreadRequestSeq
+    }
     const preSalesUnread = Math.max(0, summary.preSalesUnread ?? 0)
     const afterSalesUnread = Math.max(0, summary.afterSalesUnread ?? 0)
     const platformTicketUnread = Math.max(0, summary.platformTicketUnread ?? 0)
@@ -784,6 +798,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const authState = useAuthStore.getState()
     if (!authState.user) {
       supportUnreadRequestSeq++
+      supportUnreadAppliedSeq = supportUnreadRequestSeq
       supportUnreadInFlightScope = null
       supportUnreadTrailingScope = null
       set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
@@ -802,10 +817,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       const summary = await getSupportUnreadSummary()
       if (
-        seq === supportUnreadRequestSeq
+        seq >= supportUnreadAppliedSeq
         && useAuthStore.getState().user?.id === userId
         && (getAuthSessionScopeKey(useAuthStore.getState()) ?? `user:${userId}`) === scope
       ) {
+        supportUnreadAppliedSeq = seq
         const preSalesUnread = Math.max(0, summary.preSalesUnread ?? 0)
         const afterSalesUnread = Math.max(0, summary.afterSalesUnread ?? 0)
         const platformTicketUnread = Math.max(0, summary.platformTicketUnread ?? 0)
@@ -825,9 +841,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
       if (
         (status === 401 || status === 403 || status === 404)
-        && seq === supportUnreadRequestSeq
+        && seq >= supportUnreadAppliedSeq
         && useAuthStore.getState().user?.id === userId
       ) {
+        supportUnreadAppliedSeq = seq
         set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
       }
     } finally {
@@ -873,6 +890,7 @@ useAuthStore.subscribe((authState) => {
   notificationUnreadInFlightScope = null
   notificationUnreadTrailingScope = null
   supportUnreadRequestSeq++
+  supportUnreadAppliedSeq = supportUnreadRequestSeq
   supportUnreadInFlightScope = null
   supportUnreadTrailingScope = null
   useAppStore.setState((state) => ({
@@ -917,6 +935,7 @@ registerIdentityScopedMetadataCleanup(() => {
   // 不会被写回页面状态（P0-15 / SPEC-CATALOG-VIS-001 §3.5）。
   registryRequestSeq += 1
   supportUnreadRequestSeq += 1
+  supportUnreadAppliedSeq = supportUnreadRequestSeq
   supportUnreadInFlightScope = null
   supportUnreadTrailingScope = null
   useAppStore.setState({

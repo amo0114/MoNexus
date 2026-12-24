@@ -1,7 +1,7 @@
 import { Profiler } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import SupportPage from './SupportPage'
 import { getInvalidationScheduler } from '../realtime/runtime'
 import { useAppStore } from '../stores/appStore'
@@ -125,6 +125,42 @@ const basePlatform: UnifiedInboxItem = {
   readByCounterparty: true,
 }
 
+function makeRow(idx: number, overrides: Partial<UnifiedInboxItem> = {}): UnifiedInboxItem {
+  const ts = new Date(Date.UTC(2026, 11, 24, 6, 0, 0) - idx * 60_000).toISOString()
+  return {
+    ...baseAfterSales,
+    key: `support:${1000 + idx}`,
+    sourceId: 1000 + idx,
+    businessNo: `MNTK20261224-R${String(idx).padStart(3, '0')}`,
+    routePath: `/support/MNTK20261224-R${String(idx).padStart(3, '0')}`,
+    title: `会话店铺 ${idx}`,
+    merchantName: `会话店铺 ${idx}`,
+    lastVisibleActivityAt: ts,
+    unreadCount: 1,
+    lastMessage: {
+      id: 2000 - idx,
+      kind: 'message',
+      author: 'merchant',
+      senderType: 'human',
+      preview: `预览消息 ${idx}`,
+      hasAttachments: false,
+      createdAt: ts,
+    },
+    readByCounterparty: null,
+    ...overrides,
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (val: T) => void
+  let reject!: (err: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 function inboxResponse(
   items: UnifiedInboxItem[],
   overrides: Partial<UnifiedInboxResponse> = {},
@@ -145,7 +181,7 @@ function inboxResponse(
 
 describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     // 2026-12-24 14:30:00 Asia/Shanghai
     vi.setSystemTime(new Date('2026-12-24T06:30:00.000Z'))
@@ -496,5 +532,441 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     })
     expect(await screen.findByText('账号受限')).toBeInTheDocument()
     expect(screen.queryByText('星河小店')).toBeNull()
+  })
+
+  it('R2 P1-01: delayed background refresh resolving 200 AFTER loadMore 403 cannot restore evicted rows', async () => {
+    const initialRows = Array.from({ length: 20 }, (_, i) => makeRow(i))
+    const bgDeferred = deferred<UnifiedInboxResponse>()
+    const page2Deferred = deferred<UnifiedInboxResponse>()
+
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse(initialRows, { hasMore: true, nextCursor: 'c-p1' }))
+      .mockImplementationOnce(() => bgDeferred.promise)
+      .mockImplementationOnce(() => page2Deferred.promise)
+
+    render(
+      <MemoryRouter initialEntries={['/support']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('会话店铺 0')).toBeInTheDocument()
+
+    // Start background refresh (held) and click loadMore (will fail with 403)
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+    await act(async () => {
+      page2Deferred.reject({ response: { status: 403, data: { error: { message: '访问已失效' } } } })
+    })
+    expect(await screen.findByText('访问已失效')).toBeInTheDocument()
+    expect(screen.queryByText('会话店铺 0')).toBeNull()
+
+    // Now release the earlier background refresh -> MUST stay evicted!
+    await act(async () => {
+      bgDeferred.resolve(inboxResponse(initialRows, { hasMore: true, nextCursor: 'c-p1' }))
+    })
+    expect(screen.getByText('访问已失效')).toBeInTheDocument()
+    expect(screen.queryByText('会话店铺 0')).toBeNull()
+  })
+
+  it('R2 P1-02: defers background sync during foreground search/channel switch and never mixes mismatched snapshots or leaves stuck skeleton', async () => {
+    const unfilteredP1 = Array.from({ length: 20 }, (_, i) => makeRow(i))
+    const unfilteredP2 = Array.from({ length: 20 }, (_, i) => makeRow(20 + i, { channel: 'platform', title: `平台工单 ${20 + i}`, merchantId: null, merchantName: null }))
+    const matchingSearch = Array.from({ length: 5 }, (_, i) => makeRow(i, { title: `目标店铺 ${i}`, merchantName: `目标店铺 ${i}` }))
+    const searchForeground = deferred<UnifiedInboxResponse>()
+    const platformForeground = deferred<UnifiedInboxResponse>()
+
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse(unfilteredP1, { hasMore: true, nextCursor: 'c-1' }))
+      .mockResolvedValueOnce(inboxResponse(unfilteredP2, { hasMore: false, nextCursor: null }))
+      .mockImplementationOnce(() => searchForeground.promise)
+      .mockResolvedValueOnce(inboxResponse(matchingSearch, { hasMore: false, nextCursor: null }))
+      .mockImplementationOnce(() => platformForeground.promise)
+      .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '临时异常' } } } })
+
+    render(
+      <MemoryRouter initialEntries={['/support']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('会话店铺 0')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    expect(await screen.findByText('平台工单 20')).toBeInTheDocument()
+
+    // Submit search while holding foreground response, then fire cs.buyer -> MUST defer, NOT mix unfiltered rows!
+    fireEvent.change(screen.getByTestId('support-inbox-search'), { target: { value: '目标店铺' } })
+    fireEvent.submit(screen.getByTestId('support-inbox-search').closest('form')!)
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    // Background refresh is deferred until foreground completes (still 3 calls!)
+    expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3)
+
+    await act(async () => {
+      searchForeground.resolve(inboxResponse(matchingSearch, { hasMore: false, nextCursor: null }))
+    })
+    // Deferred background refresh now executes cleanly against the applied search query (4 calls total)
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+    expect(await screen.findByText('目标店铺 0')).toBeInTheDocument()
+    expect(screen.queryByText('平台工单 20')).toBeNull()
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(5)
+
+    // Sub-case B: Switch channel to platform, delay foreground, fire cs.buyer (returns 500 once deferred),
+    // release foreground 200 -> MUST render platform rows cleanly (NEVER stuck skeleton)!
+    fireEvent.click(screen.getByTestId('support-channel-platform'))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(5))
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await act(async () => {
+      platformForeground.resolve(inboxResponse([basePlatform]))
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(6))
+    expect(await screen.findByText('账号异常工单')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: '正在加载' })).toBeNull()
+  })
+
+  it('R2 P1-03: stale page-2 response cannot regress unreadSummary or resurrect read rows under unreadOnly, and multi-page refresh revalidates page 2', async () => {
+    const page1 = Array.from({ length: 20 }, (_, i) => makeRow(i))
+    const staleReadRow = makeRow(25, { title: '已被他端读完的工单25' })
+    const stalePage2 = [makeRow(20), staleReadRow, makeRow(26)]
+    const freshPage2 = [makeRow(20), makeRow(26)]
+    const freshPage2AfterRead26 = [makeRow(20)]
+
+    const page2Deferred = deferred<UnifiedInboxResponse>()
+
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse(page1, {
+        hasMore: true,
+        nextCursor: 'c-1',
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+      }))
+      // Delayed stale page 2
+      .mockImplementationOnce(() => page2Deferred.promise)
+      // Background refresh returns 45 unread BEFORE stale page 2 settles
+      .mockResolvedValueOnce(inboxResponse(page1, {
+        hasMore: true,
+        nextCursor: 'c-1-fresh',
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 },
+      }))
+      // Transparent fresh refetch of page 2 (without row 25, unread=45)
+      .mockResolvedValueOnce(inboxResponse(freshPage2, {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 },
+      }))
+      // Subsequent background refresh on 2 loaded pages under unreadOnly=true revalidates BOTH pages -> drops row 26!
+      .mockResolvedValueOnce(inboxResponse(page1, {
+        hasMore: true,
+        nextCursor: 'c-1-v2',
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 44, platformTicketUnread: 0, totalUnread: 44 },
+      }))
+      .mockResolvedValueOnce(inboxResponse(freshPage2AfterRead26, {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 44, platformTicketUnread: 0, totalUnread: 44 },
+      }))
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('support-all-unread')).toHaveTextContent('46')
+
+    // Start page 2 (held)
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+    // Complete background refresh with totalUnread=45
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.getByTestId('support-all-unread')).toHaveTextContent('45'))
+
+    // Release stale page 2 (unread=46, contains staleReadRow) -> MUST NOT regress 45->46 or render staleReadRow!
+    await act(async () => {
+      page2Deferred.resolve(inboxResponse(stalePage2, {
+        hasMore: false,
+        nextCursor: null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+      }))
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+    expect(screen.getByTestId('support-all-unread')).toHaveTextContent('45')
+    expect(screen.queryByText('已被他端读完的工单25')).toBeNull()
+    expect(screen.getByText('会话店铺 26')).toBeInTheDocument()
+
+    // Next background refresh revalidates both loaded filtered pages and removes newly read row 26!
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.getByTestId('support-all-unread')).toHaveTextContent('44'))
+    expect(screen.queryByText('会话店铺 26')).toBeNull()
+    expect(screen.getByText('会话店铺 20')).toBeInTheDocument()
+  })
+
+  it('R2 P1-04: bridges >1 full page (21+) of brand-new arrivals via fresh cursor so all 67 conversations stay reachable with zero gap', async () => {
+    const oldRows = Array.from({ length: 46 }, (_, i) => makeRow(100 + i, { title: `旧会话 ${i}` }))
+    const newArrivals = Array.from({ length: 21 }, (_, i) => makeRow(i, {
+      title: `新到达 ${i}`,
+      lastVisibleActivityAt: new Date(Date.UTC(2026, 11, 24, 9, 0, 0) - i * 1000).toISOString(),
+    }))
+    const all67 = [...newArrivals, ...oldRows]
+
+    let currentScrollY = 300
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') currentScrollY = opts.top
+    })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.inboxKey && this.parentElement) {
+        const idx = Array.from(this.parentElement.children).indexOf(this)
+        const top = idx * 70 - currentScrollY + 100
+        return { x: 0, y: top, top, bottom: top + 70, left: 0, right: 600, width: 600, height: 70, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    supportApi.listSupportInbox
+      // Initial page 1 of old 46
+      .mockResolvedValueOnce(inboxResponse(oldRows.slice(0, 20), { hasMore: true, nextCursor: 'old-c1' }))
+      // Background refresh page 1: 20 brand-new arrivals (discontinuous with oldRows[0]!)
+      .mockResolvedValueOnce(inboxResponse(all67.slice(0, 20), { hasMore: true, nextCursor: 'fresh-c1' }))
+      // Auto gap-bridge page 2 via fresh-c1: [newArrivals[20], oldRows[0..18]] -> continuous!
+      .mockResolvedValueOnce(inboxResponse(all67.slice(20, 40), { hasMore: true, nextCursor: 'fresh-c2' }))
+      // Remaining loadMore via old-c1 -> oldRows[20..39]
+      .mockResolvedValueOnce(inboxResponse(oldRows.slice(20, 40), { hasMore: true, nextCursor: 'old-c2' }))
+      // Final loadMore via old-c2 -> oldRows[40..45]
+      .mockResolvedValueOnce(inboxResponse(oldRows.slice(40, 46), { hasMore: false, nextCursor: null }))
+
+    render(
+      <MemoryRouter initialEntries={['/support']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('旧会话 0')).toBeInTheDocument()
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+
+    await screen.findByTestId('support-inbox-new-pill')
+    // 21st new arrival MUST be bridged immediately (not skipped in a gap!)
+    expect(screen.getByText('新到达 20')).toBeInTheDocument()
+    expect(screen.getByText('旧会话 19')).toBeInTheDocument()
+
+    // Continue loading until hasMore=false -> ALL 67 rows present!
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    await screen.findByText('旧会话 39')
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    await screen.findByText('旧会话 45')
+    expect(screen.queryByTestId('support-inbox-load-more')).toBeNull()
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(67)
+  })
+
+  it('R2 P1-05: marking row 0 read under unreadOnly while scrolled down compensates scroll cleanly with ZERO false new-message pill', async () => {
+    const rows = Array.from({ length: 22 }, (_, i) => makeRow(i, { title: `未读会话 ${i}` }))
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse(rows.slice(0, 20), { hasMore: true, nextCursor: 'c-1' }))
+      // Row 0 marked read elsewhere -> [1..20]
+      .mockResolvedValueOnce(inboxResponse(rows.slice(1, 21), { hasMore: true, nextCursor: 'c-1-after' }))
+
+    let currentScrollY = 560
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') currentScrollY = opts.top
+    })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.inboxKey && this.parentElement) {
+        const idx = Array.from(this.parentElement.children).indexOf(this)
+        const top = idx * 70 - currentScrollY + 100
+        return { x: 0, y: top, top, bottom: top + 70, left: 0, right: 600, width: 600, height: 70, toJSON: () => ({}) } as DOMRect
+      }
+      return origRect.call(this)
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('未读会话 10')).toBeInTheDocument()
+    const beforeScrollY = currentScrollY
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByText('未读会话 0')).toBeNull())
+
+    // Scroll compensated by -70px so reading anchor stays at exact same pixel AND zero false pill!
+    expect(currentScrollY).toBe(beforeScrollY - 70)
+    expect(screen.queryByTestId('support-inbox-new-pill')).toBeNull()
+  })
+
+  it('R2 P2-06: stale loadMore completion from previous filter cannot unlock newer in-flight loadMore button', async () => {
+    const oldLoadMore = deferred<UnifiedInboxResponse>()
+    const newLoadMore = deferred<UnifiedInboxResponse>()
+
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce(inboxResponse([makeRow(0)], { hasMore: true, nextCursor: 'c-all-1' }))
+      .mockImplementationOnce(() => oldLoadMore.promise)
+      .mockResolvedValueOnce(inboxResponse([makeRow(1)], { hasMore: true, nextCursor: 'c-active-1' }))
+      .mockImplementationOnce(() => newLoadMore.promise)
+
+    render(
+      <MemoryRouter initialEntries={['/support']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    // Start loadMore under status=all (held)
+    fireEvent.click(await screen.findByTestId('support-inbox-load-more'))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+    // Switch filter to status=active via filter sheet
+    fireEvent.click(screen.getByTestId('support-inbox-filter-btn'))
+    fireEvent.click(await screen.findByTestId('inbox-filter-status-active'))
+    fireEvent.click(screen.getByTestId('inbox-filter-apply'))
+    expect(await screen.findByText('会话店铺 1')).toBeInTheDocument()
+
+    // Start new loadMore under status=active (held) -> button disabled
+    const activeBtn = screen.getByTestId('support-inbox-load-more')
+    fireEvent.click(activeBtn)
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+    expect(screen.getByTestId('support-inbox-load-more')).toBeDisabled()
+
+    // Release OLD loadMore -> button MUST REMAIN DISABLED!
+    await act(async () => {
+      oldLoadMore.resolve(inboxResponse([makeRow(99)], { hasMore: false, nextCursor: null }))
+    })
+    expect(screen.getByTestId('support-inbox-load-more')).toBeDisabled()
+
+    // Clicking disabled button must NOT fire a 5th request
+    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4)
+
+    // Release NEW loadMore -> appends cleanly
+    await act(async () => {
+      newLoadMore.resolve(inboxResponse([makeRow(2)], { hasMore: false, nextCursor: null }))
+    })
+    expect(await screen.findByText('会话店铺 2')).toBeInTheDocument()
+  })
+
+  it('R2 P2-07: synchronizes q bidirectionally with URL on clear and history navigation', async () => {
+    supportApi.listSupportInbox.mockResolvedValue(inboxResponse([baseAfterSales]))
+
+    let navFn!: ReturnType<typeof useNavigate>
+    let currentSearch = ''
+    function RouterSpy() {
+      navFn = useNavigate()
+      currentSearch = useLocation().search
+      return null
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/support?q=%E5%BA%97%E9%93%BA+1']}>
+        <RouterSpy />
+        <SupportPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(supportApi.listSupportInbox).toHaveBeenCalledWith(expect.objectContaining({ q: '店铺 1' }))
+    })
+    expect(screen.getByTestId('support-inbox-search')).toHaveValue('店铺 1')
+
+    // Clear search -> removes `q` from browser URL immediately
+    fireEvent.click(screen.getByTestId('support-inbox-search-clear'))
+    await waitFor(() => {
+      expect(new URLSearchParams(currentSearch).has('q')).toBe(false)
+      expect(supportApi.listSupportInbox).toHaveBeenLastCalledWith(expect.objectContaining({ q: undefined }))
+    })
+
+    // History navigation to `/support?q=店铺+4&channel=after_sales` -> updates BOTH input AND API query!
+    await act(async () => {
+      navFn('/support?q=%E5%BA%97%E9%93%BA+4&channel=after_sales')
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('support-inbox-search')).toHaveValue('店铺 4')
+      expect(screen.getByTestId('support-channel-aftersales')).toHaveAttribute('aria-selected', 'true')
+      expect(supportApi.listSupportInbox).toHaveBeenLastCalledWith(
+        expect.objectContaining({ channel: 'after_sales', q: '店铺 4' }),
+      )
+    })
+  })
+
+  it('R2 P2-08: synchronously removes open filter drawer portal and unsaved draft from document.body on Commit #1 during account switch', async () => {
+    supportApi.listSupportInbox.mockResolvedValueOnce(inboxResponse([baseAfterSales]))
+
+    const bodySnapshotsAfterSwitch: Array<{ hasDrawer: boolean; closedChecked: string | null }> = []
+    let switched = false
+
+    render(
+      <Profiler
+        id="unified-support-drawer-switch"
+        onRender={() => {
+          if (switched) {
+            const drawer = document.body.querySelector('[data-testid="support-inbox-filter-sheet"]')
+            const closedRadio = document.body.querySelector('[data-testid="inbox-filter-status-closed"]')
+            bodySnapshotsAfterSwitch.push({
+              hasDrawer: drawer !== null,
+              closedChecked: closedRadio?.getAttribute('aria-checked') ?? null,
+            })
+          }
+        }}
+      >
+        <MemoryRouter initialEntries={['/support?q=SECRET_URL_Q']}>
+          <SupportPage />
+        </MemoryRouter>
+      </Profiler>,
+    )
+
+    expect(await screen.findByText('星河小店')).toBeInTheDocument()
+
+    // Open filter drawer and pick unsaved draft `已关闭` (without applying)
+    fireEvent.click(screen.getByTestId('support-inbox-filter-btn'))
+    const closedBtn = await screen.findByTestId('inbox-filter-status-closed')
+    fireEvent.click(closedBtn)
+    expect(closedBtn).toHaveAttribute('aria-checked', 'true')
+    expect(document.body.querySelector('[data-testid="support-inbox-filter-sheet"]')).not.toBeNull()
+
+    // Switch accounts in same SPA runtime while keeping Account B fetch pending
+    supportApi.listSupportInbox.mockReturnValue(new Promise(() => {}))
+    switched = true
+
+    await act(async () => {
+      useAuthStore.setState({
+        user: { id: 303, email: 'c@test.local', role: 'user', status: 'active', points: 0, merchant: null, merchantStaff: null },
+        accessToken: 'tok-c',
+        sessionId: 'sid-c',
+        isLoggedIn: true,
+        authEpoch: 3,
+      })
+    })
+
+    expect(bodySnapshotsAfterSwitch.length).toBeGreaterThan(0)
+    for (const snap of bodySnapshotsAfterSwitch) {
+      expect(snap.hasDrawer).toBe(false)
+      expect(snap.closedChecked).toBeNull()
+    }
+    expect(document.body.querySelector('[data-testid="support-inbox-filter-sheet"]')).toBeNull()
+    expect(screen.getByTestId('support-inbox-search')).toHaveValue('')
+    // Account B's request MUST NOT carry Account A's `?q=SECRET_URL_Q`
+    expect(supportApi.listSupportInbox).toHaveBeenLastCalledWith(expect.objectContaining({ q: undefined }))
   })
 })

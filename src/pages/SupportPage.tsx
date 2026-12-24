@@ -30,8 +30,13 @@ import {
 } from '../components/support/imListFormatters'
 import {
   appendInboxPage,
+  buildInboxQueryKey,
+  compareInboxItemsDesc,
   detectNewActivityAboveAnchor,
+  isFreshRangeContinuousWithPrev,
+  normalizeInboxSearchQuery,
   parseInboxChannelParam,
+  parseInboxSearchParam,
   parseInboxStatusParam,
   parseInboxUnreadOnlyParam,
   pickSurvivingScrollAnchor,
@@ -43,14 +48,18 @@ import type {
   InboxChannelFilter,
   InboxStatusFilter,
   UnifiedInboxItem,
+  UnifiedInboxResponse,
 } from '../types/support'
 
 const PAGE_LIMIT = 20
 const SEARCH_DEBOUNCE_MS = 250
 const TOP_SCROLL_THRESHOLD_PX = 48
+/** Max pages fetched during a single background refresh to bridge >1-page arrival bursts or revalidate loaded filtered pages. */
+const MAX_BACKGROUND_FETCH_PAGES = 6
 
 interface ScopedInboxState {
   sessionKey: string | null
+  queryKey: string
   items: UnifiedInboxItem[]
   nextCursor: string | null
   hasMore: boolean
@@ -82,20 +91,21 @@ function prefersReducedMotion(): boolean {
 
 export default function SupportPage() {
   const [searchParams, setSearchParams] = useSearchParams()
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
+  const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
+  const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
+
   const [channel, setChannel] = useState<InboxChannelFilter>(() => parseInboxChannelParam(searchParams))
   const [status, setStatus] = useState<InboxStatusFilter>(() => parseInboxStatusParam(searchParams))
   const [unreadOnly, setUnreadOnly] = useState<boolean>(() => parseInboxUnreadOnlyParam(searchParams))
-  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
-  const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
-  const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
-
   const [searchInputState, setSearchInputState] = useState<{ sessionKey: string | null; value: string }>(() => ({
     sessionKey: currentSessionKey,
-    value: searchParams.get('q') ?? '',
+    value: parseInboxSearchParam(searchParams),
   }))
   const [debouncedQueryState, setDebouncedQueryState] = useState<{ sessionKey: string | null; value: string }>(() => ({
     sessionKey: currentSessionKey,
-    value: (searchParams.get('q') ?? '').trim(),
+    value: parseInboxSearchParam(searchParams),
   }))
   const [filterSheetState, setFilterSheetState] = useState<{ sessionKey: string | null; open: boolean }>({
     sessionKey: currentSessionKey,
@@ -111,22 +121,38 @@ export default function SupportPage() {
     visible: false,
   })
 
-  // Monotonic query generation invalidated on filter/channel/search/account change;
-  // background refresh carries its own sub-generation so foreground loads win cleanly.
+  // Monotonic sequencing & ownership guards:
+  // - `queryGenRef`: bumped on every foreground query change, account switch, or access eviction.
+  // - `backgroundSeqRef`: orders background refreshes within the current `queryGenRef` (never invalidates foreground loads).
+  // - `refreshEpochRef`: bumped whenever a refresh applies new state, so stale in-flight `loadMore` responses refetch instead of resurrecting filtered rows (P1-03).
+  // - `loadMoreTokenRef` / `activeLoadMoreTokenRef`: ownership token preventing stale `finally` from unlocking a newer `loadMore` (P2-06).
+  // - `foregroundLoadingRef` / `deferredBackgroundRefreshRef`: prevents background sync from colliding with an in-flight foreground query (P1-02).
   const queryGenRef = useRef(0)
-  const refreshSeqRef = useRef(0)
-  const loadMoreInFlightRef = useRef(false)
+  const backgroundSeqRef = useRef(0)
+  const refreshEpochRef = useRef(0)
+  const loadMoreTokenRef = useRef(0)
+  const activeLoadMoreTokenRef = useRef<number | null>(null)
+  const foregroundLoadingRef = useRef(false)
+  const deferredBackgroundRefreshRef = useRef(false)
+
   const inboxStateRef = useRef<ScopedInboxState | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
   const pendingAnchorRef = useRef<PendingScrollAnchor | null>(null)
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
+  const lastSyncedUrlQRef = useRef<string>(parseInboxSearchParam(searchParams))
 
-  // P0-15 / P1-01: render-time session gates ensure even the very first React commit
-  // after an account switch renders zero prior-account titles, previews, search input, filter drawer, or banners.
-  const activeInbox = inboxState && inboxState.sessionKey === currentSessionKey ? inboxState : null
-  const error = errorState && errorState.sessionKey === currentSessionKey ? errorState.message : null
+  // P0-15 / P1-01 / P2-08: render-time session gates guarantee even Commit #1 after an account
+  // switch renders zero prior-account rows, previews, search text, filter drawer, or banners.
   const searchInput = searchInputState.sessionKey === currentSessionKey ? searchInputState.value : ''
   const debouncedQuery = debouncedQueryState.sessionKey === currentSessionKey ? debouncedQueryState.value : ''
+  const currentQueryKey = buildInboxQueryKey({ channel, status, unreadOnly, q: debouncedQuery })
+  const activeInbox =
+    inboxState
+    && inboxState.sessionKey === currentSessionKey
+    && inboxState.queryKey === currentQueryKey
+      ? inboxState
+      : null
+  const error = errorState && errorState.sessionKey === currentSessionKey ? errorState.message : null
   const filterSheetOpen = filterSheetState.sessionKey === currentSessionKey ? filterSheetState.open : false
   const hasNewActivity = newActivityState.sessionKey === currentSessionKey ? newActivityState.visible : false
   inboxStateRef.current = activeInbox
@@ -144,36 +170,77 @@ export default function SupportPage() {
     setNewActivityState({ sessionKey: getAuthSessionScopeKey(useAuthStore.getState()), visible })
   }, [])
 
-  // Keep channel/status/unreadOnly synchronized when user navigates via external links or Back/Forward.
+  const updateUrlParams = useCallback((next: {
+    channel?: InboxChannelFilter
+    status?: InboxStatusFilter
+    unreadOnly?: boolean
+    q?: string
+  }) => {
+    setSearchParams((prev) => {
+      const sp = new URLSearchParams(prev)
+      sp.delete('tab')
+      const resolvedChannel = next.channel ?? channel
+      const resolvedStatus = next.status ?? status
+      const resolvedUnread = next.unreadOnly ?? unreadOnly
+      const resolvedQ = normalizeInboxSearchQuery(next.q !== undefined ? next.q : debouncedQuery)
+      if (resolvedChannel === 'all') sp.delete('channel')
+      else sp.set('channel', resolvedChannel)
+      if (resolvedStatus === 'all') sp.delete('status')
+      else sp.set('status', resolvedStatus)
+      if (resolvedUnread) sp.set('unreadOnly', 'true')
+      else sp.delete('unreadOnly')
+      if (resolvedQ) sp.set('q', resolvedQ)
+      else sp.delete('q')
+      lastSyncedUrlQRef.current = resolvedQ
+      return sp.toString() === prev.toString() ? prev : sp
+    }, { replace: true })
+  }, [channel, status, unreadOnly, debouncedQuery, setSearchParams])
+
+  // P2-07: Synchronize channel, status, unreadOnly, AND `q` whenever the URL changes via
+  // external links or browser Back/Forward history navigation.
   const searchParamsString = searchParams.toString()
   useEffect(() => {
     const sp = new URLSearchParams(searchParamsString)
     const nextChannel = parseInboxChannelParam(sp)
     const nextStatus = parseInboxStatusParam(sp)
     const nextUnread = parseInboxUnreadOnlyParam(sp)
+    const nextQ = parseInboxSearchParam(sp)
     setChannel((prev) => (prev === nextChannel ? prev : nextChannel))
     setStatus((prev) => (prev === nextStatus ? prev : nextStatus))
     setUnreadOnly((prev) => (prev === nextUnread ? prev : nextUnread))
+    if (nextQ !== lastSyncedUrlQRef.current) {
+      lastSyncedUrlQRef.current = nextQ
+      const scope = getAuthSessionScopeKey(useAuthStore.getState())
+      setSearchInputState({ sessionKey: scope, value: nextQ })
+      setDebouncedQueryState({ sessionKey: scope, value: nextQ })
+    }
   }, [searchParamsString])
 
-  // Debounce search input cleanly; stripping NUL prevents invalid backend queries.
+  // Debounce search input cleanly and keep URL `q` synchronized when committed.
   useEffect(() => {
-    const normalized = searchInput.replace(/\u0000/g, '').trim()
+    const normalized = normalizeInboxSearchQuery(searchInput)
     if (normalized === debouncedQuery) return
     const timer = window.setTimeout(() => {
       setDebouncedQuery(normalized)
+      updateUrlParams({ q: normalized })
     }, SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [searchInput, debouncedQuery, setDebouncedQuery])
+  }, [searchInput, debouncedQuery, setDebouncedQuery, updateUrlParams])
 
-  // P0-15: synchronous wipe on account switch.
+  // P0-15 / P2-07 / P2-08: synchronous wipe on account switch (also strips prior user's `q` from URL).
   useEffect(() => {
     if (prevSessionKeyRef.current === currentSessionKey) return
     prevSessionKeyRef.current = currentSessionKey
     queryGenRef.current += 1
-    refreshSeqRef.current += 1
-    loadMoreInFlightRef.current = false
+    backgroundSeqRef.current += 1
+    refreshEpochRef.current += 1
+    loadMoreTokenRef.current += 1
+    activeLoadMoreTokenRef.current = null
+    foregroundLoadingRef.current = false
+    deferredBackgroundRefreshRef.current = false
     pendingAnchorRef.current = null
+    lastSyncedUrlQRef.current = ''
+    inboxStateRef.current = null
     setInboxState(null)
     setErrorState(null)
     setLoadingMore(false)
@@ -182,7 +249,32 @@ export default function SupportPage() {
     setFilterSheetState({ sessionKey: currentSessionKey, open: false })
     setSearchInputState({ sessionKey: currentSessionKey, value: '' })
     setDebouncedQueryState({ sessionKey: currentSessionKey, value: '' })
-  }, [currentSessionKey])
+    setSearchParams((prev) => {
+      if (!prev.has('q')) return prev
+      const sp = new URLSearchParams(prev)
+      sp.delete('q')
+      return sp
+    }, { replace: true })
+  }, [currentSessionKey, setSearchParams])
+
+  // P1-01: Unified access-eviction handler invalidates ALL outstanding foreground, background,
+  // and pagination generations so no delayed response can ever restore evicted rows.
+  const evictOnAccessError = useCallback((reqSessionKey: string | null, message: string) => {
+    queryGenRef.current += 1
+    backgroundSeqRef.current += 1
+    refreshEpochRef.current += 1
+    loadMoreTokenRef.current += 1
+    activeLoadMoreTokenRef.current = null
+    foregroundLoadingRef.current = false
+    deferredBackgroundRefreshRef.current = false
+    pendingAnchorRef.current = null
+    inboxStateRef.current = null
+    setInboxState(null)
+    setLoadingMore(false)
+    setLoadMoreError(null)
+    setNewActivityState({ sessionKey: reqSessionKey, visible: false })
+    setErrorState({ sessionKey: reqSessionKey, message })
+  }, [])
 
   // Capture visible rows right before committing a background refresh while scrolled down.
   const captureVisibleAnchors = useCallback((currentItems: readonly UnifiedInboxItem[]): PendingScrollAnchor | null => {
@@ -208,11 +300,11 @@ export default function SupportPage() {
       }
     }
     if (candidates.length === 0) return null
-    return { candidates, prevScrollTop: scrollTop }
+    return { candidates, prevItems: currentItems.slice(), prevScrollTop: scrollTop }
   }, [])
 
   // Restore exact pixel scroll position synchronously BEFORE browser paint whenever a background
-  // refresh shifts rows above the user's reading viewport.
+  // refresh shifts rows above the user's reading viewport (handles BOTH insertions AND removals, P1-05).
   useLayoutEffect(() => {
     const pending = pendingAnchorRef.current
     if (!pending) return
@@ -222,7 +314,7 @@ export default function SupportPage() {
     const currentItems = activeInbox?.items
     if (!listEl || !currentItems || currentItems.length === 0) return
 
-    const picked = pickSurvivingScrollAnchor(pending.candidates, currentItems)
+    const picked = pickSurvivingScrollAnchor(pending.candidates, pending.prevItems, currentItems)
     if (!picked) return
 
     const rowEls = listEl.querySelectorAll<HTMLElement>('[data-inbox-key]')
@@ -255,111 +347,251 @@ export default function SupportPage() {
     return () => window.removeEventListener('scroll', handleScroll)
   }, [hasNewActivity, setHasNewActivity])
 
+  const loadInboxRef = useRef<(opts?: { background?: boolean }) => Promise<void>>(async () => {})
+
   const loadInbox = useCallback(async (opts?: { background?: boolean }) => {
     const background = opts?.background === true
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqQueryKey = buildInboxQueryKey({ channel, status, unreadOnly, q: debouncedQuery })
+
+    if (background) {
+      // P1-02: Never allow a background refresh to race or invalidate an in-flight foreground query.
+      if (foregroundLoadingRef.current) {
+        deferredBackgroundRefreshRef.current = true
+        return
+      }
+      // Never reconcile a background refresh against a missing or mismatched query snapshot.
+      const snap = inboxStateRef.current
+      if (!snap || snap.sessionKey !== reqSessionKey || snap.queryKey !== reqQueryKey) {
+        return
+      }
+    }
+
     let reqGen: number
+    let bgSeq: number
     if (background) {
       reqGen = queryGenRef.current
+      bgSeq = ++backgroundSeqRef.current
     } else {
       reqGen = ++queryGenRef.current
-      loadMoreInFlightRef.current = false
+      bgSeq = ++backgroundSeqRef.current
+      foregroundLoadingRef.current = true
+      deferredBackgroundRefreshRef.current = false
+      loadMoreTokenRef.current += 1
+      activeLoadMoreTokenRef.current = null
       pendingAnchorRef.current = null
       setLoadingMore(false)
       setLoadMoreError(null)
       setHasNewActivity(false)
       setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     }
-    const reqSeq = ++refreshSeqRef.current
+
+    let unreadToken = beginSupportUnreadRequest()
+    const isStillValid = () => {
+      if (reqGen !== queryGenRef.current) return false
+      if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return false
+      if (background && bgSeq !== backgroundSeqRef.current) return false
+      return true
+    }
 
     try {
-      const next = await listSupportInbox({
+      const firstPage = await listSupportInbox({
         channel,
         status,
         unreadOnly,
         q: debouncedQuery || undefined,
         limit: PAGE_LIMIT,
       })
-      if (
-        reqGen !== queryGenRef.current
-        || reqSeq !== refreshSeqRef.current
-        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
-      ) {
+      if (!isStillValid()) return
+
+      if (!background) {
+        foregroundLoadingRef.current = false
+        refreshEpochRef.current += 1
+        syncSupportUnreadSummary(firstPage.unreadSummary, reqSessionKey, unreadToken)
+        setErrorState(null)
+        const nextInboxState: ScopedInboxState = {
+          sessionKey: reqSessionKey,
+          queryKey: reqQueryKey,
+          items: firstPage.items,
+          nextCursor: firstPage.nextCursor,
+          hasMore: firstPage.hasMore,
+          loadedPages: 1,
+        }
+        inboxStateRef.current = nextInboxState
+        setInboxState(nextInboxState)
+        if (deferredBackgroundRefreshRef.current) {
+          deferredBackgroundRefreshRef.current = false
+          void loadInboxRef.current({ background: true })
+        }
         return
       }
 
-      syncSupportUnreadSummary(next.unreadSummary, reqSessionKey)
+      // Background reconciliation:
+      const prevAtArrival = inboxStateRef.current
+      if (!prevAtArrival || prevAtArrival.sessionKey !== reqSessionKey || prevAtArrival.queryKey !== reqQueryKey) {
+        return
+      }
+
+      // P1-03 + P1-04:
+      // 1) Under filtered views (`unreadOnly` or `status !== 'all'`), always revalidate from fresh pages
+      //    (covering all previously loaded pages and any scrolled viewport anchor) so items marked
+      //    read/closed on page 2+ never linger as stale ghosts and newly-matching rows are never skipped.
+      // 2) When >1 full page of newer items arrived above `prevAtArrival.items[0]` (discontinuous range),
+      //    bridge forward using fresh cursors until continuity is restored (eliminating permanent gaps).
+      let combinedItems = firstPage.items.slice()
+      let combinedNextCursor = firstPage.nextCursor
+      let combinedHasMore = firstPage.hasMore
+      let combinedSummary = firstPage.unreadSummary
+      let fetchedPages = 1
+
+      const isFilteredView = unreadOnly || status !== 'all'
+      const targetRevalidatePages = isFilteredView
+        ? Math.min(Math.max(1, prevAtArrival.loadedPages), MAX_BACKGROUND_FETCH_PAGES)
+        : 1
+      const initialAnchorSnapshot = captureVisibleAnchors(prevAtArrival.items)
+      const anchorTargetItem = initialAnchorSnapshot
+        ? (prevAtArrival.items[initialAnchorSnapshot.candidates[0].oldIndex] ?? null)
+        : null
+
+      while (combinedHasMore && combinedNextCursor && fetchedPages < MAX_BACKGROUND_FETCH_PAGES) {
+        const prevNow = inboxStateRef.current
+        if (!prevNow || prevNow.sessionKey !== reqSessionKey || prevNow.queryKey !== reqQueryKey) {
+          return
+        }
+        const isContinuous = isFreshRangeContinuousWithPrev(combinedItems, combinedHasMore, prevNow.items)
+        const reachedAnchor =
+          !isFilteredView
+          || !anchorTargetItem
+          || combinedItems.length === 0
+          || compareInboxItemsDesc(combinedItems[combinedItems.length - 1], anchorTargetItem) >= 0
+        if (isContinuous && fetchedPages >= targetRevalidatePages && reachedAnchor) {
+          break
+        }
+        unreadToken = beginSupportUnreadRequest()
+        const nextPage: UnifiedInboxResponse = await listSupportInbox({
+          channel,
+          status,
+          unreadOnly,
+          q: debouncedQuery || undefined,
+          limit: PAGE_LIMIT,
+          cursor: combinedNextCursor,
+        })
+        if (!isStillValid()) return
+        combinedItems = appendInboxPage(combinedItems, nextPage.items)
+        combinedNextCursor = nextPage.nextCursor
+        combinedHasMore = nextPage.hasMore
+        combinedSummary = nextPage.unreadSummary
+        fetchedPages += 1
+      }
+
+      const prevLatest = inboxStateRef.current
+      if (!prevLatest || prevLatest.sessionKey !== reqSessionKey || prevLatest.queryKey !== reqQueryKey) {
+        return
+      }
+
+      refreshEpochRef.current += 1
+      syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
 
-      if (background && inboxStateRef.current && inboxStateRef.current.sessionKey === reqSessionKey) {
-        const prev = inboxStateRef.current
-        const anchorSnapshot = captureVisibleAnchors(prev.items)
-        const reconciled = reconcileInboxRefresh({
-          prevItems: prev.items,
-          prevNextCursor: prev.nextCursor,
-          prevHasMore: prev.hasMore,
-          prevLoadedPages: prev.loadedPages,
-          preserveTail: prev.loadedPages > 1 || loadMoreInFlightRef.current || anchorSnapshot !== null,
-          fresh: next,
-        })
+      const anchorSnapshot = captureVisibleAnchors(prevLatest.items)
+      // Under filtered views (`unreadOnly` / `status !== 'all'`), rely exclusively on freshly
+      // revalidated server pages (never stitch un-revalidated stale filtered tail rows).
+      const preserveTail =
+        !isFilteredView
+        && (prevLatest.loadedPages > 1 || activeLoadMoreTokenRef.current !== null || anchorSnapshot !== null)
 
-        if (anchorSnapshot) {
-          const picked = pickSurvivingScrollAnchor(anchorSnapshot.candidates, reconciled.items)
+      const reconciled = reconcileInboxRefresh({
+        prevItems: prevLatest.items,
+        prevNextCursor: prevLatest.nextCursor,
+        prevHasMore: prevLatest.hasMore,
+        prevLoadedPages: prevLatest.loadedPages,
+        preserveTail,
+        freshPageCount: fetchedPages,
+        fresh: {
+          items: combinedItems,
+          nextCursor: combinedNextCursor,
+          hasMore: combinedHasMore,
+        },
+      })
+
+      if (anchorSnapshot) {
+        if (reconciled.discontinuousReset) {
+          // Extreme burst (>MAX_BACKGROUND_FETCH_PAGES full pages): signal new activity cleanly without
+          // attempting to anchor to dropped rows.
+          setHasNewActivity(true)
+        } else {
+          const picked = pickSurvivingScrollAnchor(anchorSnapshot.candidates, prevLatest.items, reconciled.items)
           const anchorKey = picked?.candidate.key ?? anchorSnapshot.candidates[0]?.key ?? null
-          if (detectNewActivityAboveAnchor(prev.items, reconciled.items, anchorKey)) {
+          if (detectNewActivityAboveAnchor(prevLatest.items, reconciled.items, anchorKey)) {
             setHasNewActivity(true)
           }
           pendingAnchorRef.current = anchorSnapshot
         }
-
-        setInboxState({
-          sessionKey: reqSessionKey,
-          items: reconciled.items,
-          nextCursor: reconciled.nextCursor,
-          hasMore: reconciled.hasMore,
-          loadedPages: reconciled.loadedPages,
-        })
-      } else {
-        setInboxState({
-          sessionKey: reqSessionKey,
-          items: next.items,
-          nextCursor: next.nextCursor,
-          hasMore: next.hasMore,
-          loadedPages: 1,
-        })
       }
+
+      const nextInboxState: ScopedInboxState = {
+        sessionKey: reqSessionKey,
+        queryKey: reqQueryKey,
+        items: reconciled.items,
+        nextCursor: reconciled.nextCursor,
+        hasMore: reconciled.hasMore,
+        loadedPages: reconciled.loadedPages,
+      }
+      inboxStateRef.current = nextInboxState
+      setInboxState(nextInboxState)
     } catch (err) {
-      if (
-        reqGen !== queryGenRef.current
-        || reqSeq !== refreshSeqRef.current
-        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
-      ) {
-        return
+      if (!isStillValid()) return
+      if (!background) {
+        foregroundLoadingRef.current = false
+        deferredBackgroundRefreshRef.current = false
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        pendingAnchorRef.current = null
-        setInboxState(null)
-        setHasNewActivity(false)
-        setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '无权查看客服消息列表') })
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'))
         return
       }
       if (!background) {
         setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '列表加载失败') })
       }
     }
-  }, [channel, status, unreadOnly, debouncedQuery, captureVisibleAnchors, setHasNewActivity, syncSupportUnreadSummary])
+  }, [
+    channel,
+    status,
+    unreadOnly,
+    debouncedQuery,
+    beginSupportUnreadRequest,
+    captureVisibleAnchors,
+    evictOnAccessError,
+    setHasNewActivity,
+    syncSupportUnreadSummary,
+  ])
+  loadInboxRef.current = loadInbox
 
-  const loadMore = useCallback(async () => {
+  const loadMoreInternal = useCallback(async (retryDepth: number) => {
     const current = inboxStateRef.current
-    if (!current || !current.hasMore || !current.nextCursor || loadMoreInFlightRef.current) return
+    const reqQueryKey = buildInboxQueryKey({ channel, status, unreadOnly, q: debouncedQuery })
+    if (
+      !current
+      || current.queryKey !== reqQueryKey
+      || !current.hasMore
+      || !current.nextCursor
+      || activeLoadMoreTokenRef.current !== null
+      || foregroundLoadingRef.current
+    ) {
+      return
+    }
     const reqGen = queryGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     if (current.sessionKey !== reqSessionKey) return
 
-    loadMoreInFlightRef.current = true
+    const token = ++loadMoreTokenRef.current
+    activeLoadMoreTokenRef.current = token
+    const startRefreshEpoch = refreshEpochRef.current
+    const unreadToken = beginSupportUnreadRequest()
     setLoadingMore(true)
     setLoadMoreError(null)
+
+    let shouldRefetchFresh = false
     try {
       const next = await listSupportInbox({
         channel,
@@ -370,41 +602,82 @@ export default function SupportPage() {
         cursor: current.nextCursor,
       })
       if (
-        reqGen !== queryGenRef.current
+        token !== loadMoreTokenRef.current
+        || reqGen !== queryGenRef.current
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
       }
-      syncSupportUnreadSummary(next.unreadSummary, reqSessionKey)
-      setInboxState((prev) => {
-        if (!prev || prev.sessionKey !== reqSessionKey || !prev.hasMore) return prev
-        return {
-          sessionKey: reqSessionKey,
-          items: appendInboxPage(prev.items, next.items),
-          nextCursor: next.nextCursor,
-          hasMore: next.hasMore,
-          loadedPages: prev.loadedPages + 1,
+
+      // P1-03: If a newer background refresh committed while this page-2 request was in flight,
+      // reject this stale page (never regress unreadSummary or resurrect read/closed rows!) and
+      // transparently refetch page 2 against the latest cursor snapshot (bounded to 1 retry).
+      if (refreshEpochRef.current !== startRefreshEpoch) {
+        const latest = inboxStateRef.current
+        if (
+          retryDepth < 1
+          && latest
+          && latest.sessionKey === reqSessionKey
+          && latest.queryKey === reqQueryKey
+          && latest.hasMore
+          && latest.nextCursor
+        ) {
+          shouldRefetchFresh = true
         }
-      })
+      } else {
+        syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
+        setInboxState((prev) => {
+          if (!prev || prev.sessionKey !== reqSessionKey || prev.queryKey !== reqQueryKey || !prev.hasMore) {
+            return prev
+          }
+          const nextState: ScopedInboxState = {
+            sessionKey: reqSessionKey,
+            queryKey: reqQueryKey,
+            items: appendInboxPage(prev.items, next.items),
+            nextCursor: next.nextCursor,
+            hasMore: next.hasMore,
+            loadedPages: prev.loadedPages + 1,
+          }
+          inboxStateRef.current = nextState
+          return nextState
+        })
+      }
     } catch (err) {
       if (
-        reqGen !== queryGenRef.current
+        token !== loadMoreTokenRef.current
+        || reqGen !== queryGenRef.current
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        setInboxState(null)
-        setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '无权查看客服消息列表') })
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'))
         return
       }
       setLoadMoreError(getApiErrorMessage(err, '加载更多失败，请重试'))
     } finally {
-      loadMoreInFlightRef.current = false
-      setLoadingMore(false)
+      // P2-06: Only the owning pagination token may release the loading lock.
+      if (activeLoadMoreTokenRef.current === token) {
+        activeLoadMoreTokenRef.current = null
+        setLoadingMore(false)
+      }
     }
-  }, [channel, status, unreadOnly, debouncedQuery, syncSupportUnreadSummary])
+
+    if (shouldRefetchFresh) {
+      await loadMoreInternal(retryDepth + 1)
+    }
+  }, [
+    channel,
+    status,
+    unreadOnly,
+    debouncedQuery,
+    beginSupportUnreadRequest,
+    evictOnAccessError,
+    syncSupportUnreadSummary,
+  ])
+
+  const loadMore = useCallback(() => loadMoreInternal(0), [loadMoreInternal])
 
   const handleBuyerSync = useCallback(() => {
     void loadInbox({ background: true })
@@ -418,34 +691,18 @@ export default function SupportPage() {
     void loadInbox()
     return () => {
       queryGenRef.current += 1
-      refreshSeqRef.current += 1
+      backgroundSeqRef.current += 1
+      loadMoreTokenRef.current += 1
+      activeLoadMoreTokenRef.current = null
+      foregroundLoadingRef.current = false
+      deferredBackgroundRefreshRef.current = false
     }
   }, [loadInbox, currentSessionKey])
-
-  const updateUrlParams = useCallback((next: {
-    channel?: InboxChannelFilter
-    status?: InboxStatusFilter
-    unreadOnly?: boolean
-  }) => {
-    setSearchParams((prev) => {
-      const sp = new URLSearchParams(prev)
-      sp.delete('tab')
-      const resolvedChannel = next.channel ?? channel
-      const resolvedStatus = next.status ?? status
-      const resolvedUnread = next.unreadOnly ?? unreadOnly
-      if (resolvedChannel === 'all') sp.delete('channel')
-      else sp.set('channel', resolvedChannel)
-      if (resolvedStatus === 'all') sp.delete('status')
-      else sp.set('status', resolvedStatus)
-      if (resolvedUnread) sp.set('unreadOnly', 'true')
-      else sp.delete('unreadOnly')
-      return sp
-    }, { replace: true })
-  }, [channel, status, unreadOnly, setSearchParams])
 
   const switchChannel = (nextChannel: InboxChannelFilter) => {
     if (nextChannel === channel) return
     setChannel(nextChannel)
+    inboxStateRef.current = null
     setInboxState(null)
     setErrorState(null)
     setHasNewActivity(false)
@@ -457,6 +714,7 @@ export default function SupportPage() {
     setStatus(next.status)
     setUnreadOnly(next.unreadOnly)
     if (changed) {
+      inboxStateRef.current = null
       setInboxState(null)
       setErrorState(null)
       setHasNewActivity(false)
@@ -466,13 +724,15 @@ export default function SupportPage() {
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault()
-    const normalized = searchInput.replace(/\u0000/g, '').trim()
+    const normalized = normalizeInboxSearchQuery(searchInput)
     setDebouncedQuery(normalized)
+    updateUrlParams({ q: normalized })
   }
 
   const handleClearSearch = () => {
     setSearchInput('')
     setDebouncedQuery('')
+    updateUrlParams({ q: '' })
   }
 
   const handleScrollToTopNewActivity = () => {
@@ -733,7 +993,9 @@ export default function SupportPage() {
         </>
       )}
 
+      {/* P2-08: Keyed by sessionKey so account switches synchronously unmount the previous Radix portal & draft without 190ms exit leakage. */}
       <InboxFilterSheet
+        key={`inbox-filter-sheet:${currentSessionKey ?? 'anon'}`}
         open={filterSheetOpen}
         onOpenChange={setFilterSheetOpen}
         status={status}

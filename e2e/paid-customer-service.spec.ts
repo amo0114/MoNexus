@@ -3871,3 +3871,247 @@ test('Phase 2 PR 5: unified /support inbox channel tabs, search, filter sheet, p
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R2: gap-free >1-page arrival bridging, removal scroll stability without false pill, URL q history sync, and immediate drawer unmount on auth switch', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6202,
+    email: 'pr5-r2@test.local',
+    nickname: '收件箱回归测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6202, role: 'user', sid: 'sid-pr5-r2', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const makeRow = (idNum: number, title: string, tsMs: number, overrides: Record<string, unknown> = {}) => {
+    const ts = new Date(tsMs).toISOString()
+    const channel = (overrides.channel as string) ?? 'after_sales'
+    const sourceType = channel === 'pre_sales' ? 'pre_sales' : 'support'
+    const businessNo = channel === 'pre_sales' ? `MNPS20261224-X${idNum}` : `MNTK20261224-X${idNum}`
+    return {
+      key: `${sourceType}:${idNum}`,
+      sourceType,
+      sourceId: idNum,
+      channel,
+      businessNo,
+      routePath: channel === 'pre_sales' ? `/pre-sales/${businessNo}` : `/support/${businessNo}`,
+      title,
+      subtitle: `工单子标题 ${idNum}`,
+      merchantId: channel === 'platform' ? null : idNum,
+      merchantName: channel === 'platform' ? null : title,
+      merchantAvatarUrl: null,
+      requesterRole: sourceType === 'support' ? 'user' : null,
+      category: sourceType === 'support' ? 'delivery' : null,
+      subject: sourceType === 'support' ? title : null,
+      order: channel === 'after_sales' ? { id: idNum, orderNo: `MN-R2-${idNum}`, productName: `商品 ${idNum}` } : null,
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 10_000 + idNum,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'human',
+        preview: `消息内容 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+      ...overrides,
+    }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 4, 0, 0)
+  const oldRows = Array.from({ length: 46 }, (_, i) => makeRow(100 + i, `存量店铺 ${i}`, baseTs - i * 60_000))
+  const arrivalRows = Array.from({ length: 21 }, (_, i) => makeRow(500 + i, `爆发新会话 ${i}`, baseTs + (25 - i) * 60_000))
+
+  let mode: 'old46' | 'burst67' | 'unreadRemoval' = 'old46'
+  let row0MarkedRead = false
+  const seenQueries: Array<Record<string, string>> = []
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 } })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        seenQueries.push(Object.fromEntries(url.searchParams.entries()))
+        const q = (url.searchParams.get('q') ?? '').trim()
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+
+        let dataset = mode === 'burst67'
+          ? [...arrivalRows, ...oldRows]
+          : mode === 'unreadRemoval' && row0MarkedRead
+            ? oldRows.slice(1)
+            : oldRows
+
+        if (q) {
+          dataset = dataset.filter((item) => item.title.includes(q))
+        }
+
+        let startIdx = 0
+        if (cursor) {
+          const match = /^after:(.+)$/.exec(cursor)
+          if (match) {
+            const idx = dataset.findIndex((item) => item.key === match[1])
+            startIdx = idx >= 0 ? idx + 1 : dataset.length
+          }
+        }
+        const slice = dataset.slice(startIdx, startIdx + limit)
+        const hasMore = startIdx + limit < dataset.length
+        const nextCursor = hasMore && slice.length > 0 ? `after:${slice[slice.length - 1].key}` : null
+        return route.fulfill({
+          json: {
+            items: slice,
+            nextCursor,
+            hasMore,
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: dataset.length, platformTicketUnread: 0, totalUnread: dataset.length },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) P1-04: Start with 46 conversations, scroll down, introduce 21 newer arrivals ->
+    //    auto-bridge via fresh cursor and keep ALL 67 conversations reachable with zero gap!
+    await page.goto('/support')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => window.scrollTo({ top: 500, behavior: 'auto' }))
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
+
+    const burstAnchor = page.locator('[data-inbox-key="support:110"]')
+    await expect(burstAnchor).toBeVisible()
+    const burstAnchorTopBefore = await burstAnchor.evaluate((el) => el.getBoundingClientRect().top)
+
+    mode = 'burst67'
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    const burstAnchorTopAfter = await burstAnchor.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(burstAnchorTopAfter - burstAnchorTopBefore)).toBeLessThanOrEqual(1.5)
+    // 21st arrival (爆发新会话 20) MUST be bridged cleanly (not skipped in a gap)
+    await expect(page.locator('[data-inbox-key="support:520"]')).toBeAttached()
+
+    // Click loadMore until hasMore=false -> ALL 67 of 67 rendered!
+    while (await page.getByTestId('support-inbox-load-more').isVisible().catch(() => false)) {
+      await page.getByTestId('support-inbox-load-more').click()
+      await page.waitForTimeout(100)
+    }
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(67)
+
+    // 2) P1-05: Under unreadOnly=true scrolled down, marking row 0 read compensates scroll cleanly
+    //    (<= 1.5px anchor shift) AND MUST NOT display false-positive "有新消息" pill!
+    mode = 'unreadRemoval'
+    row0MarkedRead = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => window.scrollTo({ top: 770, behavior: 'auto' }))
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+
+    const unreadAnchor = page.locator('[data-inbox-key="support:112"]')
+    await expect(unreadAnchor).toBeVisible()
+    const unreadAnchorTopBefore = await unreadAnchor.evaluate((el) => el.getBoundingClientRect().top)
+
+    row0MarkedRead = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    await expect(page.locator('[data-inbox-key="support:100"]')).toHaveCount(0)
+    const unreadAnchorTopAfter = await unreadAnchor.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(unreadAnchorTopAfter - unreadAnchorTopBefore)).toBeLessThanOrEqual(1.5)
+    await expect(page.getByTestId('support-inbox-new-pill')).toHaveCount(0)
+
+    // 3) P2-07: URL `q` bidirectional sync on clear AND live SPA history navigation (without remounting)
+    mode = 'old46'
+    await page.goto('/support?q=%E5%AD%98%E9%87%8F%E5%BA%97%E9%93%BA+1')
+    await expect(page.getByTestId('support-inbox-search')).toHaveValue('存量店铺 1')
+    await page.getByTestId('support-inbox-search-clear').click()
+    await expect(page.getByTestId('support-inbox-search')).toHaveValue('')
+    await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false)
+
+    // Live SPA popstate navigation (keeps SupportPage mounted) -> must update input, channel tab, AND API query!
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/support?q=%E5%AD%98%E9%87%8F%E5%BA%97%E9%93%BA+4&channel=after_sales')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page.getByTestId('support-inbox-search')).toHaveValue('存量店铺 4')
+    await expect(page.getByTestId('support-channel-aftersales')).toHaveAttribute('aria-selected', 'true')
+    await expect.poll(() => seenQueries.some((q) => q.channel === 'after_sales' && q.q === '存量店铺 4')).toBe(true)
+
+    // Go Back in SPA history -> must restore cleared search and channel=all without page reload!
+    await page.goBack()
+    await expect(page.getByTestId('support-inbox-search')).toHaveValue('')
+    await expect(page.getByTestId('support-channel-all')).toHaveAttribute('aria-selected', 'true')
+
+    // 4) P2-08: Open filter drawer with unsaved `已关闭` draft -> cross-tab auth invalidation removes
+    //    the Radix portal immediately from document.body (zero 190ms exiting draft leakage)
+    await page.getByTestId('support-inbox-filter-btn').click()
+    await expect(page.getByTestId('support-inbox-filter-sheet')).toBeVisible()
+    await page.getByTestId('inbox-filter-status-closed').click()
+    await expect(page.getByTestId('inbox-filter-status-closed')).toHaveAttribute('aria-checked', 'true')
+
+    const drawerCountAfterSwitch = await page.evaluate(async () => {
+      const prev = localStorage.getItem('monexus-auth')
+      const nextPayload = JSON.stringify({
+        state: {
+          accessToken: 'other-tab-token',
+          user: { id: 9999, email: 'other@test.local', role: 'user', status: 'active', points: 0 },
+          sessionId: 'sid-other',
+          isLoggedIn: true,
+        },
+        version: 0,
+      })
+      localStorage.setItem('monexus-auth', nextPayload)
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'monexus-auth',
+          oldValue: prev,
+          newValue: nextPayload,
+          storageArea: localStorage,
+        }),
+      )
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+      return document.body.querySelectorAll('[data-testid="support-inbox-filter-sheet"]').length
+    })
+    expect(drawerCountAfterSwitch).toBe(0)
+  } finally {
+    await ctx.close()
+  }
+})
