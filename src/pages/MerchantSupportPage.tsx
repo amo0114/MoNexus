@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Bot, Headset, MessageCircle, RefreshCw, Sparkles, UserCheck, UserMinus, Users } from 'lucide-react'
 import { fetchMeWithRoleHealing } from '../api/auth'
@@ -36,6 +36,7 @@ import {
 } from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
+import { useMerchantReadReceiptDwell } from '../hooks/useMerchantReadReceiptDwell'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { copyToClipboard } from '../utils/clipboard'
@@ -47,6 +48,7 @@ import SideSheet from '../components/ui/SideSheet'
 import { Skeleton, TableSkeleton } from '../components/ui/Skeleton'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { memberThread } from '../components/support/TicketThread'
+import { isEligibleBuyerMessageForMerchantReceipt } from '../components/support/readReceipt'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -849,6 +851,7 @@ export default function MerchantSupportPage() {
         self={self}
         ticketNo={openNo}
         accessGenRef={accessGenRef}
+        occluded={staffOpen || leaveOpen}
         onClose={() => setOpenNo(null)}
         onChanged={refreshCurrentList}
         onAccessDenied={evictRevokedView}
@@ -857,6 +860,7 @@ export default function MerchantSupportPage() {
         self={self}
         conversationNo={openPreSalesNo}
         accessGenRef={accessGenRef}
+        occluded={staffOpen || leaveOpen}
         onClose={() => setOpenPreSalesNo(null)}
         onChanged={refreshCurrentList}
         onAccessDenied={evictRevokedView}
@@ -867,16 +871,18 @@ export default function MerchantSupportPage() {
   )
 }
 
-function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, onAccessDenied }: {
+function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onClose, onChanged, onAccessDenied }: {
   self: MerchantMemberSelf
   ticketNo: string | null
   accessGenRef: MutableRefObject<number>
+  occluded?: boolean
   onClose: () => void
   onChanged: () => void
   onAccessDenied: (message: string) => void
 }) {
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [ticketState, setTicketState] = useState<{ ticketNo: string; ticket: MemberTicket } | null>(null)
   const [errorState, setErrorState] = useState<{ ticketNo: string; message: string; notFound: boolean } | null>(null)
   const [members, setMembers] = useState<AssignableMember[]>([])
@@ -937,6 +943,102 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
       if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
     })
   }, [])
+
+  const receiptEffectiveAtMs = useMemo(() => {
+    const raw = ticket?.receiptEffectiveAt
+    if (!raw) return null
+    const ms = Date.parse(raw)
+    return Number.isNaN(ms) ? null : ms
+  }, [ticket?.receiptEffectiveAt])
+
+  const receiptCandidates = useMemo(
+    () =>
+      (ticket?.messages ?? []).map((m) => ({
+        id: m.id,
+        eligible: isEligibleBuyerMessageForMerchantReceipt(m, receiptEffectiveAtMs, true),
+      })),
+    [ticket?.messages, receiptEffectiveAtMs],
+  )
+
+  const commitPublicReceipt = useCallback(async (publicReceiptMessageId: number) => {
+    if (typeof markMemberTicketRead !== 'function') return 'ok' as const
+    const currentTicket = ticketRef.current
+    const targetNo = currentTicket?.ticketNo ?? activeTicketNoRef.current
+    if (!targetNo || !currentTicket) return 'ok' as const
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
+    const reqOpenGen = openGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const readCursorId = Math.max(
+      lastReadSentRef.current,
+      maxMessageIdOf(currentTicket.messages),
+      publicReceiptMessageId,
+    )
+    if (readCursorId <= 0) return 'ok' as const
+    try {
+      await markMemberTicketRead(targetNo, readCursorId, { publicReceiptMessageId })
+      if (
+        mountedRef.current
+        && accessGenRef.current === reqAccessGen
+        && openGenRef.current === reqOpenGen
+        && activeTicketNoRef.current === targetNo
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      ) {
+        lastReadSentRef.current = Math.max(lastReadSentRef.current, readCursorId)
+      }
+      return 'ok' as const
+    } catch (err) {
+      if (
+        !mountedRef.current
+        || accessGenRef.current !== reqAccessGen
+        || openGenRef.current !== reqOpenGen
+        || activeTicketNoRef.current !== targetNo
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return 'fatal' as const
+      }
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
+      if (status === 403 || code === 'FORBIDDEN') {
+        openGenRef.current += 1
+        detailRequestRef.current += 1
+        setTicketState(null)
+        setMembers([])
+        setBusy(false)
+        onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+        return 'fatal' as const
+      }
+      if (status === 404) {
+        return 'fatal' as const
+      }
+      return 'retryable' as const
+    }
+  }, [accessGenRef, onAccessDenied])
+
+  const { registerMessageElement } = useMerchantReadReceiptDwell({
+    scopeKey:
+      ticket && ticketNo
+        ? `${currentSessionKey ?? 'guest'}:${self.merchantId}:support:${ticket.ticketNo}`
+        : null,
+    enabled: Boolean(ticketNo && ticket && receiptEffectiveAtMs !== null),
+    blocked: occluded || takeoverPrompt !== null,
+    candidates: receiptCandidates,
+    scrollContainerRef: threadScrollRef,
+    onCommitReceipt: commitPublicReceipt,
+  })
+
+  useEffect(() => {
+    if (!ticketNo || !ticket || typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      const cur = ticketRef.current
+      if (cur && cur.ticketNo === activeTicketNoRef.current) {
+        reportReadIfVisible(cur.ticketNo, maxMessageIdOf(cur.messages))
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [ticketNo, ticket, reportReadIfVisible])
 
   const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++detailRequestRef.current
@@ -1063,10 +1165,15 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
       const updated = await run()
       if (ownsTarget()) {
         setTicketState((prev) => {
-          const merged = prev && prev.ticketNo === targetNo
-            ? mergeMessagesById(prev.ticket.messages, updated.messages)
+          const samePrev = prev && prev.ticketNo === targetNo ? prev.ticket : null
+          const merged = samePrev
+            ? mergeMessagesById(samePrev.messages, updated.messages)
             : updated.messages
-          return { ticketNo: targetNo, ticket: { ...updated, messages: merged } }
+          const receiptEffectiveAt =
+            updated.receiptEffectiveAt !== undefined
+              ? updated.receiptEffectiveAt
+              : samePrev?.receiptEffectiveAt
+          return { ticketNo: targetNo, ticket: { ...updated, receiptEffectiveAt, messages: merged } }
         })
         reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
       }
@@ -1143,10 +1250,15 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
       const updated = await memberReply(targetNo, { body, internal, ...(takeover ? { takeover: true } : {}) }, files, key)
       if (ownsTarget()) {
         setTicketState((prev) => {
-          const merged = prev && prev.ticketNo === targetNo
-            ? mergeMessagesById(prev.ticket.messages, updated.messages)
+          const samePrev = prev && prev.ticketNo === targetNo ? prev.ticket : null
+          const merged = samePrev
+            ? mergeMessagesById(samePrev.messages, updated.messages)
             : updated.messages
-          return { ticketNo: targetNo, ticket: { ...updated, messages: merged } }
+          const receiptEffectiveAt =
+            updated.receiptEffectiveAt !== undefined
+              ? updated.receiptEffectiveAt
+              : samePrev?.receiptEffectiveAt
+          return { ticketNo: targetNo, ticket: { ...updated, receiptEffectiveAt, messages: merged } }
         })
         reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
         replyIntent.current.reset()
@@ -1337,7 +1449,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
               data-testid="merchant-support-message-list"
             >
               <div ref={threadContentRef}>
-                <TicketThread items={memberThread(ticket.messages)} scope="requester" ticketNo={ticket.ticketNo} loadAttachment={loadAttachment} />
+                <TicketThread
+                  items={memberThread(ticket.messages)}
+                  scope="requester"
+                  ticketNo={ticket.ticketNo}
+                  loadAttachment={loadAttachment}
+                  registerMessageElement={registerMessageElement}
+                />
               </div>
             </div>
 

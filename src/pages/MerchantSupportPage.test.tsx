@@ -27,6 +27,16 @@ const api = vi.hoisted(() => ({
   markMemberTicketRead: vi.fn().mockResolvedValue({ ticketNo: '', lastReadMessageId: 0, lastReadAt: '' }),
 }))
 vi.mock('../api/merchantSupport', () => api)
+const preSalesApi = vi.hoisted(() => ({
+  listMerchantPreSales: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 }),
+  getMerchantPreSales: vi.fn(),
+  claimMerchantPreSales: vi.fn(),
+  releaseMerchantPreSales: vi.fn(),
+  replyMerchantPreSales: vi.fn(),
+  closeMerchantPreSales: vi.fn(),
+  markMerchantPreSalesRead: vi.fn().mockResolvedValue({ conversationNo: '', lastReadMessageId: 0, lastReadAt: '' }),
+}))
+vi.mock('../api/preSales', () => preSalesApi)
 const authApi = vi.hoisted(() => ({ fetchMeWithRoleHealing: vi.fn() }))
 vi.mock('../api/auth', () => authApi)
 import { useAuthStore } from '../stores/authStore'
@@ -522,5 +532,193 @@ describe('MerchantSupportPage', () => {
     await waitFor(() => expect(api.leaveShop).toHaveBeenCalledOnce())
     await waitFor(() => expect(useAuthStore.getState().user?.merchantStaff).toBeNull())
     expect(api.listMemberTickets).not.toHaveBeenCalled()
+  })
+
+  it('wires 800ms 2D dwell gate for merchant after-sales & pre-sales read receipts while keeping personal /read decoupled and evicting on 403', async () => {
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    const origInnerW = window.innerWidth
+    const origInnerH = window.innerHeight
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) } as DOMRect)
+
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true, writable: true })
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute('data-testid') === 'merchant-support-message-list' || this.getAttribute('data-testid') === 'merchant-presales-message-list') {
+        return makeRect(600, 120, 560, 420)
+      }
+      if (this.textContent?.includes('历史截止前买家消息')) {
+        return makeRect(620, 160, 300, 44)
+      }
+      if (this.textContent?.includes('截点后买家公开消息')) {
+        return makeRect(620, 220, 300, 44)
+      }
+      if (this.textContent?.includes('店内内部备注')) {
+        return makeRect(620, 280, 300, 44)
+      }
+      if (this.textContent?.includes('售前买家截点后消息')) {
+        return makeRect(620, 200, 300, 44)
+      }
+      return makeRect(600, 0, 680, 800)
+    }
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+      api.listAssignableMembers.mockResolvedValue([])
+      api.listMemberTickets.mockResolvedValue({
+        items: [{
+          ticketNo: 'T-RCPT-1',
+          subject: '回执工单',
+          category: 'delivery',
+          status: 'open',
+          buyer: { nickname: '买家甲', email: 'buyer@test.local' },
+          assignee: null,
+          order: null,
+          escalatedAt: null,
+          overdue: false,
+          firstResponseDueAt: '2026-12-25T00:00:00Z',
+          firstRespondedAt: null,
+          createdAt: '2026-12-22T00:00:00Z',
+          lastActivityAt: '2026-12-24T01:00:00Z',
+          resolvedAt: null,
+          autoCloseAt: null,
+          closedAt: null,
+        }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      })
+      api.getMemberTicket.mockResolvedValue({
+        ticketNo: 'T-RCPT-1',
+        category: 'delivery',
+        subject: '回执工单',
+        status: 'open',
+        buyer: { nickname: '买家甲', email: 'buyer@test.local' },
+        assignee: null,
+        order: null,
+        escalatedAt: null,
+        overdue: false,
+        firstResponseDueAt: '2026-12-25T00:00:00Z',
+        firstRespondedAt: null,
+        createdAt: '2026-12-22T00:00:00Z',
+        lastActivityAt: '2026-12-24T01:00:00Z',
+        resolvedAt: null,
+        autoCloseAt: null,
+        closedAt: null,
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          { id: 10, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: '历史截止前买家消息', eventCode: null, createdAt: '2026-12-22T15:00:00Z', attachments: [] },
+          { id: 11, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: '截点后买家公开消息', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+          { id: 12, kind: 'message', visibility: 'merchant_internal', author: 'merchant', senderType: 'human', authorName: '客服A', body: '店内内部备注', eventCode: null, createdAt: '2026-12-24T01:01:00Z', attachments: [] },
+        ],
+      })
+
+      const view = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-RCPT-1']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+
+      await screen.findByText('截点后买家公开消息')
+      // Immediately sends personal /read with lastReadMessageId=12 ONLY (no publicReceiptMessageId)
+      expect(api.markMemberTicketRead).toHaveBeenCalledTimes(1)
+      expect(api.markMemberTicketRead).toHaveBeenCalledWith('T-RCPT-1', 12)
+
+      // Before 800ms: still no publicReceiptMessageId
+      await act(async () => { vi.advanceTimersByTime(600) })
+      expect(api.markMemberTicketRead).toHaveBeenCalledTimes(1)
+
+      // At >=800ms: commits exact eligible post-cutoff public buyer message id=11 (never internal #12, never pre-cutoff #10)
+      await act(async () => { vi.advanceTimersByTime(300) })
+      await waitFor(() => expect(api.markMemberTicketRead).toHaveBeenCalledTimes(2))
+      expect(api.markMemberTicketRead).toHaveBeenLastCalledWith('T-RCPT-1', 12, { publicReceiptMessageId: 11 })
+      view.unmount()
+
+      // Pre-sales sheet: immediate personal read omits publicReceiptMessageId; after >=800ms commits eligible buyer message;
+      // 403 revocation on receipt commit immediately evicts workbench.
+      preSalesApi.listMerchantPreSales.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+      preSalesApi.getMerchantPreSales.mockResolvedValue({
+        conversationNo: 'MNPS20261224-RCPT',
+        merchantId: 1,
+        merchantName: '星河小店',
+        buyer: { nickname: '售前买家', email: 'ps@test.local' },
+        sourceType: 'shop',
+        initialProduct: null,
+        sourceProduct: null,
+        status: 'open',
+        storedStatus: 'open',
+        closeReason: null,
+        closedAt: null,
+        graceCloseAt: null,
+        receptionStatus: 'unclaimed',
+        claimedBy: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        serviceHoursText: null,
+        unreadCount: 1,
+        lastActivityAt: '2026-12-24T02:00:00Z',
+        createdAt: '2026-12-24T02:00:00Z',
+        buyerMessageEpoch: 1,
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          {
+            id: 21,
+            kind: 'message',
+            author: 'buyer',
+            senderType: 'human',
+            authorName: '售前买家',
+            body: '售前买家截点后消息',
+            eventCode: null,
+            contextProductIdSnapshot: null,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            citedKnowledgeItemIds: null,
+            createdAt: '2026-12-24T02:00:00Z',
+          },
+          {
+            id: 22,
+            kind: 'message',
+            author: 'merchant',
+            senderType: 'ai',
+            authorName: 'AI 客服',
+            body: 'AI 自动回复',
+            eventCode: null,
+            contextProductIdSnapshot: null,
+            contextProduct: null,
+            aiDisclosureVersion: null,
+            knowledgeVersionId: 1,
+            citedKnowledgeItemIds: null,
+            createdAt: '2026-12-24T02:00:05Z',
+          },
+        ],
+      })
+      preSalesApi.markMerchantPreSalesRead
+        .mockResolvedValueOnce({ conversationNo: 'MNPS20261224-RCPT', lastReadMessageId: 22, lastReadAt: '2026-12-24T02:00:06Z' })
+        .mockRejectedValueOnce({ response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '客服资格已被撤销' } } } })
+
+      render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=MNPS20261224-RCPT']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+
+      await screen.findByText('售前买家截点后消息')
+      expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledWith('MNPS20261224-RCPT', 22)
+
+      await act(async () => { vi.advanceTimersByTime(900) })
+      await waitFor(() => expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenLastCalledWith('MNPS20261224-RCPT', 22, {
+        publicReceiptMessageId: 21,
+      })
+      await waitFor(() => expect(screen.getByTestId('merchant-support-fatal')).toBeInTheDocument())
+    } finally {
+      vi.useRealTimers()
+      HTMLElement.prototype.getBoundingClientRect = origGetRect
+      Object.defineProperty(window, 'innerWidth', { value: origInnerW, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerH, configurable: true, writable: true })
+    }
   })
 })

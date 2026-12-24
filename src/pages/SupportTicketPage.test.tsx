@@ -1,9 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import SupportTicketPage from './SupportTicketPage'
 import { pickImages } from '../components/support/ReplyComposer'
+import { getInvalidationScheduler } from '../realtime/runtime'
 import type { RequesterTicket } from '../types/support'
 
 const api = vi.hoisted(() => ({
@@ -272,6 +273,84 @@ describe('SupportTicketPage: order conversations', () => {
       if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
       else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
     }
+  })
+
+  it('renders strictly ONE 商家已读 watermark on merchant order tickets, advances via cs.buyer incremental sync, and never shows it on platform tickets or unread labels', async () => {
+    const baseMsgs: RequesterTicket['messages'] = [
+      { id: 10, kind: 'message', author: 'requester', senderType: 'human', body: '第一条买家消息', eventCode: null, createdAt: '2026-12-24T01:00:00.000Z', attachments: [] },
+      { id: 11, kind: 'message', author: 'requester', senderType: 'human', body: '第二条买家消息', eventCode: null, createdAt: '2026-12-24T01:01:00.000Z', attachments: [] },
+      { id: 12, kind: 'message', author: 'requester', senderType: 'human', body: '第三条最新买家消息', eventCode: null, createdAt: '2026-12-24T01:02:00.000Z', attachments: [] },
+    ]
+    api.getMyTicket
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          peerReadReceipt: { lastReadMessageId: 10 },
+          messages: baseMsgs,
+        }),
+      )
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          peerReadReceipt: { lastReadMessageId: 11 },
+          messages: [], // incremental ?afterMessageId=12 response with 0 new messages
+        }),
+      )
+      .mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          peerReadReceipt: null, // kill-switch turned off
+          messages: [],
+        }),
+      )
+
+    const view = renderPage()
+    await screen.findByText('第三条最新买家消息')
+
+    // Initially watermark is strictly on message #10 (never #11 or #12, never 未读 / ✓✓)
+    const msgItems1 = screen.getAllByTestId('support-message')
+    expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+    expect(within(msgItems1[0]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+    expect(within(msgItems1[1]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    expect(within(msgItems1[2]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    expect(screen.queryByText(/未读|✓✓/)).toBeNull()
+
+    // cs.buyer incremental sync advances watermark from #10 -> #11 without new messages
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      const msgItems2 = screen.getAllByTestId('support-message')
+      expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+      expect(within(msgItems2[0]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+      expect(within(msgItems2[1]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+      expect(within(msgItems2[2]).queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    })
+
+    // Kill-switch off (`peerReadReceipt: null`) immediately hides watermark
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('cs-read-receipt-watermark')).toBeNull()
+    })
+    view.unmount()
+
+    // Platform ticket NEVER renders 商家已读 even if response unexpectedly carried peerReadReceipt
+    api.getMyTicket.mockResolvedValueOnce(
+      ticket({
+        channel: 'platform',
+        merchantName: null,
+        peerReadReceipt: { lastReadMessageId: 10 },
+        messages: [baseMsgs[0]],
+      }),
+    )
+    renderPage()
+    await screen.findByText('第一条买家消息')
+    expect(screen.queryByTestId('cs-read-receipt-watermark')).toBeNull()
   })
 })
 

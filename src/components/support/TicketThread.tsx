@@ -114,6 +114,8 @@ export default function TicketThread({
   showAiHandoff = false,
   handoffBusy = false,
   onRequestHuman,
+  readWatermarkMessageId = null,
+  registerMessageElement,
 }: {
   items: ThreadItem[]
   scope: 'requester' | 'admin'
@@ -123,6 +125,10 @@ export default function TicketThread({
   showAiHandoff?: boolean
   handoffBusy?: boolean
   onRequestHuman?: () => void
+  /** Single latest eligible buyer message ID displaying `商家已读` (merchant after-sales buyer view only). */
+  readWatermarkMessageId?: number | null
+  /** Optional bubble DOM registration callback for merchant real-visibility read-receipt dwell tracking. */
+  registerMessageElement?: (messageId: number, el: HTMLElement | null) => void
 }) {
   const timeDividers = computeChatTimeDividers(items, (item) => item.createdAt)
 
@@ -179,7 +185,11 @@ export default function TicketThread({
                   <span className="sr-only">发送于 {formatTime(item.createdAt)}</span>
                 </span>
               )}
-              <div className={`${CHAT_BUBBLE_BASE_CLASS} text-sm ${tone}`} title={formatTime(item.createdAt)}>
+              <div
+                ref={registerMessageElement ? (el) => registerMessageElement(item.id, el) : undefined}
+                className={`${CHAT_BUBBLE_BASE_CLASS} text-sm ${tone}`}
+                title={formatTime(item.createdAt)}
+              >
                 {item.body}
               </div>
               {item.isAi && item.knowledgeVersionId != null && (
@@ -207,6 +217,18 @@ export default function TicketThread({
                   {item.attachments.map((a) => <AttachmentThumb key={a.id} scope={scope} ticketNo={ticketNo} attachmentId={a.id} load={loadAttachment} />)}
                 </div>
               )}
+              {readWatermarkMessageId !== null
+                && item.id === readWatermarkMessageId
+                && item.side === 'mine'
+                && !item.isAi
+                && !item.noteLabel && (
+                  <span
+                    className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                    data-testid="cs-read-receipt-watermark"
+                  >
+                    商家已读
+                  </span>
+                )}
             </li>
           </Fragment>
         )

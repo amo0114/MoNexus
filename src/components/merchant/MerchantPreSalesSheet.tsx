@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
 import { Bot, Headset, Package, Send, UserCheck, UserMinus, XCircle } from 'lucide-react'
 import {
   claimMerchantPreSales,
@@ -17,6 +17,7 @@ import {
 } from '../../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useChatBottomAnchor } from '../../hooks/useChatBottomAnchor'
+import { useMerchantReadReceiptDwell } from '../../hooks/useMerchantReadReceiptDwell'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
@@ -35,6 +36,7 @@ import {
   CHAT_TIME_DIVIDER_CLASS,
 } from '../support/chatStyles'
 import { computeChatTimeDividers } from '../support/chatTimeline'
+import { isEligibleBuyerMessageForMerchantReceipt } from '../support/readReceipt'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -56,6 +58,7 @@ export interface MerchantPreSalesSheetProps {
   self: MerchantMemberSelf
   conversationNo: string | null
   accessGenRef: MutableRefObject<number>
+  occluded?: boolean
   onClose: () => void
   onChanged: () => void
   onAccessDenied: (message: string) => void
@@ -65,12 +68,14 @@ export default function MerchantPreSalesSheet({
   self,
   conversationNo,
   accessGenRef,
+  occluded = false,
   onClose,
   onChanged,
   onAccessDenied,
 }: MerchantPreSalesSheetProps) {
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [detailState, setDetailState] = useState<{ conversationNo: string; detail: PreSalesMerchantDetail } | null>(null)
   const [errorState, setErrorState] = useState<{ conversationNo: string; message: string; notFound: boolean } | null>(null)
   const [body, setBody] = useState('')
@@ -127,6 +132,100 @@ export default function MerchantPreSalesSheet({
       if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
     })
   }, [])
+
+  const receiptEffectiveAtMs = useMemo(() => {
+    const raw = detail?.receiptEffectiveAt
+    if (!raw) return null
+    const ms = Date.parse(raw)
+    return Number.isNaN(ms) ? null : ms
+  }, [detail?.receiptEffectiveAt])
+
+  const receiptCandidates = useMemo(
+    () =>
+      (detail?.messages ?? []).map((m) => ({
+        id: m.id,
+        eligible: isEligibleBuyerMessageForMerchantReceipt(m, receiptEffectiveAtMs, false),
+      })),
+    [detail?.messages, receiptEffectiveAtMs],
+  )
+
+  const commitPublicReceipt = useCallback(async (publicReceiptMessageId: number) => {
+    const currentDetail = detailRef.current
+    const targetNo = currentDetail?.conversationNo ?? activeNoRef.current
+    if (!targetNo || !currentDetail) return 'ok' as const
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
+    const reqOpenGen = openGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const readCursorId = Math.max(
+      lastReadSentRef.current,
+      maxMessageIdOf(currentDetail.messages),
+      publicReceiptMessageId,
+    )
+    if (readCursorId <= 0) return 'ok' as const
+    try {
+      await markMerchantPreSalesRead(targetNo, readCursorId, { publicReceiptMessageId })
+      if (
+        mountedRef.current
+        && accessGenRef.current === reqAccessGen
+        && openGenRef.current === reqOpenGen
+        && activeNoRef.current === targetNo
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      ) {
+        lastReadSentRef.current = Math.max(lastReadSentRef.current, readCursorId)
+      }
+      return 'ok' as const
+    } catch (err) {
+      if (
+        !mountedRef.current
+        || accessGenRef.current !== reqAccessGen
+        || openGenRef.current !== reqOpenGen
+        || activeNoRef.current !== targetNo
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return 'fatal' as const
+      }
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      if (status === 403 || code === 'FORBIDDEN') {
+        openGenRef.current += 1
+        detailReqRef.current += 1
+        setDetailState(null)
+        setBusy(false)
+        onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+        return 'fatal' as const
+      }
+      if (status === 404) {
+        return 'fatal' as const
+      }
+      return 'retryable' as const
+    }
+  }, [accessGenRef, onAccessDenied])
+
+  const { registerMessageElement } = useMerchantReadReceiptDwell({
+    scopeKey:
+      detail && conversationNo
+        ? `${currentSessionKey ?? 'guest'}:${self.merchantId}:presales:${detail.conversationNo}`
+        : null,
+    enabled: Boolean(conversationNo && detail && receiptEffectiveAtMs !== null),
+    blocked: occluded || takeoverPrompt !== null || closeOpen,
+    candidates: receiptCandidates,
+    scrollContainerRef: threadScrollRef,
+    onCommitReceipt: commitPublicReceipt,
+  })
+
+  useEffect(() => {
+    if (!conversationNo || !detail || typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      const cur = detailRef.current
+      if (cur && cur.conversationNo === activeNoRef.current) {
+        reportReadIfVisible(cur.conversationNo, maxMessageIdOf(cur.messages))
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [conversationNo, detail, reportReadIfVisible])
 
   const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++detailReqRef.current
@@ -233,10 +332,18 @@ export default function MerchantPreSalesSheet({
 
   const applyMutationResult = useCallback((targetNo: string, updated: PreSalesMerchantDetail) => {
     setDetailState((prev) => {
-      const merged = prev && prev.conversationNo === targetNo
-        ? mergeMessagesById(prev.detail.messages, updated.messages)
+      const samePrev = prev && prev.conversationNo === targetNo ? prev.detail : null
+      const merged = samePrev
+        ? mergeMessagesById(samePrev.messages, updated.messages)
         : updated.messages
-      return { conversationNo: targetNo, detail: { ...updated, messages: merged } }
+      const receiptEffectiveAt =
+        updated.receiptEffectiveAt !== undefined
+          ? updated.receiptEffectiveAt
+          : samePrev?.receiptEffectiveAt
+      return {
+        conversationNo: targetNo,
+        detail: { ...updated, receiptEffectiveAt, messages: merged },
+      }
     })
     reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
   }, [reportReadIfVisible])
@@ -507,7 +614,10 @@ export default function MerchantPreSalesSheet({
                         <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
                       </li>
                     )}
-                    <PreSalesMerchantMessageItem message={m} />
+                    <PreSalesMerchantMessageItem
+                      message={m}
+                      registerBubbleRef={registerMessageElement}
+                    />
                   </Fragment>
                 ))}
               </ol>
@@ -584,7 +694,13 @@ export default function MerchantPreSalesSheet({
   )
 }
 
-function PreSalesMerchantMessageItem({ message: m }: { message: PreSalesMerchantMessage }) {
+function PreSalesMerchantMessageItem({
+  message: m,
+  registerBubbleRef,
+}: {
+  message: PreSalesMerchantMessage
+  registerBubbleRef?: (messageId: number, el: HTMLElement | null) => void
+}) {
   if (m.kind === 'event') {
     const label = (m.eventCode && PRE_SALES_EVENT_LABELS[m.eventCode]) || m.body || '会话状态已更新'
     return (
@@ -633,6 +749,7 @@ function PreSalesMerchantMessageItem({ message: m }: { message: PreSalesMerchant
         <span className="sr-only">发送于 {formatTime(m.createdAt)}</span>
       </span>
       <div
+        ref={registerBubbleRef ? (el) => registerBubbleRef(m.id, el) : undefined}
         className={`${CHAT_BUBBLE_BASE_CLASS} text-sm leading-relaxed ${bubbleTone}`}
         title={formatTime(m.createdAt)}
       >

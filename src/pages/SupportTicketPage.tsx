@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Headset, UserRoundCheck } from 'lucide-react'
 import {
@@ -30,6 +30,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog'
 import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
+import { findLatestReadWatermarkMessageId } from '../components/support/readReceipt'
 import {
   RECEPTION_STATUS_LABELS,
   RECEPTION_STATUS_TONE,
@@ -176,6 +177,8 @@ export default function SupportTicketPage() {
       if (afterMessageId && afterMessageId > 0 && ticketRef.current && ticketRef.current.ticketNo === reqTicketNo) {
         next = {
           ...fetched,
+          peerReadReceipt:
+            fetched.peerReadReceipt !== undefined ? fetched.peerReadReceipt : ticketRef.current.peerReadReceipt,
           messages: mergeMessagesById(ticketRef.current.messages, fetched.messages),
         }
       }
@@ -247,6 +250,13 @@ export default function SupportTicketPage() {
   }, [load, currentSessionKey])
 
   const isMerchantChannel = ticket?.channel === 'merchant'
+  const readWatermarkMessageId = useMemo(
+    () =>
+      isMerchantChannel && ticket
+        ? findLatestReadWatermarkMessageId(ticket.messages, ticket.peerReadReceipt, 'requester')
+        : null,
+    [isMerchantChannel, ticket],
+  )
   const submittedAiDisclosureVersion = isMerchantChannel
     ? resolveSubmittedAiDisclosureVersion(ticket?.aiEnabled, ticket?.aiDisclosureVersion)
     : undefined
@@ -272,7 +282,19 @@ export default function SupportTicketPage() {
         ? await replyToTicket(reqTicketNo, body, files, key, { aiDisclosureVersion: submittedAiDisclosureVersion })
         : await replyToTicket(reqTicketNo, body, files, key)
       if (!ownsTicket()) return false
-      setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+      setTicketState((prev) => ({
+        ticketNo: reqTicketNo,
+        sessionKey: reqSessionKey,
+        ticket: {
+          ...updated,
+          peerReadReceipt:
+            updated.peerReadReceipt !== undefined
+              ? updated.peerReadReceipt
+              : prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey
+                ? prev.ticket.peerReadReceipt
+                : undefined,
+        },
+      }))
       intent.current.reset()
       scrollThreadToBottom()
       advanceReadCursor(reqTicketNo, updated, reqSessionKey, reqVisitGen)
@@ -317,7 +339,19 @@ export default function SupportTicketPage() {
     try {
       const updated = await run()
       if (ownsTicket()) {
-        setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+        setTicketState((prev) => ({
+          ticketNo: reqTicketNo,
+          sessionKey: reqSessionKey,
+          ticket: {
+            ...updated,
+            peerReadReceipt:
+              updated.peerReadReceipt !== undefined
+                ? updated.peerReadReceipt
+                : prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey
+                  ? prev.ticket.peerReadReceipt
+                  : undefined,
+          },
+        }))
         if (successMessage) showToast(successMessage, 'info')
       }
     } catch (err) {
@@ -464,6 +498,7 @@ export default function SupportTicketPage() {
               showAiHandoff={canRequestHuman}
               handoffBusy={busy}
               onRequestHuman={triggerHandoff}
+              readWatermarkMessageId={readWatermarkMessageId}
             />
           </div>
         </div>
