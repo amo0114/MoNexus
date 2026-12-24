@@ -9,8 +9,9 @@
 - **Verified Round 4 Code Commit SHA**: `8bf003a52c5da2831152742d80ab6971937d98d3` (fixed Round 4 HEAD `51c2948684f8380cf0efc38facc871788da43de8`)
 - **Verified Round 5 Code Commit SHA**: `f2247f4a139f052361e0d1317c8eb205ad904789` (fixed Round 5 HEAD `5336f154f219aae206905e3d7cbdb362fcb4d308`)
 - **Verified Round 6 Code Commit SHA**: `525d69e843cdf86dd3eeebe0160f78decae96b5a` (fixed Round 6 HEAD `ef259ed0d1061f2f7a55ee9dde8062eb2fe7d49f`)
-- **Verified Round 7 Code Commit SHA**: `b7f1f3837316e551c1e5d68f933899e8ce515486`
-- **Status**: Ready for Round 7 independent review (`Astra`)
+- **Verified Round 7 Code Commit SHA**: `b7f1f3837316e551c1e5d68f933899e8ce515486` (fixed Round 7 HEAD `e645153dc7146fbade22b69c723f734ebfeeddf0`)
+- **Verified Round 8 Code Commit SHA**: `719f797f9020f15018204e40cbfc84d081de262d`
+- **Status**: Ready for Round 8 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -110,9 +111,34 @@ All 3 Round 5 findings (`R5-01`–`R5-03`) plus `R4-01`, `R4-02`, and `R3-01`–
 | R6-02 | P1 | Removing unread-decrease detection allowed stale `status=active` background page 2 to expand 20 -> 40 rows with stale unread badge `1` after summary dropped `1 -> 0`. Unified `isUnreadSnapshotStale()` now rejects confirmed unread decreases (`getSupportUnreadDecreaseEpoch() !== startUnreadDecreaseEpoch` or `hasAnyUnreadDecrease(batchPeakUnread, latest)`) on ALL views (including `status=active` and `all`), while still allowing pure arrival streams (`R4-02`) to make uninterrupted forward progress. | `appStore.test.ts` (`getSupportUnreadDecreaseEpoch`), `SupportPage.test.tsx` (`R7 R6-02`), Chromium E2E `Phase 2 PR 5 R7` (`R6-02`, trailing 500) |
 | R6-03 | P1 | Foreground `loadInbox()` committed `firstPage.items` directly without checking unread snapshot freshness, admitting already-read row 25 when toggling to `unreadOnly=true` while summary dropped `1 -> 0`. Extended the 1-microtask same-tick coordination and `isUnreadSnapshotStale()` check with bounded refetch (`MAX_STALE_FG_RETRIES = 2`) to foreground `loadInbox()`, falling back cleanly to `ErrorState` if retries fail or remain stale (never admitting stale rows and never leaving a stuck skeleton). | `SupportPage.test.tsx` (`R7 R6-03`), Chromium E2E `Phase 2 PR 5 R7` (`R6-03`, retry 500 renders clean `ErrorState` with 0 stale rows) |
 
+## Round 7 Review Closure (`REQUEST_CHANGES`: 2 P1 → Round 8 Fixes)
+
+All 3 Round 6 findings (`R6-01`–`R6-03`) plus `R5-01`, `R5-02` (original `47 -> 47` case), `R5-03`, `R4-01`, `R4-02`, `R3-01`–`R3-04`, and `R1-02` were verified closed in Round 7; Round 8 resolves both new Round 7 findings (`R7-01`–`R7-02`):
+
+| Finding | Severity | Root Cause & Round 8 Fix (`719f797f`) | Regression Coverage |
+|---|---|---|---|
+| R7-01 | P1 | Comparing `latest` only against `batchStartSummary` (`46`) allowed an earlier arrival (`46 -> 47`) to mask a subsequent same-total `+1/-1` cancellation (`47 -> 47`, or `47 -> 47 -> 48`). Replaced raw decrease counters in `appStore.ts` with sequence-scoped transition high-water marks (`supportUnreadLastDecreaseSeq` and per-channel `supportUnreadLastNonIncreasingSeq[channel]`) exposed as `hasSupportUnreadDecreasedSince(requestToken)` and `hasSupportUnreadNonIncreasingSince(requestToken, channel)` (so same-tick concurrent triggers with `seq < batchStartUnreadToken` never self-poison). In `SupportPage.tsx`, `isUnreadSnapshotStale()` rejects any intervening non-increasing summary commit strictly after `batchStartUnreadToken`, AND tracks `pageStartUnreadToken` + `pagePeakBeforeRequest` so page-level external commits must strictly increase above the prior pages' peak, while pure arrival streams (`R6-01`) remain unaffected. | `appStore.test.ts` (seq-scoped decrease, non-increasing `46->46->47`, and same-tick earlier `seq < batchToken` isolation), `SupportPage.test.tsx` (`R8 R7-01` `cs_buyer`, `independent_refresh`, and `cancel_then_48` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R8` (`R7-01` with tuple cursors & `MutationObserver`) |
+| R7-02 | P1 | When no external summary committed (`!isSupportUnreadRequestStale(batchStartUnreadToken)`), an early return bypassed validation even when page 2 itself reported a lower `unreadSummary` (`21 -> 20`) proving page 1's `#101` was already read. Added `intraBatchUnreadDecreased` check before merging each subsequent page in `SupportPage.tsx` (independent of external summary-token staleness) so inconsistent batches abort before DOM mutation and schedule fresh reconciliation; added symmetric protection in manual `loadMoreInternal` (syncing authoritative lower summary and reconciling from top with `minPages` instead of appending onto stale page 1). | `SupportPage.test.tsx` (`R8 R7-02` both background multi-page and manual `loadMore` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R8` (`R7-02` with backend-format tuple cursors & `MutationObserver`) |
+
 ## Verification Ledger
 
-### Bound to Round 7 Code SHA `b7f1f3837316e551c1e5d68f933899e8ce515486` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 8 Code SHA `719f797f9020f15018204e40cbfc84d081de262d` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..719f797f` | 0 | Clean |
+| `git diff --exit-code origin/develop..719f797f -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,887/2,887 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (18.5s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **18/18 passed** (6 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 7 Code SHA `b7f1f3837316e551c1e5d68f933899e8ce515486` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
