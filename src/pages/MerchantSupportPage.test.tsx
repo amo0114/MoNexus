@@ -40,6 +40,7 @@ vi.mock('../api/preSales', () => preSalesApi)
 const authApi = vi.hoisted(() => ({ fetchMeWithRoleHealing: vi.fn() }))
 vi.mock('../api/auth', () => authApi)
 import { useAuthStore } from '../stores/authStore'
+import { getInvalidationScheduler } from '../realtime/runtime'
 
 const renderPage = () => render(<MemoryRouter initialEntries={['/merchant-support']}><MerchantSupportPage /></MemoryRouter>)
 
@@ -866,6 +867,414 @@ describe('MerchantSupportPage', () => {
         vi.advanceTimersByTime(2000)
       })
       expect(api.markMemberTicketRead).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+      HTMLElement.prototype.getBoundingClientRect = origGetRect
+      Object.defineProperty(window, 'innerWidth', { value: origInnerW, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerH, configurable: true, writable: true })
+    }
+  })
+
+  it('P0-01: immediately clears Shop 1 list, unread badges, and CS summary on same-session shop switch to Shop 2 while Shop 2 requests are pending', async () => {
+    useAuthStore.setState({
+      user: {
+        id: 55,
+        email: 'staff55@test.local',
+        role: 'user',
+        status: 'active',
+        points: 0,
+        merchant: null,
+        merchantStaff: { merchantId: 1, merchantName: 'SHOP-1' },
+      },
+      accessToken: 'tok-same-session',
+      sessionId: 'sid-same-session',
+      isLoggedIn: true,
+      authEpoch: 1,
+    })
+
+    let resolveLateShop1List!: (v: unknown) => void
+    let listCallCount = 0
+    api.getMemberSelf
+      .mockResolvedValueOnce({ merchantId: 1, merchantName: 'SHOP-1', memberRole: 'staff', canWrite: true })
+      .mockResolvedValueOnce({ merchantId: 2, merchantName: 'SHOP-2', memberRole: 'staff', canWrite: true })
+    api.getMerchantUnreadSummary
+      .mockResolvedValueOnce({ preSalesUnread: 7, afterSalesUnread: 5, totalUnread: 12 })
+      .mockReturnValue(new Promise(() => {}))
+    api.getMerchantCsSummary
+      .mockResolvedValueOnce({
+        servicePeriod: { logicalStatus: 'active', remainingReplies: 88, endsAt: null },
+        publishedKnowledge: { versionNo: 3, faqCount: 12, serviceHoursText: 'SHOP1-HOURS-ONLY' },
+        switches: { aiPaused: false, preSalesAiEnabled: true, afterSalesAiEnabled: true },
+      })
+      .mockReturnValue(new Promise(() => {}))
+    api.listMemberTickets.mockImplementation(() => {
+      listCallCount += 1
+      if (listCallCount === 1) {
+        return Promise.resolve({
+          items: [{
+            ticketNo: 'T-SHOP1-1',
+            subject: 'SHOP1-SECRET-TICKET',
+            category: 'order',
+            status: 'open',
+            buyer: { id: 91, nickname: 'SHOP1-SECRET-BUYER', email: 'secret1@test.local' },
+            assignee: null,
+            order: { productNameSnapshot: 'SHOP1-SECRET-PRODUCT', orderNo: 'ORD-S1' },
+            escalatedAt: null,
+            overdue: false,
+            lastActivityAt: '2026-12-24T01:00:00.000Z',
+          }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+      }
+      if (listCallCount === 2) {
+        // Concurrent sync fetch started while still in Shop 1 — resolves AFTER Shop 2 self commits
+        return new Promise((resolve) => { resolveLateShop1List = resolve })
+      }
+      // Shop 2 foreground list stays pending
+      return new Promise(() => {})
+    })
+
+    renderPage()
+    expect(await screen.findByText('SHOP1-SECRET-BUYER')).toBeInTheDocument()
+    expect(screen.getByText(/SHOP-1/)).toBeInTheDocument()
+    expect(screen.getByText(/SHOP1-HOURS-ONLY/)).toBeInTheDocument()
+
+    // Trigger cs.merchant with the EXACT SAME session (userId/sessionId/authEpoch unchanged); /self switches to SHOP-2
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+
+    expect(await screen.findByText(/SHOP-2/)).toBeInTheDocument()
+    // Shop 1 list rows, unread badge, and CS summary MUST be gone immediately while Shop 2 list is pending
+    expect(screen.queryByText('SHOP1-SECRET-BUYER')).toBeNull()
+    expect(screen.queryByText('SHOP1-SECRET-PRODUCT')).toBeNull()
+    expect(screen.queryByText(/SHOP1-HOURS-ONLY/)).toBeNull()
+    expect(screen.queryByTestId('merchant-cs-status-strip')).toBeNull()
+
+    // Even if the in-flight Shop 1 list request now resolves, it MUST be discarded
+    await act(async () => {
+      resolveLateShop1List({
+        items: [{
+          ticketNo: 'T-SHOP1-LATE',
+          subject: 'SHOP1-LATE-LEAK',
+          category: 'order',
+          status: 'open',
+          buyer: { id: 92, nickname: 'SHOP1-LATE-BUYER', email: 'late1@test.local' },
+          assignee: null,
+          order: null,
+          escalatedAt: null,
+          overdue: false,
+          lastActivityAt: '2026-12-24T01:05:00.000Z',
+        }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      })
+    })
+    expect(screen.queryByText('SHOP1-LATE-BUYER')).toBeNull()
+    expect(screen.queryByText('SHOP1-LATE-LEAK')).toBeNull()
+  })
+
+  it('P1-02: personal /read 404 immediately evicts both after-sales and pre-sales sheets and never sends publicReceiptMessageId', async () => {
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    const origInnerW = window.innerWidth
+    const origInnerH = window.innerHeight
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) } as DOMRect)
+
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true, writable: true })
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute('data-testid') === 'merchant-support-message-list' || this.getAttribute('data-testid') === 'merchant-presales-message-list') {
+        return makeRect(600, 120, 560, 420)
+      }
+      if (this.textContent?.includes('READ-404-BUYER-MSG')) {
+        return makeRect(620, 200, 300, 44)
+      }
+      return makeRect(600, 0, 680, 800)
+    }
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+      api.listAssignableMembers.mockResolvedValue([])
+      api.getMemberTicket.mockResolvedValueOnce({
+        ticketNo: 'T-PERSONAL-404',
+        category: 'delivery',
+        subject: '个人已读404工单',
+        status: 'open',
+        buyer: { nickname: '买家', email: 'b@test.local' },
+        assignee: null,
+        order: null,
+        escalatedAt: null,
+        overdue: false,
+        firstResponseDueAt: '2026-12-25T00:00:00Z',
+        firstRespondedAt: null,
+        createdAt: '2026-12-24T00:00:00Z',
+        lastActivityAt: '2026-12-24T01:00:00Z',
+        resolvedAt: null,
+        autoCloseAt: null,
+        closedAt: null,
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          { id: 601, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: 'READ-404-BUYER-MSG', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+        ],
+      })
+      api.markMemberTicketRead.mockRejectedValueOnce({
+        response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '会话已不存在' } } },
+      })
+
+      const view1 = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-PERSONAL-404']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+
+      expect(await screen.findByText('会话不存在或无权查看')).toBeInTheDocument()
+      await act(async () => { vi.advanceTimersByTime(1200) })
+      // Strictly 1 personal /read call; ZERO publicReceiptMessageId calls
+      expect(api.markMemberTicketRead).toHaveBeenCalledTimes(1)
+      expect(api.markMemberTicketRead).toHaveBeenCalledWith('T-PERSONAL-404', 601)
+      view1.unmount()
+
+      // Same check for MerchantPreSalesSheet
+      preSalesApi.listMerchantPreSales.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+      preSalesApi.getMerchantPreSales.mockResolvedValueOnce({
+        conversationNo: 'MNPS-PERSONAL-404',
+        merchantId: 1,
+        merchantName: '星河小店',
+        buyer: { nickname: '买家', email: 'ps@test.local' },
+        sourceType: 'shop',
+        initialProduct: null,
+        sourceProduct: null,
+        status: 'open',
+        storedStatus: 'open',
+        closeReason: null,
+        closedAt: null,
+        graceCloseAt: null,
+        receptionStatus: 'unclaimed',
+        claimedBy: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        serviceHoursText: null,
+        unreadCount: 1,
+        lastActivityAt: '2026-12-24T01:00:00Z',
+        createdAt: '2026-12-24T01:00:00Z',
+        buyerMessageEpoch: 1,
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          {
+            id: 601,
+            kind: 'message',
+            author: 'buyer',
+            senderType: 'human',
+            authorName: '买家',
+            body: 'READ-404-BUYER-MSG',
+            eventCode: null,
+            contextProductIdSnapshot: null,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            citedKnowledgeItemIds: null,
+            createdAt: '2026-12-24T01:00:00Z',
+          },
+        ],
+      })
+      preSalesApi.markMerchantPreSalesRead.mockRejectedValueOnce({
+        response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '咨询已不存在' } } },
+      })
+
+      render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=MNPS-PERSONAL-404']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+
+      expect(await screen.findByText('售前咨询不存在或无权查看')).toBeInTheDocument()
+      await act(async () => { vi.advanceTimersByTime(1200) })
+      expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledWith('MNPS-PERSONAL-404', 601)
+    } finally {
+      vi.useRealTimers()
+      HTMLElement.prototype.getBoundingClientRect = origGetRect
+      Object.defineProperty(window, 'innerWidth', { value: origInnerW, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerH, configurable: true, writable: true })
+    }
+  })
+
+  it('P2-01: a delayed claim response with stale receiptEffectiveAt never re-enables dwell after a newer cs.merchant sync observed receiptEffectiveAt=null', async () => {
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    const origInnerW = window.innerWidth
+    const origInnerH = window.innerHeight
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) } as DOMRect)
+
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true, writable: true })
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute('data-testid') === 'merchant-support-message-list' || this.getAttribute('data-testid') === 'merchant-presales-message-list') {
+        return makeRect(600, 120, 560, 420)
+      }
+      if (this.textContent?.includes('KILLSWITCH-RACE-MSG')) {
+        return makeRect(620, 200, 300, 44)
+      }
+      return makeRect(600, 0, 680, 800)
+    }
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+      api.listAssignableMembers.mockResolvedValue([])
+
+      // 1) After-sales ConversationSheet
+      const baseTicket: MemberTicket = {
+        ticketNo: 'T-KILL-RACE',
+        channel: 'merchant',
+        requesterRole: 'user',
+        category: 'delivery',
+        subject: '开关竞态工单',
+        status: 'open',
+        buyer: { id: 10, nickname: '买家', email: 'b@test.local' },
+        assignee: null,
+        claimedBy: null,
+        receptionStatus: 'unclaimed',
+        order: null,
+        escalatedAt: null,
+        overdue: false,
+        firstResponseDueAt: '2026-12-25T00:00:00Z',
+        firstRespondedAt: null,
+        createdAt: '2026-12-24T00:00:00Z',
+        lastActivityAt: '2026-12-24T01:00:00Z',
+        resolvedAt: null,
+        autoCloseAt: null,
+        closedAt: null,
+        merchantName: '星河小店',
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          { id: 601, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: 'KILLSWITCH-RACE-MSG', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+        ],
+      }
+      let resolveSupportClaim!: (v: MemberTicket) => void
+      api.getMemberTicket
+        .mockResolvedValueOnce(baseTicket)
+        .mockResolvedValueOnce({ ...baseTicket, receiptEffectiveAt: null, messages: [] })
+      api.claimMemberTicket.mockReturnValueOnce(new Promise<MemberTicket>((r) => { resolveSupportClaim = r }))
+
+      const view1 = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-KILL-RACE']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      await screen.findByText('KILLSWITCH-RACE-MSG')
+      await act(async () => { vi.advanceTimersByTime(300) })
+
+      // Click Claim (starts before sync, stays pending with stale non-null receiptEffectiveAt)
+      fireEvent.click(screen.getByTestId('merchant-ticket-claim'))
+      await waitFor(() => expect(api.claimMemberTicket).toHaveBeenCalledTimes(1))
+
+      // cs.merchant sync observes admin kill-switch OFF (`receiptEffectiveAt: null`)
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(api.getMemberTicket).toHaveBeenCalledTimes(2))
+
+      // Wait >800ms -> zero publicReceiptMessageId
+      await act(async () => { vi.advanceTimersByTime(1000) })
+      expect(api.markMemberTicketRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
+
+      // Delayed earlier claim resolves with stale non-null receiptEffectiveAt -> MUST NOT re-enable dwell!
+      await act(async () => {
+        resolveSupportClaim({
+          ...baseTicket,
+          claimedBy: { id: 1, nickname: '店主' },
+          receptionStatus: 'human_active',
+          receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        })
+      })
+      await act(async () => { vi.advanceTimersByTime(1200) })
+      expect(api.markMemberTicketRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
+      view1.unmount()
+
+      // 2) Pre-sales MerchantPreSalesSheet
+      const basePreSales = {
+        conversationNo: 'MNPS-KILL-RACE',
+        merchantId: 1,
+        merchantName: '星河小店',
+        buyer: { nickname: '买家', email: 'ps@test.local' },
+        sourceType: 'shop' as const,
+        initialProduct: null,
+        sourceProduct: null,
+        status: 'open' as const,
+        storedStatus: 'open' as const,
+        closeReason: null,
+        closedAt: null,
+        graceCloseAt: null,
+        receptionStatus: 'unclaimed' as const,
+        claimedBy: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        serviceHoursText: null,
+        unreadCount: 1,
+        lastActivityAt: '2026-12-24T01:00:00Z',
+        createdAt: '2026-12-24T01:00:00Z',
+        buyerMessageEpoch: 1,
+        receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        messages: [
+          {
+            id: 601,
+            kind: 'message' as const,
+            author: 'buyer' as const,
+            senderType: 'human' as const,
+            authorName: '买家',
+            body: 'KILLSWITCH-RACE-MSG',
+            eventCode: null,
+            contextProductIdSnapshot: null,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            citedKnowledgeItemIds: null,
+            createdAt: '2026-12-24T01:00:00Z',
+          },
+        ],
+      }
+      let resolvePreSalesClaim!: (v: typeof basePreSales) => void
+      preSalesApi.listMerchantPreSales.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+      preSalesApi.getMerchantPreSales
+        .mockResolvedValueOnce(basePreSales)
+        .mockResolvedValueOnce({ ...basePreSales, receiptEffectiveAt: null, messages: [] })
+      preSalesApi.claimMerchantPreSales.mockReturnValueOnce(new Promise((r) => { resolvePreSalesClaim = r }))
+
+      render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=MNPS-KILL-RACE']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      await screen.findByText('KILLSWITCH-RACE-MSG')
+      await act(async () => { vi.advanceTimersByTime(300) })
+
+      fireEvent.click(screen.getByTestId('merchant-pre-sales-claim'))
+      await waitFor(() => expect(preSalesApi.claimMerchantPreSales).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2))
+
+      await act(async () => { vi.advanceTimersByTime(1000) })
+      expect(preSalesApi.markMerchantPreSalesRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
+
+      await act(async () => {
+        resolvePreSalesClaim({
+          ...basePreSales,
+          claimedBy: { id: 1, nickname: '店主' },
+          receptionStatus: 'human_active',
+          receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        })
+      })
+      await act(async () => { vi.advanceTimersByTime(1200) })
+      expect(preSalesApi.markMerchantPreSalesRead.mock.calls.some((args) => args[2]?.publicReceiptMessageId !== undefined)).toBe(false)
     } finally {
       vi.useRealTimers()
       HTMLElement.prototype.getBoundingClientRect = origGetRect

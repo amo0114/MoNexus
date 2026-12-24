@@ -47,13 +47,19 @@ export default function SupportPage() {
   const [section, setSection] = useState<SectionTab>(initialSection)
   const [filter, setFilter] = useState<Filter>('all')
   const [page, setPage] = useState(1)
-  const [ticketData, setTicketData] = useState<Page<TicketSummary> | null>(null)
-  const [preSalesData, setPreSalesData] = useState<Page<PreSalesBuyerListItem> | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [ticketState, setTicketState] = useState<{ sessionKey: string | null; data: Page<TicketSummary> } | null>(null)
+  const [preSalesState, setPreSalesState] = useState<{ sessionKey: string | null; data: Page<PreSalesBuyerListItem> } | null>(null)
+  const [errorState, setErrorState] = useState<{ sessionKey: string | null; message: string } | null>(null)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const requestRef = useRef(0)
+
+  // P0-15 / P1-01: render-time session gate ensures even the very first React commit
+  // after an account switch renders zero prior-account titles or message previews.
+  const ticketData = ticketState && ticketState.sessionKey === currentSessionKey ? ticketState.data : null
+  const preSalesData = preSalesState && preSalesState.sessionKey === currentSessionKey ? preSalesState.data : null
+  const error = errorState && errorState.sessionKey === currentSessionKey ? errorState.message : null
 
   useEffect(() => {
     const paramTab = searchParams.get('tab')
@@ -69,39 +75,39 @@ export default function SupportPage() {
   // P0-15: synchronous clear on account switch.
   useEffect(() => {
     requestRef.current += 1
-    setTicketData(null)
-    setPreSalesData(null)
-    setError(null)
+    setTicketState(null)
+    setPreSalesState(null)
+    setErrorState(null)
   }, [currentSessionKey])
 
   const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++requestRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
-    if (!background) setError(null)
+    if (!background) setErrorState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     try {
       if (section === 'pre-sales') {
         const next = await listBuyerPreSales({ status: filter, page, pageSize: PAGE_SIZE })
         if (reqId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
-        setPreSalesData(next)
-        setError(null)
+        setPreSalesState({ sessionKey: reqSessionKey, data: next })
+        setErrorState(null)
       } else {
         const next = await listMyTickets({ status: filter, page, pageSize: PAGE_SIZE })
         if (reqId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
-        setTicketData(next)
-        setError(null)
+        setTicketState({ sessionKey: reqSessionKey, data: next })
+        setErrorState(null)
       }
     } catch (err) {
       if (reqId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || status === 403 || status === 404) {
-        setTicketData(null)
-        setPreSalesData(null)
-        setError(getApiErrorMessage(err, '无权查看客服消息列表'))
+        setTicketState(null)
+        setPreSalesState(null)
+        setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '无权查看客服消息列表') })
         return
       }
       if (!background) {
-        setError(getApiErrorMessage(err, '列表加载失败'))
+        setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '列表加载失败') })
       }
     }
   }, [section, filter, page])
@@ -123,7 +129,7 @@ export default function SupportPage() {
   const switchSection = (next: SectionTab) => {
     setSection(next)
     setPage(1)
-    setError(null)
+    setErrorState(null)
     setSearchParams((prev) => {
       const sp = new URLSearchParams(prev)
       if (next === 'pre-sales') sp.set('tab', 'pre-sales')
@@ -184,7 +190,7 @@ export default function SupportPage() {
         </button>
       </div>
 
-      <Tabs value={filter} onValueChange={(v) => { setFilter(v as Filter); setPage(1); setTicketData(null); setPreSalesData(null) }}>
+      <Tabs value={filter} onValueChange={(v) => { setFilter(v as Filter); setPage(1); setTicketState(null); setPreSalesState(null) }}>
         <TabsList className="mb-3">
           <TabsTrigger value="all">全部</TabsTrigger>
           <TabsTrigger value="active">进行中</TabsTrigger>

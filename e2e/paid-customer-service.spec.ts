@@ -3372,9 +3372,12 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       { timeout: 4000 },
     ).toBe(1)
 
-    // 2. Merchant After-Sales Sheet (race-free):
+    // 2. Merchant After-Sales Sheet (race-free + P2-02 plain DOM overlay recovery):
     //    Eligible buyer message #101 sits at the TOP (scrolled off-screen when sheet lands at bottom).
-    //    Wait 1050ms at bottom -> ZERO publicReceiptMessageId; scroll to top -> commits #101 after >=800ms!
+    //    Wait 1050ms at bottom -> ZERO publicReceiptMessageId;
+    //    Inject a plain opaque fixed DOM overlay covering the message list, scroll #101 into view,
+    //    wait 1100ms -> STILL ZERO publicReceiptMessageId;
+    //    Remove the plain DOM overlay WITHOUT scrolling -> commits #101 automatically!
     await page.goto(`/merchant-support?ticket=${ticketNo}`)
     await expect(page.getByTestId('merchant-support-sheet')).toBeVisible()
     const msList = page.getByTestId('merchant-support-message-list')
@@ -3385,10 +3388,32 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       'Off-screen top buyer message #101 must NOT commit while scrolled at bottom',
     ).toBe(false)
 
-    // Scroll to top so #101 enters real 2D viewport -> wait >= 800ms -> commits #101
+    // Inject plain opaque DOM overlay (not a ConfirmDialog) over viewport, scroll #101 into view -> MUST NOT commit
+    await page.evaluate(() => {
+      const cover = document.createElement('div')
+      cover.id = 'e2e-plain-occlusion-cover'
+      Object.assign(cover.style, {
+        position: 'fixed',
+        inset: '0',
+        zIndex: '2147483647',
+        background: 'rgba(0,0,0,0.6)',
+        pointerEvents: 'auto',
+      })
+      document.body.appendChild(cover)
+    })
     await msList.evaluate((el) => {
       el.scrollTop = 0
       el.dispatchEvent(new Event('scroll'))
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Plain DOM overlay covering message #101 must block publicReceiptMessageId',
+    ).toBe(false)
+
+    // Remove plain DOM overlay WITHOUT any scroll/resize event -> must auto-recover and commit #101
+    await page.evaluate(() => {
+      document.getElementById('e2e-plain-occlusion-cover')?.remove()
     })
     await expect.poll(
       () => supportReadPayloads.map((p) => p.publicReceiptMessageId).includes(101),

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
-import { isElementActuallyVisibleIn2D } from '../utils/viewportVisibility'
+import { getElement2DVisibilityState, isElementActuallyVisibleIn2D } from '../utils/viewportVisibility'
 
 export const MERCHANT_READ_RECEIPT_DWELL_MS = 800
 const OCCLUSION_REVERIFY_INTERVAL_MS = 200
+const OCCLUDED_RECOVERY_POLL_MS = 250
 const RETRY_COOLDOWN_MS = 3000
 const SHEET_ENTRANCE_RECHECK_MS = 350
 
@@ -164,12 +165,16 @@ export function useMerchantReadReceiptDwell({
     const requiredDwell = dwellMsRef.current
     let readyHighestId = 0
     let soonestNextCheckMs: number | null = null
+    let hasGeometricallyVisibleOccluded = false
 
     for (const id of eligibleSet) {
       const el = elementsRef.current.get(id) ?? null
-      const visibleNow = isElementActuallyVisibleIn2D(el, { extraClipAncestors: extraClip })
-      if (!visibleNow) {
+      const visState = getElement2DVisibilityState(el, { extraClipAncestors: extraClip })
+      if (visState !== 'visible') {
         visibleSinceRef.current.delete(id)
+        if (visState === 'occluded') {
+          hasGeometricallyVisibleOccluded = true
+        }
         continue
       }
       let since = visibleSinceRef.current.get(id)
@@ -244,11 +249,18 @@ export function useMerchantReadReceiptDwell({
         })
     }
 
-    if (soonestNextCheckMs !== null) {
+    const nextCheckDelay =
+      soonestNextCheckMs !== null
+        ? soonestNextCheckMs
+        : hasGeometricallyVisibleOccluded
+          ? OCCLUDED_RECOVERY_POLL_MS
+          : null
+
+    if (nextCheckDelay !== null) {
       timerRef.current = setTimeout(() => {
         timerRef.current = null
         evaluateRef.current()
-      }, Math.max(10, soonestNextCheckMs))
+      }, Math.max(10, nextCheckDelay))
     }
   }, [scrollContainerRef, clearTimers])
 

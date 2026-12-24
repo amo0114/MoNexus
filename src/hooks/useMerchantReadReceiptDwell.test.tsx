@@ -393,4 +393,42 @@ describe('useMerchantReadReceiptDwell (Phase 1 PR 3)', () => {
     expect(onCommit).toHaveBeenCalledTimes(2)
     expect(onCommit).toHaveBeenLastCalledWith(41)
   })
+
+  it('P2-02: automatically resumes dwell and commits after a plain DOM overlay is removed without any scroll or resize event', async () => {
+    const onCommit = vi.fn().mockResolvedValue('ok')
+    const overlay = document.createElement('div')
+    document.body.appendChild(overlay)
+    let occluded = true
+
+    const { getByTestId } = render(
+      <Harness
+        scopeKey="u1:m1:support:T-OVERLAY-RECOVER"
+        candidates={[{ id: 55, eligible: true }]}
+        bubbleRects={{ 55: makeRect(20, 80, 200, 40) }}
+        onCommitReceipt={onCommit}
+      />,
+    )
+    const bubbleEl = getByTestId('bubble-55')
+    document.elementsFromPoint = () => (occluded ? [overlay] : [bubbleEl])
+
+    // Trigger initial evaluation while occluded -> wait 1200ms -> ZERO commits
+    await act(async () => {
+      window.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersByTime(1200)
+    })
+    expect(onCommit).not.toHaveBeenCalled()
+
+    // Remove plain DOM overlay WITHOUT firing scroll, resize, or visibilitychange
+    occluded = false
+    // Must not commit immediately before full 800ms post-unocclusion dwell
+    await act(async () => { vi.advanceTimersByTime(600) })
+    expect(onCommit).not.toHaveBeenCalled()
+
+    // Within ~250ms poll + 800ms dwell, commits automatically
+    await act(async () => { vi.advanceTimersByTime(700) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expect(onCommit).toHaveBeenCalledWith(55)
+
+    overlay.remove()
+  })
 })

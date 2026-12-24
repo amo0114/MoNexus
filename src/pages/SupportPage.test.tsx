@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -269,5 +270,105 @@ describe('SupportPage compact IM list (Phase 1 PR 3)', () => {
     })
     expect(screen.queryByText('青云数科')).toBeNull()
     expect(screen.queryByText('极客工坊')).toBeNull()
+  })
+
+  it('P1-01: leaks zero prior-account titles or message previews even on the very first React commit during account switch', async () => {
+    const accountATicket: TicketSummary = {
+      ...baseTicket,
+      ticketNo: 'MNTK-ACCTA-1',
+      merchantName: '甲账号专属店铺',
+      lastMessage: {
+        id: 501,
+        kind: 'message',
+        author: 'requester',
+        senderType: 'human',
+        preview: 'SECRET_PREVIEW_ACCOUNT_A_TICKET',
+        hasAttachments: false,
+        createdAt: '2026-12-24T02:05:00.000Z',
+      },
+    }
+    const accountAPreSales: PreSalesBuyerListItem = {
+      ...basePreSales,
+      conversationNo: 'MNPS-ACCTA-1',
+      merchantName: '甲账号售前店铺',
+      lastMessage: {
+        id: 601,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'human',
+        preview: 'SECRET_PREVIEW_ACCOUNT_A_PRESALES',
+        hasAttachments: false,
+        createdAt: '2026-12-24T03:00:00.000Z',
+      },
+    }
+
+    supportApi.listMyTickets.mockResolvedValueOnce({
+      items: [accountATicket],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    })
+    preSalesApi.listBuyerPreSales.mockResolvedValueOnce({
+      items: [accountAPreSales],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    })
+
+    useAuthStore.setState({
+      user: { id: 101, email: 'acct-a@test.local', role: 'user', status: 'active', points: 0, merchant: null, merchantStaff: null },
+      accessToken: 'tok-acct-a',
+      sessionId: 'sid-acct-a',
+      isLoggedIn: true,
+      authEpoch: 1,
+    })
+
+    const commitsAfterSwitch: string[] = []
+    let switched = false
+    const containerRef: { current: HTMLElement | null } = { current: null }
+
+    const { container } = render(
+      <Profiler
+        id="support-page-account-switch"
+        onRender={() => {
+          if (switched && containerRef.current) {
+            commitsAfterSwitch.push(containerRef.current.textContent ?? '')
+          }
+        }}
+      >
+        <MemoryRouter initialEntries={['/support']}>
+          <SupportPage />
+        </MemoryRouter>
+      </Profiler>,
+    )
+    containerRef.current = container
+
+    // Load both tabs under Account A so both ticketState and preSalesState are populated
+    expect(await screen.findByText('SECRET_PREVIEW_ACCOUNT_A_TICKET')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('support-channel-presales'))
+    expect(await screen.findByText('SECRET_PREVIEW_ACCOUNT_A_PRESALES')).toBeInTheDocument()
+
+    // Keep Account B fetches pending and switch account; capture EVERY React commit starting at Commit #1
+    supportApi.listMyTickets.mockReturnValue(new Promise(() => {}))
+    preSalesApi.listBuyerPreSales.mockReturnValue(new Promise(() => {}))
+    switched = true
+
+    await act(async () => {
+      useAuthStore.setState({
+        user: { id: 202, email: 'acct-b@test.local', role: 'user', status: 'active', points: 0, merchant: null, merchantStaff: null },
+        accessToken: 'tok-acct-b',
+        sessionId: 'sid-acct-b',
+        isLoggedIn: true,
+        authEpoch: 2,
+      })
+    })
+
+    expect(commitsAfterSwitch.length).toBeGreaterThan(0)
+    for (const domText of commitsAfterSwitch) {
+      expect(domText).not.toContain('SECRET_PREVIEW_ACCOUNT_A_PRESALES')
+      expect(domText).not.toContain('SECRET_PREVIEW_ACCOUNT_A_TICKET')
+      expect(domText).not.toContain('甲账号售前店铺')
+      expect(domText).not.toContain('甲账号专属店铺')
+    }
   })
 })

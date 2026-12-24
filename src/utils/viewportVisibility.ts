@@ -117,32 +117,32 @@ export function hasPositive2DViewportIntersection(
   return intersectW > 0 && intersectH > 0
 }
 
+export type Element2DVisibilityState = 'visible' | 'occluded' | 'outside'
+
 /**
- * Checks whether a DOM element is genuinely visible AND unoccluded in 2D:
- * 1) Active foreground document (`visibilityState === 'visible'`)
- * 2) Connected & CSS-visible (no `hidden`, `display: none`, `visibility: hidden`, `opacity: 0`)
- * 3) Non-zero bounding rect with meaningful clipped 2D overlap against `visualViewport` and all
- *    clipping/scrolling ancestors (prevents 1px edge slivers from triggering read receipts)
- * 4) Top-layer hit-test (`document.elementsFromPoint` / `document.elementFromPoint` when available)
- *    confirming no modal, dialog backdrop, toast, or sticky overlay completely covers the visible area.
+ * Classifies a DOM element's real 2D visibility:
+ * - `'outside'`: hidden tab, detached/CSS-hidden, zero rect, or outside clipped 2D bounds / min size
+ * - `'occluded'`: geometrically inside clipped 2D bounds, but covered by a top-layer DOM element
+ *   (`document.elementsFromPoint` / `document.elementFromPoint`)
+ * - `'visible'`: geometrically inside clipped 2D bounds AND unoccluded
  */
-export function isElementActuallyVisibleIn2D(
+export function getElement2DVisibilityState(
   el: HTMLElement | null,
   options?: {
     extraClipAncestors?: ReadonlyArray<HTMLElement | null | undefined>
     minVisiblePx?: number
     minVisibleRatio?: number
   },
-): boolean {
-  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
-  if (!el || !isElementCssVisible(el)) return false
-  if (typeof window === 'undefined') return false
+): Element2DVisibilityState {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'outside'
+  if (!el || !isElementCssVisible(el)) return 'outside'
+  if (typeof window === 'undefined') return 'outside'
 
   const rect = el.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return false
+  if (rect.width <= 0 || rect.height <= 0) return 'outside'
 
   const bounds = getClipped2DVisibleBounds(el, options?.extraClipAncestors)
-  if (!bounds) return false
+  if (!bounds) return 'outside'
 
   const ixLeft = Math.max(rect.left, bounds.left)
   const ixRight = Math.min(rect.right, bounds.right)
@@ -150,13 +150,13 @@ export function isElementActuallyVisibleIn2D(
   const ixBottom = Math.min(rect.bottom, bounds.bottom)
   const ixW = ixRight - ixLeft
   const ixH = ixBottom - ixTop
-  if (ixW <= 0 || ixH <= 0) return false
+  if (ixW <= 0 || ixH <= 0) return 'outside'
 
   const minPx = options?.minVisiblePx ?? 16
   const minRatio = options?.minVisibleRatio ?? 0.35
   const reqW = Math.min(rect.width * minRatio, minPx)
   const reqH = Math.min(rect.height * minRatio, minPx)
-  if (ixW < reqW || ixH < reqH) return false
+  if (ixW < reqW || ixH < reqH) return 'outside'
 
   // Top-layer occlusion check in real browsers (and jsdom tests that mock elementsFromPoint/elementFromPoint).
   const hasElementsFromPoint = typeof document !== 'undefined' && typeof document.elementsFromPoint === 'function'
@@ -178,9 +178,23 @@ export function isElementActuallyVisibleIn2D(
       return Boolean(top && (top === el || el.contains(top)))
     }
     if (!samplePoints.some(([x, y]) => pointHitsTarget(x, y))) {
-      return false
+      return 'occluded'
     }
   }
 
-  return true
+  return 'visible'
+}
+
+/**
+ * Convenience predicate returning true strictly when `getElement2DVisibilityState(el) === 'visible'`.
+ */
+export function isElementActuallyVisibleIn2D(
+  el: HTMLElement | null,
+  options?: {
+    extraClipAncestors?: ReadonlyArray<HTMLElement | null | undefined>
+    minVisiblePx?: number
+    minVisibleRatio?: number
+  },
+): boolean {
+  return getElement2DVisibilityState(el, options) === 'visible'
 }
