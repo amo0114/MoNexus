@@ -3425,8 +3425,26 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       'Opaque pointer-events:none DOM overlay covering message #101 must also block publicReceiptMessageId',
     ).toBe(false)
 
-    // Remove plain DOM overlay WITHOUT any scroll/resize event -> must auto-recover and commit #101
+    // Nest the fixed opaque pointer-events:none cover inside a 0-height overflow:hidden wrapper (R4-P1):
+    // fixed positioning escapes non-transformed overflow wrappers, so it STILL visually blacks out the viewport!
     await page.evaluate(() => {
+      const cover = document.getElementById('e2e-plain-occlusion-cover')
+      if (!cover) return
+      const wrapper = document.createElement('div')
+      wrapper.id = 'e2e-plain-occlusion-wrapper'
+      wrapper.style.cssText = 'height:0;overflow:hidden'
+      wrapper.appendChild(cover)
+      document.body.appendChild(wrapper)
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'Fixed opaque pointer-events:none cover inside 0-height overflow:hidden wrapper must still block publicReceiptMessageId',
+    ).toBe(false)
+
+    // Remove wrapper + overlay WITHOUT any scroll/resize event -> must auto-recover and commit #101
+    await page.evaluate(() => {
+      document.getElementById('e2e-plain-occlusion-wrapper')?.remove()
       document.getElementById('e2e-plain-occlusion-cover')?.remove()
     })
     await expect.poll(

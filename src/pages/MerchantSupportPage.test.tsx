@@ -1363,4 +1363,83 @@ describe('MerchantSupportPage', () => {
       Object.defineProperty(window, 'innerHeight', { value: origInnerH, configurable: true, writable: true })
     }
   })
+
+  it('R4-P2: preserves in-flight assignable members response when a cs.merchant background incremental sync runs during same-shop ticket switch', async () => {
+    const makeTicket = (ticketNo: string, msgId: number, body: string): MemberTicket => ({
+      ticketNo,
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: `工单 ${ticketNo}`,
+      status: 'open',
+      buyer: { id: 10, nickname: '买家', email: 'buyer@test.local' },
+      assignee: null,
+      claimedBy: null,
+      receptionStatus: 'unclaimed',
+      order: null,
+      escalatedAt: null,
+      overdue: false,
+      firstResponseDueAt: '2026-12-25T00:00:00Z',
+      firstRespondedAt: null,
+      createdAt: '2026-12-24T00:00:00Z',
+      lastActivityAt: '2026-12-24T01:00:00Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      merchantName: '星河小店',
+      receiptEffectiveAt: null,
+      messages: [
+        { id: msgId, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body, eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+      ],
+    })
+
+    let resolveMembersB!: (v: Array<{ id: number; nickname: string; email: string; role: 'owner' | 'staff' }>) => void
+    let navigateFn!: ReturnType<typeof useNavigate>
+    function NavProbe() {
+      navigateFn = useNavigate()
+      return null
+    }
+
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.listAssignableMembers
+      .mockResolvedValueOnce([{ id: 10, nickname: 'SHOP1-MEMBER', email: 'm1@test.local', role: 'staff' }])
+      .mockReturnValueOnce(new Promise((resolve) => { resolveMembersB = resolve }))
+    api.getMemberTicket.mockImplementation(async (ticketNo: string, opts?: { afterMessageId?: number }) => {
+      if (ticketNo === 'T-SAME-A') return makeTicket('T-SAME-A', 701, '工单A消息')
+      if (opts?.afterMessageId) return { ...makeTicket('T-SAME-B', 702, '工单B消息'), messages: [] }
+      return makeTicket('T-SAME-B', 702, '工单B消息')
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support?ticket=T-SAME-A']}>
+        <NavProbe />
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    const sheet = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(sheet).findByText('工单A消息')).toBeInTheDocument()
+    expect(await within(sheet).findByRole('option', { name: 'SHOP1-MEMBER' })).toBeInTheDocument()
+
+    // Switch to same-shop Ticket B while its listAssignableMembers request stays pending
+    await act(async () => {
+      navigateFn('/merchant-support?ticket=T-SAME-B')
+    })
+    expect(await within(sheet).findByText('工单B消息')).toBeInTheDocument()
+    expect(api.listAssignableMembers).toHaveBeenCalledTimes(2)
+
+    // Background cs.merchant incremental sync runs BEFORE Ticket B's members request resolves
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    await waitFor(() =>
+      expect(api.getMemberTicket).toHaveBeenCalledWith('T-SAME-B', { afterMessageId: 702 }),
+    )
+
+    // Now Ticket B's members response resolves -> MUST populate assignee select rather than being discarded!
+    await act(async () => {
+      resolveMembersB([{ id: 10, nickname: 'SHOP1-MEMBER', email: 'm1@test.local', role: 'staff' }])
+    })
+    expect(await within(sheet).findByRole('option', { name: 'SHOP1-MEMBER' })).toBeInTheDocument()
+  })
 })

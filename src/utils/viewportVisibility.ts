@@ -34,10 +34,59 @@ export function isElementCssVisible(el: HTMLElement | null): boolean {
   return true
 }
 
+function establishesFixedContainingBlock(style: CSSStyleDeclaration): boolean {
+  if (style.transform && style.transform !== 'none') return true
+  if (style.perspective && style.perspective !== 'none') return true
+  if (style.filter && style.filter !== 'none') return true
+  if (style.backdropFilter && style.backdropFilter !== 'none') return true
+  if (style.contain && /(layout|paint|strict|content)/.test(style.contain)) return true
+  if (style.willChange && /(transform|perspective|filter|backdrop-filter)/.test(style.willChange)) return true
+  const containerType = (style as unknown as { containerType?: string }).containerType
+  if (containerType && containerType !== 'normal') return true
+  return false
+}
+
+/**
+ * Resolves the actual CSS containing-block ancestor of `el` (per CSS Positioned Layout Level 3)
+ * up to — but excluding — `document.body` / `document.documentElement`:
+ * - `position: fixed`: only clipped by an ancestor that establishes a fixed containing block
+ *   (`transform`/`perspective`/`filter`/`backdrop-filter`/`contain`/`will-change`/`container-type`);
+ *   otherwise its containing block is the viewport (returns `null`).
+ * - `position: absolute`: only clipped by its nearest positioned (`position !== 'static'`) or
+ *   fixed-CB ancestor; non-positioned intermediate `overflow: hidden` wrappers do NOT clip it.
+ * - `static` / `relative` / `sticky`: direct `parentElement`.
+ */
+function getContainingBlockAncestor(el: Element): HTMLElement | null {
+  const pos = window.getComputedStyle(el).position
+  let cur = el.parentElement
+  if (pos === 'fixed') {
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (establishesFixedContainingBlock(window.getComputedStyle(cur))) {
+        return cur
+      }
+      cur = cur.parentElement
+    }
+    return null
+  }
+  if (pos === 'absolute') {
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const style = window.getComputedStyle(cur)
+      if (style.position !== 'static' || establishesFixedContainingBlock(style)) {
+        return cur
+      }
+      cur = cur.parentElement
+    }
+    return null
+  }
+  if (!cur || cur === document.body || cur === document.documentElement) return null
+  return cur
+}
+
 /**
  * Computes the clipped 2D visible bounds of `anchorEl`'s coordinate space by intersecting
  * `visualViewport` (both X and Y, including pinch-zoom `offsetLeft`/`offsetTop` and `width`/`height`)
- * with every scrolling/clipping ancestor container (plus any explicitly provided clipping containers).
+ * with every scrolling/clipping ancestor along its actual CSS containing-block chain (plus any
+ * explicitly provided clipping containers).
  */
 export function getClipped2DVisibleBounds(
   anchorEl: Element,
@@ -67,24 +116,32 @@ export function getClipped2DVisibleBounds(
     return true
   }
 
-  let parent = anchorEl.parentElement
-  while (parent && parent !== document.body && parent !== document.documentElement) {
+  let current: Element = anchorEl
+  while (true) {
+    const parent = getContainingBlockAncestor(current)
+    if (!parent) break
     const pStyle = window.getComputedStyle(parent)
     // Per CSS Overflow Module Level 3, setting `auto`, `scroll`, or `hidden` on either axis
-    // makes the box a scroll/clip container along BOTH axes (only `clip` is independent per axis).
+    // makes the box a scroll/clip container along BOTH axes (only `clip` is independent per axis);
+    // `contain: paint/strict/content` also clips descendants to the padding/content box.
+    const paintContained = Boolean(pStyle.contain && /(paint|strict|content)/.test(pStyle.contain))
     const scrollsBoth =
-      pStyle.overflowX === 'auto'
+      paintContained
+      || pStyle.overflow === 'auto'
+      || pStyle.overflow === 'scroll'
+      || pStyle.overflow === 'hidden'
+      || pStyle.overflowX === 'auto'
       || pStyle.overflowX === 'scroll'
       || pStyle.overflowX === 'hidden'
       || pStyle.overflowY === 'auto'
       || pStyle.overflowY === 'scroll'
       || pStyle.overflowY === 'hidden'
-    const clipsX = scrollsBoth || pStyle.overflowX === 'clip'
-    const clipsY = scrollsBoth || pStyle.overflowY === 'clip'
+    const clipsX = scrollsBoth || pStyle.overflow === 'clip' || pStyle.overflowX === 'clip'
+    const clipsY = scrollsBoth || pStyle.overflow === 'clip' || pStyle.overflowY === 'clip'
     if (clipsX || clipsY) {
       if (!clipByBox(parent, clipsX, clipsY)) return null
     }
-    parent = parent.parentElement
+    current = parent
   }
 
   if (extraClipAncestors) {

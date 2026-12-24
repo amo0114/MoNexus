@@ -487,4 +487,52 @@ describe('useMerchantReadReceiptDwell (Phase 1 PR 3)', () => {
 
     transparentWrapper.remove()
   })
+
+  it('R4-P1: blocks dwell under a position:fixed opaque pointer-events:none overlay nested in a 0-height overflow:hidden wrapper, while respecting transformed fixed-CB clipping', async () => {
+    const onCommit = vi.fn().mockResolvedValue('ok')
+
+    // 1) Non-transformed 0-height overflow:hidden wrapper does NOT clip a position:fixed descendant
+    const plainWrapper = document.createElement('div')
+    Object.assign(plainWrapper.style, { height: '0px', overflow: 'hidden' })
+    plainWrapper.getBoundingClientRect = () => makeRect(0, 0, 1024, 0)
+
+    const nestedFixedCover = document.createElement('div')
+    Object.assign(nestedFixedCover.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '2147483647',
+      backgroundColor: 'rgb(0, 0, 0)',
+      pointerEvents: 'none',
+    })
+    nestedFixedCover.getBoundingClientRect = () => makeRect(0, 0, 1024, 768)
+    plainWrapper.appendChild(nestedFixedCover)
+
+    const { getByTestId } = render(
+      <Harness
+        scopeKey="u1:m1:support:T-NESTED-FIXED-COVER"
+        candidates={[{ id: 77, eligible: true }]}
+        bubbleRects={{ 77: makeRect(20, 80, 200, 40) }}
+        onCommitReceipt={onCommit}
+      />,
+    )
+    const bubbleEl = getByTestId('bubble-77')
+    document.elementsFromPoint = () => [bubbleEl]
+    document.body.appendChild(plainWrapper)
+
+    // Nested fixed black cover escapes the 0-height plain wrapper -> MUST block commits
+    await act(async () => {
+      window.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersByTime(1400)
+    })
+    expect(onCommit).not.toHaveBeenCalled()
+
+    // 2) Making the 0-height wrapper a fixed containing block (`transform: translateZ(0)`) genuinely
+    // clips the fixed cover to 0px -> dwell MUST auto-recover and commit without scrolling!
+    plainWrapper.style.transform = 'translateZ(0)'
+    await act(async () => { vi.advanceTimersByTime(1300) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expect(onCommit).toHaveBeenCalledWith(77)
+
+    plainWrapper.remove()
+  })
 })
