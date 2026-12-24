@@ -7,8 +7,9 @@
 - **Round 2 Snapshot**: `e9295bb5cdac28deabbb5bf480351e7c66b147fc` (code `3ad247aa556e6d6bac27b9e0b2c15e972c6d140c`)
 - **Round 3 Snapshot**: `85e1ceee2e0bfff9fd521c9af895352c63772326` (code `283338a684b1ba96b58650b6f821ae3c673506a4`)
 - **Round 4 Snapshot**: `c7112e4c17ea38f4bbe10261fe290f563daaa479` (code `1245a2a280fbec47a7e5cc6a8cefc992bb48fc13`)
-- **Verified Round 5 Code Commit SHA**: `b9623154354aeadd13265b6294d4badccdf866a9`
-- **Status**: Ready for Round 5 independent review (`Astra`)
+- **Round 5 Snapshot**: `449daf3ac611b9111ec4d369e5e23609d4f9fdad` (code `b9623154354aeadd13265b6294d4badccdf866a9`)
+- **Verified Round 6 Code Commit SHA**: `0a4bca04ff04cba8c25ac1c3d93bcee81b9cfcf1`
+- **Status**: Ready for Round 6 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–2 of 6)
 - **PR #512 (`feat/cs-read-receipts-foundation`)**: Squash-merged to `develop` at `19615daebb78c4b23ef6fe2dfbe58fd595ead298` (Astra R3 APPROVE, CI 21/21 green).
@@ -19,13 +20,13 @@
 Implements `tasks.md` items `3.1`–`3.3` (Phase 1 Read Receipts & IM List UI — pure frontend + E2E, zero `server/` or DB migration changes):
 
 1. **Shared 2D Real-Visibility + ~800ms Dwell Gate (`tasks.md` 3.1)**:
-   - `src/utils/viewportVisibility.ts`: 3-state `getElement2DVisibilityState` (`'visible' | 'occluded' | 'outside'`) + `isElementActuallyVisibleIn2D`, enforcing CSS visibility, `visualViewport` + CSS Positioned Layout containing-block-aware dual-axis overflow/`contain: paint` clipping (`getContainingBlockAncestor` + `establishesFixedContainingBlock`), minimum visible area threshold, interactive top-layer hit-test (`document.elementsFromPoint` / `elementFromPoint`), AND CSS 2.2 Appendix E stacking-order detection for visually opaque `pointer-events: none` overlays painted above the message bubble (without falsely flagging transparent wrappers or backdrops painted below the sheet). Reused by `PreSalesChatPanel.tsx`.
+   - `src/utils/viewportVisibility.ts`: 3-state `getElement2DVisibilityState` (`'visible' | 'occluded' | 'outside'`) + `isElementActuallyVisibleIn2D`, enforcing CSS visibility, `visualViewport` + CSS Positioned Layout containing-block-aware dual-axis overflow/`contain: paint` clipping (`getContainingBlockAncestor` + `establishesFixedContainingBlock`, excluding `container-type: inline-size | size` which do not create layout/paint containment or a fixed containing block), minimum visible area threshold, interactive top-layer hit-test (`document.elementsFromPoint` / `elementFromPoint`), AND CSS 2.2 Appendix E stacking-order detection for visually opaque `pointer-events: none` overlays painted above the message bubble. Reused by `PreSalesChatPanel.tsx`.
    - `src/hooks/useMerchantReadReceiptDwell.ts`: per-message continuous visibility tracking (~800ms dwell, 200ms mid-dwell occlusion re-verify, 250ms bounded recovery polling strictly while an uncommitted geometrically visible candidate is `'occluded'`), immediate cancellation on tab hide, scroll-away, dialog/overlay occlusion, `receiptEffectiveAt === null` kill-switch off, or conversation/account/shop switch; monotonic highest-ID commit, retryable backoff (`3000ms`), and persistent `haltedRef` stop on `401`/`403`/`404` for the active `scopeKey`.
    - `src/api/preSales.ts` (`markMerchantPreSalesRead`) & `src/api/merchantSupport.ts` (`markMemberTicketRead`): additive optional `{ publicReceiptMessageId?: number }` third parameter; buyer and admin `/read` APIs remain strictly unchanged.
    - `src/components/merchant/MerchantPreSalesSheet.tsx` & `src/pages/MerchantSupportPage.tsx` (`ConversationSheet` + workbench):
      - Personal `/read` stays decoupled (`lastReadMessageId` only on open/sync) and shares `handleTerminalAccessError` with public receipt commits and detail loaders/mutations so `401`/`403`/`404` on personal `/read` immediately evicts the sheet and halts dwell before any `publicReceiptMessageId` can fire.
-     - Re-authorization boundary after `404`: once evicted to `notFound`, `detail` is cleared (stopping degraded polling and dwell completely); only if a subsequent explicit sync/retry GET returns `200` (server re-authorizing access) does the fresh detail snapshot re-mount and resume read tracking.
-     - Workbench lists, errors, unread badges, CS status summary, assignable members (`membersState` with dedicated `membersRequestRef`), and both sheets enforce render-time `sessionKey` + `merchantId` isolation; switching shops within the same login session atomically deletes both `ticket` and `preSales` query params in a single `setParams` update, applies a synchronous `staleSheetGuard` so zero extra Shop-1 detail GET fires during router transition, keys `<ConversationSheet>` / `<MerchantPreSalesSheet>` / `<StaffSheet>` distinctly per `(prefix, sessionKey, merchantId)`, and clears all Shop-1 state.
+     - Re-authorization boundary after `404`: once evicted to `notFound`, `detail` is cleared (stopping degraded polling and dwell completely); if a subsequent explicit sync/retry GET returns `200`, the fresh detail snapshot re-mounts, triggers one-time `listAssignableMembers()` loading via `membersLoadedScopeRef`, and resumes read tracking.
+     - Workbench lists, errors, unread badges, CS status summary, assignable members (`membersState` with dedicated `membersRequestRef` + `membersLoadedScopeRef`), and both sheets enforce render-time `sessionKey` + `merchantId` isolation; switching shops within the same login session atomically deletes both `ticket` and `preSales` query params in a single `setParams` update, applies a synchronous `staleSheetGuard`, keys `<ConversationSheet>` / `<MerchantPreSalesSheet>` / `<StaffSheet>` distinctly per `(prefix, sessionKey, merchantId)`, and clears all Shop-1 state.
      - Both sheets separate config-level `receiptEffectiveAt` sequence gating (`lastReceiptConfigSeqRef`) from business header freshness (`isMutation` + `maxMessageId` / `lastActivityAt`) so delayed earlier `claim` responses cannot re-enable a turned-off `receiptEffectiveAt: null` gate while still applying successful `claimedBy` / `receptionStatus` updates.
 2. **Buyer Single Latest `商家已读` Watermark (`tasks.md` 3.2)**:
    - `src/components/support/readReceipt.ts`: `findLatestReadWatermarkMessageId` selects strictly the single latest eligible buyer human message with `id <= peerReadReceipt.lastReadMessageId`.
@@ -37,35 +38,34 @@ Implements `tasks.md` items `3.1`–`3.3` (Phase 1 Read Receipts & IM List UI �
 
 ## Review Finding Closure History
 
-### Round 1–3 Findings Verified Closed (`88e51a31..c7112e4c`)
-- R1 same-page account switch, post-404 scroll re-submit, delayed reply watermark rollback, E2E dialog timing race.
-- R2 `P1-01` (buyer `/support` Commit #1 `Profiler` isolation), `P1-02` (personal `/read` 401/403/404 immediate eviction & dwell stop), `P1-03` (after-sales business-progress priority), `P1-04` (same-batch `act()` merge), `P2-01` (delayed claim cannot re-enable turned-off `receiptEffectiveAt`), `P2-02` (plain DOM overlay removal auto-recovery).
-- R3 `R3-P0` (atomic `clearOpenSheets` + `staleSheetGuard` + unique keys + scoped `membersState`), `R3-P2` (delayed claim updates reception status on both channels while keeping `receiptEffectiveAt: null`), `R3-P3` (handoff ledger alignment) — verified closed by Astra Round 4 (`c7112e4c`).
+### Round 1–4 Findings Verified Closed (`88e51a31..449daf3a`)
+- R1–R3 findings (`P0-01` / `R3-P0`, `P1-01..04`, `P2-01..02`, `R3-P2`, `R3-P3`) verified closed across Astra Rounds 3–4.
+- R4 original scenarios (`R4-P1-01` plain 0-height `overflow: hidden` + `translateZ(0)` + `contain: paint/strict/content`, `R4-P2-01` in-flight `listAssignableMembers` preserved across background incremental sync, cross-shop/close/403/404 member rejection) verified closed by Astra Round 5 (`449daf3a`).
 
-### Round 4 Findings Closed (`c7112e4c..b9623154`)
+### Round 5 Findings Closed (`449daf3a..0a4bca04`)
 
 | Finding | Severity | Fix Summary | Regression Coverage |
 |---|---|---|---|
-| `R4-P1-01`: `position: fixed` opaque `pointer-events: none` cover nested inside a non-transformed `height: 0; overflow: hidden` wrapper was erroneously clipped to `null` by `getClipped2DVisibleBounds` and bypassed occlusion checks | P1 | Updated `getClipped2DVisibleBounds` in `src/utils/viewportVisibility.ts` to walk the true CSS Positioned Layout Level 3 containing-block chain (`getContainingBlockAncestor` + `establishesFixedContainingBlock`, plus `contain: paint/strict/content` and `overflow` shorthand support): `position: fixed` only clips against ancestors that establish a fixed containing block (`transform`/`perspective`/`filter`/`backdrop-filter`/`contain`/`will-change`/`container-type`), and `position: absolute` only clips against its nearest positioned or fixed-CB ancestor. | `src/hooks/useMerchantReadReceiptDwell.test.tsx` (`R4-P1` unit test covering non-transformed 0-height `overflow: hidden` blocking AND `transform: translateZ(0)` fixed-CB clipping positive control) + `e2e/paid-customer-service.spec.ts` (real Chromium control-variable test covering direct `pointer-events: auto`, direct `pointer-events: none`, AND `height:0;overflow:hidden` nested fixed `pointer-events: none` followed by removal without scroll) |
-| `R4-P2-01`: `listAssignableMembers()` shared `detailRequestRef` in `stillCurrent()`, so a `cs.merchant` background incremental detail sync invalidated an in-flight assignable-members response and left the assignee dropdown stuck on `未分派` | P2 | Added dedicated `membersRequestRef` in `ConversationSheet` (`src/pages/MerchantSupportPage.tsx`), bumped on scope change, unmount, terminal 401/403/404, `!ticketNo`, and foreground detail load — NOT on background incremental detail syncs — while keeping `accessGenRef`, `openGenRef`, `activeTicketNoRef`, `activeMerchantIdRef`, and `sessionKey` checks intact. | `src/pages/MerchantSupportPage.test.tsx` (`R4-P2` test reproducing same-shop Ticket A -> Ticket B switch with `cs.merchant` `afterMessageId: 702` background sync while Ticket B's `listAssignableMembers` is pending, confirming `SHOP1-MEMBER` populates cleanly) |
+| `R5-P1-01`: `establishesFixedContainingBlock()` treated `container-type: inline-size \| size` as a fixed-position containing block, causing a fixed black `pointer-events: none` cover inside a 0-height `overflow: hidden; container-type: inline-size \| size` wrapper to be falsely clipped to `null` | P1 | Removed `containerType` from `establishesFixedContainingBlock()` in `src/utils/viewportVisibility.ts` (per CSS Containment L3, `container-type: inline-size \| size` does not imply layout/paint containment or create a fixed-position containing block), preserving real fixed-CB checks (`transform`/`perspective`/`filter`/`backdrop-filter`/`contain: layout\|paint\|strict\|content`/`will-change`). | `src/hooks/useMerchantReadReceiptDwell.test.tsx` (`R4-P1` extended with `container-type: inline-size` & `size` blocking assertions + `translateZ(0)` positive control) + `e2e/paid-customer-service.spec.ts` (real Chromium test covering `container-type: inline-size` & `size` blocking + removal auto-recovery) |
+| `R5-P2-01`: When a `cs.merchant` background detail GET resolved before the initial foreground detail GET after switching tickets (or recovering from 404), `if (!background)` skipped `listAssignableMembers()` and the stale initial GET was discarded, leaving the assignee dropdown permanently empty | P2 | Added `membersLoadedScopeRef` in `ConversationSheet` (`src/pages/MerchantSupportPage.tsx`), reset on scope change, `useEffect`, terminal `401`/`403`/`404`, `!ticketNo`, and member-load error; triggers one-time `listAssignableMembers()` whenever `!background || membersLoadedScopeRef.current !== membersScopeToken`, avoiding duplicate fetches on subsequent incremental syncs. | `src/pages/MerchantSupportPage.test.tsx` (`R5-P2` test reproducing Ticket A -> Ticket B with Ticket B's initial GET suspended, background `cs.merchant` GET resolving first, releasing stale initial GET, and running an incremental sync — verifying `VALID-A` populates cleanly with exactly 1 members fetch for Ticket B) |
 
 ## Verification Ledger
 
-### Bound to Round 5 Code SHA `b9623154354aeadd13265b6294d4badccdf866a9` (Node v22.23.1, npm 10.9.8)
+### Bound to Round 6 Code SHA `0a4bca04ff04cba8c25ac1c3d93bcee81b9cfcf1` (Node v22.23.1, npm 10.9.8)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
 | `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
-| `git diff --check ee06f674..b9623154` | 0 | Clean |
-| `git diff --exit-code ee06f674..b9623154 -- server/` | 0 | Zero `server/` changes |
+| `git diff --check ee06f674..0a4bca04` | 0 | Clean |
+| `git diff --exit-code ee06f674..0a4bca04 -- server/` | 0 | Zero `server/` changes |
 | `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
 | `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
 | `npm run check:migrations` | 0 | Migration safety passed |
 | `npx eslint --max-warnings 0 <all 21 touched src/ files>` | 0 | 0 errors, 0 warnings |
 | `npm run build` | 0 | `tsc -b` + `vite build` passed |
-| `npm test -- --run` (full frontend test suite) | 0 | 321/321 files, 2,857/2,857 tests passed |
-| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --repeat-each=3 --retries=0` | 0 | 3/3 passed (47.9s; covers `pointer-events: auto`, `pointer-events: none`, and `height:0;overflow:hidden` nested fixed `pointer-events: none` + removal without scroll) |
-| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "mobile full-screen pre-sales chat\|mobile chat composer" --retries=0` | 0 | 2/2 passed (50.1s) |
+| `npm test -- --run` (full frontend test suite) | 0 | 321/321 files, 2,858/2,858 tests passed |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --repeat-each=3 --retries=0` | 0 | 3/3 passed (51.4s; covers `pointer-events: auto`, `pointer-events: none`, plain 0-height `overflow: hidden`, `container-type: inline-size`, `container-type: size`, and removal auto-recovery) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "mobile full-screen pre-sales chat\|mobile chat composer" --retries=0` | 0 | 2/2 passed (48.5s) |
 
 ### Not Run Locally (Deferred to GitHub Actions CI)
 - Backend integration test shards (zero `server/` files modified in PR 3).
