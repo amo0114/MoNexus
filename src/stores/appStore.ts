@@ -252,6 +252,8 @@ interface AppState {
   hasSupportUnreadDecreasedSince: (requestToken: number) => boolean
   /** True when a summary commit strictly after `requestToken` did not strictly increase `channel`'s unread count (detects same-total +1/-1 cancellation, R7-01). */
   hasSupportUnreadNonIncreasingSince: (requestToken: number, channel: 'all' | 'pre_sales' | 'after_sales' | 'platform') => boolean
+  /** Monotonic version incremented on every authoritative commit to `supportUnreadSummary` (R9-01). */
+  getSupportUnreadCommitVersion: () => number
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
 }
@@ -270,6 +272,7 @@ let notificationUnreadTrailingScope: string | null = null
 /** 客服未读汇总刷新的单飞/代际状态（P0-15 切号立清 + 请求发起单调令牌防旧响应回写）。 */
 let supportUnreadRequestSeq = 0
 let supportUnreadAppliedSeq = 0
+let supportUnreadCommitVersion = 0
 let supportUnreadLastDecreaseSeq = 0
 const supportUnreadLastNonIncreasingSeq: Record<'all' | 'pre_sales' | 'after_sales' | 'platform', number> = {
   all: 0,
@@ -285,6 +288,7 @@ function recordSupportUnreadTransition(
   next: SupportUnreadSummary,
   commitSeq: number,
 ): void {
+  supportUnreadCommitVersion += 1
   if (
     next.totalUnread < prev.totalUnread
     || next.preSalesUnread < prev.preSalesUnread
@@ -308,6 +312,7 @@ function recordSupportUnreadTransition(
 }
 
 function markAllSupportUnreadTransitionsAt(commitSeq: number): void {
+  supportUnreadCommitVersion += 1
   supportUnreadLastDecreaseSeq = Math.max(supportUnreadLastDecreaseSeq, commitSeq)
   supportUnreadLastNonIncreasingSeq.all = Math.max(supportUnreadLastNonIncreasingSeq.all, commitSeq)
   supportUnreadLastNonIncreasingSeq.pre_sales = Math.max(supportUnreadLastNonIncreasingSeq.pre_sales, commitSeq)
@@ -824,6 +829,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   hasSupportUnreadNonIncreasingSince: (requestToken, channel) =>
     supportUnreadLastNonIncreasingSeq[channel] > requestToken,
+
+  getSupportUnreadCommitVersion: () => supportUnreadCommitVersion,
 
   syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
     const authState = useAuthStore.getState()

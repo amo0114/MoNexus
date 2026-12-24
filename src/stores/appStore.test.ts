@@ -462,7 +462,8 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(tokenBeforeRefresh, 'after_sales')).toBe(false)
 
     // Same-tick earlier refreshSupportUnread() (seq < batchToken) resolving LATER with a same-total
-    // 46 -> 46 commit MUST NOT self-poison `batchToken`!
+    // 46 -> 46 commit MUST NOT self-poison `batchToken`, while STILL advancing `supportUnreadCommitVersion` (R9-01)!
+    const commitVersionBeforeEarlier = useAppStore.getState().getSupportUnreadCommitVersion()
     const earlierSameTickRefresh = deferred<{
       preSalesUnread: number
       afterSalesUnread: number
@@ -481,6 +482,7 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     await earlierPending
     expect(useAppStore.getState().isSupportUnreadRequestStale(batchToken)).toBe(false)
     expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(false)
+    expect(useAppStore.getState().getSupportUnreadCommitVersion()).toBe(commitVersionBeforeEarlier + 1)
 
     // Same-total 46 -> 46 commit strictly AFTER `batchToken` (e.g. +1 arrival & -1 read) MUST trip
     // `hasSupportUnreadNonIncreasingSince(batchToken, 'all')` even if followed by 46 -> 47 (R7-01).
