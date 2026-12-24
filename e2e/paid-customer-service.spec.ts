@@ -5211,19 +5211,25 @@ test('Phase 2 PR 5 R8: mixed arrival then same-total cancellation (46->47->47) a
   ).toString('base64url')
   const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
 
-  const encodeTupleCursor = (item: { lastVisibleActivityAt: string; sourceType: string; sourceId: number }) =>
+  const encodeTupleCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
     Buffer.from(
       JSON.stringify({
-        t: item.lastVisibleActivityAt,
-        k: item.sourceType,
+        v: 1,
+        ts: item.lastVisibleActivityAt,
+        t: item.sourceType,
         id: item.sourceId,
       }),
     ).toString('base64url')
 
-  const decodeTupleCursor = (cursor: string | null): { t: string; k: string; id: number } | null => {
+  const decodeTupleCursor = (cursor: string | null): { v: number; ts: string; t: 'support' | 'pre_sales'; id: number } | null => {
     if (!cursor) return null
     try {
-      return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { t: string; k: string; id: number }
+      return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+        v: number
+        ts: string
+        t: 'support' | 'pre_sales'
+        id: number
+      }
     } catch {
       return null
     }
@@ -5274,9 +5280,9 @@ test('Phase 2 PR 5 R8: mixed arrival then same-total cancellation (46->47->47) a
     const decoded = decodeTupleCursor(cursor)
     const filtered = decoded
       ? dataset.filter((item) => {
-          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.t)
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
           if (tDiff !== 0) return tDiff < 0
-          if (item.sourceType !== decoded.k) return item.sourceType < decoded.k
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
           return item.sourceId < decoded.id
         })
       : dataset
@@ -5538,6 +5544,412 @@ test('Phase 2 PR 5 R8: mixed arrival then same-total cancellation (46->47->47) a
     expect(r702Audit.maxRows, 'R7-02: must NEVER render 21 unread rows alongside summary 20').toBeLessThanOrEqual(20)
     await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
     await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('Phase 2 PR 5 R9: external unread peak (21->22->21) rejects stale bg batch and manual loadMore retains rendered baseline across retries and failures', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6209,
+    email: 'pr5-r9@test.local',
+    nickname: '外部峰值与手动分页基线买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6209, role: 'user', sid: 'sid-pr5-r9', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R9-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R9-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 60_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 5, 0, 0)
+  const base20 = Array.from({ length: 20 }, (_, i) => makeRow(300 + i, `基准项 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(9101, '已读目标101', baseTs + 120_000)
+  const ds21 = [row101, ...base20]
+
+  let mode: 'r801_peak' | 'r802_manual_fail' | 'r802_manual_delayed_bg' = 'r801_peak'
+  let summaryTotal = 20
+
+  let r801Stage: 'init' | 'hold_p1' | 'p2' | 'fail' = 'init'
+  let releaseR801P1: (() => void) | null = null
+
+  let r802FailStage: 'init' | 'hold_p2' | 'bg_500' | 'reconcile_500_a' | 'reconcile_500_b' | 'recover' = 'init'
+  let releaseR802FailP2: (() => void) | null = null
+
+  let r802DelayedStage: 'init' | 'hold_p2' | 'hold_bg' | 'fresh' = 'init'
+  let releaseR802DelayedP2: (() => void) | null = null
+  let releaseR802DelayedBg: (() => void) | null = null
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: summaryTotal, platformTicketUnread: 0, totalUnread: summaryTotal },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+
+        if (mode === 'r801_peak') {
+          if (r801Stage === 'init') {
+            return route.fulfill({
+              json: {
+                ...sliceBackend(base20, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+              },
+            })
+          }
+          if (r801Stage === 'hold_p1' && !cursor) {
+            r801Stage = 'p2'
+            await new Promise<void>((res) => {
+              releaseR801P1 = res
+            })
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds21, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+              },
+            })
+          }
+          if (r801Stage === 'p2' && cursor) {
+            r801Stage = 'fail'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(base20, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+              },
+            })
+          }
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'trailing 500' } } })
+        }
+
+        if (mode === 'r802_manual_fail') {
+          if (r802FailStage === 'init') {
+            r802FailStage = 'hold_p2'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds21, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+              },
+            })
+          }
+          if (r802FailStage === 'hold_p2' && cursor) {
+            r802FailStage = 'bg_500'
+            await new Promise<void>((res) => {
+              releaseR802FailP2 = res
+            })
+            return route.fulfill({
+              json: {
+                ...sliceBackend(base20, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+              },
+            })
+          }
+          if (r802FailStage === 'bg_500' && !cursor) {
+            r802FailStage = 'reconcile_500_a'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '背景500' } } })
+          }
+          if (r802FailStage === 'reconcile_500_a' && !cursor) {
+            r802FailStage = 'reconcile_500_b'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '首次对账500' } } })
+          }
+          if (r802FailStage === 'reconcile_500_b' && !cursor) {
+            r802FailStage = 'recover'
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '再次对账500' } } })
+          }
+          if (r802FailStage === 'recover' && !cursor) {
+            return route.fulfill({
+              json: {
+                ...sliceBackend(base20, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+              },
+            })
+          }
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'unexpected cursor request' } } })
+        }
+
+        // r802_manual_delayed_bg
+        if (r802DelayedStage === 'init') {
+          r802DelayedStage = 'hold_p2'
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds21, null, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 21, platformTicketUnread: 0, totalUnread: 21 },
+            },
+          })
+        }
+        if (r802DelayedStage === 'hold_p2' && cursor) {
+          r802DelayedStage = 'hold_bg'
+          await new Promise<void>((res) => {
+            releaseR802DelayedP2 = res
+          })
+          return route.fulfill({
+            json: {
+              ...sliceBackend(base20, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+            },
+          })
+        }
+        if (r802DelayedStage === 'hold_bg' && !cursor) {
+          r802DelayedStage = 'fresh'
+          await new Promise<void>((res) => {
+            releaseR802DelayedBg = res
+          })
+          return route.fulfill({
+            json: {
+              ...sliceBackend(base20, null, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+            },
+          })
+        }
+        return route.fulfill({
+          json: {
+            ...sliceBackend(base20, cursor, limit),
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 20, platformTicketUnread: 0, totalUnread: 20 },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R8-01: [21, external peak 22, page2 21] + trailing 500 -> ZERO admission of stale #101!
+    mode = 'r801_peak'
+    summaryTotal = 20
+    r801Stage = 'init'
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => {
+      window.scrollTo({ top: 500, behavior: 'auto' })
+      const w = window as unknown as { __r801Saw101?: boolean; __r801Obs?: MutationObserver }
+      w.__r801Saw101 = false
+      w.__r801Obs?.disconnect()
+      w.__r801Obs = new MutationObserver(() => {
+        if (document.querySelector('[data-inbox-key="support:9101"]')) w.__r801Saw101 = true
+      })
+      w.__r801Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    r801Stage = 'hold_p1'
+    summaryTotal = 21
+    const sum21 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum21
+    await expect.poll(() => releaseR801P1 !== null).toBe(true)
+
+    // External peak 22 commits while page 1 (21) is still held
+    summaryTotal = 22
+    const sum22 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum22
+    await expect(page.getByTestId('support-all-unread')).toHaveText('22')
+
+    // Release page 1 (21) -> page 2 returns 21 (< external peak 22) + trailing 500 -> MUST reject!
+    releaseR801P1!()
+    await page.waitForTimeout(250)
+    const r801Saw101 = await page.evaluate(() => {
+      const w = window as unknown as { __r801Saw101?: boolean; __r801Obs?: MutationObserver }
+      w.__r801Obs?.disconnect()
+      return Boolean(w.__r801Saw101)
+    })
+    expect(r801Saw101, 'R8-01: stale #101 must NEVER enter DOM after external peak 22 -> page2 21').toBe(false)
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+
+    // 2) R8-02 (bg 500 + reconcile 500 + 2nd loadMore 500 + recovery 200): ZERO 21/20 mismatch!
+    mode = 'r802_manual_fail'
+    summaryTotal = 21
+    r802FailStage = 'init'
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)
+    await page.evaluate(() => {
+      const w = window as unknown as { __r802MaxRows?: number; __r802Obs?: MutationObserver }
+      w.__r802MaxRows = document.querySelectorAll('[data-inbox-key]').length
+      w.__r802Obs?.disconnect()
+      w.__r802Obs = new MutationObserver(() => {
+        w.__r802MaxRows = Math.max(w.__r802MaxRows ?? 0, document.querySelectorAll('[data-inbox-key]').length)
+      })
+      w.__r802Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseR802FailP2 !== null).toBe(true)
+
+    // #101 read -> summary 20 + bg 500
+    summaryTotal = 20
+    const bgFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await bgFail
+    await expect(page.getByTestId('support-all-unread')).toHaveText('20')
+
+    // Release page 2 -> triggers top reconciliation (500) -> NO 21-row admission!
+    releaseR802FailP2!()
+    await expect(page.getByText('首次对账500')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+
+    // Click load-more AGAIN -> MUST still reconcile from top (500), NEVER append row 21!
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.getByText('再次对账500')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+
+    // Final click recovers cleanly -> #101 removed, #19 visible, 20 rows total!
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:319"]')).toHaveCount(1)
+    const r802FailMaxRows = await page.evaluate(() => {
+      const w = window as unknown as { __r802MaxRows?: number; __r802Obs?: MutationObserver }
+      w.__r802Obs?.disconnect()
+      return w.__r802MaxRows ?? 0
+    })
+    expect(r802FailMaxRows, 'R8-02 fail/retry: must NEVER show 21 unread rows alongside summary 20').toBeLessThanOrEqual(20)
+
+    // 3) R8-02 (all-200 delayed bg refresh): ZERO transient 21/20 mismatch!
+    mode = 'r802_manual_delayed_bg'
+    summaryTotal = 21
+    r802DelayedStage = 'init'
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(1)
+    await page.evaluate(() => {
+      const w = window as unknown as { __r802DelayMax?: number; __r802DelayObs?: MutationObserver }
+      w.__r802DelayMax = document.querySelectorAll('[data-inbox-key]').length
+      w.__r802DelayObs?.disconnect()
+      w.__r802DelayObs = new MutationObserver(() => {
+        w.__r802DelayMax = Math.max(w.__r802DelayMax ?? 0, document.querySelectorAll('[data-inbox-key]').length)
+      })
+      w.__r802DelayObs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseR802DelayedP2 !== null).toBe(true)
+
+    summaryTotal = 20
+    const sum20Delay = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum20Delay
+    await expect.poll(() => releaseR802DelayedBg !== null).toBe(true)
+
+    // Page 2 resolves BEFORE delayed bg completes -> MUST NOT transiently append row 21!
+    releaseR802DelayedP2!()
+    await page.waitForTimeout(150)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+
+    // Release delayed bg -> cleanly transitions directly to fresh 20 rows without #101!
+    releaseR802DelayedBg!()
+    await expect(page.locator('[data-inbox-key="support:9101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:319"]')).toHaveCount(1)
+    const r802DelayMax = await page.evaluate(() => {
+      const w = window as unknown as { __r802DelayMax?: number; __r802DelayObs?: MutationObserver }
+      w.__r802DelayObs?.disconnect()
+      return w.__r802DelayMax ?? 0
+    })
+    expect(r802DelayMax, 'R8-02 delayed bg: ZERO transient 21/20 mismatch').toBeLessThanOrEqual(20)
   } finally {
     await ctx.close()
   }
