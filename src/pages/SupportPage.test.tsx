@@ -4475,4 +4475,232 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       r.unmount()
     }
   })
+
+  it('R17 R16-01 & R16-02: cross-epoch manual response revealing higher unread count (42 > 41 or 43 > 42 even when bg already reached loadedPages=3 & hasMore=false) preserves peak and top-reconciles', async () => {
+    const base40 = Array.from({ length: 40 }, (_, i) => makeRow(700 + i, { title: `R16跨代项 ${i}` }))
+    const row101 = makeRow(101, {
+      key: 'support:101',
+      sourceId: 101,
+      title: 'R16跨代已读 #101',
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const row102 = makeRow(102, {
+      key: 'support:102',
+      sourceId: 102,
+      title: 'R16跨代新到 #102',
+      lastVisibleActivityAt: '2026-12-24T10:05:00.000Z',
+    })
+    const row103 = makeRow(103, {
+      key: 'support:103',
+      sourceId: 103,
+      title: 'R16跨代再新到 #103',
+      lastVisibleActivityAt: '2026-12-24T10:10:00.000Z',
+    })
+    const ds41Old = [row101, ...base40]
+    const ds42Both = [row102, row101, ...base40]
+    const ds41AfterRead = [row102, ...base40]
+    const ds43All = [row103, row102, row101, ...base40]
+
+    // 1) R16-01: bg page 1 returns 41, bg page 2 held; user clicks Load More (#738, held);
+    //    #102 arrives (42); bg page 2 commits 41 first -> manual page 3 resolves with 42 (> 41!) ->
+    //    #101 read (41) -> MUST top-reconcile (NO stale #738 cursor retry!), ending with 41 rows headed by #102!
+    {
+      vi.resetAllMocks()
+      const heldBgP2 = deferred<UnifiedInboxResponse>()
+      const heldManualP3 = deferred<UnifiedInboxResponse>()
+      supportApi.listSupportInbox
+        // Calls 1 & 2: initial 2 pages (40/41 incl. #101)
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Call 3: bg page 1 returns 41
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Call 4: bg page 2 held (commits 41 BEFORE manual page 3 resolves)
+        .mockImplementationOnce(() => heldBgP2.promise)
+        // Call 5: manual page 3 held (later resolves with 42, hasMore=false)
+        .mockImplementationOnce(() => heldManualP3.promise)
+        // Calls 6..8: required top reconciliation (NO cursor on Call 6!) returns ds41AfterRead (#102 + base40)
+        .mockResolvedValueOnce(inboxResponse(ds41AfterRead.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41AfterRead[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41AfterRead.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41AfterRead[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41AfterRead.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+
+      let sawStaleMix = false
+      const obs = new MutationObserver(() => {
+        const text = document.body.textContent ?? ''
+        if (text.includes('R16跨代已读 #101') && text.includes('R16跨代项 39')) sawStaleMix = true
+      })
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R16跨代已读 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R16跨代项 38')).toBeInTheDocument()
+
+      // Start bg refresh: p1=41, p2 held
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(4))
+
+      // Click Load More while bg p2 is held
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(5))
+
+      // Commit bg p2 (41) FIRST -> sameRenderedSnapshot becomes false for held manual p3!
+      await act(async () => {
+        heldBgP2.resolve(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+      })
+
+      // Now release manual p3 returning 42 (> latest 41) -> MUST top-reconcile (Call 6 has NO cursor!)
+      await act(async () => {
+        heldManualP3.resolve(inboxResponse(ds42Both.slice(41), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+      })
+
+      expect(await screen.findByText('R16跨代新到 #102')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText('R16跨代已读 #101')).toBeNull())
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(41))
+      obs.disconnect()
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        6,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      expect(sawStaleMix, 'R16-01: stale #101 must NEVER coexist with #739').toBe(false)
+      expect(screen.getByText('R16跨代项 39')).toBeInTheDocument()
+      r.unmount()
+    }
+
+    // 2) R16-02: bg fetches 3 pages (42 rows, loadedPages=3, hasMore=false) while manual #738 is held;
+    //    #103 arrives (43); bg commits 42 rows (loadedPages=3, hasMore=false) FIRST; then manual resolves
+    //    with 43 (> 42!) -> MUST top-reconcile even though latest.loadedPages === 3 (not < 3)!
+    {
+      vi.resetAllMocks()
+      const heldBgP3 = deferred<UnifiedInboxResponse>()
+      const heldManualP3 = deferred<UnifiedInboxResponse>()
+      supportApi.listSupportInbox
+        // Calls 1 & 2: initial 2 pages (40/41)
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds41Old[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds41Old.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds41Old[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+        }))
+        // Calls 3 & 4: bg p1 & p2 of ds42Both (42), then Call 5: held bg p3 (ds42Both[40..41], hasMore=false)
+        .mockResolvedValueOnce(inboxResponse(ds42Both.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Both[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Both.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Both[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockImplementationOnce(() => heldBgP3.promise)
+        // Call 6: held manual p3 (later resolves with 43, hasMore=false)
+        .mockImplementationOnce(() => heldManualP3.promise)
+        // Calls 7..9: top reconciliation delivers all 43 rows headed by #103!
+        .mockResolvedValueOnce(inboxResponse(ds43All.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds43All[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43All.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds43All[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43All.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R16跨代已读 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R16跨代项 38')).toBeInTheDocument()
+
+      // Start bg refresh covering 3 pages of ds42Both (p3 held)
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(5))
+
+      // Click Load More while bg p3 is held
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(6))
+
+      // Commit bg p3 FIRST -> 42 rows, loadedPages=3, hasMore=false!
+      await act(async () => {
+        heldBgP3.resolve(inboxResponse(ds42Both.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+      })
+      expect(await screen.findByText('R16跨代新到 #102')).toBeInTheDocument()
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42)
+
+      // Release manual p3 returning 43 (> 42) -> MUST top-reconcile to 43 rows headed by #103!
+      await act(async () => {
+        heldManualP3.resolve(inboxResponse(ds43All.slice(42), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+      })
+
+      expect(await screen.findByText('R16跨代再新到 #103')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(43))
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('43')
+      expect(supportApi.listSupportInbox).toHaveBeenNthCalledWith(
+        7,
+        expect.not.objectContaining({ cursor: expect.anything() }),
+      )
+      r.unmount()
+    }
+  })
 })

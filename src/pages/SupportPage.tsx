@@ -528,6 +528,38 @@ export default function SupportPage() {
     return () => window.removeEventListener('scroll', handleScroll)
   }, [hasNewActivity, setBottomSpacerPx, setHasNewActivity])
 
+  const recordObservedPeakForSnapshot = useCallback((
+    reqSessionKey: string | null,
+    reqQueryKey: string,
+    obs: SupportUnreadSummary,
+    obsToken: number,
+  ): boolean => {
+    const rendered = inboxStateRef.current
+    if (!rendered || rendered.sessionKey !== reqSessionKey || rendered.queryKey !== reqQueryKey) return false
+    const epoch = refreshEpochRef.current
+    const prev = observedSnapshotPeakRef.current
+    const sameEpoch =
+      prev !== null
+      && prev.sessionKey === reqSessionKey
+      && prev.queryKey === reqQueryKey
+      && prev.refreshEpoch === epoch
+    const basePeak = sameEpoch ? prev.peak : rendered.snapshotUnreadSummary
+    const decreasedBelowPriorPeak = sameEpoch && hasAnyUnreadDecrease(prev.peak, obs)
+    const merged = mergePeakUnreadSummary(basePeak, obs)
+    const peakAdvanced = hasAnyUnreadDecrease(merged, basePeak)
+    if (sameEpoch || peakAdvanced) {
+      observedSnapshotPeakRef.current = {
+        sessionKey: reqSessionKey,
+        queryKey: reqQueryKey,
+        refreshEpoch: epoch,
+        peak: merged,
+        peakToken: peakAdvanced || !sameEpoch ? obsToken : prev.peakToken,
+        peakCommitVersion: peakAdvanced || !sameEpoch ? getSupportUnreadCommitVersion() : prev.peakCommitVersion,
+      }
+    }
+    return decreasedBelowPriorPeak
+  }, [getSupportUnreadCommitVersion])
+
   const loadInboxRef = useRef<
     (opts?: { background?: boolean; minPages?: number; reportLoadMoreError?: boolean }) => Promise<void>
   >(async () => {})
@@ -620,35 +652,6 @@ export default function SupportPage() {
       if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return false
       if (background && bgSeq !== backgroundSeqRef.current) return false
       return true
-    }
-    const recordObservedPeakForRenderedSnapshot = (
-      obs: SupportUnreadSummary,
-      obsToken: number,
-    ): boolean => {
-      const rendered = inboxStateRef.current
-      if (!rendered || rendered.sessionKey !== reqSessionKey || rendered.queryKey !== reqQueryKey) return false
-      const epoch = refreshEpochRef.current
-      const prev = observedSnapshotPeakRef.current
-      const sameEpoch =
-        prev !== null
-        && prev.sessionKey === reqSessionKey
-        && prev.queryKey === reqQueryKey
-        && prev.refreshEpoch === epoch
-      const basePeak = sameEpoch ? prev.peak : rendered.snapshotUnreadSummary
-      const decreasedBelowPriorPeak = sameEpoch && hasAnyUnreadDecrease(prev.peak, obs)
-      const merged = mergePeakUnreadSummary(basePeak, obs)
-      const peakAdvanced = hasAnyUnreadDecrease(merged, basePeak)
-      if (sameEpoch || peakAdvanced) {
-        observedSnapshotPeakRef.current = {
-          sessionKey: reqSessionKey,
-          queryKey: reqQueryKey,
-          refreshEpoch: epoch,
-          peak: merged,
-          peakToken: peakAdvanced || !sameEpoch ? obsToken : prev.peakToken,
-          peakCommitVersion: peakAdvanced || !sameEpoch ? getSupportUnreadCommitVersion() : prev.peakCommitVersion,
-        }
-      }
-      return decreasedBelowPriorPeak
     }
     const isUnreadSnapshotStale = (): boolean => {
       // R7-02 / R8-01 / R9-01: Direct intra-batch evidence that a later page observed fewer unread
@@ -914,7 +917,7 @@ export default function SupportPage() {
 
       batchStartSummary = { ...firstPage.unreadSummary }
       batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, firstPage.unreadSummary)
-      if (recordObservedPeakForRenderedSnapshot(firstPage.unreadSummary, batchStartUnreadToken)) {
+      if (recordObservedPeakForSnapshot(reqSessionKey, reqQueryKey, firstPage.unreadSummary, batchStartUnreadToken)) {
         crossBatchPeakDecreased = true
       }
       if (abortIfStaleBatch()) return
@@ -1045,7 +1048,7 @@ export default function SupportPage() {
           intraBatchUnreadDecreased = true
         }
         batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, nextPage.unreadSummary)
-        if (recordObservedPeakForRenderedSnapshot(nextPage.unreadSummary, pageStartUnreadToken)) {
+        if (recordObservedPeakForSnapshot(reqSessionKey, reqQueryKey, nextPage.unreadSummary, pageStartUnreadToken)) {
           crossBatchPeakDecreased = true
         }
         if (abortIfStaleBatch()) return
@@ -1199,6 +1202,7 @@ export default function SupportPage() {
     hasSupportUnreadDecreasedSinceCommitVersion,
     hasSupportUnreadNonIncreasingSince,
     isSupportUnreadRequestStale,
+    recordObservedPeakForSnapshot,
     setBottomSpacerPx,
     setHasNewActivity,
     syncSupportUnreadSummary,
@@ -1399,13 +1403,30 @@ export default function SupportPage() {
         }
         reconcileMinPages = Math.max(latest.loadedPages + 1, startLoadedPages + 1)
       } else if (!sameRenderedSnapshot || isSupportUnreadRequestStale(unreadToken)) {
-        // R1-03 / R2-01 / R14-02: A newer reconciled snapshot or pure arrival summary committed
-        // while this pagination page was in flight. If the committed snapshot missed a top-of-list
-        // arrival (`snapshotHasUnfetchedTopArrival`) OR reached `hasMore: false` across an
-        // invalidation / arrival before covering `startLoadedPages + 1` pages, preserve the manual
-        // load intent via top reconciliation instead of silently dropping it; otherwise transparently
-        // refetch against `latest.nextCursor` (bounded to 2 retries).
-        if (latest.snapshotHasUnfetchedTopArrival) {
+        // R1-03 / R2-01 / R14-02 / R16-01 / R16-02: A newer reconciled snapshot or pure arrival
+        // summary committed while this pagination page was in flight.
+        // 1) If this manual response itself proves a newer top-of-list arrival above `latest`
+        //    (initiated after `latest` OR strictly higher than the pre-request baseline — excluding
+        //    truly stale pre-drop responses like R2 P1-03 where `next === baseline` and token is stale),
+        //    preserve the higher unread peak on `latest` and reconcile directly from the top regardless
+        //    of `latest.loadedPages` or `latest.hasMore` (R16-01 / R16-02).
+        // 2) Otherwise, if `latest.snapshotHasUnfetchedTopArrival` is set OR `latest` reached
+        //    `hasMore: false` before covering `startLoadedPages + 1` across an invalidation/arrival,
+        //    top-reconcile instead of silently dropping the load intent (R14-02).
+        // 3) Otherwise transparently refetch against `latest.nextCursor` (bounded to 2 retries).
+        const manualRevealsNewerArrival =
+          hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotUnreadSummary)
+          && (
+            !isSupportUnreadRequestStale(unreadToken)
+            || hasAnyUnreadDecrease(next.unreadSummary, resolvedBaselinePeak)
+          )
+        if (manualRevealsNewerArrival) {
+          recordObservedPeakForSnapshot(reqSessionKey, reqQueryKey, next.unreadSummary, unreadToken)
+          if (!isSupportUnreadRequestStale(unreadToken)) {
+            syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
+          }
+          reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
+        } else if (latest.snapshotHasUnfetchedTopArrival) {
           reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
         } else if (retryDepth < 2 && latest.hasMore && latest.nextCursor) {
           shouldRefetchFresh = true
@@ -1414,7 +1435,6 @@ export default function SupportPage() {
           && latest.loadedPages < startLoadedPages + 1
           && (
             snapshotInvalidationSeqRef.current !== startInvalidationSeq
-            || hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotUnreadSummary)
             || (
               unreadOnly
               && status === 'all'
@@ -1501,6 +1521,7 @@ export default function SupportPage() {
     hasSupportUnreadCommittedBelowSince,
     isSnapshotInvalidatedByUnread,
     isSupportUnreadRequestStale,
+    recordObservedPeakForSnapshot,
     syncSupportUnreadSummary,
   ])
 

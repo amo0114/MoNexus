@@ -8426,3 +8426,340 @@ test('Phase 2 PR 5 R16: cross-batch peak drop (42 -> 500 -> 41 -> rebound 42) bl
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R17: cross-epoch manual response with higher unread count (R16-01 42->41 & R16-02 43>42 with bg loadedPages=3 hasMore=false) top-reconciles cleanly', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6217,
+    email: 'pr5-r17@test.local',
+    nickname: 'R16跨代手动响应顶部到达对账测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6217, role: 'user', sid: 'sid-pr5-r17', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R17-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R17-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 95_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 13, 0, 0)
+  const base40 = Array.from({ length: 40 }, (_, i) => makeRow(700 + i, `R17项 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(101, 'R17已读101', baseTs + 120_000)
+  const row102 = makeRow(102, 'R17新到102', baseTs + 180_000)
+  const row103 = makeRow(103, 'R17再新到103', baseTs + 240_000)
+  const ds41Old = [row101, ...base40]
+  const ds42Both = [row102, row101, ...base40]
+  const ds41AfterRead = [row102, ...base40]
+  const ds43All = [row103, row102, row101, ...base40]
+
+  let mode: 'r1601' | 'r1602' = 'r1601'
+  let stage: 'init' | 'bg_p1' | 'bg_hold' | 'fresh' = 'init'
+  let releaseBgHold: (() => void) | null = null
+  let releaseManualHold: (() => void) | null = null
+  let r1601PostManualCursors: Array<number | null> = []
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        const total = mode === 'r1602' && stage !== 'init' ? 42 : 41
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+        const decoded = decodeBackendCursor(cursor)
+
+        if (stage === 'init') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds41Old, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+            },
+          })
+        }
+
+        if (mode === 'r1601') {
+          if (stage === 'bg_p1' && !cursor) {
+            stage = 'bg_hold'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds41Old, null, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+              },
+            })
+          }
+          if (stage === 'bg_hold' && decoded?.id === 718) {
+            await new Promise<void>((res) => {
+              releaseBgHold = res
+            })
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds41Old, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+              },
+            })
+          }
+          if (stage === 'bg_hold' && decoded?.id === 738) {
+            await new Promise<void>((res) => {
+              releaseManualHold = res
+            })
+            stage = 'fresh'
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds42Both, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+              },
+            })
+          }
+          r1601PostManualCursors.push(decoded?.id ?? null)
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds41AfterRead, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 41, platformTicketUnread: 0, totalUnread: 41 },
+            },
+          })
+        }
+
+        // r1602
+        if (stage === 'bg_p1') {
+          if (decoded?.id === 737) {
+            stage = 'bg_hold'
+            await new Promise<void>((res) => {
+              releaseBgHold = res
+            })
+            return route.fulfill({
+              json: {
+                ...sliceBackend(ds42Both, cursor, limit),
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+              },
+            })
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds42Both, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+            },
+          })
+        }
+        if (stage === 'bg_hold' && decoded?.id === 738) {
+          await new Promise<void>((res) => {
+            releaseManualHold = res
+          })
+          stage = 'fresh'
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43All, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+        return route.fulfill({
+          json: {
+            ...sliceBackend(ds43All, cursor, limit),
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R16-01: bg commits 41 first -> held manual resolves with 42 (> 41) -> #101 read (41) ->
+    //    reconciles from top (null cursor!) -> 41 rows headed by #102, ZERO #101 + #739 coexistence!
+    mode = 'r1601'
+    stage = 'init'
+    releaseBgHold = null
+    releaseManualHold = null
+    r1601PostManualCursors = []
+    const initSum1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSum1,
+      expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+    ])
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+    await page.evaluate(() => {
+      const w = window as unknown as { __r1601BadMix?: boolean; __r1601Obs?: MutationObserver }
+      w.__r1601BadMix = false
+      w.__r1601Obs?.disconnect()
+      w.__r1601Obs = new MutationObserver(() => {
+        if (
+          document.querySelector('[data-inbox-key="support:101"]')
+          && document.querySelector('[data-inbox-key="support:739"]')
+        ) {
+          w.__r1601BadMix = true
+        }
+      })
+      w.__r1601Obs.observe(document.body, { childList: true, subtree: true })
+    })
+
+    stage = 'bg_p1'
+    const nav1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await nav1
+    await expect.poll(() => releaseBgHold !== null).toBe(true)
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseManualHold !== null).toBe(true)
+
+    // Release bg p2 (41) first and wait for bg commit, then release manual (42)
+    releaseBgHold!()
+    await page.waitForTimeout(80)
+    releaseManualHold!()
+
+    await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:739"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(41)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:102')
+
+    const r1601BadMix = await page.evaluate(() => {
+      const w = window as unknown as { __r1601BadMix?: boolean; __r1601Obs?: MutationObserver }
+      w.__r1601Obs?.disconnect()
+      return Boolean(w.__r1601BadMix)
+    })
+    expect(r1601PostManualCursors[0], 'R16-01: post-manual reconciliation must start from top (null cursor)').toBeNull()
+    expect(r1601BadMix, 'R16-01: stale #101 must NEVER coexist with #739').toBe(false)
+
+    // 2) R16-02: bg fetches 3 pages (42 rows, loadedPages=3, hasMore=false) and commits first ->
+    //    held manual resolves with 43 (> 42) -> top-reconciles to 43 rows headed by #103 with badge 43!
+    mode = 'r1602'
+    stage = 'init'
+    releaseBgHold = null
+    releaseManualHold = null
+    const initSum2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([
+      initSum2,
+      expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1),
+    ])
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+    stage = 'bg_p1'
+    const nav2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await nav2
+    await expect.poll(() => releaseBgHold !== null).toBe(true)
+
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseManualHold !== null).toBe(true)
+
+    // Commit bg p3 (42 rows, loadedPages=3, hasMore=false) first, then release manual (43)
+    releaseBgHold!()
+    await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+
+    releaseManualHold!()
+    await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+    await expect(page.locator('[data-inbox-key]').first()).toHaveAttribute('data-inbox-key', 'support:103')
+    await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+  } finally {
+    releaseBgHold?.()
+    releaseManualHold?.()
+    await ctx.close()
+  }
+})
