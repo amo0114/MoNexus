@@ -23,8 +23,8 @@
 
 ## 4. Phase 2 · PR 4 — Unified Inbox Backend (`feat/cs-unified-inbox-backend`)
 
-- [ ] 4.1 Implement `GET /api/support/inbox` cross-table top-K merge with opaque tuple cursor `(lastVisibleActivityAt DESC, sourceType DESC, sourceId DESC)`, channel/status/unreadOnly filters, and business-field search `q`
-- [ ] 4.2 Add supporting DB indexes (CONCURRENTLY where applicable) and backend integration tests for tie-breaking, pagination stability, search, and isolation
+- [x] 4.1 Implement `GET /api/support/inbox` cross-table top-K merge with opaque tuple cursor `(lastVisibleActivityAt DESC, sourceType DESC, sourceId DESC)`, channel/status/unreadOnly filters, and business-field search `q`
+- [x] 4.2 Add supporting DB indexes (CONCURRENTLY where applicable) and backend integration tests for tie-breaking, pagination stability, search, and isolation
 
 ## 5. Phase 2 · PR 5 — Unified Inbox Frontend (`feat/cs-unified-inbox-ui`)
 
