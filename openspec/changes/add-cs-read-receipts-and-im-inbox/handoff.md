@@ -5,8 +5,9 @@
 - **Base (`origin/develop`)**: `ff3c917b56550a0c5897c4c4a883f67e64dcb13e` (includes merged PR #512, PR #514, PR #515, PR #516, and Dependabot PR #513)
 - **Verified Round 1 Code Commit SHA**: `018db211214abf097c2e9ab2a472225fea5711cf` (fixed Round 1 HEAD `c17ef996dfc8b1ac6129dca1f8b0741dae0376b2`)
 - **Verified Round 2 Code Commit SHA**: `55096941b3a9e55cf475ae27e7388e0e5a856a6a` (fixed Round 2 HEAD `c3d578dc97c9a6759fd03f49144c40c414eb2bf4`)
-- **Verified Round 3 Code Commit SHA**: `3b7e44ab539565750957705d3ae6d05b71ff4cfe`
-- **Status**: Ready for Round 3 independent review (`Astra`)
+- **Verified Round 3 Code Commit SHA**: `3b7e44ab539565750957705d3ae6d05b71ff4cfe` (fixed Round 3 HEAD `cf16f4c8e1fe0819ce27a48ae0d46859ed6b8a24`)
+- **Verified Round 4 Code Commit SHA**: `8bf003a52c5da2831152742d80ab6971937d98d3`
+- **Status**: Ready for Round 4 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -66,9 +67,36 @@ Implements `tasks.md` items `5.1`–`5.2` (Phase 2 Unified Inbox Frontend — pu
 | R2-05 | P2 | Unfiltered multi-page background refreshes only fetched page 1 and stitched stale page-2 rows, leaving page-2 unread badges and `readByCounterparty` (`已读`) stale. Unified background refresh now freshly revalidates all loaded pages (`preserveTail: false`) for both unfiltered and filtered views. | `SupportPage.test.tsx` (`R3 R2-05`), Chromium E2E `Phase 2 PR 5 R2` (`R2-05`) |
 | R2-06 | P2 | Chromium scroll-anchor baselines raced against `.fade-in`'s 380ms 8px entrance translateY animation. Added `waitForSupportEntranceAnimations()` before measuring `topBefore` in PR 5 E2E tests while keeping the strict `<= 1.5px` threshold (and upgraded PR 5 E2E mock to real keyset cursor slicing). | Chromium E2E `Phase 2 PR 5` `--repeat-each=6 --retries=0` (**12/12 passed**) |
 
+## Round 3 Review Closure (`REQUEST_CHANGES`: 3 P1 · 1 P3 → Round 4 Fixes)
+
+All 6 Round 2 findings (`R2-01`–`R2-06`) passed in Round 3; Round 4 addresses all 4 new Round 3 findings (`R3-01`–`R3-04`):
+
+| Finding | Severity | Root Cause & Round 4 Fix (`8bf003a5`) | Regression Coverage |
+|---|---|---|---|
+| R3-01 | P1 | Stale held background page 2 could resurrect already-read conversation 25 after a newer manual `loadMore` or independent `refreshSupportUnread()` committed. Tracked `batchStartUnreadToken` at background batch start and checked `isSupportUnreadRequestStale(batchStartUnreadToken)` after `firstPage`, after every `nextPage`, and right before commit — discarding stale batches without mutating the DOM and scheduling a bounded fresh trailing reconciliation (`MAX_STALE_BG_RETRIES = 3`). | `SupportPage.test.tsx` (`R4 R3-01` both manual `loadMore` & independent `refreshSupportUnread`, updated `R3 R2-03`), Chromium E2E `Phase 2 PR 5 R4` |
+| R3-02 | P1 | `captureVisibleAnchors` stopped at 4 candidates and included rows hidden behind the sticky navbar; displacing 4+ top visible rows dropped the anchor (`-207px` / `+69px` jump) and fallback `candidates[0].key` at index `0` suppressed `有新消息` pill. Collected ALL viewport-intersecting rows below the sticky navbar (`visibleTop`) with no 4-row cap, and added `fallbackCutoffItem` to `detectNewActivityAboveAnchor` so even 100%-promoted viewports still surface `有新消息` without false positives on removals. | `inboxReconciliation.test.ts` (100%-promoted cutoff & removals), `SupportPage.test.tsx` (`R4 R3-02`), Chromium E2E `Phase 2 PR 5 R4` (`R3-02a` & `R3-02b`, `<= 1.5px` shift + pill) |
+| R3-03 | P1 | Overlapping degraded polling ticks incremented `backgroundSeqRef` and repeatedly aborted deep multi-page refreshes (7 pages × 1.7s > 10s poll). Converted background reconciliation to single-flight (`backgroundInFlightRef`) per query/session with coalesced trailing refresh (`trailingBackgroundRefreshRef`), while preserving immediate invalidation on query changes, account switches, unmount, and 401/403/404 access eviction. | `SupportPage.test.tsx` (`R4 R3-03`), Chromium E2E `Phase 2 PR 5 R4` (`R3-03`) |
+| R3-04 | P3 | Removed unused `preserveTail` stitching branch & obsolete comments in `inboxReconciliation.ts`, aligned `inboxReconciliation.test.ts`, and updated `SupportPage.tsx` burst comment (`loadedPages + MAX_BURST_EXTRA_PAGES`). | `inboxReconciliation.test.ts`, `SupportPage.tsx` |
+
 ## Verification Ledger
 
-### Bound to Round 3 Code SHA `3b7e44ab539565750957705d3ae6d05b71ff4cfe` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 4 Code SHA `8bf003a52c5da2831152742d80ab6971937d98d3` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..8bf003a5` | 0 | Clean |
+| `git diff --exit-code origin/develop..8bf003a5 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run` (full frontend Vitest suite) | 0 | **322/322 files, 2,882/2,882 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (13.2s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **9/9 passed** (3 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 3 Code SHA `3b7e44ab539565750957705d3ae6d05b71ff4cfe` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
