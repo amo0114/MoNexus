@@ -1533,4 +1533,154 @@ describe('MerchantSupportPage', () => {
     expect(within(sheet).getByRole('option', { name: 'VALID-A' })).toBeInTheDocument()
     expect(api.listAssignableMembers).toHaveBeenCalledTimes(2)
   })
+
+  it('R6-P2: resets personal read cursor on 404 so re-authorization with the same message ID resumes personal /read once without duplicating on later syncs', async () => {
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.listAssignableMembers.mockResolvedValue([])
+
+    // 1) After-sales ConversationSheet
+    const ticket601: MemberTicket = {
+      ticketNo: 'T-REAUTH-601',
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: '404重授权售后工单',
+      status: 'open',
+      buyer: { id: 10, nickname: '买家', email: 'b@test.local' },
+      assignee: null,
+      claimedBy: null,
+      receptionStatus: 'unclaimed',
+      order: null,
+      escalatedAt: null,
+      overdue: false,
+      firstResponseDueAt: '2026-12-25T00:00:00Z',
+      firstRespondedAt: null,
+      createdAt: '2026-12-24T00:00:00Z',
+      lastActivityAt: '2026-12-24T01:00:00Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      merchantName: '星河小店',
+      receiptEffectiveAt: null,
+      messages: [
+        { id: 601, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: 'REAUTH-SUPPORT-601', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+      ],
+    }
+    api.getMemberTicket
+      .mockResolvedValueOnce(ticket601)
+      .mockResolvedValueOnce(ticket601)
+      .mockResolvedValueOnce({ ...ticket601, messages: [] })
+    api.markMemberTicketRead
+      .mockRejectedValueOnce({ response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '暂无权限' } } } })
+      .mockResolvedValue({ ticketNo: 'T-REAUTH-601', lastReadMessageId: 601, lastReadAt: '2026-12-24T01:05:00Z' })
+
+    const view1 = render(
+      <MemoryRouter initialEntries={['/merchant-support?ticket=T-REAUTH-601']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    // Personal /read(601) returns 404 -> evicted to notFound; visibilitychange while evicted does NOT retry
+    expect(await screen.findByText('会话不存在或无权查看')).toBeInTheDocument()
+    expect(api.markMemberTicketRead).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(api.markMemberTicketRead).toHaveBeenCalledTimes(1)
+
+    // Re-authorization via cs.merchant background GET 200 with same #601 -> MUST submit personal /read(601) again!
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    expect(await screen.findByText('REAUTH-SUPPORT-601')).toBeInTheDocument()
+    await waitFor(() => expect(api.markMemberTicketRead).toHaveBeenCalledTimes(2))
+    expect(api.markMemberTicketRead).toHaveBeenLastCalledWith('T-REAUTH-601', 601)
+
+    // Subsequent incremental sync + visibilitychange with same #601 MUST NOT duplicate personal /read!
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(api.getMemberTicket).toHaveBeenCalledTimes(3))
+    expect(api.markMemberTicketRead).toHaveBeenCalledTimes(2)
+    view1.unmount()
+
+    // 2) Pre-sales MerchantPreSalesSheet
+    const preSales601 = {
+      conversationNo: 'MNPS-REAUTH-601',
+      merchantId: 1,
+      merchantName: '星河小店',
+      buyer: { nickname: '买家', email: 'ps@test.local' },
+      sourceType: 'shop' as const,
+      initialProduct: null,
+      sourceProduct: null,
+      status: 'open' as const,
+      storedStatus: 'open' as const,
+      closeReason: null,
+      closedAt: null,
+      graceCloseAt: null,
+      receptionStatus: 'unclaimed' as const,
+      claimedBy: null,
+      claimedAt: null,
+      claimExpiresAt: null,
+      serviceHoursText: null,
+      unreadCount: 1,
+      lastActivityAt: '2026-12-24T01:00:00Z',
+      createdAt: '2026-12-24T01:00:00Z',
+      buyerMessageEpoch: 1,
+      receiptEffectiveAt: null,
+      messages: [
+        {
+          id: 601,
+          kind: 'message' as const,
+          author: 'buyer' as const,
+          senderType: 'human' as const,
+          authorName: '买家',
+          body: 'REAUTH-PRESALES-601',
+          eventCode: null,
+          contextProductIdSnapshot: null,
+          contextProduct: null,
+          aiDisclosureVersion: '1.2',
+          knowledgeVersionId: null,
+          citedKnowledgeItemIds: null,
+          createdAt: '2026-12-24T01:00:00Z',
+        },
+      ],
+    }
+    preSalesApi.listMerchantPreSales.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+    preSalesApi.getMerchantPreSales
+      .mockResolvedValueOnce(preSales601)
+      .mockResolvedValueOnce(preSales601)
+      .mockResolvedValueOnce({ ...preSales601, messages: [] })
+    preSalesApi.markMerchantPreSalesRead
+      .mockRejectedValueOnce({ response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '暂无权限' } } } })
+      .mockResolvedValue({ conversationNo: 'MNPS-REAUTH-601', lastReadMessageId: 601, lastReadAt: '2026-12-24T01:05:00Z' })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=MNPS-REAUTH-601']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('售前咨询不存在或无权查看')).toBeInTheDocument()
+    expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    expect(await screen.findByText('REAUTH-PRESALES-601')).toBeInTheDocument()
+    await waitFor(() => expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenLastCalledWith('MNPS-REAUTH-601', 601)
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(3))
+    expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(2)
+  })
 })

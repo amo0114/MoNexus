@@ -257,6 +257,7 @@ export default function MerchantPreSalesSheet({
       detailReqRef.current += 1
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
       latestDetailSnapshotRef.current = null
       detailRef.current = null
       setDetailState(null)
@@ -270,6 +271,7 @@ export default function MerchantPreSalesSheet({
       detailReqRef.current += 1
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
       latestDetailSnapshotRef.current = null
       detailRef.current = null
       setDetailState(null)
@@ -289,6 +291,7 @@ export default function MerchantPreSalesSheet({
       detailReqRef.current += 1
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
       latestDetailSnapshotRef.current = null
       detailRef.current = null
       setDetailState(null)

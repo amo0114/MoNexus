@@ -1224,6 +1224,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       membersLoadedScopeRef.current = null
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
@@ -1239,6 +1240,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       membersLoadedScopeRef.current = null
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
@@ -1260,6 +1262,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       membersLoadedScopeRef.current = null
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
