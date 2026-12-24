@@ -73,11 +73,12 @@ interface ScopedInboxState {
   nextCursor: string | null
   hasMore: boolean
   loadedPages: number
-  /** Authoritative unread baseline, request token & commit version at which rendered pages were fetched (R8-02 / R9-01). */
+  /** Authoritative unread baseline (peak), first-page unread count, request token & commit version (R8-02 / R9-01 / R17-01). */
   snapshotUnreadSummary: SupportUnreadSummary
+  snapshotFirstPageUnreadSummary: SupportUnreadSummary
   snapshotUnreadToken: number
   snapshotCommitVersion: number
-  /** True when a later page in the committed background batch observed a higher unread count than page 1 (top-of-list arrival missed by page 1, R14-02). */
+  /** True when a later page or external summary commit exceeded page 1's unread count (top-of-list arrival missed by page 1, R14-02 / R17-01). */
   snapshotHasUnfetchedTopArrival?: boolean
 }
 
@@ -880,6 +881,7 @@ export default function SupportPage() {
           isSupportUnreadRequestStale(unreadToken) || getSupportUnreadCommitVersion() !== startCommitVersion
             ? mergePeakUnreadSummary(fgFirstPage.unreadSummary, useAppStore.getState().supportUnreadSummary)
             : { ...fgFirstPage.unreadSummary }
+        const fgHasUnfetchedTopArrival = hasAnyUnreadDecrease(committedFgPeak, fgFirstPage.unreadSummary)
         syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
         const nextInboxState: ScopedInboxState = {
@@ -890,12 +892,14 @@ export default function SupportPage() {
           hasMore: fgFirstPage.hasMore,
           loadedPages: 1,
           snapshotUnreadSummary: committedFgPeak,
+          snapshotFirstPageUnreadSummary: { ...fgFirstPage.unreadSummary },
           snapshotUnreadToken: unreadToken,
           snapshotCommitVersion: getSupportUnreadCommitVersion(),
+          snapshotHasUnfetchedTopArrival: fgHasUnfetchedTopArrival,
         }
         inboxStateRef.current = nextInboxState
         setInboxState(nextInboxState)
-        if (deferredBackgroundRefreshRef.current) {
+        if (deferredBackgroundRefreshRef.current || (!fgFirstPage.hasMore && fgHasUnfetchedTopArrival)) {
           deferredBackgroundRefreshRef.current = false
           void loadInboxRef.current({ background: true })
         }
@@ -1081,7 +1085,6 @@ export default function SupportPage() {
       refreshEpochRef.current += 1
       observedSnapshotPeakRef.current = null
       reconciledInvalidationSeqRef.current = Math.max(reconciledInvalidationSeqRef.current, startInvalidationSeq)
-      const hasUnfetchedTopArrival = hasAnyUnreadDecrease(combinedSummary, firstPage.unreadSummary)
       const committedSnapshotPeak =
         isSupportUnreadRequestStale(unreadToken) || getSupportUnreadCommitVersion() !== startCommitVersion
           ? mergePeakUnreadSummary(
@@ -1089,10 +1092,14 @@ export default function SupportPage() {
             useAppStore.getState().supportUnreadSummary,
           )
           : mergePeakUnreadSummary(batchPeakUnread, combinedSummary)
+      // R14-02 / R17-01: Compare the full committed peak (including external store summaries that
+      // arrived during the batch) against the fetched page-1 unread baseline so an external peak
+      // (e.g. navbar 43 while bg page 1..3 saw 42) is never mistaken for an already-fetched top!
+      const hasUnfetchedTopArrival = hasAnyUnreadDecrease(committedSnapshotPeak, firstPage.unreadSummary)
       syncSupportUnreadSummary(combinedSummary, reqSessionKey, unreadToken)
       setErrorState(null)
       setLoadMoreError(null)
-      // R14-02: If a later page in this batch observed a strictly higher unread count than page 1
+      // R14-02 / R17-01: If a later page OR external unread summary exceeded page 1's unread count
       // while reaching the end of the cursor range (`!combinedHasMore`), a brand-new conversation
       // arrived above page 1 during the batch. Schedule a trailing refresh immediately so the new
       // top conversation is never stranded behind a hidden "加载更多" button (and preserve any
@@ -1149,6 +1156,7 @@ export default function SupportPage() {
         hasMore: reconciled.hasMore,
         loadedPages: reconciled.loadedPages,
         snapshotUnreadSummary: committedSnapshotPeak,
+        snapshotFirstPageUnreadSummary: { ...firstPage.unreadSummary },
         snapshotUnreadToken: unreadToken,
         snapshotCommitVersion: getSupportUnreadCommitVersion(),
         snapshotHasUnfetchedTopArrival: hasUnfetchedTopArrival,
@@ -1415,9 +1423,10 @@ export default function SupportPage() {
         //    top-reconcile instead of silently dropping the load intent (R14-02).
         // 3) Otherwise transparently refetch against `latest.nextCursor` (bounded to 2 retries).
         const manualRevealsNewerArrival =
-          hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotUnreadSummary)
+          hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotFirstPageUnreadSummary)
           && (
             !isSupportUnreadRequestStale(unreadToken)
+            || sameRenderedSnapshot
             || hasAnyUnreadDecrease(next.unreadSummary, resolvedBaselinePeak)
           )
         if (manualRevealsNewerArrival) {
@@ -1446,11 +1455,14 @@ export default function SupportPage() {
           reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
         }
       } else {
-        const manualHasUnfetchedTopArrival = hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotUnreadSummary)
+        const manualHasUnfetchedTopArrival = hasAnyUnreadDecrease(
+          next.unreadSummary,
+          latest.snapshotFirstPageUnreadSummary,
+        )
         if (!next.hasMore && manualHasUnfetchedTopArrival) {
           // R15-02 (manual twin): Reaching cursor exhaustion (`hasMore: false`) while unreadSummary
-          // strictly increased above the rendered snapshot proves a new top-of-list arrival was
-          // missed by earlier pages. Top-reconcile instead of stranding it with "加载更多" hidden.
+          // strictly increased above the rendered snapshot's fetched page 1 proves a new top-of-list
+          // arrival was missed by earlier pages. Top-reconcile instead of stranding it with "加载更多" hidden.
           syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
           reconcileMinPages = Math.max(latest.loadedPages + 1, startLoadedPages + 1)
         } else {
@@ -1469,6 +1481,7 @@ export default function SupportPage() {
               hasMore: next.hasMore,
               loadedPages: prev.loadedPages + 1,
               snapshotUnreadSummary: mergePeakUnreadSummary(prev.snapshotUnreadSummary, next.unreadSummary),
+              snapshotFirstPageUnreadSummary: prev.snapshotFirstPageUnreadSummary,
               snapshotUnreadToken: unreadToken,
               snapshotCommitVersion: nextCommitVersion,
               snapshotHasUnfetchedTopArrival: prev.snapshotHasUnfetchedTopArrival || manualHasUnfetchedTopArrival,
