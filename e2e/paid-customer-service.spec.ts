@@ -3425,8 +3425,8 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       'Opaque pointer-events:none DOM overlay covering message #101 must also block publicReceiptMessageId',
     ).toBe(false)
 
-    // Nest the fixed opaque pointer-events:none cover inside a 0-height overflow:hidden wrapper (R4-P1):
-    // fixed positioning escapes non-transformed overflow wrappers, so it STILL visually blacks out the viewport!
+    // Nest the fixed opaque pointer-events:none cover inside a 0-height overflow:hidden wrapper (R4-P1)
+    // and also test container-type: inline-size / size (R5-P1-01): fixed positioning escapes all three!
     await page.evaluate(() => {
       const cover = document.getElementById('e2e-plain-occlusion-cover')
       if (!cover) return
@@ -3440,6 +3440,26 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
     expect(
       supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
       'Fixed opaque pointer-events:none cover inside 0-height overflow:hidden wrapper must still block publicReceiptMessageId',
+    ).toBe(false)
+
+    await page.evaluate(() => {
+      const wrapper = document.getElementById('e2e-plain-occlusion-wrapper')
+      if (wrapper) wrapper.style.setProperty('container-type', 'inline-size')
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'container-type:inline-size wrapper must not falsely clip fixed opaque pointer-events:none cover',
+    ).toBe(false)
+
+    await page.evaluate(() => {
+      const wrapper = document.getElementById('e2e-plain-occlusion-wrapper')
+      if (wrapper) wrapper.style.setProperty('container-type', 'size')
+    })
+    await page.waitForTimeout(1100)
+    expect(
+      supportReadPayloads.some((p) => p.publicReceiptMessageId !== undefined),
+      'container-type:size wrapper must not falsely clip fixed opaque pointer-events:none cover',
     ).toBe(false)
 
     // Remove wrapper + overlay WITHOUT any scroll/resize event -> must auto-recover and commit #101

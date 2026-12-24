@@ -41,8 +41,6 @@ function establishesFixedContainingBlock(style: CSSStyleDeclaration): boolean {
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
   if (style.contain && /(layout|paint|strict|content)/.test(style.contain)) return true
   if (style.willChange && /(transform|perspective|filter|backdrop-filter)/.test(style.willChange)) return true
-  const containerType = (style as unknown as { containerType?: string }).containerType
-  if (containerType && containerType !== 'normal') return true
   return false
 }
 
@@ -50,8 +48,9 @@ function establishesFixedContainingBlock(style: CSSStyleDeclaration): boolean {
  * Resolves the actual CSS containing-block ancestor of `el` (per CSS Positioned Layout Level 3)
  * up to — but excluding — `document.body` / `document.documentElement`:
  * - `position: fixed`: only clipped by an ancestor that establishes a fixed containing block
- *   (`transform`/`perspective`/`filter`/`backdrop-filter`/`contain`/`will-change`/`container-type`);
- *   otherwise its containing block is the viewport (returns `null`).
+ *   (`transform`/`perspective`/`filter`/`backdrop-filter`/`contain: layout|paint|strict|content`/`will-change`);
+ *   note that `container-type: inline-size | size` does NOT establish layout/paint containment or
+ *   a fixed containing block. Otherwise its containing block is the viewport (returns `null`).
  * - `position: absolute`: only clipped by its nearest positioned (`position !== 'static'`) or
  *   fixed-CB ancestor; non-positioned intermediate `overflow: hidden` wrappers do NOT clip it.
  * - `static` / `relative` / `sticky`: direct `parentElement`.

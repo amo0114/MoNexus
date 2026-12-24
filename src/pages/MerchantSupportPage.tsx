@@ -1140,6 +1140,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const replyIntent = useRef(new IntentKey())
   const detailRequestRef = useRef(0)
   const membersRequestRef = useRef(0)
+  const membersLoadedScopeRef = useRef<string | null>(null)
   const fetchSeqRef = useRef(0)
   const lastCommittedFetchSeqRef = useRef(0)
   const lastReceiptConfigSeqRef = useRef(0)
@@ -1165,6 +1166,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     openGenRef.current += 1
     detailRequestRef.current += 1
     membersRequestRef.current += 1
+    membersLoadedScopeRef.current = null
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestTicketSnapshotRef.current = null
@@ -1219,6 +1221,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       openGenRef.current += 1
       detailRequestRef.current += 1
       membersRequestRef.current += 1
+      membersLoadedScopeRef.current = null
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
       latestTicketSnapshotRef.current = null
@@ -1233,6 +1236,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       openGenRef.current += 1
       detailRequestRef.current += 1
       membersRequestRef.current += 1
+      membersLoadedScopeRef.current = null
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
       latestTicketSnapshotRef.current = null
@@ -1253,6 +1257,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       openGenRef.current += 1
       detailRequestRef.current += 1
       membersRequestRef.current += 1
+      membersLoadedScopeRef.current = null
       lastCommittedFetchSeqRef.current = 0
       lastReceiptConfigSeqRef.current = 0
       latestTicketSnapshotRef.current = null
@@ -1472,6 +1477,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     }
     if (!ticketNo) {
       membersRequestRef.current += 1
+      membersLoadedScopeRef.current = null
       latestTicketSnapshotRef.current = null
       ticketRef.current = null
       setTicketState(null)
@@ -1501,9 +1507,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       })
       setErrorState(null)
       reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
-      if (!background) {
-        // Dedicated members request generation (`R4-P2-01`): background incremental detail syncs
-        // bump `detailRequestRef` and must NOT discard a valid in-flight assignable-members response.
+      const membersScopeToken = `${reqSessionKey ?? 'guest'}:${reqMerchantId}:${targetNo}`
+      if (!background || membersLoadedScopeRef.current !== membersScopeToken) {
+        // Dedicated members request generation (`R4-P2-01` + `R5-P2-01`):
+        // - Background incremental detail syncs bump `detailRequestRef` without discarding an in-flight members fetch.
+        // - If a background sync resolves BEFORE the initial foreground detail GET (or recovers after 404),
+        //   trigger the one-time members load for this active scope without repeating on subsequent syncs.
+        membersLoadedScopeRef.current = membersScopeToken
         const membersReqId = ++membersRequestRef.current
         const membersStillCurrent = () =>
           mountedRef.current
@@ -1521,6 +1531,9 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
           })
           .catch(() => {
             if (membersStillCurrent()) {
+              if (membersLoadedScopeRef.current === membersScopeToken) {
+                membersLoadedScopeRef.current = null
+              }
               setMembersState({ sessionKey: reqSessionKey, merchantId: reqMerchantId, members: [] })
             }
           })
@@ -1554,6 +1567,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   useEffect(() => {
     openGenRef.current += 1
     membersRequestRef.current += 1
+    membersLoadedScopeRef.current = null
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestTicketSnapshotRef.current = null

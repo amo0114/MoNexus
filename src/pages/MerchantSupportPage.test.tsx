@@ -1442,4 +1442,95 @@ describe('MerchantSupportPage', () => {
     })
     expect(await within(sheet).findByRole('option', { name: 'SHOP1-MEMBER' })).toBeInTheDocument()
   })
+
+  it('R5-P2: loads assignable members once when a cs.merchant background detail GET resolves before the initial foreground detail GET', async () => {
+    const makeTicket = (ticketNo: string, msgId: number, body: string): MemberTicket => ({
+      ticketNo,
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: `工单 ${ticketNo}`,
+      status: 'open',
+      buyer: { id: 10, nickname: '买家', email: 'buyer@test.local' },
+      assignee: null,
+      claimedBy: null,
+      receptionStatus: 'unclaimed',
+      order: null,
+      escalatedAt: null,
+      overdue: false,
+      firstResponseDueAt: '2026-12-25T00:00:00Z',
+      firstRespondedAt: null,
+      createdAt: '2026-12-24T00:00:00Z',
+      lastActivityAt: '2026-12-24T01:00:00Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      merchantName: '星河小店',
+      receiptEffectiveAt: null,
+      messages: [
+        { id: msgId, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body, eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
+      ],
+    })
+
+    let resolveInitialB!: (v: MemberTicket) => void
+    let bGetCount = 0
+    let navigateFn!: ReturnType<typeof useNavigate>
+    function NavProbe() {
+      navigateFn = useNavigate()
+      return null
+    }
+
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.listAssignableMembers.mockResolvedValue([{ id: 10, nickname: 'VALID-A', email: 'a@test.local', role: 'staff' }])
+    api.getMemberTicket.mockImplementation(async (ticketNo: string, opts?: { afterMessageId?: number }) => {
+      if (ticketNo === 'T-EARLY-A') return makeTicket('T-EARLY-A', 701, '工单A首消息')
+      bGetCount += 1
+      if (bGetCount === 1) {
+        return new Promise<MemberTicket>((resolve) => { resolveInitialB = resolve })
+      }
+      if (opts?.afterMessageId) {
+        return { ...makeTicket('T-EARLY-B', 702, '工单B首消息'), messages: [] }
+      }
+      return makeTicket('T-EARLY-B', 702, '工单B首消息')
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support?ticket=T-EARLY-A']}>
+        <NavProbe />
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    const sheet = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(sheet).findByText('工单A首消息')).toBeInTheDocument()
+    expect(await within(sheet).findByRole('option', { name: 'VALID-A' })).toBeInTheDocument()
+    expect(api.listAssignableMembers).toHaveBeenCalledTimes(1)
+
+    // Switch to Ticket B — its initial foreground GET stays suspended
+    await act(async () => {
+      navigateFn('/merchant-support?ticket=T-EARLY-B')
+    })
+    await waitFor(() => expect(bGetCount).toBe(1))
+
+    // cs.merchant background GET fires and resolves BEFORE initial foreground GET
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    expect(await within(sheet).findByText('工单B首消息')).toBeInTheDocument()
+    expect(await within(sheet).findByRole('option', { name: 'VALID-A' })).toBeInTheDocument()
+    expect(api.listAssignableMembers).toHaveBeenCalledTimes(2)
+
+    // Release stale initial foreground GET + run another incremental sync -> members remain populated without duplicate fetches
+    await act(async () => {
+      resolveInitialB(makeTicket('T-EARLY-B', 702, '工单B首消息'))
+    })
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    await waitFor(() =>
+      expect(api.getMemberTicket).toHaveBeenCalledWith('T-EARLY-B', { afterMessageId: 702 }),
+    )
+    expect(within(sheet).getByRole('option', { name: 'VALID-A' })).toBeInTheDocument()
+    expect(api.listAssignableMembers).toHaveBeenCalledTimes(2)
+  })
 })

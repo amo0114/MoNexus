@@ -526,6 +526,15 @@ describe('useMerchantReadReceiptDwell (Phase 1 PR 3)', () => {
     })
     expect(onCommit).not.toHaveBeenCalled()
 
+    // R5-P1-01: `container-type: inline-size` and `size` do NOT establish a fixed containing block -> MUST still block!
+    plainWrapper.style.setProperty('container-type', 'inline-size')
+    await act(async () => { vi.advanceTimersByTime(1300) })
+    expect(onCommit).not.toHaveBeenCalled()
+
+    plainWrapper.style.setProperty('container-type', 'size')
+    await act(async () => { vi.advanceTimersByTime(1300) })
+    expect(onCommit).not.toHaveBeenCalled()
+
     // 2) Making the 0-height wrapper a fixed containing block (`transform: translateZ(0)`) genuinely
     // clips the fixed cover to 0px -> dwell MUST auto-recover and commit without scrolling!
     plainWrapper.style.transform = 'translateZ(0)'
