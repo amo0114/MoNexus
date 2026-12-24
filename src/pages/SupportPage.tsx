@@ -47,6 +47,7 @@ import {
 import type {
   InboxChannelFilter,
   InboxStatusFilter,
+  SupportUnreadSummary,
   UnifiedInboxItem,
   UnifiedInboxResponse,
 } from '../types/support'
@@ -95,12 +96,38 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+function mergePeakUnreadSummary(
+  prev: SupportUnreadSummary | null,
+  next: SupportUnreadSummary,
+): SupportUnreadSummary {
+  if (!prev) return { ...next }
+  return {
+    preSalesUnread: Math.max(prev.preSalesUnread, next.preSalesUnread),
+    afterSalesUnread: Math.max(prev.afterSalesUnread, next.afterSalesUnread),
+    platformTicketUnread: Math.max(prev.platformTicketUnread, next.platformTicketUnread),
+    totalUnread: Math.max(prev.totalUnread, next.totalUnread),
+  }
+}
+
+function hasUnreadReducedRelativeTo(
+  batchPeak: SupportUnreadSummary,
+  latestStore: SupportUnreadSummary,
+): boolean {
+  return (
+    latestStore.totalUnread < batchPeak.totalUnread
+    || latestStore.preSalesUnread < batchPeak.preSalesUnread
+    || latestStore.afterSalesUnread < batchPeak.afterSalesUnread
+    || latestStore.platformTicketUnread < batchPeak.platformTicketUnread
+  )
+}
+
 export default function SupportPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
   const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
   const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
+  const getSupportUnreadDecreaseEpoch = useAppStore((s) => s.getSupportUnreadDecreaseEpoch)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
   const [channel, setChannel] = useState<InboxChannelFilter>(() => parseInboxChannelParam(searchParams))
@@ -144,6 +171,7 @@ export default function SupportPage() {
   const trailingBackgroundRefreshRef = useRef(false)
   const staleBackgroundRetriesRef = useRef(0)
   const refreshEpochRef = useRef(0)
+  const loadMoreCommitSeqRef = useRef(0)
   const loadMoreTokenRef = useRef(0)
   const activeLoadMoreTokenRef = useRef<number | null>(null)
   const foregroundLoadingRef = useRef(false)
@@ -151,6 +179,8 @@ export default function SupportPage() {
 
   const inboxStateRef = useRef<ScopedInboxState | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
+  const bottomSpacerRef = useRef<HTMLDivElement | null>(null)
+  const bottomSpacerPxRef = useRef(0)
   const pendingAnchorRef = useRef<PendingScrollAnchor | null>(null)
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
   const lastSyncedUrlQRef = useRef<string>(parseInboxSearchParam(searchParams))
@@ -170,6 +200,14 @@ export default function SupportPage() {
   const filterSheetOpen = filterSheetState.sessionKey === currentSessionKey ? filterSheetState.open : false
   const hasNewActivity = newActivityState.sessionKey === currentSessionKey ? newActivityState.visible : false
   inboxStateRef.current = activeInbox
+
+  const setBottomSpacerPx = useCallback((px: number) => {
+    const clamped = Math.max(0, Math.ceil(px))
+    bottomSpacerPxRef.current = clamped
+    if (bottomSpacerRef.current) {
+      bottomSpacerRef.current.style.height = clamped > 0 ? `${clamped}px` : '0px'
+    }
+  }, [])
 
   const setSearchInput = useCallback((value: string) => {
     setSearchInputState({ sessionKey: getAuthSessionScopeKey(useAuthStore.getState()), value })
@@ -256,6 +294,7 @@ export default function SupportPage() {
     foregroundLoadingRef.current = false
     deferredBackgroundRefreshRef.current = false
     pendingAnchorRef.current = null
+    setBottomSpacerPx(0)
     lastSyncedUrlQRef.current = ''
     inboxStateRef.current = null
     setInboxState(null)
@@ -272,7 +311,7 @@ export default function SupportPage() {
       sp.delete('q')
       return sp
     }, { replace: true })
-  }, [currentSessionKey, setSearchParams])
+  }, [currentSessionKey, setBottomSpacerPx, setSearchParams])
 
   // P1-01: Unified access-eviction handler invalidates ALL outstanding foreground, background,
   // and pagination generations so no delayed response can ever restore evicted rows.
@@ -288,13 +327,14 @@ export default function SupportPage() {
     foregroundLoadingRef.current = false
     deferredBackgroundRefreshRef.current = false
     pendingAnchorRef.current = null
+    setBottomSpacerPx(0)
     inboxStateRef.current = null
     setInboxState(null)
     setLoadingMore(false)
     setLoadMoreError(null)
     setNewActivityState({ sessionKey: reqSessionKey, visible: false })
     setErrorState({ sessionKey: reqSessionKey, message })
-  }, [])
+  }, [setBottomSpacerPx])
 
   // Capture ALL viewport-intersecting rows right before committing a background refresh while scrolled
   // down so displacing even 4+ top visible rows still anchors cleanly to a surviving visible row (R3-02).
@@ -346,7 +386,21 @@ export default function SupportPage() {
   // refresh shifts rows above the user's reading viewport (handles BOTH insertions AND removals, P1-05).
   useLayoutEffect(() => {
     const pending = pendingAnchorRef.current
-    if (!pending) return
+    if (!pending) {
+      // After loadMore appends fresh rows (or list grows), trim any temporary bottom spacer cleanly.
+      if (bottomSpacerPxRef.current > 0 && typeof window !== 'undefined') {
+        const viewportH = window.innerHeight || document.documentElement?.clientHeight || 0
+        const baseScrollHeight = Math.max(0, (document.documentElement?.scrollHeight ?? 0) - bottomSpacerPxRef.current)
+        if (baseScrollHeight > 0 && viewportH > 0) {
+          const baseMaxScroll = Math.max(0, baseScrollHeight - viewportH)
+          const needed = Math.max(0, Math.ceil(getWindowScrollTop() - baseMaxScroll))
+          if (needed < bottomSpacerPxRef.current) {
+            setBottomSpacerPx(needed)
+          }
+        }
+      }
+      return
+    }
     pendingAnchorRef.current = null
 
     const listEl = listRef.current
@@ -369,22 +423,45 @@ export default function SupportPage() {
     const newTopOffset = targetEl.getBoundingClientRect().top
     const delta = newTopOffset - picked.candidate.topOffset
     if (Math.abs(delta) >= 0.5 && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-      const nextTop = Math.max(0, getWindowScrollTop() + delta)
-      window.scrollTo({ top: nextTop, behavior: 'auto' })
+      const currentScroll = getWindowScrollTop()
+      const desiredTop = Math.max(0, currentScroll + delta)
+      // R4-01: When already near the bottom (including hasMore=false where no further pages exist),
+      // synchronously allocate just enough temporary bottom spacer before paint so the browser can
+      // scroll to `desiredTop` without clamping and shifting the reading anchor.
+      const viewportH = window.innerHeight || document.documentElement?.clientHeight || 0
+      const baseScrollHeight = Math.max(0, (document.documentElement?.scrollHeight ?? 0) - bottomSpacerPxRef.current)
+      if (baseScrollHeight > 0 && viewportH > 0) {
+        const baseMaxScroll = Math.max(0, baseScrollHeight - viewportH)
+        setBottomSpacerPx(desiredTop > baseMaxScroll ? desiredTop - baseMaxScroll : 0)
+      }
+      window.scrollTo({ top: desiredTop, behavior: 'auto' })
     }
-  }, [activeInbox])
+  }, [activeInbox, setBottomSpacerPx])
 
-  // Auto-dismiss "有新消息" pill once the buyer scrolls back to the top.
+  // Auto-dismiss "有新消息" pill once the buyer scrolls back to the top, and collapse any
+  // temporary bottom scroll-compensation spacer smoothly as the user scrolls upward (R4-01).
   useEffect(() => {
-    if (!hasNewActivity || typeof window === 'undefined') return
+    if (typeof window === 'undefined') return
     const handleScroll = () => {
-      if (getWindowScrollTop() <= TOP_SCROLL_THRESHOLD_PX) {
+      const scrollTop = getWindowScrollTop()
+      if (hasNewActivity && scrollTop <= TOP_SCROLL_THRESHOLD_PX) {
         setHasNewActivity(false)
+      }
+      if (bottomSpacerPxRef.current > 0) {
+        const viewportH = window.innerHeight || document.documentElement?.clientHeight || 0
+        const baseScrollHeight = Math.max(0, (document.documentElement?.scrollHeight ?? 0) - bottomSpacerPxRef.current)
+        if (baseScrollHeight > 0 && viewportH > 0) {
+          const baseMaxScroll = Math.max(0, baseScrollHeight - viewportH)
+          const needed = Math.max(0, Math.ceil(scrollTop - baseMaxScroll))
+          if (needed < bottomSpacerPxRef.current) {
+            setBottomSpacerPx(needed)
+          }
+        }
       }
     }
     window.addEventListener('scroll', handleScroll, { passive: true })
     return () => window.removeEventListener('scroll', handleScroll)
-  }, [hasNewActivity, setHasNewActivity])
+  }, [hasNewActivity, setBottomSpacerPx, setHasNewActivity])
 
   const loadInboxRef = useRef<(opts?: { background?: boolean }) => Promise<void>>(async () => {})
 
@@ -404,11 +481,11 @@ export default function SupportPage() {
       if (!snap || snap.sessionKey !== reqSessionKey || snap.queryKey !== reqQueryKey) {
         return
       }
-      // R3-03: Single-flight background reconciliation per query/session — coalesce overlapping
-      // polling or SSE invalidations into one trailing refresh so deep multi-page refreshes never starve.
+      // R3-03 / R4-02: Single-flight background reconciliation per query/session — coalesce
+      // overlapping polling or SSE invalidations into one trailing refresh without resetting
+      // stale-retry bounds so continuous event streams never starve multi-page refreshes.
       if (backgroundInFlightRef.current) {
         trailingBackgroundRefreshRef.current = true
-        staleBackgroundRetriesRef.current = 0
         return
       }
     }
@@ -431,6 +508,7 @@ export default function SupportPage() {
       loadMoreTokenRef.current += 1
       activeLoadMoreTokenRef.current = null
       pendingAnchorRef.current = null
+      setBottomSpacerPx(0)
       setLoadingMore(false)
       setLoadMoreError(null)
       setHasNewActivity(false)
@@ -438,7 +516,10 @@ export default function SupportPage() {
     }
 
     const batchStartUnreadToken = beginSupportUnreadRequest()
+    const startUnreadDecreaseEpoch = getSupportUnreadDecreaseEpoch()
+    const startLoadMoreCommitSeq = loadMoreCommitSeqRef.current
     let unreadToken = batchStartUnreadToken
+    let batchPeakUnread: SupportUnreadSummary | null = null
     const isStillValid = () => {
       if (reqGen !== queryGenRef.current) return false
       if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return false
@@ -446,15 +527,38 @@ export default function SupportPage() {
       return true
     }
     const abortIfStaleBatch = (): boolean => {
-      if (!background || !isSupportUnreadRequestStale(batchStartUnreadToken)) return false
-      // R3-01: A newer unread snapshot (from manual pagination or independent refreshSupportUnread)
-      // committed after this background batch began. Never combine or commit stale page contents;
-      // trigger one fresh trailing reconciliation (bounded retries).
+      if (!background) return false
+      // R3-01 / R4-02: Only abort a background batch when committing it could actually regress
+      // newer state — i.e., either:
+      // 1) A manual `loadMore` committed a newer list snapshot after this batch began, OR
+      // 2) A newer unread summary committed AND an unread counter decreased (either via the
+      //    monotonic `unreadDecreaseEpoch` or relative to this batch's observed unread summary),
+      //    meaning a conversation was marked read after this batch began.
+      // Pure arrival streams (where navbar `refreshSupportUnread()` only increases unread totals)
+      // NEVER abort in-flight multi-page refreshes; the current batch commits forward progress
+      // (without regressing the higher nav badge) and the coalesced trailing refresh follows up.
+      const loadMoreAdvanced = loadMoreCommitSeqRef.current !== startLoadMoreCommitSeq
+      const unreadStaleWithDecrease =
+        isSupportUnreadRequestStale(batchStartUnreadToken)
+        && (
+          getSupportUnreadDecreaseEpoch() !== startUnreadDecreaseEpoch
+          || (
+            batchPeakUnread !== null
+            && hasUnreadReducedRelativeTo(batchPeakUnread, useAppStore.getState().supportUnreadSummary)
+          )
+        )
+      if (!loadMoreAdvanced && !unreadStaleWithDecrease) {
+        return false
+      }
       if (staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
         staleBackgroundRetriesRef.current += 1
         trailingBackgroundRefreshRef.current = true
+        return true
       }
-      return true
+      // Bounded progress guarantee: after MAX_STALE_BG_RETRIES consecutive restarts, allow this
+      // batch to commit forward progress and schedule one trailing revalidation instead of starving.
+      trailingBackgroundRefreshRef.current = true
+      return false
     }
 
     try {
@@ -489,20 +593,10 @@ export default function SupportPage() {
         return
       }
 
+      batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, firstPage.unreadSummary)
       if (abortIfStaleBatch()) return
 
-      // Background reconciliation (R1-03, R1-04, R2-02, R2-03, R2-04, R2-05, R3-01, R3-03):
-      // Revalidate fresh server pages dynamically against the LIVE `inboxStateRef.current` on every
-      // iteration so:
-      // 1) All currently loaded pages (`loadedPages > 1`) — filtered AND unfiltered — receive fresh
-      //    badges, read receipts, and removals without truncation (even >6 loaded pages, R2-04 / R2-05).
-      // 2) Scrolled-down viewports (including bottom-of-page-1 filtered views, R2-02) fetch fresh rows
-      //    through `prevTail` so the document grows cleanly and scroll anchoring maintains 0px shift.
-      // 3) If pagination loads a newer page while background refresh is in flight (R2-03 / R3-01), stale
-      //    batches restart cleanly against live state and non-stale batches extend coverage dynamically.
-      // 4) Sudden >1-page arrival bursts bridge continuously via fresh cursors up to
-      //    `prevNow.loadedPages + MAX_BURST_EXTRA_PAGES`, falling back cleanly to `fresh.nextCursor`
-      //    on extreme bursts with zero permanent pagination gaps (R1-04).
+      // Background reconciliation (R1-03, R1-04, R2-02..05, R3-01..03, R4-01..02):
       let combinedItems = firstPage.items.slice()
       let combinedNextCursor = firstPage.nextCursor
       let combinedHasMore = firstPage.hasMore
@@ -514,9 +608,10 @@ export default function SupportPage() {
         if (!prevNow || prevNow.sessionKey !== reqSessionKey || prevNow.queryKey !== reqQueryKey) {
           return
         }
+        const currentScrollTop = getWindowScrollTop()
         const needsPrevTailCoverage =
           prevNow.loadedPages > 1
-          || getWindowScrollTop() > TOP_SCROLL_THRESHOLD_PX
+          || currentScrollTop > TOP_SCROLL_THRESHOLD_PX
           || activeLoadMoreTokenRef.current !== null
         if (!needsPrevTailCoverage) {
           break
@@ -531,7 +626,40 @@ export default function SupportPage() {
           !prevTail
           || combinedItems.length === 0
           || compareInboxItemsDesc(combinedItems[combinedItems.length - 1], prevTail) >= 0
-        if (isContinuous && reachedPrevTail) {
+
+        // R4-01: When scrolled near the bottom and an existing row below the anchor was promoted
+        // above it, `reachedPrevTail` can hold with the same item count while the browser lacks
+        // scroll room below to apply downward compensation. Fetch 1 more page while `hasMore` is
+        // true so the document grows naturally with real rows instead of jumping +69px.
+        let needsBottomScrollRoom = false
+        if (isContinuous && reachedPrevTail && currentScrollTop > TOP_SCROLL_THRESHOLD_PX) {
+          const liveAnchor = captureVisibleAnchors(prevNow.items)
+          const pickedNow = liveAnchor
+            ? pickSurvivingScrollAnchor(liveAnchor.candidates, prevNow.items, combinedItems)
+            : null
+          if (pickedNow && pickedNow.newIndex > pickedNow.candidate.oldIndex) {
+            const prevRowsBelow = prevNow.items.length - 1 - pickedNow.candidate.oldIndex
+            const nextRowsBelow = combinedItems.length - 1 - pickedNow.newIndex
+            if (nextRowsBelow < prevRowsBelow) {
+              const sampleRow = listRef.current?.querySelector<HTMLElement>('[data-inbox-key]')
+              const rowHeight = sampleRow?.getBoundingClientRect().height || 70
+              const neededDeltaPx = (pickedNow.newIndex - pickedNow.candidate.oldIndex) * rowHeight
+              const viewportH = typeof window !== 'undefined'
+                ? (window.innerHeight || document.documentElement?.clientHeight || 0)
+                : 0
+              const baseScrollHeight = typeof document !== 'undefined'
+                ? Math.max(0, (document.documentElement?.scrollHeight ?? 0) - bottomSpacerPxRef.current)
+                : 0
+              const remainingRoom = baseScrollHeight > 0 && viewportH > 0
+                ? Math.max(0, baseScrollHeight - viewportH - currentScrollTop)
+                : 0
+              if (neededDeltaPx > remainingRoom) {
+                needsBottomScrollRoom = true
+              }
+            }
+          }
+        }
+        if (isContinuous && reachedPrevTail && !needsBottomScrollRoom) {
           break
         }
 
@@ -546,6 +674,7 @@ export default function SupportPage() {
           cursor: prevCursor,
         })
         if (!isStillValid()) return
+        batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, nextPage.unreadSummary)
         if (abortIfStaleBatch()) return
 
         const beforeLen = combinedItems.length
@@ -651,7 +780,9 @@ export default function SupportPage() {
     beginSupportUnreadRequest,
     captureVisibleAnchors,
     evictOnAccessError,
+    getSupportUnreadDecreaseEpoch,
     isSupportUnreadRequestStale,
+    setBottomSpacerPx,
     setHasNewActivity,
     syncSupportUnreadSummary,
   ])
@@ -716,6 +847,7 @@ export default function SupportPage() {
           shouldRefetchFresh = true
         }
       } else {
+        loadMoreCommitSeqRef.current += 1
         syncSupportUnreadSummary(next.unreadSummary, reqSessionKey, unreadToken)
         setInboxState((prev) => {
           if (!prev || prev.sessionKey !== reqSessionKey || prev.queryKey !== reqQueryKey || !prev.hasMore) {
@@ -832,6 +964,7 @@ export default function SupportPage() {
 
   const handleScrollToTopNewActivity = () => {
     setHasNewActivity(false)
+    setBottomSpacerPx(0)
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       window.scrollTo({
         top: 0,
@@ -1085,6 +1218,13 @@ export default function SupportPage() {
               </button>
             </div>
           )}
+
+          {/* Temporary bottom scroll-compensation spacer allocated only when scrolled to maxScrollY and a bottom row jumps above the reading anchor with no further pages to fetch (R4-01). */}
+          <div
+            ref={bottomSpacerRef}
+            aria-hidden="true"
+            data-testid="support-inbox-scroll-spacer"
+          />
         </>
       )}
 

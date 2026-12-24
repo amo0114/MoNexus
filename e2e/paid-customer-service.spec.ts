@@ -4509,3 +4509,242 @@ test('Phase 2 PR 5 R4: stale background page cannot resurrect read rows, 4+ disp
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R5: bottom-of-list row promotion stays pinned (both hasMore=true and hasMore=false) and continuous cs.buyer + unread-summary events commit without starving', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6204,
+    email: 'pr5-r5@test.local',
+    nickname: '底部置顶与连续流买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6204, role: 'user', sid: 'sid-pr5-r5', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-W${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support',
+      sourceId: idNum,
+      channel: 'after_sales',
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R5-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 30_000 + idNum,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'human',
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 5, 0, 0)
+  const rows46 = Array.from({ length: 46 }, (_, i) => makeRow(100 + i, `置顶测试 ${i}`, baseTs - i * 60_000))
+  const deep160 = Array.from({ length: 160 }, (_, i) => makeRow(1000 + i, `连续流会话 ${i}`, baseTs - i * 60_000))
+
+  let scenario: 'r401_page1' | 'r401_all46' | 'r402_stream' = 'r401_page1'
+  let promoteRow18 = false
+  let promoteRow45 = false
+  let streamArrivals = 0
+  let streamDelayMs = 0
+
+  const waitForEntrance = async () => {
+    await page.evaluate(async () => {
+      const root = document.querySelector('[data-testid="support-page"]')
+      if (!root) return
+      await Promise.all(root.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {})))
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+    })
+  }
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        const total = scenario === 'r402_stream' ? 160 + streamArrivals : 46
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total } })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+
+        let dataset = rows46
+        if (scenario === 'r401_page1') {
+          if (promoteRow18) {
+            const bumped = { ...rows46[18], lastVisibleActivityAt: new Date(baseTs + 120_000).toISOString(), unreadCount: 2 }
+            dataset = [bumped, ...rows46.slice(0, 18), ...rows46.slice(19)]
+          }
+        } else if (scenario === 'r401_all46') {
+          if (promoteRow45) {
+            const bumped = { ...rows46[45], lastVisibleActivityAt: new Date(baseTs + 180_000).toISOString(), unreadCount: 2 }
+            dataset = [bumped, ...rows46.slice(0, 45)]
+          }
+        } else if (scenario === 'r402_stream') {
+          if (streamDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, streamDelayMs))
+          }
+          const arrivals = Array.from({ length: streamArrivals }, (_, idx) => {
+            const n = streamArrivals - idx
+            return makeRow(5000 + n, `连续新到 #${n}`, baseTs + n * 60_000)
+          })
+          dataset = [...arrivals, ...deep160]
+        }
+
+        let startIdx = 0
+        if (cursor) {
+          const m = /^after:(.+)$/.exec(cursor)
+          if (m) {
+            const found = dataset.findIndex((item) => item.key === m[1])
+            startIdx = found >= 0 ? found + 1 : dataset.length
+          }
+        }
+        const slice = dataset.slice(startIdx, startIdx + limit)
+        const hasMore = startIdx + limit < dataset.length
+        const nextCursor = hasMore && slice.length > 0 ? `after:${slice[slice.length - 1].key}` : null
+        return route.fulfill({
+          json: {
+            items: slice,
+            nextCursor,
+            hasMore,
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: dataset.length, platformTicketUnread: 0, totalUnread: dataset.length },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R4-01a (hasMore=true): scrolled to bottom of page 1, row 18 promoted to index 0 ->
+    //    auto-fetches page 2 so row 16 stays within <= 1.5px AND pill shows!
+    scenario = 'r401_page1'
+    promoteRow18 = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForEntrance()
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' }))
+    const row16 = page.locator('[data-inbox-key="support:116"]')
+    await expect(row16).toBeVisible()
+    const row16TopBefore = await row16.evaluate((el) => el.getBoundingClientRect().top)
+
+    promoteRow18 = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    const row16TopAfter = await row16.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(row16TopAfter - row16TopBefore), 'R4-01a hasMore=true bottom promotion shift').toBeLessThanOrEqual(1.5)
+
+    // 2) R4-01b (hasMore=false): load all 46 rows, scroll to bottom, promote last row (45) to index 0 ->
+    //    synchronous bottom spacer preserves row 40 within <= 1.5px, then collapses to 0px when returning to top!
+    scenario = 'r401_all46'
+    promoteRow45 = false
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await waitForEntrance()
+    while (await page.getByTestId('support-inbox-load-more').isVisible().catch(() => false)) {
+      await page.getByTestId('support-inbox-load-more').click()
+      await page.waitForTimeout(80)
+    }
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(46)
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' }))
+    const row40 = page.locator('[data-inbox-key="support:140"]')
+    await expect(row40).toBeVisible()
+    const row40TopBefore = await row40.evaluate((el) => el.getBoundingClientRect().top)
+
+    promoteRow45 = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    const row40TopAfter = await row40.evaluate((el) => el.getBoundingClientRect().top)
+    expect(Math.abs(row40TopAfter - row40TopBefore), 'R4-01b hasMore=false bottom promotion shift').toBeLessThanOrEqual(1.5)
+
+    // Clicking "有新消息" returns to top and resets the temporary bottom spacer back to 0px!
+    await page.getByTestId('support-inbox-new-pill').click()
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(48)
+    const spacerHeightAfterTop = await page.getByTestId('support-inbox-scroll-spacer').evaluate((el) => el.getBoundingClientRect().height)
+    expect(spacerHeightAfterTop).toBe(0)
+
+    // 3) R4-02: 7-page active list (140 of 160) with 220ms/page latency under continuous
+    //    visibilitychange/all.visible + /api/support/unread-summary arrivals every 500ms ->
+    //    MUST commit forward progress DURING the event stream (never starve until events stop)!
+    scenario = 'r402_stream'
+    streamArrivals = 0
+    streamDelayMs = 0
+    await page.goto('/support?status=active')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    for (let p = 2; p <= 7; p += 1) {
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(p * 20)
+    }
+
+    streamDelayMs = 220
+    let sawMidStreamUpdate = false
+    for (let k = 1; k <= 6; k += 1) {
+      streamArrivals = k
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await page.waitForTimeout(550)
+      const firstTitle = await page.locator('[data-inbox-key]').first().textContent()
+      if (firstTitle?.includes('连续新到 #')) {
+        sawMidStreamUpdate = true
+      }
+    }
+    // Must have ALREADY committed forward progress DURING the 6-event stream (not starved until after)!
+    expect(sawMidStreamUpdate, 'R4-02 must commit forward progress during continuous event stream').toBe(true)
+    await expect(page.locator('[data-inbox-key]').first()).toContainText('连续新到 #6', { timeout: 10_000 })
+  } finally {
+    await ctx.close()
+  }
+})

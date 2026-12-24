@@ -1453,4 +1453,97 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       slowGates.forEach((g) => g.resolve())
     })
   })
+
+  it('R5 R4-02: continuous cs.buyer arrivals accompanied by navbar refreshSupportUnread() commit forward progress without starving', async () => {
+    const base160 = Array.from({ length: 160 }, (_, i) => makeRow(i, { title: `持续事件会话 ${i}` }))
+    let arrivalsCount = 0
+    const slowGates: Array<ReturnType<typeof deferred<void>>> = []
+    let gateSlowSync = false
+
+    const buildDataset = () => {
+      const arrivals = Array.from({ length: arrivalsCount }, (_, idx) => {
+        const n = arrivalsCount - idx
+        return makeRow(5000 + n, {
+          key: `support:${5000 + n}`,
+          sourceId: 5000 + n,
+          title: `持续新到 #${n}`,
+          lastVisibleActivityAt: new Date(Date.UTC(2026, 11, 24, 12, 0, 0) + n * 1000).toISOString(),
+        })
+      })
+      return [...arrivals, ...base160]
+    }
+
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string; limit?: number }) => {
+      if (gateSlowSync) {
+        const g = deferred<void>()
+        slowGates.push(g)
+        await g.promise
+      }
+      const dataset = buildDataset()
+      const limit = params?.limit ?? 20
+      let start = 0
+      if (params?.cursor) {
+        const found = dataset.findIndex((r) => r.key === params.cursor)
+        start = found >= 0 ? found + 1 : dataset.length
+      }
+      const slice = dataset.slice(start, start + limit)
+      const hasMore = start + limit < dataset.length
+      const nextCursor = hasMore && slice.length > 0 ? slice[slice.length - 1].key : null
+      return inboxResponse(slice, {
+        hasMore,
+        nextCursor,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: dataset.length, platformTicketUnread: 0, totalUnread: dataset.length },
+      })
+    })
+    supportApi.getSupportUnreadSummary.mockImplementation(async () => {
+      const total = 160 + arrivalsCount
+      return { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total }
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?status=active']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('持续事件会话 0')).toBeInTheDocument()
+    for (let p = 2; p <= 7; p += 1) {
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText(`持续事件会话 ${p * 20 - 1}`)).toBeInTheDocument()
+    }
+
+    // Begin slow 7-page refresh on arrival #1; on EVERY page completion, simulate a new arrival + navbar refreshSupportUnread() + cs.buyer!
+    arrivalsCount = 1
+    gateSlowSync = true
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+      await useAppStore.getState().refreshSupportUnread()
+    })
+
+    // 7 loaded pages + 1 new arrival at top -> 8 pages needed to cover prevTail (base160[139]).
+    for (let p = 0; p < 8; p += 1) {
+      await waitFor(() => expect(slowGates.length).toBe(p + 1))
+      if (p === 1 || p === 3 || p === 5) {
+        arrivalsCount += 1
+        await act(async () => {
+          getInvalidationScheduler().publishNow('cs.buyer')
+          await useAppStore.getState().refreshSupportUnread()
+        })
+      }
+      await act(async () => {
+        slowGates[p].resolve()
+      })
+    }
+
+    // Batch 1 MUST commit forward progress (持续新到 #1 appears immediately after 7 pages, NEVER starved!)
+    // AND nav badge MUST NOT regress below the latest 164 total!
+    expect(await screen.findByText('持续新到 #1')).toBeInTheDocument()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(164)
+
+    // Unblock coalesced trailing refresh -> surfaces latest 持续新到 #4 cleanly!
+    gateSlowSync = false
+    await act(async () => {
+      slowGates.forEach((g) => g.resolve())
+    })
+    expect(await screen.findByText('持续新到 #4')).toBeInTheDocument()
+  })
 })
