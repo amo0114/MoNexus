@@ -4,8 +4,9 @@
 - **Branch**: `feat/cs-unified-inbox-ui`
 - **Base (`origin/develop`)**: `ff3c917b56550a0c5897c4c4a883f67e64dcb13e` (includes merged PR #512, PR #514, PR #515, PR #516, and Dependabot PR #513)
 - **Verified Round 1 Code Commit SHA**: `018db211214abf097c2e9ab2a472225fea5711cf` (fixed Round 1 HEAD `c17ef996dfc8b1ac6129dca1f8b0741dae0376b2`)
-- **Verified Round 2 Code Commit SHA**: `55096941b3a9e55cf475ae27e7388e0e5a856a6a`
-- **Status**: Ready for Round 2 independent review (`Astra`)
+- **Verified Round 2 Code Commit SHA**: `55096941b3a9e55cf475ae27e7388e0e5a856a6a` (fixed Round 2 HEAD `c3d578dc97c9a6759fd03f49144c40c414eb2bf4`)
+- **Verified Round 3 Code Commit SHA**: `3b7e44ab539565750957705d3ae6d05b71ff4cfe`
+- **Status**: Ready for Round 3 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -52,9 +53,38 @@ Implements `tasks.md` items `5.1`–`5.2` (Phase 2 Unified Inbox Frontend — pu
 | R1-07 | P2 | Search `q` and browser URL diverged on clear and SPA history navigation. Added bidirectional URL `q` sync (`parseInboxSearchParam`, `lastSyncedUrlQRef`, `updateUrlParams({ q })`, and clearing `q` on account switch). | `inboxReconciliation.test.ts`, `SupportPage.test.tsx` (`R2 P2-07`), Chromium E2E `Phase 2 PR 5 R2` (live `popstate` + `goBack`) |
 | R1-08 | P2 | Switching accounts while `InboxFilterSheet` was open with unsaved draft kept Radix exiting portal in `document.body` during 190ms exit animation. Keyed `<InboxFilterSheet key={...currentSessionKey} />` so React synchronously unmounts the prior portal and draft on Commit #1. | `SupportPage.test.tsx` (`R2 P2-08`, `Profiler` + `document.body` Commit #1 check), Chromium E2E `Phase 2 PR 5 R2` |
 
+## Round 2 Review Closure (`REQUEST_CHANGES`: 4 P1 · 2 P2 → Round 3 Fixes)
+
+7 of 8 Round 1 findings (`R1-01`, `R1-02`, `R1-04`, `R1-05`, `R1-06`, `R1-07`, `R1-08`) were verified closed in Round 2; Round 3 addresses the remaining R1-03 gap (`R2-01`) and all 5 new Round 2 findings (`R2-02`–`R2-06`):
+
+| Finding | Severity | Root Cause & Round 3 Fix (`3b7e44ab`) | Regression Coverage |
+|---|---|---|---|
+| R2-01 (R1-03) | P1 | Independent `refreshSupportUnread()` (including when accompanying background inbox refresh returns 500) updated `supportUnreadAppliedSeq` without incrementing `refreshEpochRef`, allowing delayed page-2 rows to append. Exposed `isSupportUnreadRequestStale(requestToken)` in `appStore.ts` and checked `refreshEpochRef.current !== startRefreshEpoch \|\| isSupportUnreadRequestStale(unreadToken)` in `SupportPage.tsx` before appending, triggering a bounded transparent fresh refetch (`retryDepth < 2`). | `appStore.test.ts` (`isSupportUnreadRequestStale`), `SupportPage.test.tsx` (`R3 R2-01`) |
+| R2-02 | P1 | Filtered (`unreadOnly=true` / `status=active`) arrival while scrolled to the bottom of page 1 stopped after 1 fresh page (same document height -> max scroll clamped -> `+69px` shift). Unified background refresh now fetches fresh pages down to `prevTail` whenever `loadedPages > 1`, scrolled down, or `loadMore` is active, so the document grows cleanly with `<= 1.5px` shift. | Chromium E2E `Phase 2 PR 5 R2` (`R2-02` both `unreadOnly=true` & `status=active`) |
+| R2-03 | P1 | Background refresh captured `targetRevalidatePages` before a concurrent `loadMore` completed page 3, shrinking 60 rows back to 40. Background refresh loop now dynamically re-reads live `inboxStateRef.current` (`loadedPages`, `prevTail`, and `maxPages`) on every iteration, automatically extending coverage to newly loaded page 3. | `SupportPage.test.tsx` (`R3 R2-03`) |
+| R2-04 | P1 | Fixed 6-page cap truncated deep 7-page (`140`-row) filtered lists back to 6 pages (`120` rows, `1,380px` jump) on ordinary sync. Replaced fixed cap with `maxPages = prevNow.loadedPages + MAX_BURST_EXTRA_PAGES` (`MAX_BURST_EXTRA_PAGES = 5`), keeping 6-page burst limit for 1-page lists while revalidating deep multi-page lists without truncation. | `SupportPage.test.tsx` (`R3 R2-04`), Chromium E2E `Phase 2 PR 5 R2` (`R2-04`, 140/140 rows, `<= 1.5px` shift) |
+| R2-05 | P2 | Unfiltered multi-page background refreshes only fetched page 1 and stitched stale page-2 rows, leaving page-2 unread badges and `readByCounterparty` (`已读`) stale. Unified background refresh now freshly revalidates all loaded pages (`preserveTail: false`) for both unfiltered and filtered views. | `SupportPage.test.tsx` (`R3 R2-05`), Chromium E2E `Phase 2 PR 5 R2` (`R2-05`) |
+| R2-06 | P2 | Chromium scroll-anchor baselines raced against `.fade-in`'s 380ms 8px entrance translateY animation. Added `waitForSupportEntranceAnimations()` before measuring `topBefore` in PR 5 E2E tests while keeping the strict `<= 1.5px` threshold (and upgraded PR 5 E2E mock to real keyset cursor slicing). | Chromium E2E `Phase 2 PR 5` `--repeat-each=6 --retries=0` (**12/12 passed**) |
+
 ## Verification Ledger
 
-### Bound to Round 2 Code SHA `55096941b3a9e55cf475ae27e7388e0e5a856a6a` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 3 Code SHA `3b7e44ab539565750957705d3ae6d05b71ff4cfe` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..3b7e44ab` | 0 | Clean |
+| `git diff --exit-code origin/develop..3b7e44ab -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run` (full frontend Vitest suite) | 0 | **322/322 files, 2,879/2,879 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (13.6s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=6 --retries=0` | 0 | **12/12 passed** (2 specs × 6 repeats, 0 flakes) |
+
+### Bound to Round 2 Code SHA `55096941b3a9e55cf475ae27e7388e0e5a856a6a` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
