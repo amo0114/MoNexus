@@ -10,8 +10,9 @@
 - **Verified Round 5 Code Commit SHA**: `f2247f4a139f052361e0d1317c8eb205ad904789` (fixed Round 5 HEAD `5336f154f219aae206905e3d7cbdb362fcb4d308`)
 - **Verified Round 6 Code Commit SHA**: `525d69e843cdf86dd3eeebe0160f78decae96b5a` (fixed Round 6 HEAD `ef259ed0d1061f2f7a55ee9dde8062eb2fe7d49f`)
 - **Verified Round 7 Code Commit SHA**: `b7f1f3837316e551c1e5d68f933899e8ce515486` (fixed Round 7 HEAD `e645153dc7146fbade22b69c723f734ebfeeddf0`)
-- **Verified Round 8 Code Commit SHA**: `719f797f9020f15018204e40cbfc84d081de262d`
-- **Status**: Ready for Round 8 independent review (`Astra`)
+- **Verified Round 8 Code Commit SHA**: `719f797f9020f15018204e40cbfc84d081de262d` (fixed Round 8 HEAD `5cd9f2d539aba948d0b35f2a26498a9c83a693be`)
+- **Verified Round 9 Code Commit SHA**: `d3aa01b9e68993965f09a08f6ec2b7b3c77306ff`
+- **Status**: Ready for Round 9 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -120,9 +121,35 @@ All 3 Round 6 findings (`R6-01`–`R6-03`) plus `R5-01`, `R5-02` (original `47 -
 | R7-01 | P1 | Comparing `latest` only against `batchStartSummary` (`46`) allowed an earlier arrival (`46 -> 47`) to mask a subsequent same-total `+1/-1` cancellation (`47 -> 47`, or `47 -> 47 -> 48`). Replaced raw decrease counters in `appStore.ts` with sequence-scoped transition high-water marks (`supportUnreadLastDecreaseSeq` and per-channel `supportUnreadLastNonIncreasingSeq[channel]`) exposed as `hasSupportUnreadDecreasedSince(requestToken)` and `hasSupportUnreadNonIncreasingSince(requestToken, channel)` (so same-tick concurrent triggers with `seq < batchStartUnreadToken` never self-poison). In `SupportPage.tsx`, `isUnreadSnapshotStale()` rejects any intervening non-increasing summary commit strictly after `batchStartUnreadToken`, AND tracks `pageStartUnreadToken` + `pagePeakBeforeRequest` so page-level external commits must strictly increase above the prior pages' peak, while pure arrival streams (`R6-01`) remain unaffected. | `appStore.test.ts` (seq-scoped decrease, non-increasing `46->46->47`, and same-tick earlier `seq < batchToken` isolation), `SupportPage.test.tsx` (`R8 R7-01` `cs_buyer`, `independent_refresh`, and `cancel_then_48` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R8` (`R7-01` with tuple cursors & `MutationObserver`) |
 | R7-02 | P1 | When no external summary committed (`!isSupportUnreadRequestStale(batchStartUnreadToken)`), an early return bypassed validation even when page 2 itself reported a lower `unreadSummary` (`21 -> 20`) proving page 1's `#101` was already read. Added `intraBatchUnreadDecreased` check before merging each subsequent page in `SupportPage.tsx` (independent of external summary-token staleness) so inconsistent batches abort before DOM mutation and schedule fresh reconciliation; added symmetric protection in manual `loadMoreInternal` (syncing authoritative lower summary and reconciling from top with `minPages` instead of appending onto stale page 1). | `SupportPage.test.tsx` (`R8 R7-02` both background multi-page and manual `loadMore` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R8` (`R7-02` with backend-format tuple cursors & `MutationObserver`) |
 
+## Round 8 Review Closure (`REQUEST_CHANGES`: 2 P1 · 1 P3 → Round 9 Fixes)
+
+All 4 variants of `R7-01`, the original `R7-02` scenarios, and `R6-01`–`R6-03`, `R5-01`–`R5-03`, `R4-01`–`R4-02`, `R3-01`–`R3-04`, and `R1-02` were verified closed in Round 8; Round 9 resolves all 3 new Round 8 findings (`R8-01`–`R8-03`):
+
+| Finding | Severity | Root Cause & Round 9 Fix (`d3aa01b9`) | Regression Coverage |
+|---|---|---|---|
+| R8-01 | P1 | `batchPeakUnread` only tracked inbox page summaries, missing an intervening authoritative external unread peak committed while page 1 was held (`[21, ext 22, page2 21]`). Right before allocating `pageStartUnreadToken` for each subsequent background page in `SupportPage.tsx`, when `isSupportUnreadRequestStale(batchStartUnreadToken)` holds, `batchPeakUnread` now folds in `useAppStore.getState().supportUnreadSummary`, so any subsequent page reporting `< 22` sets `intraBatchUnreadDecreased = true` and aborts before merging or rendering (preserving `R6-01` pure arrival streams). | `SupportPage.test.tsx` (`R9 R8-01` `cs_buyer` and `independent_refresh` with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R9` (`R8-01` with backend tuple cursors & `MutationObserver`) |
+| R8-02 | P1 | Manual `loadMoreInternal` retries re-read the post-drop store summary (`20`) as baseline instead of retaining the rendered snapshot's original baseline (`21`), permitting an unsafe append (`21` rows alongside summary `20`) across independent summary refresh, `cs.buyer` + bg 500, delayed bg refresh, and post-500 2nd Load More clicks. Stored `snapshotUnreadSummary` and `snapshotUnreadToken` directly on `ScopedInboxState`; added `isSnapshotInvalidatedByUnread(snap)` (checking demonstrated decreases strictly after `snap.snapshotUnreadToken` without treating unchanged tab-focus `46 -> 46` commits as invalidating manual Load More), folded external peaks into `baselinePeakBeforePage`, and required top reconciliation (`loadInbox({ background: true, minPages: loadedPages + 1, reportLoadMoreError: true })`) whenever rendered pages are invalidated (surfacing `loadMoreError` cleanly on reconciliation 500 and clearing it on successful commit). | `SupportPage.test.tsx` (`R3 R2-01` updated for top reconciliation + `R9 R8-02` all 4 Astra variants with `MutationObserver`), Chromium E2E `Phase 2 PR 5 R9` (`R8-02` bg 500 + reconcile 500 + 2nd loadMore 500 + recovery 200, AND delayed bg refresh, both with `MutationObserver`) |
+| R8-03 | P3 | Updated E2E tuple cursor fixtures in `e2e/paid-customer-service.spec.ts` (`Phase 2 PR 5 R8` & `R9`) from `{ t, k, id }` to the exact backend `encodeInboxCursor` contract `{ v: 1, ts, t, id }`. | `e2e/paid-customer-service.spec.ts` (`Phase 2 PR 5 R8` & `R9`) |
+
 ## Verification Ledger
 
-### Bound to Round 8 Code SHA `719f797f9020f15018204e40cbfc84d081de262d` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 9 Code SHA `d3aa01b9e68993965f09a08f6ec2b7b3c77306ff` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..d3aa01b9` | 0 | Clean |
+| `git diff --exit-code origin/develop..d3aa01b9 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,889/2,889 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (18.5s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **21/21 passed** (7 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 8 Code SHA `719f797f9020f15018204e40cbfc84d081de262d` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
