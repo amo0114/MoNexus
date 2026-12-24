@@ -248,6 +248,8 @@ interface AppState {
   beginSupportUnreadRequest: () => number
   /** True when a newer unread summary (from refreshSupportUnread or inbox sync) has already committed past `requestToken`. */
   isSupportUnreadRequestStale: (requestToken: number) => boolean
+  /** Monotonic counter incremented whenever any support unread counter decreases (detects mark-read mid-batch, R6-02 / R6-03). */
+  getSupportUnreadDecreaseEpoch: () => number
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
 }
@@ -266,8 +268,18 @@ let notificationUnreadTrailingScope: string | null = null
 /** 客服未读汇总刷新的单飞/代际状态（P0-15 切号立清 + 请求发起单调令牌防旧响应回写）。 */
 let supportUnreadRequestSeq = 0
 let supportUnreadAppliedSeq = 0
+let supportUnreadDecreaseEpoch = 0
 let supportUnreadInFlightScope: string | null = null
 let supportUnreadTrailingScope: string | null = null
+
+function hasSupportUnreadDecrease(prev: SupportUnreadSummary, next: SupportUnreadSummary): boolean {
+  return (
+    next.totalUnread < prev.totalUnread
+    || next.preSalesUnread < prev.preSalesUnread
+    || next.afterSalesUnread < prev.afterSalesUnread
+    || next.platformTicketUnread < prev.platformTicketUnread
+  )
+}
 
 const EMPTY_SUPPORT_UNREAD: SupportUnreadSummary = {
   preSalesUnread: 0,
@@ -774,6 +786,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   isSupportUnreadRequestStale: (requestToken) => requestToken < supportUnreadAppliedSeq,
 
+  getSupportUnreadDecreaseEpoch: () => supportUnreadDecreaseEpoch,
+
   syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
     const authState = useAuthStore.getState()
     if (!authState.user) return
@@ -788,14 +802,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const preSalesUnread = Math.max(0, summary.preSalesUnread ?? 0)
     const afterSalesUnread = Math.max(0, summary.afterSalesUnread ?? 0)
     const platformTicketUnread = Math.max(0, summary.platformTicketUnread ?? 0)
-    set({
-      supportUnreadSummary: {
-        preSalesUnread,
-        afterSalesUnread,
-        platformTicketUnread,
-        totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
-      },
-    })
+    const nextSummary: SupportUnreadSummary = {
+      preSalesUnread,
+      afterSalesUnread,
+      platformTicketUnread,
+      totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
+    }
+    if (hasSupportUnreadDecrease(get().supportUnreadSummary, nextSummary)) {
+      supportUnreadDecreaseEpoch += 1
+    }
+    set({ supportUnreadSummary: nextSummary })
   },
 
   refreshSupportUnread: async () => {
@@ -803,6 +819,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (!authState.user) {
       supportUnreadRequestSeq++
       supportUnreadAppliedSeq = supportUnreadRequestSeq
+      supportUnreadDecreaseEpoch += 1
       supportUnreadInFlightScope = null
       supportUnreadTrailingScope = null
       set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
@@ -829,14 +846,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
         const preSalesUnread = Math.max(0, summary.preSalesUnread ?? 0)
         const afterSalesUnread = Math.max(0, summary.afterSalesUnread ?? 0)
         const platformTicketUnread = Math.max(0, summary.platformTicketUnread ?? 0)
-        set({
-          supportUnreadSummary: {
-            preSalesUnread,
-            afterSalesUnread,
-            platformTicketUnread,
-            totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
-          },
-        })
+        const nextSummary: SupportUnreadSummary = {
+          preSalesUnread,
+          afterSalesUnread,
+          platformTicketUnread,
+          totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
+        }
+        if (hasSupportUnreadDecrease(get().supportUnreadSummary, nextSummary)) {
+          supportUnreadDecreaseEpoch += 1
+        }
+        set({ supportUnreadSummary: nextSummary })
       }
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -849,6 +868,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         && useAuthStore.getState().user?.id === userId
       ) {
         supportUnreadAppliedSeq = seq
+        supportUnreadDecreaseEpoch += 1
         set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
       }
     } finally {
@@ -895,6 +915,7 @@ useAuthStore.subscribe((authState) => {
   notificationUnreadTrailingScope = null
   supportUnreadRequestSeq++
   supportUnreadAppliedSeq = supportUnreadRequestSeq
+  supportUnreadDecreaseEpoch += 1
   supportUnreadInFlightScope = null
   supportUnreadTrailingScope = null
   useAppStore.setState((state) => ({

@@ -4889,3 +4889,303 @@ test('Phase 2 PR 5 R5: bottom-of-list row promotion stays pinned (both hasMore=t
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R7: unreadOnly arrival stream progresses mid-stream, status=active rejects 1->0 stale bg page, and foreground unreadOnly switch rejects 1->0 stale response', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6205,
+    email: 'pr5-r7@test.local',
+    nickname: '未读流与前景过期测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6205, role: 'user', sid: 'sid-pr5-r7', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const makeRow = (idNum: number, title: string, tsMs: number, unreadCount = 1) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-V${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support',
+      sourceId: idNum,
+      channel: 'after_sales',
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R7-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount,
+      lastMessage: {
+        id: 40_000 + idNum,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'human',
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 5, 0, 0)
+  const deep160 = Array.from({ length: 160 }, (_, i) => makeRow(1000 + i, `未读深度 ${i}`, baseTs - i * 60_000, 1))
+  const active46 = Array.from({ length: 46 }, (_, i) => makeRow(200 + i, `活跃列表 ${i}`, baseTs - i * 60_000, i === 25 ? 1 : 0))
+  const activeTop = makeRow(900, '顶插零未读活跃', baseTs + 120_000, 0)
+
+  let mode: 'r601_stream' | 'r602_active_drop' | 'r603_fg_drop' = 'r601_stream'
+  let streamArrivals = 0
+  let streamDelayMs = 0
+  let r602State: 'init' | 'hold' | 'fail' = 'init'
+  let r602UnreadTotal = 1
+  let releaseR602Page2: (() => void) | null = null
+  let r603UnreadTotal = 1
+  let r603Stage: 'init' | 'hold_fg' | 'retry_500' = 'init'
+  let releaseR603Fg: (() => void) | null = null
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        const total = mode === 'r601_stream'
+          ? 160 + streamArrivals
+          : mode === 'r602_active_drop'
+            ? r602UnreadTotal
+            : r603UnreadTotal
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: total, platformTicketUnread: 0, totalUnread: total } })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+        const unreadOnly = url.searchParams.get('unreadOnly') === 'true'
+
+        if (mode === 'r601_stream') {
+          if (streamDelayMs > 0) await new Promise((r) => setTimeout(r, streamDelayMs))
+          const arrivals = Array.from({ length: streamArrivals }, (_, idx) => {
+            const n = streamArrivals - idx
+            return makeRow(7000 + n, `未读新到 #${n}`, baseTs + n * 60_000, 1)
+          })
+          const ds = [...arrivals, ...deep160]
+          let start = 0
+          if (cursor) {
+            const m = /^after:(.+)$/.exec(cursor)
+            if (m) {
+              const found = ds.findIndex((item) => item.key === m[1])
+              start = found >= 0 ? found + 1 : ds.length
+            }
+          }
+          const slice = ds.slice(start, start + limit)
+          const hasMore = start + limit < ds.length
+          return route.fulfill({
+            json: {
+              items: slice,
+              nextCursor: hasMore && slice.length > 0 ? `after:${slice[slice.length - 1].key}` : null,
+              hasMore,
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: ds.length, platformTicketUnread: 0, totalUnread: ds.length },
+            },
+          })
+        }
+
+        if (mode === 'r602_active_drop') {
+          const withTop = [activeTop, ...active46]
+          if (r602State === 'init') {
+            const slice = active46.slice(0, 20)
+            return route.fulfill({
+              json: {
+                items: slice,
+                nextCursor: `after:${slice[slice.length - 1].key}`,
+                hasMore: true,
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+              },
+            })
+          }
+          if (r602State === 'hold' && !cursor) {
+            const slice = withTop.slice(0, 20)
+            return route.fulfill({
+              json: {
+                items: slice,
+                nextCursor: `after:${slice[slice.length - 1].key}`,
+                hasMore: true,
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+              },
+            })
+          }
+          if (r602State === 'hold' && cursor === `after:${withTop[19].key}`) {
+            r602State = 'fail'
+            await new Promise<void>((res) => {
+              releaseR602Page2 = res
+            })
+            const slice = withTop.slice(20, 40)
+            return route.fulfill({
+              json: {
+                items: slice,
+                nextCursor: `after:${slice[slice.length - 1].key}`,
+                hasMore: true,
+                unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+              },
+            })
+          }
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'fail' } } })
+        }
+
+        // r603_fg_drop
+        if (!unreadOnly) {
+          return route.fulfill({
+            json: {
+              items: active46.slice(0, 20),
+              nextCursor: null,
+              hasMore: false,
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+            },
+          })
+        }
+        if (r603Stage === 'hold_fg') {
+          r603Stage = 'retry_500'
+          await new Promise<void>((res) => {
+            releaseR603Fg = res
+          })
+          return route.fulfill({
+            json: {
+              items: [active46[25]],
+              nextCursor: null,
+              hasMore: false,
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+            },
+          })
+        }
+        return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '刷新重试失败' } } })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R6-01: unreadOnly=true 7-page list (140/160) under 185ms/page + 550ms pure arrival stream ->
+    //    MUST commit forward progress MID-STREAM and show "有新消息" pill!
+    mode = 'r601_stream'
+    streamArrivals = 0
+    streamDelayMs = 0
+    await page.goto('/support?unreadOnly=true')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    for (let p = 2; p <= 7; p += 1) {
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(p * 20)
+    }
+    await page.evaluate(() => window.scrollTo({ top: 500, behavior: 'auto' }))
+
+    streamDelayMs = 185
+    let sawMidStreamUnreadProgress = false
+    for (let k = 1; k <= 8; k += 1) {
+      streamArrivals = k
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await page.waitForTimeout(550)
+      const firstText = await page.locator('[data-inbox-key]').first().textContent()
+      if (firstText?.includes('未读新到 #')) {
+        sawMidStreamUnreadProgress = true
+      }
+    }
+    expect(sawMidStreamUnreadProgress, 'R6-01 unreadOnly stream must commit mid-stream').toBe(true)
+    await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]').first()).toContainText('未读新到 #8', { timeout: 10_000 })
+
+    // 2) R6-02: status=active rejects stale bg page 2 with row 25 unread=1 after summary drops 1 -> 0!
+    mode = 'r602_active_drop'
+    r602State = 'init'
+    r602UnreadTotal = 1
+    releaseR602Page2 = null
+    await page.goto('/support?status=active')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await page.evaluate(() => window.scrollTo({ top: 500, behavior: 'auto' }))
+
+    r602State = 'hold'
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => releaseR602Page2 !== null).toBe(true)
+
+    r602UnreadTotal = 0
+    const summaryZero = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await summaryZero
+    await page.waitForTimeout(50)
+
+    releaseR602Page2!()
+    await page.waitForTimeout(250)
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+    await expect(page.locator('[data-inbox-key="support:225"]')).toHaveCount(0)
+
+    // 3) R6-03: Filter toggle to unreadOnly=true with held stale fg page 1 (row 25, summary=1) ->
+    //    summary drops 1 -> 0 before release -> MUST NOT admit row 25 (shows clean ErrorState on retry 500)!
+    mode = 'r603_fg_drop'
+    r603UnreadTotal = 1
+    r603Stage = 'init'
+    releaseR603Fg = null
+    await page.goto('/support?status=active')
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(20)
+
+    r603Stage = 'hold_fg'
+    await page.getByTestId('support-inbox-filter-btn').click()
+    await page.getByTestId('inbox-filter-unread-only').click()
+    await page.getByTestId('inbox-filter-apply').click()
+    await expect.poll(() => releaseR603Fg !== null).toBe(true)
+
+    r603UnreadTotal = 0
+    const fgSummaryZero = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await fgSummaryZero
+    await page.waitForTimeout(50)
+
+    releaseR603Fg!()
+    // Retry returns 500 -> clean ErrorState, ZERO stale row 25, ZERO stuck skeleton!
+    await expect(page.getByText('刷新重试失败')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:225"]')).toHaveCount(0)
+  } finally {
+    await ctx.close()
+  }
+})

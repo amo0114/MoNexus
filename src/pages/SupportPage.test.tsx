@@ -1712,4 +1712,223 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(screen.queryByText('未读条目 25')).toBeNull()
     currentScrollY = 0
   })
+
+  it('R7 R6-01, R6-02 & R6-03: unreadOnly arrival stream progresses mid-stream, status=active rejects 1->0 stale bg batch, and foreground unreadOnly switch rejects 1->0 stale response', async () => {
+    // --- R6-01: unreadOnly=true 7-page list under continuous pure arrival stream commits forward progress ---
+    const base160 = Array.from({ length: 160 }, (_, i) => makeRow(i, { title: `未读流 ${i}` }))
+    let arrivals = 0
+    const slowGates: Array<ReturnType<typeof deferred<void>>> = []
+    let gateSlow = false
+
+    const buildStreamDataset = () => {
+      const incoming = Array.from({ length: arrivals }, (_, idx) => {
+        const n = arrivals - idx
+        return makeRow(6000 + n, {
+          key: `support:${6000 + n}`,
+          sourceId: 6000 + n,
+          title: `未读新到 #${n}`,
+          lastVisibleActivityAt: new Date(Date.UTC(2026, 11, 24, 12, 0, 0) + n * 1000).toISOString(),
+        })
+      })
+      return [...incoming, ...base160]
+    }
+
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string; limit?: number }) => {
+      if (gateSlow) {
+        const g = deferred<void>()
+        slowGates.push(g)
+        await g.promise
+      }
+      const ds = buildStreamDataset()
+      const limit = params?.limit ?? 20
+      let start = 0
+      if (params?.cursor) {
+        const found = ds.findIndex((r) => r.key === params.cursor)
+        start = found >= 0 ? found + 1 : ds.length
+      }
+      const slice = ds.slice(start, start + limit)
+      const hasMore = start + limit < ds.length
+      return inboxResponse(slice, {
+        hasMore,
+        nextCursor: hasMore && slice.length > 0 ? slice[slice.length - 1].key : null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: ds.length, platformTicketUnread: 0, totalUnread: ds.length },
+      })
+    })
+    supportApi.getSupportUnreadSummary.mockImplementation(async () => ({
+      preSalesUnread: 0,
+      afterSalesUnread: 160 + arrivals,
+      platformTicketUnread: 0,
+      totalUnread: 160 + arrivals,
+    }))
+
+    const r1 = render(
+      <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('未读流 0')).toBeInTheDocument()
+    for (let p = 2; p <= 7; p += 1) {
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText(`未读流 ${p * 20 - 1}`)).toBeInTheDocument()
+    }
+
+    arrivals = 1
+    gateSlow = true
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+      await useAppStore.getState().refreshSupportUnread()
+    })
+
+    for (let p = 0; p < 8; p += 1) {
+      await waitFor(() => expect(slowGates.length).toBe(p + 1))
+      if (p === 1 || p === 3 || p === 5) {
+        arrivals += 1
+        await act(async () => {
+          getInvalidationScheduler().publishNow('cs.buyer')
+          await useAppStore.getState().refreshSupportUnread()
+        })
+      }
+      await act(async () => {
+        slowGates[p].resolve()
+      })
+    }
+    expect(await screen.findByText('未读新到 #1')).toBeInTheDocument()
+    gateSlow = false
+    await act(async () => {
+      slowGates.forEach((g) => g.resolve())
+    })
+    r1.unmount()
+
+    // --- R6-02: status=active rejects stale bg page 2 after 1 -> 0 unread summary decrease ---
+    vi.resetAllMocks()
+    const active46 = Array.from({ length: 46 }, (_, i) => makeRow(i, {
+      title: `活跃项 ${i}`,
+      unreadCount: i === 25 ? 1 : 0,
+    }))
+    let scrollY = 500
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY })
+    vi.spyOn(window, 'scrollTo').mockImplementation((opts?: ScrollToOptions | number) => {
+      if (typeof opts === 'object' && opts && typeof opts.top === 'number') scrollY = opts.top
+    })
+    const heldR602Page2 = deferred<UnifiedInboxResponse>()
+    let r602Stage: 'init' | 'hold' | 'fail' = 'init'
+    const sliceActive = (ds: UnifiedInboxItem[], cursor?: string, unreadTotal = 1) => {
+      let start = 0
+      if (cursor) {
+        const idx = ds.findIndex((r) => r.key === cursor)
+        start = idx >= 0 ? idx + 1 : ds.length
+      }
+      const slice = ds.slice(start, start + 20)
+      const hasMore = start + 20 < ds.length
+      return inboxResponse(slice, {
+        hasMore,
+        nextCursor: hasMore && slice.length > 0 ? slice[slice.length - 1].key : null,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: unreadTotal, platformTicketUnread: 0, totalUnread: unreadTotal },
+      })
+    }
+    const newActiveTop = makeRow(900, {
+      key: 'support:9900',
+      sourceId: 9900,
+      title: '新活跃',
+      unreadCount: 0,
+      lastVisibleActivityAt: '2026-12-24T10:00:00.000Z',
+    })
+    const activeWithTop = [newActiveTop, ...active46]
+    supportApi.listSupportInbox.mockImplementation(async (params?: { cursor?: string }) => {
+      if (r602Stage === 'init') return sliceActive(active46, params?.cursor, 1)
+      if (r602Stage === 'hold') {
+        if (!params?.cursor) return sliceActive(activeWithTop, undefined, 1)
+        if (params.cursor === activeWithTop[19].key) {
+          r602Stage = 'fail'
+          return heldR602Page2.promise
+        }
+      }
+      throw { response: { status: 500, data: { error: { message: 'trailing 500' } } } }
+    })
+    supportApi.getSupportUnreadSummary.mockResolvedValue({
+      preSalesUnread: 0,
+      afterSalesUnread: 0,
+      platformTicketUnread: 0,
+      totalUnread: 0,
+    })
+
+    const r2 = render(
+      <MemoryRouter initialEntries={['/support?status=active']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('活跃项 0')).toBeInTheDocument()
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(20)
+
+    r602Stage = 'hold'
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+    await act(async () => {
+      await useAppStore.getState().refreshSupportUnread()
+    })
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(0)
+
+    await act(async () => {
+      heldR602Page2.resolve(sliceActive(activeWithTop, activeWithTop[19].key, 1))
+    })
+    await waitFor(() => expect(supportApi.listSupportInbox.mock.calls.length).toBeGreaterThanOrEqual(4))
+    // Stale batch MUST be rejected: stays at 20 rows, row 25 unread badge `1` NEVER appears!
+    expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(20)
+    expect(screen.queryByText('活跃项 25')).toBeNull()
+    r2.unmount()
+
+    // --- R6-03: foreground filter toggle to unreadOnly=true rejects stale 1 -> 0 page 1 and refetches ---
+    vi.resetAllMocks()
+    scrollY = 0
+    const heldFgUnread = deferred<UnifiedInboxResponse>()
+    supportApi.listSupportInbox
+      // Initial status=active load
+      .mockResolvedValueOnce(inboxResponse(active46.slice(0, 20), {
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+      }))
+      // Held foreground unreadOnly=true response (stale: contains row 25, summary=1)
+      .mockImplementationOnce(() => heldFgUnread.promise)
+      // Automatic fresh foreground retry returns empty list (summary=0)
+      .mockResolvedValueOnce(inboxResponse([], {
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
+      }))
+    supportApi.getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 0,
+      platformTicketUnread: 0,
+      totalUnread: 0,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/support?status=active']}>
+        <SupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('活跃项 0')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('support-inbox-filter-btn'))
+    fireEvent.click(await screen.findByTestId('inbox-filter-unread-only'))
+    fireEvent.click(screen.getByTestId('inbox-filter-apply'))
+    await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
+
+    // Mark row 25 read elsewhere -> summary drops 1 -> 0 while foreground unreadOnly page 1 is held!
+    await act(async () => {
+      await useAppStore.getState().refreshSupportUnread()
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+
+    await act(async () => {
+      heldFgUnread.resolve(inboxResponse([active46[25]], {
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+      }))
+    })
+
+    // Fresh foreground refetch executes automatically -> EmptyState shown, row 25 NEVER admitted!
+    expect(await screen.findByText('未找到匹配的会话')).toBeInTheDocument()
+    expect(screen.queryByText('活跃项 25')).toBeNull()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(0)
+  })
 })

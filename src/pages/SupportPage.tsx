@@ -47,6 +47,7 @@ import {
 import type {
   InboxChannelFilter,
   InboxStatusFilter,
+  SupportUnreadSummary,
   UnifiedInboxItem,
   UnifiedInboxResponse,
 } from '../types/support'
@@ -62,6 +63,8 @@ const TOP_SCROLL_THRESHOLD_PX = 48
 const MAX_BURST_EXTRA_PAGES = 5
 /** Maximum consecutive stale-batch background restarts before yielding to next invalidation (R3-01). */
 const MAX_STALE_BG_RETRIES = 3
+/** Maximum bounded foreground stale refetches when unread summary invalidates an in-flight initial load (R6-03). */
+const MAX_STALE_FG_RETRIES = 2
 
 interface ScopedInboxState {
   sessionKey: string | null
@@ -95,12 +98,49 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+function mergePeakUnreadSummary(
+  prev: SupportUnreadSummary | null,
+  next: SupportUnreadSummary,
+): SupportUnreadSummary {
+  if (!prev) return { ...next }
+  return {
+    preSalesUnread: Math.max(prev.preSalesUnread, next.preSalesUnread),
+    afterSalesUnread: Math.max(prev.afterSalesUnread, next.afterSalesUnread),
+    platformTicketUnread: Math.max(prev.platformTicketUnread, next.platformTicketUnread),
+    totalUnread: Math.max(prev.totalUnread, next.totalUnread),
+  }
+}
+
+function hasAnyUnreadDecrease(
+  peak: SupportUnreadSummary,
+  latest: SupportUnreadSummary,
+): boolean {
+  return (
+    latest.totalUnread < peak.totalUnread
+    || latest.preSalesUnread < peak.preSalesUnread
+    || latest.afterSalesUnread < peak.afterSalesUnread
+    || latest.platformTicketUnread < peak.platformTicketUnread
+  )
+}
+
+function hasChannelStrictUnreadIncrease(
+  channel: InboxChannelFilter,
+  baseline: SupportUnreadSummary,
+  latest: SupportUnreadSummary,
+): boolean {
+  if (channel === 'pre_sales') return latest.preSalesUnread > baseline.preSalesUnread
+  if (channel === 'after_sales') return latest.afterSalesUnread > baseline.afterSalesUnread
+  if (channel === 'platform') return latest.platformTicketUnread > baseline.platformTicketUnread
+  return latest.totalUnread > baseline.totalUnread
+}
+
 export default function SupportPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
   const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
   const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
+  const getSupportUnreadDecreaseEpoch = useAppStore((s) => s.getSupportUnreadDecreaseEpoch)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
   const [channel, setChannel] = useState<InboxChannelFilter>(() => parseInboxChannelParam(searchParams))
@@ -502,7 +542,10 @@ export default function SupportPage() {
     }
 
     let batchStartUnreadToken = 0
+    let startUnreadDecreaseEpoch = 0
     let unreadToken = 0
+    let batchStartSummary: SupportUnreadSummary | null = null
+    let batchPeakUnread: SupportUnreadSummary | null = null
     const startLoadMoreCommitSeq = loadMoreCommitSeqRef.current
     const isStillValid = () => {
       if (reqGen !== queryGenRef.current) return false
@@ -510,22 +553,32 @@ export default function SupportPage() {
       if (background && bgSeq !== backgroundSeqRef.current) return false
       return true
     }
+    const isUnreadSnapshotStale = (): boolean => {
+      if (!isSupportUnreadRequestStale(batchStartUnreadToken)) return false
+      if (getSupportUnreadDecreaseEpoch() !== startUnreadDecreaseEpoch) return true
+      const latest = useAppStore.getState().supportUnreadSummary
+      if (batchPeakUnread !== null && hasAnyUnreadDecrease(batchPeakUnread, latest)) return true
+      if (unreadOnly) {
+        if (!batchStartSummary) return true
+        // Under unreadOnly=true, require strict channel unread increase relative to the batch start
+        // snapshot so pure arrival streams commit forward progress (R6-01), while same-total
+        // +1/-1 cancellations (47 -> 47, R5-02) are rejected cleanly.
+        return !hasChannelStrictUnreadIncrease(channel, batchStartSummary, latest)
+      }
+      return false
+    }
     const abortIfStaleBatch = (): boolean => {
       if (!background) return false
-      // R3-01 / R4-02 / R5-01 / R5-02:
-      // 1) If a manual `loadMore` committed a newer list snapshot after this background batch began,
-      //    always reject this batch so stale pages never overwrite newer pagination results.
-      // 2) Under `unreadOnly=true`, row membership itself is unread state, so ANY newer committed
-      //    unread summary (even when +1 arrival and -1 read cancel out to the same total, R5-02)
-      //    invalidates this batch. Under `unreadOnly=false` (e.g. `all` / `status=active`, R4-02),
-      //    marking a row read does not remove it from the list, so concurrent navbar
-      //    `refreshSupportUnread()` never starves continuous multi-page refreshes.
-      // 3) Retry budget ONLY bounds automatic immediate restarts — NEVER admits a known-stale batch
-      //    into the DOM (R5-01).
+      // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02:
+      // 1) Reject whenever a manual `loadMore` committed a newer snapshot mid-batch.
+      // 2) Reject whenever `isUnreadSnapshotStale()` detects a confirmed unread decrease
+      //    (all views, incl. `status=active` R6-02) OR a non-increasing summary update on
+      //    `unreadOnly=true` (incl. `47 -> 47` cancellation R5-02), while permitting pure
+      //    arrival streams to make uninterrupted forward progress (R4-02 / R6-01).
+      // 3) Retry budget ONLY bounds automatic immediate restarts — NEVER admits a known-stale
+      //    batch into the DOM (R5-01).
       const loadMoreAdvanced = loadMoreCommitSeqRef.current !== startLoadMoreCommitSeq
-      const unreadInvalidatedFilteredBatch =
-        unreadOnly && isSupportUnreadRequestStale(batchStartUnreadToken)
-      if (!loadMoreAdvanced && !unreadInvalidatedFilteredBatch) {
+      if (!loadMoreAdvanced && !isUnreadSnapshotStale()) {
         return false
       }
       if (staleBackgroundRetriesRef.current < MAX_STALE_BG_RETRIES) {
@@ -536,36 +589,59 @@ export default function SupportPage() {
     }
 
     try {
-      if (background) {
-        // Yield one microtask before reserving `batchStartUnreadToken` so any parent
-        // `useNavBadgeSync` `refreshSupportUnread()` triggered in the SAME synchronous `cs.buyer` /
-        // `all.visible` dispatch reserves its token first and never self-poisons this batch.
-        await Promise.resolve()
-        if (!isStillValid()) return
-      }
-      batchStartUnreadToken = beginSupportUnreadRequest()
-      unreadToken = batchStartUnreadToken
-
-      const firstPage = await listSupportInbox({
-        channel,
-        status,
-        unreadOnly,
-        q: debouncedQuery || undefined,
-        limit: PAGE_LIMIT,
-      })
+      // Yield one microtask before reserving `batchStartUnreadToken` so any parent
+      // `useNavBadgeSync` `refreshSupportUnread()` triggered in the SAME synchronous mount or
+      // `cs.buyer` / `all.visible` dispatch reserves its token first and never self-poisons.
+      await Promise.resolve()
       if (!isStillValid()) return
 
       if (!background) {
+        // R6-03: Bounded foreground stale check — never commit a foreground page whose unread
+        // snapshot was already invalidated by a newer unread summary (e.g. switching to unreadOnly
+        // while the last unread item was read elsewhere and summary dropped 1 -> 0).
+        let fgFirstPage: UnifiedInboxResponse | null = null
+        for (let fgAttempt = 0; fgAttempt <= MAX_STALE_FG_RETRIES; fgAttempt += 1) {
+          batchStartUnreadToken = beginSupportUnreadRequest()
+          startUnreadDecreaseEpoch = getSupportUnreadDecreaseEpoch()
+          unreadToken = batchStartUnreadToken
+          batchStartSummary = null
+          batchPeakUnread = null
+
+          const candidatePage = await listSupportInbox({
+            channel,
+            status,
+            unreadOnly,
+            q: debouncedQuery || undefined,
+            limit: PAGE_LIMIT,
+          })
+          if (!isStillValid()) return
+          batchStartSummary = { ...candidatePage.unreadSummary }
+          batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, candidatePage.unreadSummary)
+
+          if (!isUnreadSnapshotStale()) {
+            fgFirstPage = candidatePage
+            break
+          }
+          // We are about to refetch foreground page 1 directly; clear any coalesced deferred trigger.
+          deferredBackgroundRefreshRef.current = false
+        }
+
         foregroundLoadingRef.current = false
+        if (!fgFirstPage) {
+          deferredBackgroundRefreshRef.current = false
+          setErrorState({ sessionKey: reqSessionKey, message: '会话状态已更新，请点击重试刷新列表' })
+          return
+        }
+
         refreshEpochRef.current += 1
-        syncSupportUnreadSummary(firstPage.unreadSummary, reqSessionKey, unreadToken)
+        syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
         const nextInboxState: ScopedInboxState = {
           sessionKey: reqSessionKey,
           queryKey: reqQueryKey,
-          items: firstPage.items,
-          nextCursor: firstPage.nextCursor,
-          hasMore: firstPage.hasMore,
+          items: fgFirstPage.items,
+          nextCursor: fgFirstPage.nextCursor,
+          hasMore: fgFirstPage.hasMore,
           loadedPages: 1,
         }
         inboxStateRef.current = nextInboxState
@@ -577,6 +653,21 @@ export default function SupportPage() {
         return
       }
 
+      batchStartUnreadToken = beginSupportUnreadRequest()
+      startUnreadDecreaseEpoch = getSupportUnreadDecreaseEpoch()
+      unreadToken = batchStartUnreadToken
+
+      const firstPage = await listSupportInbox({
+        channel,
+        status,
+        unreadOnly,
+        q: debouncedQuery || undefined,
+        limit: PAGE_LIMIT,
+      })
+      if (!isStillValid()) return
+
+      batchStartSummary = { ...firstPage.unreadSummary }
+      batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, firstPage.unreadSummary)
       if (abortIfStaleBatch()) return
 
       // Background reconciliation (R1-03, R1-04, R2-02..05, R3-01..03, R4-01..02):
@@ -657,6 +748,7 @@ export default function SupportPage() {
           cursor: prevCursor,
         })
         if (!isStillValid()) return
+        batchPeakUnread = mergePeakUnreadSummary(batchPeakUnread, nextPage.unreadSummary)
         if (abortIfStaleBatch()) return
 
         const beforeLen = combinedItems.length
@@ -762,6 +854,7 @@ export default function SupportPage() {
     beginSupportUnreadRequest,
     captureVisibleAnchors,
     evictOnAccessError,
+    getSupportUnreadDecreaseEpoch,
     isSupportUnreadRequestStale,
     setBottomSpacerPx,
     setHasNewActivity,
