@@ -663,7 +663,15 @@ export default function SupportPage() {
       bgSeq = ++backgroundSeqRef.current
       backgroundInFlightRef.current = true
       trailingBackgroundRefreshRef.current = false
-      effectiveMinPages = Math.max(requestedMinPages, pendingBackgroundMinPagesRef.current)
+      const startUnresolved = unresolvedManualReconcileRef.current
+      const matchingStartUnresolvedMinPages =
+        startUnresolved
+        && startUnresolved.sessionKey === reqSessionKey
+        && startUnresolved.queryKey === reqQueryKey
+        && startUnresolved.refreshEpoch === refreshEpochRef.current
+          ? startUnresolved.minPages
+          : 0
+      effectiveMinPages = Math.max(requestedMinPages, pendingBackgroundMinPagesRef.current, matchingStartUnresolvedMinPages)
       pendingBackgroundMinPagesRef.current = 0
       effectiveReportLoadMoreError = requestedReportLoadMoreError || pendingBackgroundReportLoadMoreErrorRef.current
       pendingBackgroundReportLoadMoreErrorRef.current = false
@@ -853,6 +861,31 @@ export default function SupportPage() {
       }
       return false
     }
+    const getMatchingUnresolvedForFailure = (): { minPages: number } | null => {
+      if (!background) return null
+      const unresolved = unresolvedManualReconcileRef.current
+      const snapNow = inboxStateRef.current
+      if (
+        !unresolved
+        || !snapNow
+        || snapNow.sessionKey !== reqSessionKey
+        || snapNow.queryKey !== reqQueryKey
+        || snapNow.hasMore
+        || unresolved.sessionKey !== reqSessionKey
+        || unresolved.queryKey !== reqQueryKey
+        || unresolved.refreshEpoch !== refreshEpochRef.current
+      ) {
+        return null
+      }
+      const latestStore = useAppStore.getState().supportUnreadSummary
+      const needsReconcile =
+        hasAnyUnreadDecrease(latestStore, snapNow.snapshotFirstPageUnreadSummary)
+        || Boolean(snapNow.snapshotHasUnfetchedTopArrival)
+        || snapshotInvalidationSeqRef.current > reconciledInvalidationSeqRef.current
+        || hasSupportUnreadDecreasedSince(snapNow.snapshotUnreadToken)
+        || hasSupportUnreadDecreasedSinceCommitVersion(snapNow.snapshotCommitVersion)
+      return needsReconcile ? { minPages: unresolved.minPages } : null
+    }
     const abortIfStaleBatch = (): boolean => {
       if (!background) return false
       // R3-01 / R4-02 / R5-01 / R5-02 / R6-01 / R6-02 / R7-01 / R7-02 / R10-02 / R11-01 / R12-01:
@@ -884,21 +917,28 @@ export default function SupportPage() {
         trailingBackgroundRefreshRef.current = true
         pendingBackgroundMinPagesRef.current = Math.max(pendingBackgroundMinPagesRef.current, effectiveMinPages)
         if (effectiveReportLoadMoreError) pendingBackgroundReportLoadMoreErrorRef.current = true
-      } else if (effectiveReportLoadMoreError) {
-        const retryMinPages = Math.max(
-          effectiveMinPages,
-          inboxStateRef.current?.sessionKey === reqSessionKey && inboxStateRef.current?.queryKey === reqQueryKey
-            ? inboxStateRef.current.loadedPages
-            : 1,
-        )
-        const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
-        reconcileRetryStateRef.current = nextRetryState
-        setReconcileRetryState(nextRetryState)
-        setLoadMoreErrorState({
-          sessionKey: reqSessionKey,
-          queryKey: reqQueryKey,
-          message: '会话状态已更新，请点击重试同步列表',
-        })
+      } else {
+        const unresolvedFailure = getMatchingUnresolvedForFailure()
+        if (effectiveReportLoadMoreError || unresolvedFailure) {
+          if (unresolvedFailure) {
+            unresolvedManualReconcileRef.current = null
+          }
+          const retryMinPages = Math.max(
+            effectiveMinPages,
+            unresolvedFailure?.minPages ?? 0,
+            inboxStateRef.current?.sessionKey === reqSessionKey && inboxStateRef.current?.queryKey === reqQueryKey
+              ? inboxStateRef.current.loadedPages
+              : 1,
+          )
+          const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
+          reconcileRetryStateRef.current = nextRetryState
+          setReconcileRetryState(nextRetryState)
+          setLoadMoreErrorState({
+            sessionKey: reqSessionKey,
+            queryKey: reqQueryKey,
+            message: '会话状态已更新，请点击重试同步列表',
+          })
+        }
       }
       return true
     }
@@ -1162,6 +1202,14 @@ export default function SupportPage() {
         return
       }
 
+      const prevUnresolved = unresolvedManualReconcileRef.current
+      const hadMatchingUnresolved =
+        prevUnresolved !== null
+        && prevUnresolved.sessionKey === reqSessionKey
+        && prevUnresolved.queryKey === reqQueryKey
+        && prevUnresolved.refreshEpoch === refreshEpochRef.current
+      const inheritedUnresolvedMinPages = hadMatchingUnresolved ? prevUnresolved.minPages : 0
+
       staleBackgroundRetriesRef.current = 0
       refreshEpochRef.current += 1
       observedSnapshotPeakRef.current = null
@@ -1183,17 +1231,18 @@ export default function SupportPage() {
       setLoadMoreErrorState(null)
       reconcileRetryStateRef.current = null
       setReconcileRetryState(null)
-      // R14-02 / R17-01 / R19-04: If a later page OR external unread summary exceeded page 1's unread
+      // R14-02 / R17-01 / R19-04 / R20-01: If a later page OR external unread summary exceeded page 1's unread
       // count while reaching the end of the cursor range (`!combinedHasMore`), a brand-new conversation
       // arrived above page 1 during the batch. Schedule a trailing refresh immediately so the new
       // top conversation is never stranded behind a hidden "加载更多" button, preserving both requested
       // pagination depth and error-reporting/retry ownership across chained user-triggered reconciliations!
       if (!combinedHasMore && hasUnfetchedTopArrival) {
         trailingBackgroundRefreshRef.current = true
-        if (activeLoadMoreTokenRef.current !== null || effectiveReportLoadMoreError) {
+        if (activeLoadMoreTokenRef.current !== null || effectiveReportLoadMoreError || hadMatchingUnresolved) {
           pendingBackgroundMinPagesRef.current = Math.max(
             pendingBackgroundMinPagesRef.current,
             effectiveMinPages,
+            inheritedUnresolvedMinPages,
             activeLoadMoreTokenRef.current !== null ? prevLatest.loadedPages + 1 : fetchedPages,
           )
           pendingBackgroundReportLoadMoreErrorRef.current = true
@@ -1270,23 +1319,31 @@ export default function SupportPage() {
       }
       if (!background) {
         setErrorState({ sessionKey: reqSessionKey, message: getApiErrorMessage(err, '列表加载失败') })
-      } else if (effectiveReportLoadMoreError) {
-        // R18-02: Preserve retryable reconciliation depth independently of cursor availability so
-        // failed top reconciliations still offer an explicit retry action when `hasMore` is false.
-        const retryMinPages = Math.max(
-          effectiveMinPages,
-          inboxStateRef.current?.sessionKey === reqSessionKey && inboxStateRef.current?.queryKey === reqQueryKey
-            ? inboxStateRef.current.loadedPages
-            : 1,
-        )
-        const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
-        reconcileRetryStateRef.current = nextRetryState
-        setReconcileRetryState(nextRetryState)
-        setLoadMoreErrorState({
-          sessionKey: reqSessionKey,
-          queryKey: reqQueryKey,
-          message: getApiErrorMessage(err, '加载更多失败，请重试'),
-        })
+      } else {
+        // R18-02 / R20-01: Preserve retryable reconciliation depth independently of cursor availability
+        // whenever a user-triggered reconciliation OR a concurrent background refresh covering an
+        // unresolved manual intent fails while an exhausted snapshot still needs reconciliation.
+        const unresolvedFailure = getMatchingUnresolvedForFailure()
+        if (effectiveReportLoadMoreError || unresolvedFailure) {
+          if (unresolvedFailure) {
+            unresolvedManualReconcileRef.current = null
+          }
+          const retryMinPages = Math.max(
+            effectiveMinPages,
+            unresolvedFailure?.minPages ?? 0,
+            inboxStateRef.current?.sessionKey === reqSessionKey && inboxStateRef.current?.queryKey === reqQueryKey
+              ? inboxStateRef.current.loadedPages
+              : 1,
+          )
+          const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }
+          reconcileRetryStateRef.current = nextRetryState
+          setReconcileRetryState(nextRetryState)
+          setLoadMoreErrorState({
+            sessionKey: reqSessionKey,
+            queryKey: reqQueryKey,
+            message: getApiErrorMessage(err, '加载更多失败，请重试'),
+          })
+        }
       }
     } finally {
       if (background && reqGen === queryGenRef.current && bgSeq === backgroundSeqRef.current) {
@@ -1651,11 +1708,14 @@ export default function SupportPage() {
         const latestEffectivePeak = activeObservedPeakOnError
           ? mergePeakUnreadSummary(storeLatestEffectivePeak, activeObservedPeakOnError)
           : storeLatestEffectivePeak
+        // R20-02: Evaluate ONLY outstanding unreconciled invalidation / unfetched top arrivals
+        // against `latest` (via `isSnapshotInvalidatedByUnread(latest)` which checks
+        // `snapshotInvalidationSeqRef > reconciledInvalidationSeqRef`), never historical
+        // `snapshotInvalidationSeqRef !== startInvalidationSeq` already reconciled by a newer commit.
         const needsReconcileRetry =
           isSnapshotInvalidatedByUnread(latest)
           || Boolean(latest.snapshotHasUnfetchedTopArrival)
           || hasAnyUnreadDecrease(latestEffectivePeak, latest.snapshotFirstPageUnreadSummary)
-          || snapshotInvalidationSeqRef.current !== startInvalidationSeq
         if (needsReconcileRetry) {
           const retryMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
           const nextRetryState = { sessionKey: reqSessionKey, queryKey: reqQueryKey, minPages: retryMinPages }

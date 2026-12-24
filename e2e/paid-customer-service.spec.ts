@@ -9854,10 +9854,17 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
     releaseSummary1Hold!()
     await expect.poll(() => releaseSummary2Hold !== null).toBe(true)
 
-    // Release old manual FIRST (43) -> list stays at 42 while summary #2 is still held
+    // Release old manual FIRST (43) -> explicitly await HTTP response completion & render settle (R20-03)!
     stage = 'fresh'
+    const manualResPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/support/inbox') && res.url().includes('cursor='),
+    )
     releaseManualHold!()
-    await page.waitForTimeout(80)
+    const manualRes = await manualResPromise
+    await manualRes.finished()
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    )
     await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
     await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(0)
 
@@ -10005,6 +10012,322 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
     releaseSummary1Hold?.()
     releaseSummary2Hold?.()
     releaseManualHold?.()
+    await ctx.close()
+  }
+})
+
+test('Phase 2 PR 5 R21: concurrent all.visible 500 preserves retry ownership for unresolved manual intent and obsolete manual 500 after clean recovery suppresses stale error', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 } })
+  const page = await ctx.newPage()
+
+  const userProfile = {
+    id: 6221,
+    email: 'pr5-r21@test.local',
+    nickname: 'R20并发失败与过期500测试买家',
+    role: 'user',
+    status: 'active',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6221, role: 'user', sid: 'sid-pr5-r21', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261224-R21-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R21-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 101_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  const baseTs = Date.UTC(2026, 11, 24, 17, 0, 0)
+  const base42 = Array.from({ length: 42 }, (_, i) => makeRow(700 + i, `R21项 ${i}`, baseTs - i * 60_000))
+  const row101 = makeRow(101, 'R21首条101', baseTs + 120_000)
+  const row102 = makeRow(102, 'R21新到102', baseTs + 180_000)
+  const row103 = makeRow(103, 'R21再新到103', baseTs + 240_000)
+  const ds43Initial = [row101, ...base42]
+  const ds42Mid = [row102, row101, ...base42.slice(0, 40)]
+  const ds43Rebound = [row103, row102, row101, ...base42.slice(0, 40)]
+
+  let scenario: 'r2001_concurrent_500' | 'r2002_obsolete_500' = 'r2001_concurrent_500'
+  let stage = 'init'
+  let summaryTotal = 43
+  let releaseManualHold: (() => void) | null = null
+  let releaseConcurrentBg500: (() => void) | null = null
+  let postRetryFirstCursor: number | null | undefined = undefined
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({
+          json: { preSalesUnread: 0, afterSalesUnread: summaryTotal, platformTicketUnread: 0, totalUnread: summaryTotal },
+        })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+        const decoded = decodeBackendCursor(cursor)
+
+        if (stage === 'init') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43Initial, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+        if (decoded?.id === 738 && releaseManualHold === null) {
+          await new Promise<void>((res) => {
+            releaseManualHold = res
+          })
+          if (scenario === 'r2002_obsolete_500') {
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '过期手动500' } } })
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43Initial, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+        if (stage === 'bg42') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds42Mid, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+            },
+          })
+        }
+        if (stage === 'concurrent_500' && !cursor) {
+          stage = 'fresh'
+          await new Promise<void>((res) => {
+            releaseConcurrentBg500 = res
+          })
+          return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '并发后台500' } } })
+        }
+        if (postRetryFirstCursor === undefined) {
+          postRetryFirstCursor = decoded?.id ?? null
+        }
+        return route.fulfill({
+          json: {
+            ...sliceBackend(ds43Rebound, cursor, limit),
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1) R20-01: Stale manual settles on exhausted 42-row snapshot -> all.visible commits summary 43
+    //    while concurrent bg inbox is held -> bg fails 500 -> explicit retry button recovers 43 rows!
+    scenario = 'r2001_concurrent_500'
+    stage = 'init'
+    summaryTotal = 43
+    releaseManualHold = null
+    releaseConcurrentBg500 = null
+    postRetryFirstCursor = undefined
+
+    const initSum1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([initSum1, expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1)])
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+    stage = 'hold_manual'
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseManualHold !== null).toBe(true)
+
+    stage = 'bg42'
+    summaryTotal = 42
+    const bgSum1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await bgSum1
+    await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+
+    // Release stale manual response strictly BEFORE all.visible!
+    const manualResPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/support/inbox') && res.url().includes('cursor='),
+    )
+    releaseManualHold!()
+    const manualRes = await manualResPromise
+    await manualRes.finished()
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    )
+
+    // Dispatch all.visible: summary commits 43 while concurrent bg inbox is held!
+    stage = 'concurrent_500'
+    summaryTotal = 43
+    const sum43 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await sum43
+    await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+    await expect.poll(() => releaseConcurrentBg500 !== null).toBe(true)
+
+    // Release concurrent bg inbox as HTTP 500 -> MUST show error & retry button!
+    const bg500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseConcurrentBg500!()
+    await bg500
+
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+    await expect(page.getByRole('alert')).toContainText('并发后台500')
+    const retryBtn = page.getByTestId('support-inbox-retry-reconcile')
+    await expect(retryBtn).toBeVisible()
+
+    postRetryFirstCursor = undefined
+    await retryBtn.click()
+    await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+    await expect(page.getByTestId('support-inbox-retry-reconcile')).toHaveCount(0)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(postRetryFirstCursor, 'R20-01: retry button must start from top').toBeNull()
+
+    // 2) R20-02: Obsolete manual HTTP 500 after clean 43-row recovery MUST NOT resurrect error/retry!
+    await page.goto('about:blank')
+    scenario = 'r2002_obsolete_500'
+    stage = 'init'
+    summaryTotal = 43
+    releaseManualHold = null
+    postRetryFirstCursor = undefined
+
+    const initSum2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.goto('/support?unreadOnly=true')
+    await Promise.all([initSum2, expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1)])
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+    stage = 'hold_manual'
+    await page.getByTestId('support-inbox-load-more').click()
+    await expect.poll(() => releaseManualHold !== null).toBe(true)
+
+    stage = 'bg42'
+    summaryTotal = 42
+    const bgSum2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await bgSum2
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+
+    // Subsequent clean refresh reconciles all 43 rows headed by #103
+    stage = 'fresh'
+    summaryTotal = 43
+    const freshSum2 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await freshSum2
+    await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+
+    // Release obsolete manual request as HTTP 500 -> MUST stay clean (0 alerts, 0 retry buttons)!
+    const obsolete500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseManualHold!()
+    const obsoleteRes = await obsolete500
+    await obsoleteRes.finished()
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    )
+    await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+    await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(page.getByTestId('support-inbox-retry-reconcile')).toHaveCount(0)
+  } finally {
+    releaseManualHold?.()
+    releaseConcurrentBg500?.()
     await ctx.close()
   }
 })
