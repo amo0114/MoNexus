@@ -3,8 +3,9 @@
 - **Change**: `openspec/changes/add-cs-read-receipts-and-im-inbox`
 - **Branch**: `feat/cs-unified-inbox-ui`
 - **Base (`origin/develop`)**: `ff3c917b56550a0c5897c4c4a883f67e64dcb13e` (includes merged PR #512, PR #514, PR #515, PR #516, and Dependabot PR #513)
-- **Verified Round 1 Code Commit SHA**: `018db211214abf097c2e9ab2a472225fea5711cf`
-- **Status**: Ready for Round 1 independent review (`Astra`)
+- **Verified Round 1 Code Commit SHA**: `018db211214abf097c2e9ab2a472225fea5711cf` (fixed Round 1 HEAD `c17ef996dfc8b1ac6129dca1f8b0741dae0376b2`)
+- **Verified Round 2 Code Commit SHA**: `55096941b3a9e55cf475ae27e7388e0e5a856a6a`
+- **Status**: Ready for Round 2 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -38,9 +39,38 @@ Implements `tasks.md` items `5.1`–`5.2` (Phase 2 Unified Inbox Frontend — pu
    - `src/pages/SupportPage.test.tsx`: 5 component tests covering unified inbox default load + channel unread badges + avatars/prefixes/cues, legacy `?tab=pre-sales` + cursor load-more + debounced search + filter sheet, scrolled-down `cs.buyer` anchor restoration + clickable "有新消息" pill + zero false positive on read-receipt sync, `Profiler` Commit #1 account-switch isolation (including search box input!), and `403` stale-row eviction.
    - `e2e/paid-customer-service.spec.ts`: updated PR 3 test step 4 to mock `/api/support/inbox`, and added dedicated `Phase 2 PR 5` Chromium E2E verifying unified multi-channel rendering, real pixel scroll anchoring (`<= 1.5px` shift) + clickable `有新消息` pill on realtime arrival, cursor pagination, channel tab switching, business-field search + clear, and compact filter sheet apply + reset.
 
+## Round 1 Review Closure (`REQUEST_CHANGES`: 5 P1 · 3 P2 → Round 2 Fixes)
+
+| Finding | Severity | Root Cause & Round 2 Fix (`55096941`) | Regression Coverage |
+|---|---|---|---|
+| R1-01 | P1 | Delayed background refresh could restore rows after pagination 403/401/404. Added unified `evictOnAccessError` invalidating `queryGenRef`, `backgroundSeqRef`, `refreshEpochRef`, and `loadMoreTokenRef` while clearing `inboxStateRef`, `pendingAnchorRef`, `loadingMore`, and `hasNewActivity`. | `SupportPage.test.tsx` (`R2 P1-01`) |
+| R1-02 | P1 | Background sync collided with in-flight foreground search/channel switch (reconciling against old query or leaving stuck skeleton on 500). Added `queryKey` identity on `ScopedInboxState`, decoupled `backgroundSeqRef` from `queryGenRef`, deferred/coalesced background refreshes while `foregroundLoadingRef` is true, and updated `inboxStateRef` synchronously before dispatching deferred refreshes. | `SupportPage.test.tsx` (`R2 P1-02`) |
+| R1-03 | P1 | Delayed page-2 response under `unreadOnly=true` resurrected already-read rows and regressed `unreadSummary` (`45 -> 46`). Added monotonic `beginSupportUnreadRequest()` + `supportUnreadAppliedSeq` gating in `appStore.ts`, `refreshEpochRef` stale-pagination rejection + 1-shot fresh refetch in `SupportPage.tsx`, and multi-page fresh revalidation (`preserveTail = false`) for filtered views (`unreadOnly || status !== 'all'`). | `appStore.test.ts` (monotonic unread), `SupportPage.test.tsx` (`R2 P1-03`), `inboxReconciliation.test.ts` |
+| R1-04 | P1 | >1 full page of brand-new arrivals (e.g. 21) created a permanent pagination gap when stitching `fresh` + `prevItems` with `prevNextCursor`. Added `isFreshRangeContinuousWithPrev` (ignoring upward-bumped existing rows as false overlaps), cursor gap-bridging loop up to `MAX_BACKGROUND_FETCH_PAGES = 6` in `SupportPage.tsx`, and safe `discontinuousReset` fallback using `fresh.nextCursor`. | `inboxReconciliation.test.ts`, `SupportPage.test.tsx` (`R2 P1-04`), Chromium E2E `Phase 2 PR 5 R2` (67/67 reachable) |
+| R1-05 | P1 | Mark-read removal under `unreadOnly=true` shifted every surviving row `-1` index, causing anchor rejection (`-69px` jump) and false `有新消息` pill. Replaced index-only heuristic with content-based `isRowPromotedByActivity`, removal-safe `pickSurvivingScrollAnchor(candidates, prevItems, nextItems)`, and `detectNewActivityAboveAnchor` ignoring upward index shifts and older page-2 rows sliding up. | `inboxReconciliation.test.ts`, `SupportPage.test.tsx` (`R2 P1-05`), Chromium E2E `Phase 2 PR 5 R2` (`<= 1.5px` shift, 0 false pill) |
+| R1-06 | P2 | Stale `loadMore` from a prior filter ran unconditional `finally` and unlocked a newer in-flight `loadMore`. Added `loadMoreTokenRef` / `activeLoadMoreTokenRef` ownership guard in `finally`. | `SupportPage.test.tsx` (`R2 P2-06`) |
+| R1-07 | P2 | Search `q` and browser URL diverged on clear and SPA history navigation. Added bidirectional URL `q` sync (`parseInboxSearchParam`, `lastSyncedUrlQRef`, `updateUrlParams({ q })`, and clearing `q` on account switch). | `inboxReconciliation.test.ts`, `SupportPage.test.tsx` (`R2 P2-07`), Chromium E2E `Phase 2 PR 5 R2` (live `popstate` + `goBack`) |
+| R1-08 | P2 | Switching accounts while `InboxFilterSheet` was open with unsaved draft kept Radix exiting portal in `document.body` during 190ms exit animation. Keyed `<InboxFilterSheet key={...currentSessionKey} />` so React synchronously unmounts the prior portal and draft on Commit #1. | `SupportPage.test.tsx` (`R2 P2-08`, `Profiler` + `document.body` Commit #1 check), Chromium E2E `Phase 2 PR 5 R2` |
+
 ## Verification Ledger
 
-### Bound to Round 1 Code SHA `018db211214abf097c2e9ab2a472225fea5711cf` (Node v22.23.1, npm 10.9.8)
+### Bound to Round 2 Code SHA `55096941b3a9e55cf475ae27e7388e0e5a856a6a` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..55096941` | 0 | Clean |
+| `git diff --exit-code origin/develop..55096941 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run` (full frontend Vitest suite) | 0 | **322/322 files, 2,875/2,875 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (13.6s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **6/6 passed** (2 specs × 3 repeats, 3.0–3.1s each) |
+
+### Bound to Round 1 Code SHA `018db211214abf097c2e9ab2a472225fea5711cf` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
