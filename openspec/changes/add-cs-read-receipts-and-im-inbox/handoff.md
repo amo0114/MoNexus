@@ -8,8 +8,9 @@
 - **Verified Round 3 Code Commit SHA**: `3b7e44ab539565750957705d3ae6d05b71ff4cfe` (fixed Round 3 HEAD `cf16f4c8e1fe0819ce27a48ae0d46859ed6b8a24`)
 - **Verified Round 4 Code Commit SHA**: `8bf003a52c5da2831152742d80ab6971937d98d3` (fixed Round 4 HEAD `51c2948684f8380cf0efc38facc871788da43de8`)
 - **Verified Round 5 Code Commit SHA**: `f2247f4a139f052361e0d1317c8eb205ad904789` (fixed Round 5 HEAD `5336f154f219aae206905e3d7cbdb362fcb4d308`)
-- **Verified Round 6 Code Commit SHA**: `525d69e843cdf86dd3eeebe0160f78decae96b5a`
-- **Status**: Ready for Round 6 independent review (`Astra`)
+- **Verified Round 6 Code Commit SHA**: `525d69e843cdf86dd3eeebe0160f78decae96b5a` (fixed Round 6 HEAD `ef259ed0d1061f2f7a55ee9dde8062eb2fe7d49f`)
+- **Verified Round 7 Code Commit SHA**: `b7f1f3837316e551c1e5d68f933899e8ce515486`
+- **Status**: Ready for Round 7 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -99,9 +100,35 @@ Round 4's pure arrival stream (`R4-02`, both 390ms/1250ms and 185ms/550ms), `R4-
 | R5-02 | P1 | Aggregate unread decrease heuristics missed `+1 arrival & -1 read` cancelling out to an identical total (`47 -> 47`) in `unreadOnly=true`. Yielded one microtask before reserving `batchStartUnreadToken` (so same-tick parent `useNavBadgeSync` never self-poisons the batch) and made `unreadOnly=true` reject ANY `isSupportUnreadRequestStale(batchStartUnreadToken)` unconditionally (while `unreadOnly=false` / `status=active` continues making uninterrupted forward progress under `R4-02`). Removed now-unused `supportUnreadDecreaseEpoch` from `appStore.ts`. | `SupportPage.test.tsx` (`R6 R5-01 & R5-02`), Chromium E2E `Phase 2 PR 5 R5` (`R5-02` `47 -> 47` + trailing 500) |
 | R5-03 | P1 | Chromium's native CSS Scroll Anchoring (`overflow-anchor: auto`) fought manual bottom-spacer shrinking on wheel-up (`101px` vs `25px`, `77px` vs `1px`) and `loadMore` spacer reset (`163px` -> `-203px`). Disabled native scroll anchoring on `document.documentElement` while `SupportPage` is mounted (restoring prior value on unmount) and on `[data-testid="support-page"]`. | `SupportPage.test.tsx` (`overflowAnchor` mount/unmount), Chromium E2E `Phase 2 PR 5 R5` (`R5-03` real `mouse.wheel` `-25` / `-1` & `R5-03b` 138px spacer + `loadMore`) |
 
+## Round 6 Review Closure (`REQUEST_CHANGES`: 3 P1 → Round 7 Fixes)
+
+All 3 Round 5 findings (`R5-01`–`R5-03`) plus `R4-01`, `R4-02`, and `R3-01`–`R3-04` were verified closed in Round 6; Round 7 resolves all 3 Round 6 findings (`R6-01`–`R6-03`):
+
+| Finding | Severity | Root Cause & Round 7 Fix (`b7f1f383`) | Regression Coverage |
+|---|---|---|---|
+| R6-01 | P1 | Unconditional token rejection on `unreadOnly=true` starved 7-page refresh under a 14-event pure arrival stream (`160 -> 174`). Unified `isUnreadSnapshotStale()` tracks `batchStartSummary`, `batchPeakUnread`, and `supportUnreadDecreaseEpoch` (restored in `appStore.ts`): under `unreadOnly=true`, pure arrival streams where zero counters decreased and the active channel's unread count strictly increased relative to `batchStartSummary` commit forward progress mid-stream, while same-total `+1/-1` cancellations (`47 -> 47`, `R5-02`) and all decreases (`R5-01`) remain strictly rejected. | `SupportPage.test.tsx` (`R7 R6-01`), Chromium E2E `Phase 2 PR 5 R7` (`R6-01`, 140/160 rows, 185ms/page, 550ms arrival stream) |
+| R6-02 | P1 | Removing unread-decrease detection allowed stale `status=active` background page 2 to expand 20 -> 40 rows with stale unread badge `1` after summary dropped `1 -> 0`. Unified `isUnreadSnapshotStale()` now rejects confirmed unread decreases (`getSupportUnreadDecreaseEpoch() !== startUnreadDecreaseEpoch` or `hasAnyUnreadDecrease(batchPeakUnread, latest)`) on ALL views (including `status=active` and `all`), while still allowing pure arrival streams (`R4-02`) to make uninterrupted forward progress. | `appStore.test.ts` (`getSupportUnreadDecreaseEpoch`), `SupportPage.test.tsx` (`R7 R6-02`), Chromium E2E `Phase 2 PR 5 R7` (`R6-02`, trailing 500) |
+| R6-03 | P1 | Foreground `loadInbox()` committed `firstPage.items` directly without checking unread snapshot freshness, admitting already-read row 25 when toggling to `unreadOnly=true` while summary dropped `1 -> 0`. Extended the 1-microtask same-tick coordination and `isUnreadSnapshotStale()` check with bounded refetch (`MAX_STALE_FG_RETRIES = 2`) to foreground `loadInbox()`, falling back cleanly to `ErrorState` if retries fail or remain stale (never admitting stale rows and never leaving a stuck skeleton). | `SupportPage.test.tsx` (`R7 R6-03`), Chromium E2E `Phase 2 PR 5 R7` (`R6-03`, retry 500 renders clean `ErrorState` with 0 stale rows) |
+
 ## Verification Ledger
 
-### Bound to Round 6 Code SHA `525d69e843cdf86dd3eeebe0160f78decae96b5a` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 7 Code SHA `b7f1f3837316e551c1e5d68f933899e8ce515486` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..b7f1f383` | 0 | Clean |
+| `git diff --exit-code origin/develop..b7f1f383 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run` (full frontend Vitest suite) | 0 | **322/322 files, 2,885/2,885 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (13.2s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **15/15 passed** (5 specs × 3 repeats, 0 flakes) |
+
+### Bound to Round 6 Code SHA `525d69e843cdf86dd3eeebe0160f78decae96b5a` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
