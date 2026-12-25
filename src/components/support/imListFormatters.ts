@@ -1,5 +1,6 @@
 import { BUSINESS_TIME_ZONE } from '../../utils/datetime'
-import type { PreSalesBuyerListItem, TicketSummary } from '../../types/support'
+import { categoryLabel } from './supportLabels'
+import type { PreSalesBuyerListItem, TicketSummary, UnifiedInboxItem } from '../../types/support'
 
 export interface ImStatusPrefix {
   label: '已介入' | '等待人工' | '待确认' | '已关闭'
@@ -105,4 +106,36 @@ export function getPreSalesStatusPrefix(
   if (conv.status === 'closed') return { label: '已关闭', tone: 'muted' }
   if (conv.receptionStatus === 'waiting_human') return { label: '等待人工', tone: 'warning' }
   return null
+}
+
+/**
+ * Returns at most ONE priority status prefix for a unified inbox row across pre-sales, after-sales, and platform.
+ */
+export function getUnifiedInboxStatusPrefix(
+  item: Pick<UnifiedInboxItem, 'channel' | 'status' | 'escalatedAt' | 'receptionStatus'>,
+): ImStatusPrefix | null {
+  if (item.channel === 'pre_sales') {
+    if (item.status === 'closed') return { label: '已关闭', tone: 'muted' }
+    if (item.receptionStatus === 'waiting_human') return { label: '等待人工', tone: 'warning' }
+    return null
+  }
+  if (item.status === 'closed') return { label: '已关闭', tone: 'muted' }
+  if (item.escalatedAt) return { label: '已介入', tone: 'warning' }
+  if (item.status === 'resolved') return { label: '待确认', tone: 'success' }
+  if (item.channel === 'after_sales' && item.receptionStatus === 'waiting_human') {
+    return { label: '等待人工', tone: 'warning' }
+  }
+  return null
+}
+
+/** Resolve single-line public preview fallback for a unified inbox row. */
+export function resolveUnifiedInboxPreview(item: UnifiedInboxItem): string {
+  const raw = item.lastMessage?.preview?.trim()
+  if (raw) return raw
+  if (item.lastMessage?.hasAttachments) return '[图片]'
+  if (item.lastMessage) return '[消息]'
+  if (item.channel === 'pre_sales') {
+    return item.sourceProduct ? `商品：${item.sourceProduct.name}` : '店铺售前咨询'
+  }
+  return `${categoryLabel(item.category ?? 'other')} · ${item.businessNo}`
 }

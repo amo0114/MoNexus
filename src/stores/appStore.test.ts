@@ -10,12 +10,17 @@ const getUnreadCount = vi.fn()
 vi.mock('../api/notifications', () => ({
   getUnreadCount: (...args: unknown[]) => getUnreadCount(...args),
 }))
+const getSupportUnreadSummary = vi.fn()
+vi.mock('../api/support', () => ({
+  getSupportUnreadSummary: (...args: unknown[]) => getSupportUnreadSummary(...args),
+}))
 vi.mock('../api/registry', () => ({
   getConfigRegistry: vi.fn(async () => ({ capabilities: {} })),
 }))
 
 import { isQuietFeedback, useAppStore } from './appStore'
 import { useAuthStore } from './authStore'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { AuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 
@@ -411,5 +416,179 @@ describe('mobile feedback routing', () => {
     expect(state.adminNavDrawerOpen).toBe(false)
     expect(state.panelNavHasPending).toBe(false)
     expect(state.adminNavHasPending).toBe(false)
+  })
+})
+
+describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P1-03)', () => {
+  it('prevents older inbox/pagination responses and older refreshSupportUnread responses from overwriting newer totals', async () => {
+    useAuthStore.setState({ user: userA as never, sessionId: 'sid-a', isLoggedIn: true, authEpoch: 1 })
+    const scopeA = getAuthSessionScopeKey(useAuthStore.getState())
+
+    // 1) Page-2 pagination begins (token1), then newer background refresh begins (token2) and finishes with 45.
+    const token1 = useAppStore.getState().beginSupportUnreadRequest()
+    const token2 = useAppStore.getState().beginSupportUnreadRequest()
+    expect(useAppStore.getState().isSupportUnreadRequestStale(token1)).toBe(false)
+    useAppStore.getState().syncSupportUnreadSummary(
+      { preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 },
+      scopeA,
+      token2,
+    )
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
+    expect(useAppStore.getState().isSupportUnreadRequestStale(token1)).toBe(true)
+    expect(useAppStore.getState().isSupportUnreadRequestStale(token2)).toBe(false)
+
+    // Delayed token1 arrives with stale 46 -> MUST BE REJECTED!
+    useAppStore.getState().syncSupportUnreadSummary(
+      { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 },
+      scopeA,
+      token1,
+    )
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(45)
+
+    // 2) Independent refreshSupportUnread() marks an earlier pagination token stale and tracks
+    // seq-scoped unread decreases & non-increasing commits (R2-01 / R5-02 / R6-02 / R7-01).
+    const tokenBeforeRefresh = useAppStore.getState().beginSupportUnreadRequest()
+    getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 46,
+      platformTicketUnread: 0,
+      totalUnread: 46,
+    })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(46)
+    expect(useAppStore.getState().isSupportUnreadRequestStale(tokenBeforeRefresh)).toBe(true)
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSince(tokenBeforeRefresh)).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(tokenBeforeRefresh, 'all')).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(tokenBeforeRefresh, 'after_sales')).toBe(false)
+
+    // Same-tick earlier refreshSupportUnread() (seq < batchToken) resolving LATER with a same-total
+    // 46 -> 46 commit MUST NOT self-poison `batchToken`, while STILL advancing `supportUnreadCommitVersion` (R9-01)!
+    const commitVersionBeforeEarlier = useAppStore.getState().getSupportUnreadCommitVersion()
+    const earlierSameTickRefresh = deferred<{
+      preSalesUnread: number
+      afterSalesUnread: number
+      platformTicketUnread: number
+      totalUnread: number
+    }>()
+    getSupportUnreadSummary.mockImplementationOnce(() => earlierSameTickRefresh.promise)
+    const earlierPending = useAppStore.getState().refreshSupportUnread()
+    const batchToken = useAppStore.getState().beginSupportUnreadRequest()
+    earlierSameTickRefresh.resolve({
+      preSalesUnread: 0,
+      afterSalesUnread: 46,
+      platformTicketUnread: 0,
+      totalUnread: 46,
+    })
+    await earlierPending
+    expect(useAppStore.getState().isSupportUnreadRequestStale(batchToken)).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(false)
+    expect(useAppStore.getState().getSupportUnreadCommitVersion()).toBe(commitVersionBeforeEarlier + 1)
+
+    // Same-total 46 -> 46 commit strictly AFTER `batchToken` (e.g. +1 arrival & -1 read) MUST trip
+    // `hasSupportUnreadNonIncreasingSince(batchToken, 'all')` even if followed by 46 -> 47 (R7-01).
+    getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 46,
+      platformTicketUnread: 0,
+      totalUnread: 46,
+    })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSince(batchToken)).toBe(false)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'after_sales')).toBe(true)
+
+    getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 47,
+      platformTicketUnread: 0,
+      totalUnread: 47,
+    })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(47)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
+
+    const commitVersionBeforeDrop = useAppStore.getState().getSupportUnreadCommitVersion()
+    getSupportUnreadSummary.mockResolvedValueOnce({
+      preSalesUnread: 0,
+      afterSalesUnread: 43,
+      platformTicketUnread: 0,
+      totalUnread: 43,
+    })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(43)
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSince(batchToken)).toBe(true)
+    expect(useAppStore.getState().hasSupportUnreadDecreasedSinceCommitVersion(commitVersionBeforeDrop)).toBe(true)
+    expect(useAppStore.getState().hasSupportUnreadNonIncreasingSince(batchToken, 'all')).toBe(true)
+
+    // 3) Concurrent refreshSupportUnread() starts before a newer inbox sync applies 44 -> delayed refresh (45) MUST BE REJECTED!
+    const slowRefresh = deferred<{
+      preSalesUnread: number
+      afterSalesUnread: number
+      platformTicketUnread: number
+      totalUnread: number
+    }>()
+    getSupportUnreadSummary.mockImplementationOnce(() => slowRefresh.promise)
+    const pendingRefresh = useAppStore.getState().refreshSupportUnread()
+
+    const token3 = useAppStore.getState().beginSupportUnreadRequest()
+    useAppStore.getState().syncSupportUnreadSummary(
+      { preSalesUnread: 0, afterSalesUnread: 44, platformTicketUnread: 0, totalUnread: 44 },
+      scopeA,
+      token3,
+    )
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(44)
+
+    slowRefresh.resolve({ preSalesUnread: 0, afterSalesUnread: 45, platformTicketUnread: 0, totalUnread: 45 })
+    await pendingRefresh
+    expect(useAppStore.getState().supportUnreadSummary.totalUnread).toBe(44)
+
+    // 4) R12-01: hasSupportUnreadCommittedBelowSince detects a post-token commit strictly below
+    //    a candidate summary (even after a rebound restores the store count!), while never flagging
+    //    unchanged 46 -> 46 calibration or strictly increasing arrival streams.
+    const tAnchor = useAppStore.getState().beginSupportUnreadRequest()
+    const summary46 = { preSalesUnread: 0, afterSalesUnread: 46, platformTicketUnread: 0, totalUnread: 46 }
+    const summary47 = { preSalesUnread: 0, afterSalesUnread: 47, platformTicketUnread: 0, totalUnread: 47 }
+    getSupportUnreadSummary.mockResolvedValueOnce(summary46)
+    await useAppStore.getState().refreshSupportUnread()
+    // Unchanged 46 vs 46 is NOT below 46
+    expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary46)).toBe(false)
+    // Pure arrival 46 -> 47 is NOT below 46
+    getSupportUnreadSummary.mockResolvedValueOnce(summary47)
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary46)).toBe(false)
+    // Candidate 47 vs intervening commit 46 (followed by rebound 47) IS detected as strictly below!
+    expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary47)).toBe(true)
+
+    // 5) R22-01 / R23-01: isSupportUnreadRefreshInFlight reflects active effective (non-superseded)
+    //    and queued trailing refreshes per session scope, and supportUnreadRefreshSettledVersion
+    //    increments even when a summary response is discarded or fails with HTTP 500.
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
+    const heldSummary = deferred<{
+      preSalesUnread: number
+      afterSalesUnread: number
+      platformTicketUnread: number
+      totalUnread: number
+    }>()
+    getSupportUnreadSummary.mockImplementationOnce(() => heldSummary.promise)
+    const settledBefore1 = useAppStore.getState().supportUnreadRefreshSettledVersion
+    const pendingInFlight = useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(true)
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight('other-scope')).toBe(false)
+    // A newer inbox sync supersedes the held summary -> already dead/non-effective before resolving!
+    const newerToken = useAppStore.getState().beginSupportUnreadRequest()
+    useAppStore.getState().syncSupportUnreadSummary(summary47, scopeA, newerToken)
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
+    heldSummary.resolve(summary46)
+    await pendingInFlight
+    expect(useAppStore.getState().supportUnreadRefreshSettledVersion).toBe(settledBefore1 + 1)
+
+    // Failed summary (HTTP 500) also bumps supportUnreadRefreshSettledVersion on completion.
+    const settledBefore2 = useAppStore.getState().supportUnreadRefreshSettledVersion
+    getSupportUnreadSummary.mockRejectedValueOnce({ response: { status: 500 } })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
+    expect(useAppStore.getState().supportUnreadRefreshSettledVersion).toBe(settledBefore2 + 1)
+
+    await flush()
   })
 })

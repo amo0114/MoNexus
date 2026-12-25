@@ -99,6 +99,53 @@ export interface SupportUnreadSummary {
   totalUnread: number
 }
 
+export type InboxChannelFilter = 'all' | 'pre_sales' | 'after_sales' | 'platform'
+export type InboxStatusFilter = 'all' | 'active' | 'closed'
+export type InboxItemChannel = 'pre_sales' | 'after_sales' | 'platform'
+export type InboxSourceType = 'pre_sales' | 'support'
+
+export interface UnifiedInboxOrderSummary {
+  id: number
+  orderNo: string | null
+  productName: string | null
+}
+
+export interface UnifiedInboxItem {
+  key: string
+  sourceType: InboxSourceType
+  sourceId: number
+  channel: InboxItemChannel
+  businessNo: string
+  routePath: string
+  title: string
+  subtitle: string | null
+  merchantId: number | null
+  merchantName: string | null
+  merchantAvatarUrl: string | null
+  requesterRole: RequesterRole | null
+  category: string | null
+  subject: string | null
+  order: UnifiedInboxOrderSummary | null
+  sourceProduct: PreSalesProductBrief | null
+  status: 'open' | 'grace' | 'waiting_requester' | 'resolved' | 'closed'
+  receptionStatus: ReceptionStatus | string
+  escalatedAt: string | null
+  closedAt: string | null
+  graceCloseAt: string | null
+  createdAt: string
+  lastVisibleActivityAt: string
+  unreadCount: number
+  lastMessage: PreSalesLastMessagePreview | SupportLastMessagePreview | null
+  readByCounterparty: boolean | null
+}
+
+export interface UnifiedInboxResponse {
+  items: UnifiedInboxItem[]
+  nextCursor: string | null
+  hasMore: boolean
+  unreadSummary: SupportUnreadSummary
+}
+
 export interface MerchantUnreadSummary {
   preSalesUnread: number
   afterSalesUnread: number

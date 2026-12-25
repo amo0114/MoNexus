@@ -3,6 +3,8 @@ import type {
   AdminTicket,
   AdminTicketSummary,
   AppealOutcome,
+  InboxChannelFilter,
+  InboxStatusFilter,
   OpenOrderConversationContext,
   Page,
   Person,
@@ -10,6 +12,7 @@ import type {
   RequesterTicket,
   SupportUnreadSummary,
   TicketSummary,
+  UnifiedInboxResponse,
 } from '../types/support'
 
 function form(fields: Record<string, string | number | boolean | undefined>, files: File[]) {
@@ -23,6 +26,28 @@ const idem = (key: string) => ({ headers: { 'Idempotency-Key': key } })
 
 export async function getSupportUnreadSummary(): Promise<SupportUnreadSummary> {
   const { data } = await api.get<SupportUnreadSummary>('/support/unread-summary')
+  return data
+}
+
+export interface SupportInboxQuery {
+  channel?: InboxChannelFilter
+  status?: InboxStatusFilter
+  unreadOnly?: boolean
+  q?: string
+  limit?: number
+  cursor?: string
+}
+
+export async function listSupportInbox(params: SupportInboxQuery = {}): Promise<UnifiedInboxResponse> {
+  const query: Record<string, string | number> = {}
+  if (params.channel) query.channel = params.channel
+  if (params.status) query.status = params.status
+  if (params.unreadOnly) query.unreadOnly = 'true'
+  const cleanedQ = params.q?.replace(/\u0000/g, '').trim()
+  if (cleanedQ) query.q = cleanedQ
+  if (params.limit !== undefined) query.limit = params.limit
+  if (params.cursor) query.cursor = params.cursor
+  const { data } = await api.get<UnifiedInboxResponse>('/support/inbox', { params: query })
   return data
 }
 
