@@ -24,8 +24,9 @@
 - **Verified Round 19 Code Commit SHA**: `0ebe37824222dc217ecb526911ea8f0f35333bc9` (fixed Round 19 HEAD `328c90560fc6b368a624692f2d4fdea46455352f`)
 - **Verified Round 20 Code Commit SHA**: `92bf6ba9a28b8ff882b9ba18d1d6c121a5003b6a` (`7b9ccb18` fixes + `92bf6ba9` StrictMode-idempotent R9/R10 E2E init handlers; fixed Round 20 HEAD `ea8db1280d9c293a033fa37587bb831f156b8439`)
 - **Verified Round 21 Code Commit SHA**: `fbfb606da55a09fee2b8d9fa444b7a4024254865` (fixed Round 21 HEAD `b1514071ab34a8fefd35ff44a4813cabaf57f74f`)
-- **Verified Round 22 Code Commit SHA**: `89e01ddda6f7dfb896986638351a310af28b1844`
-- **Status**: Ready for Round 22 independent review (`Astra`)
+- **Verified Round 22 Code Commit SHA**: `89e01ddda6f7dfb896986638351a310af28b1844` (fixed Round 22 HEAD `ca6133b1be3c42c38f190e1adb28f416c8a57331`)
+- **Verified Round 23 Code Commit SHA**: `aaf5ac30ed995d85720e24736ff832f82d6f6742`
+- **Status**: Ready for Round 23 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–4 of 6)
 
@@ -261,9 +262,31 @@ All 4 original Round 19 findings (`R19-01`–`R19-04`, incl. strict-order 200 & 
 | R21-02 | P2 | When an obsolete manual pagination request failed HTTP 500 against a newer exhausted 42-row snapshot while an overlapping `all.visible` refresh held both summary (`43`) and concurrent inbox (`500`), `loadMoreInternal`'s `catch` suppressed the obsolete error without recording latent `unresolvedManualReconcileRef`, causing the subsequent summary commit (`43`) and concurrent inbox 500 to lose retry ownership. Added `recordUnresolvedManualIntent(...)` in `loadMoreInternal`'s `catch` `else` branch (symmetric with the `try` path), preserving zero-alert suppression after clean recovery (`R20-02`) while retaining latent manual intent if the overlapping refresh proves behind and fails. | `SupportPage.test.tsx` (`R22 R21-01, R21-02 & R21-03` Part 2), Chromium E2E `Phase 2 PR 5 R22` (`r2102`) |
 | R21-03 | P2 | When an explicit `重试同步` button was already visible (`reconcileRetryStateRef`) and a subsequent automatic refresh committed an incomplete intermediate exhausted snapshot (page 1 = `42`, pages 2–3 = `43`, `hasMore=false`) whose automatically chained top refresh failed HTTP 500, the intermediate commit cleared `reconcileRetryStateRef` without carrying existing retry ownership or `minPages` into the chained trailing refresh. Inherited matching `reconcileRetryStateRef` ownership and depth at background start, inside the pagination loop, across incomplete intermediate commit chaining (and already-coalesced trailing refreshes), and in the exhausted-snapshot summary effect; retry clears cleanly once reconciliation succeeds. | `SupportPage.test.tsx` (`R22 R21-01, R21-02 & R21-03` Parts 3 & 4 clean control), Chromium E2E `Phase 2 PR 5 R22` (`r2103`) |
 
+### Round 22 Findings Closed (in `aaf5ac30ed995d85720e24736ff832f82d6f6742`)
+
+| Finding | Severity | Root Cause & Fix | Regression Coverage |
+|---|---|---|---|
+| R22-01 | P2 | After a clean 43-row reconciliation already satisfied a superseded manual pagination request, the obsolete manual HTTP 500 (and its `try` 200 OK twin when `next === latest`) still unconditionally called `recordUnresolvedManualIntent(...)`, causing a later unrelated passive `all.visible` refresh (`43 -> 44`, inbox 500) to inherit ownership and surface an unsolicited alert + `重试同步` button. Added session-scoped `isSupportUnreadRefreshInFlight(expectedSessionKey)` to `appStore.ts`, gated `recordUnresolvedManualIntent(...)` in `loadMoreInternal`'s `catch` on active overlapping refresh/summary (`hasOverlappingRefresh`) and in `try` on `hasOverlappingRefresh || hasAnyUnreadDecrease(next.unreadSummary, latest.snapshotFirstPageUnreadSummary)`, and tagged overlapping-only latent intent (`overlappingOnly: true`) so it clears automatically once the overlapping refresh and summary settle without an arrival (while still surviving when bg fails before a held summary 43 commits). | `appStore.test.ts` (Part 5), `SupportPage.test.tsx` (`R23 R22-01` 4 sub-scenarios: `reject_500`, `resolve_200`, transient `overlappingOnly` cleanup, and reversed `R21-02` order control), Chromium E2E `Phase 2 PR 5 R23` (`reject_500` & `resolve_200`) |
+
 ## Verification Ledger
 
-### Bound to Round 22 Code SHA `89e01ddda6f7dfb896986638351a310af28b1844` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+### Bound to Round 23 Code SHA `aaf5ac30ed995d85720e24736ff832f82d6f6742` (Node v22.23.1, npm 10.9.8, OpenSpec 2.1.0)
+
+| Check / Command | Exit Code | Result |
+|---|---|---|
+| `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
+| `git diff --check origin/develop..aaf5ac30` | 0 | Clean |
+| `git diff --exit-code origin/develop..aaf5ac30 -- server/ src/components/support/supportLabels.ts src/utils/datetime.ts .github/` | 0 | Zero `server/` or forbidden file changes |
+| `npm run check:migrations` | 0 | Migration safety passed (2/2) |
+| `npm run test:architecture` | 0 | 23/23 passed (FE-01..FE-03 & static cycles) |
+| `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
+| `eslint --max-warnings 0` on all 10 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `npm run build` | 0 | `tsc -b` + `vite build` passed |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **322/322 files, 2,906/2,906 tests passed** |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 1 PR 3" --retries=0` | 0 | 1/1 passed (19.7s) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 5" --repeat-each=3 --retries=0` | 0 | **63/63 passed** (21 specs × 3 repeats, 0 flakes, 5.5m) |
+
+### Bound to Round 22 Code SHA `89e01ddda6f7dfb896986638351a310af28b1844` (Historical)
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
