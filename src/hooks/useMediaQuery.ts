@@ -31,3 +31,8 @@ export function useIsMobileViewport(): boolean {
 export function useIsDesktopViewport(): boolean {
   return useMediaQuery('(min-width: 1024px)')
 }
+
+/** Shared Tailwind xl breakpoint (1280px), wide desktop = 3-column workspace at or above it. */
+export function useIsWideDesktopViewport(): boolean {
+  return useMediaQuery('(min-width: 1280px)')
+}

@@ -23,6 +23,8 @@ export interface ImConversationRowProps {
   unreadCount?: number | null
   /** Strictly true only for eligible merchant channels when latest own message was read by shop. */
   showReadCue?: boolean
+  /** Highlight row as the currently selected thread inside the desktop workspace left rail. */
+  active?: boolean
 }
 
 /**
@@ -44,6 +46,7 @@ export default function ImConversationRow({
   preview,
   unreadCount,
   showReadCue = false,
+  active = false,
 }: ImConversationRowProps) {
   const unreadBadge = formatUnreadBadge(unreadCount)
   const relativeTime = formatImRelativeTime(activityAt)
@@ -53,8 +56,21 @@ export default function ImConversationRow({
   return (
     <Link
       to={to}
+      onClick={(e) => {
+        // P2-02: Re-clicking the already-active conversation in the desktop workspace rail
+        // keeps the current URL query (e.g. `?productId=...`), router state, and unsent draft intact.
+        if (active && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+          e.preventDefault()
+        }
+      }}
       data-testid={testId}
-      className="flex items-center gap-3 px-3.5 py-3 sm:px-4 hover:bg-[color-mix(in_srgb,var(--color-primary)_4%,transparent)] focus-visible:outline-none focus-visible:bg-[color-mix(in_srgb,var(--color-primary)_6%,transparent)] transition-colors"
+      aria-current={active ? 'page' : undefined}
+      data-active={active ? 'true' : undefined}
+      className={`flex items-center gap-3 px-3.5 py-3 sm:px-4 border-l-2 transition-colors focus-visible:outline-none focus-visible:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] ${
+        active
+          ? 'border-l-[var(--color-primary)] bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)]'
+          : 'border-l-transparent hover:bg-[color-mix(in_srgb,var(--color-primary)_4%,transparent)]'
+      }`}
     >
       <ConversationAvatar
         kind={avatarKind}

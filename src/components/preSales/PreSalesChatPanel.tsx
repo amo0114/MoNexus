@@ -86,6 +86,7 @@ import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
 import { PreSalesServiceInfoDialog } from './PreSalesContextRail'
 import type { PreSalesCandidateProduct } from '../../hooks/usePreSalesEntry'
+import type { WorkspaceAccessRevocation } from '../support/SupportWorkspaceContext'
 import type { PreSalesBuyerDetail, PreSalesBuyerMessage } from '../../types/support'
 
 const PRE_SALES_BODY_MAX = 2000
@@ -330,6 +331,20 @@ export interface PreSalesChatPanelProps {
   onSyncSnapshotChange?: (snapshot: PreSalesPanelSyncSnapshot) => void
   /** Exposes the panel's single idempotent switch handler to the desktop right rail. */
   switchProductActionRef?: React.MutableRefObject<(() => void) | null>
+  /** Lock panel and message list to flex parent height inside desktop multi-column workspace. */
+  fillWorkspaceHeight?: boolean
+  /** Notifies mounted desktop workspace rail after read/send/status/switch mutations. */
+  onThreadActivity?: () => void
+  /** Notifies desktop workspace layout when this thread encounters 401/403/404 access revocation (P1-02). */
+  onThreadAccessRevoked?: (opts: { sessionKey: string | null; status?: number; message: string }) => void
+  /** Notifies workspace layout when detail load succeeds so any prior path-level revocation can clear. */
+  onThreadAuthorized?: (sessionKey: string | null) => void
+  /** Workspace-level access revocation (e.g. inbox 401/403/404) forcing synchronous cache eviction (P1-02). */
+  externalAccessRevocation?: WorkspaceAccessRevocation | null
+  /** Synchronous check for active workspace-level revocation (P1-R2-01). */
+  isExternalWorkspaceRevoked?: (sessionKey: string | null) => boolean
+  /** Monotonic counter incremented when a previously active workspace revocation explicitly recovers. */
+  externalRecoverySeq?: number
 }
 
 /**
@@ -363,9 +378,17 @@ export default function PreSalesChatPanel({
   onConversationCreated,
   onSyncSnapshotChange,
   switchProductActionRef,
+  fillWorkspaceHeight = false,
+  onThreadActivity,
+  onThreadAccessRevoked,
+  onThreadAuthorized,
+  externalAccessRevocation = null,
+  isExternalWorkspaceRevoked,
+  externalRecoverySeq = 0,
 }: PreSalesChatPanelProps) {
   const showToast = useAppStore((s) => s.showToast)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
+  const modalOpen = useAppStore((s) => s.modalDepth > 0)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
 
   const [detailState, setDetailState] = useState<{
@@ -420,8 +443,9 @@ export default function PreSalesChatPanel({
   const effectiveUltraStickyMode: 'full' | 'disclosure-only' | 'none' = isUltraCompactKeyboard
     ? ultraStickyMode
     : 'none'
-  const panelMinHeightClass = isUltraCompactKeyboard
-    ? 'min-h-0 overflow-y-auto'
+  const isWorkspaceHeightLocked = fillWorkspaceHeight && !mobileImmersive
+  const panelMinHeightClass = isUltraCompactKeyboard || isWorkspaceHeightLocked
+    ? 'min-h-0 overflow-y-auto overscroll-contain'
     : isViewportLocked
       ? 'min-h-0 overflow-hidden'
       : 'min-h-min'
@@ -660,8 +684,20 @@ export default function PreSalesChatPanel({
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    const minH = isUltraCompactKeyboard ? 30 : mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
-    const maxH = isUltraCompactKeyboard ? 34 : mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
+    const minH = isUltraCompactKeyboard
+      ? 30
+      : mobileImmersive
+        ? (keyboardOpen ? 40 : 44)
+        : isWorkspaceHeightLocked
+          ? 48
+          : 64
+    const maxH = isUltraCompactKeyboard
+      ? 34
+      : mobileImmersive
+        ? (keyboardOpen ? 88 : 110)
+        : isWorkspaceHeightLocked
+          ? 104
+          : 132
     if (draft.length === 0) {
       el.style.height = `${minH}px`
       return
@@ -669,15 +705,22 @@ export default function PreSalesChatPanel({
     el.style.height = 'auto'
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
-  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard, isInitialLoading])
+  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard, isWorkspaceHeightLocked, isInitialLoading])
 
-  const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
+  const evictFatal = useCallback((
+    targetNo: string | null,
+    sessionKey: string | null,
+    message: string,
+    opts?: { notifyWorkspace?: boolean; status?: number },
+  ) => {
     visitGenRef.current += 1
     loadReqRef.current += 1
+    lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
     pendingBgSyncReasonRef.current = 'none'
     reconcilingRef.current = false
+    detailRef.current = null
     detailCommitSeqRef.current += 1
     sendIntent.current.reset()
     switchIntent.current.reset()
@@ -693,9 +736,39 @@ export default function PreSalesChatPanel({
     setServiceInfoOpen(false)
     setDetailState(null)
     setErrorState({ conversationNo: targetNo, sessionKey, message, fatal: true })
-  }, [])
+    if (opts?.notifyWorkspace !== false && targetNo) {
+      onThreadAccessRevoked?.({ sessionKey, status: opts?.status, message })
+    }
+  }, [onThreadAccessRevoked])
+
+  // P1-02 / P1-R2-01: Track active workspace-level revocation synchronously so subsequent
+  // realtime/visibility syncs and in-flight detail loads never restore chat or advance `/read`
+  // until the workspace inbox explicitly recovers for the same session.
+  const externalAccessRevocationRef = useRef(externalAccessRevocation)
+  externalAccessRevocationRef.current = externalAccessRevocation
+  const isWorkspaceRevoked = useCallback((sessionKey: string | null) => {
+    if (isExternalWorkspaceRevoked?.(sessionKey)) return true
+    const rev = externalAccessRevocationRef.current
+    return Boolean(rev && rev.scope === 'workspace' && rev.sessionKey === sessionKey)
+  }, [isExternalWorkspaceRevoked])
+
+  // P1-02: Propagate workspace-level inbox access revocation (401/403/404) synchronously to this panel.
+  const handledExternalRevocationIdRef = useRef(0)
+  useEffect(() => {
+    if (!externalAccessRevocation || externalAccessRevocation.scope !== 'workspace') return
+    if (externalAccessRevocation.sessionKey !== currentSessionKey) return
+    if (externalAccessRevocation.id <= handledExternalRevocationIdRef.current) return
+    handledExternalRevocationIdRef.current = externalAccessRevocation.id
+    evictFatal(conversationNo, currentSessionKey, externalAccessRevocation.message, {
+      notifyWorkspace: false,
+      status: externalAccessRevocation.status,
+    })
+  }, [externalAccessRevocation, currentSessionKey, conversationNo, evictFatal])
 
   const isThreadBottomActuallyVisible = useCallback((el: HTMLDivElement): boolean => {
+    // P1-03: Never advance /read while an open modal, context drawer, or aria-hidden/inert overlay occludes the chat.
+    if (useAppStore.getState().modalDepth > 0) return false
+    if (typeof document !== 'undefined' && el.closest('[aria-hidden="true"], [inert]')) return false
     const nearInnerBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
     if (!nearInnerBottom) return false
 
@@ -717,6 +790,16 @@ export default function PreSalesChatPanel({
       // P2-02 + P1-R2-03: require strict positive 2D overlap (both X and Y) with visualViewport
       // and all clipping ancestors so offscreen or horizontally panned-away threads never advance /read.
       if (!hasPositive2DViewportIntersection(sentinel, sentinelRect)) return false
+      if (typeof document !== 'undefined' && typeof document.elementsFromPoint === 'function') {
+        const sampleX = (Math.max(scrollRect.left, 0) + Math.min(scrollRect.right, window.innerWidth)) / 2
+        const sampleY = Math.min(scrollRect.bottom - 4, Math.max(scrollRect.top + 4, sentinelRect.top - 4))
+        if (Number.isFinite(sampleX) && Number.isFinite(sampleY) && sampleX >= 0 && sampleY >= 0) {
+          const hit = document.elementsFromPoint(sampleX, sampleY)[0]
+          if (hit && (hit.classList.contains('modal-overlay') || hit.closest('[role="dialog"], [role="alertdialog"]'))) {
+            return false
+          }
+        }
+      }
       const activeStickyMode = ultraStickyModeRef.current
       if (activeStickyMode !== 'none') {
         // R3-02 + R4-01 + R6-01: when ultra-compact sticky top & bottom bars are active, exclude regions
@@ -749,6 +832,7 @@ export default function PreSalesChatPanel({
   }, [])
 
   const advanceReadCursorIfVisible = useCallback((targetNo: string, nextDetail: PreSalesBuyerDetail, reqSessionKey: string | null, reqVisitGen: number) => {
+    if (isWorkspaceRevoked(reqSessionKey)) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const maxId = maxMessageIdOf(nextDetail.messages)
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
@@ -765,13 +849,43 @@ export default function PreSalesChatPanel({
           && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
         ) {
           void refreshSupportUnread()
+          onThreadActivity?.()
         }
       })
-      .catch(() => {
+      .catch((err) => {
         // Keep monotonic cursor conservative on transient failure; allow retry next sync.
         if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (
+          (status === 401 || status === 403 || status === 404)
+          && mountedRef.current
+          && visitGenRef.current === reqVisitGen
+          && activeConvNoRef.current === targetNo
+          && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        ) {
+          evictFatal(
+            targetNo,
+            reqSessionKey,
+            getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+            { status },
+          )
+        }
       })
-  }, [getActiveScrollContainer, isThreadBottomActuallyVisible, refreshSupportUnread])
+  }, [evictFatal, getActiveScrollContainer, isThreadBottomActuallyVisible, isWorkspaceRevoked, onThreadActivity, refreshSupportUnread])
+
+  // P1-03: Re-check real 2D read visibility as soon as an occluding drawer/modal unmounts.
+  const prevModalOpenRef = useRef(modalOpen)
+  useEffect(() => {
+    const wasModalOpen = prevModalOpenRef.current
+    prevModalOpenRef.current = modalOpen
+    if (wasModalOpen && !modalOpen) {
+      checkReadVisibilityRef.current()
+      if (typeof requestAnimationFrame !== 'undefined') {
+        const rafId = requestAnimationFrame(() => checkReadVisibilityRef.current())
+        return () => cancelAnimationFrame(rafId)
+      }
+    }
+  }, [modalOpen])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
@@ -826,6 +940,9 @@ export default function PreSalesChatPanel({
     const source = opts?.source ?? 'realtime'
     const reqVisitGen = visitGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    // P1-R2-01: While workspace-level inbox access is revoked for this session, never re-fetch
+    // conversation details or advance `/read` until the inbox explicitly recovers.
+    if (isWorkspaceRevoked(reqSessionKey)) return
     const currentDetail = detailRef.current
     const hasActiveDetail = Boolean(currentDetail && currentDetail.conversationNo === targetNo)
 
@@ -866,6 +983,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     const clearIfOwnedLoad = () => {
       if (inFlightLoadRef.current?.reqId === reqId) {
@@ -883,6 +1001,7 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       commitDetailSnapshot(targetNo, reqSessionKey, fetched, { incremental: isIncremental, fetchStartSeq })
       setErrorState(null)
+      onThreadAuthorized?.(reqSessionKey)
       const bufferedReason = pendingBgSyncReasonRef.current
       if (bufferedReason !== 'none') {
         pendingBgSyncReasonRef.current = 'none'
@@ -898,7 +1017,12 @@ export default function PreSalesChatPanel({
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || status === 403 || status === 404) {
         pendingBgSyncReasonRef.current = 'none'
-        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'))
+        evictFatal(
+          targetNo,
+          reqSessionKey,
+          getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+          { status },
+        )
         return
       }
       const stillMissingDetail = !detailRef.current || detailRef.current.conversationNo !== targetNo
@@ -927,28 +1051,56 @@ export default function PreSalesChatPanel({
         }
       }
     }
-  }, [conversationNo, commitDetailSnapshot, evictFatal])
+  }, [conversationNo, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, onThreadAuthorized])
 
   useEffect(() => {
     if (!conversationNo) return
+    if (isWorkspaceRevoked(currentSessionKey)) {
+      const rev = externalAccessRevocationRef.current
+      evictFatal(conversationNo, currentSessionKey, rev?.message ?? '无权查看客服消息列表', {
+        notifyWorkspace: false,
+        status: rev?.status,
+      })
+      return
+    }
     void loadDetail()
-  }, [conversationNo, currentSessionKey, loadDetail])
+  }, [conversationNo, currentSessionKey, loadDetail, isWorkspaceRevoked, evictFatal])
+
+  // P1-R2-01: Reload cleanly only after the workspace inbox explicitly recovers in the same session.
+  const prevRecoveryRef = useRef<{ sessionKey: string | null; conversationNo: string | null; seq: number }>({
+    sessionKey: currentSessionKey,
+    conversationNo,
+    seq: externalRecoverySeq,
+  })
+  useEffect(() => {
+    const prev = prevRecoveryRef.current
+    prevRecoveryRef.current = { sessionKey: currentSessionKey, conversationNo, seq: externalRecoverySeq }
+    if (
+      conversationNo
+      && prev.sessionKey === currentSessionKey
+      && prev.conversationNo === conversationNo
+      && externalRecoverySeq > prev.seq
+      && !isWorkspaceRevoked(currentSessionKey)
+    ) {
+      void loadDetail()
+    }
+  }, [externalRecoverySeq, currentSessionKey, conversationNo, isWorkspaceRevoked, loadDetail])
 
   const triggerIncrementalSync = useCallback(() => {
-    if (!activeConvNoRef.current) return
+    if (!activeConvNoRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     void loadDetail({ background: true, incremental: true, source: 'realtime' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   const triggerRealtimeInvalidation = useCallback(() => {
-    if (!activeConvNoRef.current) return
+    if (!activeConvNoRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     invalidationGenRef.current += 1
     void loadDetail({ background: true, incremental: true, source: 'realtime' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   const triggerDegradedPoll = useCallback(() => {
-    if (!activeConvNoRef.current || reconcilingRef.current) return
+    if (!activeConvNoRef.current || reconcilingRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     void loadDetail({ background: true, incremental: true, source: 'poll' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   useNotificationInvalidation('cs.buyer', triggerRealtimeInvalidation)
   useNotificationInvalidation('all.visible', triggerRealtimeInvalidation)
@@ -1668,6 +1820,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
     const isAuthoritativelyClosed = () =>
       Boolean(targetNo && detailRef.current?.conversationNo === targetNo && detailRef.current.status === 'closed')
     const clearDraftIfMatching = (sentBody: string) => {
@@ -1798,6 +1951,7 @@ export default function PreSalesChatPanel({
     ): Promise<
       | { outcome: 'committed' }
       | { outcome: 'closed' }
+      | { outcome: 'revoked' }
       | { outcome: 'unavailable' }
       | { outcome: 'existing_mismatch' }
       | { outcome: 'stale' }
@@ -1920,7 +2074,28 @@ export default function PreSalesChatPanel({
           invalidationGen: invalidationGenRef.current,
           fetchSeq: fetchSeqRef.current,
         }
-      } catch {
+      } catch (err) {
+        // P1-R2-03: For an existing conversation's reconciliation GET, route 401 / permission 403 / 404
+        // into unified fatal eviction (clearing chat, drawer, local uncertain bubble, and left-rail row)
+        // while keeping network / 5xx / EMAIL_VERIFICATION_REQUIRED on idempotent reconciliation retry.
+        if (pendingSend.op === 'message' && pendingSend.conversationNo) {
+          if (!owns()) return { outcome: 'failed' }
+          const errStatus = (err as { response?: { status?: number } })?.response?.status
+          const errCode = getApiErrorCode(err)
+          if (
+            errStatus === 401
+            || errStatus === 404
+            || (errStatus === 403 && errCode !== 'EMAIL_VERIFICATION_REQUIRED')
+          ) {
+            evictFatal(
+              pendingSend.conversationNo,
+              reqSessionKey,
+              getApiErrorMessage(err, errStatus === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+              { status: errStatus },
+            )
+            return { outcome: 'revoked' }
+          }
+        }
         // P1-R10-01: any failed reconciliation (e.g. 503 on entry or detail GET) MUST persist
         // `requiresReconcileBeforeReplay` so scrolling the disclosure banner back into view
         // never bypasses re-verification with a direct POST.
@@ -1965,7 +2140,7 @@ export default function PreSalesChatPanel({
           setSending(false)
           return
         }
-        if (rec.outcome === 'committed' || rec.outcome === 'closed') {
+        if (rec.outcome === 'committed' || rec.outcome === 'closed' || rec.outcome === 'revoked') {
           sendingRef.current = false
           setSending(false)
           return
@@ -2170,6 +2345,7 @@ export default function PreSalesChatPanel({
           onConversationCreated?.(created)
         }
         void refreshSupportUnread()
+        onThreadActivity?.()
       } else {
         const key = replayIdempotencyKey ?? sendIntent.current.for({
           visitGen: reqVisitGen,
@@ -2197,6 +2373,7 @@ export default function PreSalesChatPanel({
         if (hadNewer) triggerIncrementalSync()
         scrollThreadToBottom()
         void refreshSupportUnread()
+        onThreadActivity?.()
       }
     } catch (err) {
       if (!owns()) return
@@ -2205,7 +2382,7 @@ export default function PreSalesChatPanel({
       // R2-04: always handle fatal auth/404 eviction BEFORE checking authoritative closed state
       // so a late 404/403/401 is never swallowed by a concurrent realtime `closed` transition.
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
-        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'))
+        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'), { status })
         return
       }
       if (isAuthoritativelyClosed()) {
@@ -2266,7 +2443,7 @@ export default function PreSalesChatPanel({
           setLocalOutgoing(null)
           return
         }
-        if (rec.outcome === 'committed' || rec.outcome === 'closed') return
+        if (rec.outcome === 'committed' || rec.outcome === 'closed' || rec.outcome === 'revoked') return
         if (rec.outcome === 'unavailable') {
           markLocalUncertain('当前售前咨询资格不可用', nextPending.attemptedDisclosureVersions)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
@@ -2315,6 +2492,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setSwitchingProduct(true)
     try {
@@ -2325,14 +2503,33 @@ export default function PreSalesChatPanel({
       switchIntent.current.reset()
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: switchFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast('已切换当前咨询商品', 'success')
     } catch (err) {
       if (!owns()) return
-      showToast(getApiErrorMessage(err, '切换商品失败，请稍后重试'), 'error')
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      const message = getApiErrorMessage(err, '切换商品失败，请稍后重试')
+      if (status === 401 || (status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED')) {
+        evictFatal(targetNo, reqSessionKey, message, { status })
+        return
+      }
+      if (status === 404) {
+        // P1-02: Distinguish target-product 404 (keep conversation & re-verify live detail) from
+        // conversation 404 (evict immediately across center pane, drawer, and left rail).
+        if (code === 'PRODUCT_NOT_FOUND' || /商品/.test(message)) {
+          showToast(message, 'error')
+          void loadDetail({ background: true })
+          return
+        }
+        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '售前会话不存在或无权查看'), { status })
+        return
+      }
+      showToast(message, 'error')
     } finally {
       if (owns()) setSwitchingProduct(false)
     }
-  }, [candidateProduct, switchingProduct, commitDetailSnapshot, triggerIncrementalSync, showToast])
+  }, [candidateProduct, switchingProduct, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, loadDetail, triggerIncrementalSync, onThreadActivity, showToast])
 
   useEffect(() => {
     if (!switchProductActionRef) return
@@ -2354,6 +2551,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setHandoffBusy(true)
     try {
@@ -2362,9 +2560,21 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: handoffFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast(updated.handoffApplied === false ? '当前已由人工客服接待或排队中' : '已转人工客服，请稍候', 'info')
     } catch (err) {
       if (!owns()) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+        evictFatal(
+          targetNo,
+          reqSessionKey,
+          getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权操作该售前会话'),
+          { status },
+        )
+        return
+      }
       showToast(getApiErrorMessage(err, '转人工失败，请稍后重试'), 'error')
     } finally {
       if (owns()) setHandoffBusy(false)
@@ -2381,6 +2591,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setCloseBusy(true)
     setCloseOpen(false)
@@ -2390,9 +2601,21 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: closeFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast('售前咨询已关闭', 'success')
     } catch (err) {
       if (!owns()) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+        evictFatal(
+          targetNo,
+          reqSessionKey,
+          getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权操作该售前会话'),
+          { status },
+        )
+        return
+      }
       showToast(getApiErrorMessage(err, '关闭失败'), 'error')
     } finally {
       if (owns()) setCloseBusy(false)
@@ -2604,6 +2827,8 @@ export default function PreSalesChatPanel({
       onScroll={isUltraCompactKeyboard ? () => {
         recordActiveScrollPosition()
         checkReadVisibilityRef.current()
+      } : isWorkspaceHeightLocked ? () => {
+        checkReadVisibilityRef.current()
       } : undefined}
       data-testid="presales-chat-panel"
       data-keyboard-open={keyboardOpen ? 'true' : 'false'}
@@ -2616,7 +2841,7 @@ export default function PreSalesChatPanel({
       <div
         ref={stickyTopRef}
         className={
-          effectiveUltraStickyMode === 'disclosure-only'
+          effectiveUltraStickyMode === 'disclosure-only' || isWorkspaceHeightLocked
             ? 'contents'
             : `shrink-0 bg-[var(--color-surface)] ${
                 effectiveUltraStickyMode === 'full'
@@ -2797,7 +3022,12 @@ export default function PreSalesChatPanel({
           </div>
         </header>
       ) : (
-        <header ref={headerRef} className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-5 py-[18px] min-h-[78px] lg:min-h-[82px]">
+        <header
+          ref={headerRef}
+          className={`shrink-0 flex flex-wrap items-center justify-between gap-3 ${
+            isWorkspaceHeightLocked ? 'px-4 py-2.5 min-h-[60px]' : 'px-5 py-[18px] min-h-[78px] lg:min-h-[82px]'
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div
               className="w-11 h-11 rounded-lg bg-[var(--color-primary-tint)] border border-[var(--color-primary-border-subtle)] text-[var(--color-primary)] font-bold text-base flex items-center justify-center shrink-0 select-none"
@@ -2885,7 +3115,9 @@ export default function PreSalesChatPanel({
                 ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
                 : mobileImmersive
                   ? 'px-3 pb-1.5'
-                  : 'px-5 pb-3.5'
+                  : isWorkspaceHeightLocked
+                    ? 'sticky top-0 z-10 bg-[var(--color-surface)] px-4 pb-2'
+                    : 'px-5 pb-3.5'
           }`}
           data-testid="presales-disclosure-wrap"
         >
@@ -2894,7 +3126,7 @@ export default function PreSalesChatPanel({
             aiDisclosureVersion={effectiveDisclosureVersion}
             serviceHoursText={effectiveServiceHoursText}
             hideServiceHours
-            compact={mobileImmersive}
+            compact={mobileImmersive || isWorkspaceHeightLocked}
             ultraCompact={isUltraCompactKeyboard}
             contextMode={disclosureContextMode}
             bannerRef={disclosureBannerRef}
@@ -2910,7 +3142,9 @@ export default function PreSalesChatPanel({
                 ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
                 : mobileImmersive
                   ? 'px-3 pb-1.5'
-                  : 'px-5 pb-3.5'
+                  : isWorkspaceHeightLocked
+                    ? 'px-4 pb-2'
+                    : 'px-5 pb-3.5'
           }`}
           data-testid="presales-disclosure-wrap"
         >
@@ -2965,7 +3199,7 @@ export default function PreSalesChatPanel({
             className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
               effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
             }${
-              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2.5 min-h-[60px]'
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : isWorkspaceHeightLocked ? 'px-4 py-1.5 min-h-[48px]' : 'px-5 py-2.5 min-h-[60px]'
             }`}
             data-testid="presales-switch-product-card"
           >
@@ -3027,7 +3261,7 @@ export default function PreSalesChatPanel({
             className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
               effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
             }${
-              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2 min-h-[56px]'
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : isWorkspaceHeightLocked ? 'px-4 py-1.5 min-h-[48px]' : 'px-5 py-2 min-h-[56px]'
             }`}
             data-testid="presales-inline-product-bar"
           >
@@ -3092,11 +3326,15 @@ export default function PreSalesChatPanel({
         ref={scrollRef}
         className={
           isUltraCompactKeyboard
-            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
-            : `flex-1 basis-0 ${
-                isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
+            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}relative grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
+            : `relative flex-1 basis-0 ${
+                isViewportLocked
+                  ? 'min-h-0 overscroll-contain'
+                  : isWorkspaceHeightLocked
+                    ? 'min-h-[160px] overscroll-contain'
+                    : 'min-h-[225px]'
               } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
-                mobileImmersive ? 'px-3.5 py-3.5' : 'px-5 py-5'
+                mobileImmersive ? 'px-3.5 py-3.5' : isWorkspaceHeightLocked ? 'px-4 py-3.5' : 'px-5 py-5'
               }`
         }
         onScroll={() => {
@@ -3370,7 +3608,9 @@ export default function PreSalesChatPanel({
                 ? keyboardOpen
                   ? 'gap-1.5 px-3 pt-2 pb-2'
                   : 'gap-1.5 px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]'
-                : 'gap-1.5 px-5 pt-3.5 pb-3'
+                : isWorkspaceHeightLocked
+                  ? 'gap-1 px-4 pt-2.5 pb-2.5'
+                  : 'gap-1.5 px-5 pt-3.5 pb-3'
           }`}
           data-testid="presales-composer-shell"
         >
@@ -3389,7 +3629,9 @@ export default function PreSalesChatPanel({
                     ? keyboardOpen
                       ? 'min-h-[40px] max-h-[88px] py-2 text-base leading-[22px]'
                       : 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]'
-                    : 'min-h-[64px] max-h-[132px] text-sm'
+                    : isWorkspaceHeightLocked
+                      ? 'min-h-[48px] max-h-[104px] py-2 text-sm'
+                      : 'min-h-[64px] max-h-[132px] text-sm'
               }`}
               value={draft}
               maxLength={PRE_SALES_BODY_MAX}

@@ -33,5 +33,5 @@
 
 ## 6. Phase 2 · PR 6 — Desktop Multi-Column Workspace (`feat/cs-desktop-workspace`)
 
-- [ ] 6.1 Build Telegram-Desktop-style responsive 3-column (`>=1280px`) / 2-column + drawer (`1024–1279px`) shared workspace across `/support`, `/support/:ticketNo`, and `/pre-sales/:conversationNo` with zero auto-selection on blank open
-- [ ] 6.2 Add unit and desktop/mobile Playwright E2E tests verifying deep links, keyboard/read safety, and zero auto-read on blank desktop `/support`
+- [x] 6.1 Build Telegram-Desktop-style responsive 3-column (`>=1280px`) / 2-column + drawer (`1024–1279px`) shared workspace across `/support`, `/support/:ticketNo`, and `/pre-sales/:conversationNo` with zero auto-selection on blank open
+- [x] 6.2 Add unit and desktop/mobile Playwright E2E tests verifying deep links, keyboard/read safety, and zero auto-read on blank desktop `/support`
