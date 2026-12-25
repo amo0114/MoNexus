@@ -162,6 +162,7 @@ export default function SupportPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const unreadSummary = useAppStore((s) => s.supportUnreadSummary)
+  const supportUnreadRefreshSettledVersion = useAppStore((s) => s.supportUnreadRefreshSettledVersion)
   const beginSupportUnreadRequest = useAppStore((s) => s.beginSupportUnreadRequest)
   const isSupportUnreadRequestStale = useAppStore((s) => s.isSupportUnreadRequestStale)
   const hasSupportUnreadDecreasedSince = useAppStore((s) => s.hasSupportUnreadDecreasedSince)
@@ -1975,11 +1976,7 @@ export default function SupportPage() {
     ) {
       return
     }
-    const commitVersion = getSupportUnreadCommitVersion()
-    if (commitVersion === activeInbox.snapshotCommitVersion) {
-      return
-    }
-    if (!hasAnyUnreadDecrease(unreadSummary, activeInbox.snapshotFirstPageUnreadSummary)) {
+    const clearSettledOverlappingIntentIfIdle = () => {
       const unresolvedNow = unresolvedManualReconcileRef.current
       if (
         unresolvedNow?.overlappingOnly
@@ -1988,13 +1985,23 @@ export default function SupportPage() {
         && unresolvedNow.refreshEpoch === refreshEpochRef.current
         && !trailingBackgroundRefreshRef.current
         && !isSupportUnreadRefreshInFlight(activeInbox.sessionKey)
+        && !doesSnapshotNeedTopReconcile(activeInbox)
       ) {
         unresolvedManualReconcileRef.current = null
       }
+    }
+    const commitVersion = getSupportUnreadCommitVersion()
+    if (commitVersion === activeInbox.snapshotCommitVersion) {
+      clearSettledOverlappingIntentIfIdle()
+      return
+    }
+    if (!hasAnyUnreadDecrease(unreadSummary, activeInbox.snapshotFirstPageUnreadSummary)) {
+      clearSettledOverlappingIntentIfIdle()
       return
     }
     const reconcileKey = `${activeInbox.sessionKey ?? ''}|${activeInbox.queryKey}|${activeInbox.snapshotCommitVersion}|${commitVersion}`
     if (lastExhaustedSummaryReconcileKeyRef.current === reconcileKey) {
+      clearSettledOverlappingIntentIfIdle()
       return
     }
     lastExhaustedSummaryReconcileKeyRef.current = reconcileKey
@@ -2023,7 +2030,14 @@ export default function SupportPage() {
       minPages,
       reportLoadMoreError: preserveErrorReport,
     })
-  }, [activeInbox, unreadSummary, getSupportUnreadCommitVersion, isSupportUnreadRefreshInFlight])
+  }, [
+    activeInbox,
+    unreadSummary,
+    supportUnreadRefreshSettledVersion,
+    doesSnapshotNeedTopReconcile,
+    getSupportUnreadCommitVersion,
+    isSupportUnreadRefreshInFlight,
+  ])
 
   useEffect(() => {
     void loadInbox()

@@ -6603,4 +6603,224 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
       r.unmount()
     }
   })
+
+  it('R24 R23-01: discarded superseded summary and failed late summary clear transient overlapping intent so later passive failures stay silent', async () => {
+    const base42 = Array.from({ length: 42 }, (_, i) => makeRow(9970 + i, { title: `R24项 ${i}` }))
+    const row101 = makeRow(99601, { key: 'support:99601', sourceId: 99601, title: 'R24首条 #101' })
+    const row102 = makeRow(99602, { key: 'support:99602', sourceId: 99602, title: 'R24新到 #102' })
+    const row103 = makeRow(99603, { key: 'support:99603', sourceId: 99603, title: 'R24再新到 #103' })
+    const ds43Initial = [row101, ...base42]
+    const ds42Mid = [row102, row101, ...base42.slice(0, 40)]
+    const ds43Rebound = [row103, row102, row101, ...base42.slice(0, 40)]
+
+    // 1) R23-01 Repro #1 (manual 500 AND manual 200): all.visible holds companion summary while inbox
+    //    commits all 43 rows cleanly -> obsolete manual settles -> held summary resolves (discarded
+    //    because seq < appliedSeq) -> later passive all.visible (44 + bg 500) MUST stay silent!
+    for (const obsoleteOutcome of ['reject_500', 'resolve_200'] as const) {
+      vi.resetAllMocks()
+      const heldManualP3 = deferred<UnifiedInboxResponse>()
+      const heldCompanionSummary = deferred<SupportUnreadSummary>()
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds43Initial.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds43Initial[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Initial.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds43Initial[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockImplementationOnce(() => heldManualP3.promise)
+        // bg #1 commits 42
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Mid[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Mid[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        // bg #2 cleanly commits all 43 rows while companion summary #2 is STILL held
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds43Rebound[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds43Rebound[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Rebound.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        // Later passive all.visible inbox fails 500
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '无关被动500' } } } })
+
+      supportApi.getSupportUnreadSummary
+        .mockImplementationOnce(() => heldCompanionSummary.promise)
+        .mockResolvedValueOnce({ preSalesUnread: 0, afterSalesUnread: 44, platformTicketUnread: 0, totalUnread: 44 })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R24首条 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R24项 38')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42))
+
+      // Start all.visible with companion summary HELD; inbox commits all 43 rows cleanly first!
+      let companionSumPromise: Promise<void> | null = null
+      await act(async () => {
+        companionSumPromise = useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      expect(await screen.findByText('R24再新到 #103')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(43))
+
+      // Release obsolete manual request BEFORE releasing the superseded companion summary!
+      await act(async () => {
+        if (obsoleteOutcome === 'reject_500') {
+          heldManualP3.reject({ response: { status: 500, data: { error: { message: '过期手动500' } } } })
+        } else {
+          heldManualP3.resolve(inboxResponse(ds43Initial.slice(40), {
+            hasMore: false,
+            nextCursor: null,
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+          }))
+        }
+      })
+
+      // Release held companion summary (43) -> discarded by store due to older seq!
+      await act(async () => {
+        heldCompanionSummary.resolve({ preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 })
+        await companionSumPromise
+      })
+
+      // Later independent passive all.visible commits 44 & inbox fails 500 -> MUST stay silent (0/0)!
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(10))
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(43)
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('44')
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByTestId('support-inbox-retry-reconcile')).toBeNull()
+      r.unmount()
+    }
+
+    // 2) R23-01 Repro #2: Overlapping inbox fails 500 FIRST, then held summary ALSO fails 500 ->
+    //    supportUnreadRefreshSettledVersion triggers cleanup of transient intent so a subsequent
+    //    independent passive refresh (42 -> 43 + bg 500) MUST stay silent (42/43/0/0)!
+    {
+      vi.resetAllMocks()
+      const heldManualP3 = deferred<UnifiedInboxResponse>()
+      const heldOverlapBg = deferred<UnifiedInboxResponse>()
+      const heldSummaryFail = deferred<SupportUnreadSummary>()
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce(inboxResponse(ds43Initial.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds43Initial[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds43Initial.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds43Initial[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+        }))
+        .mockImplementationOnce(() => heldManualP3.promise)
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(0, 20), {
+          hasMore: true,
+          nextCursor: ds42Mid[19].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(20, 40), {
+          hasMore: true,
+          nextCursor: ds42Mid[39].key,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        .mockResolvedValueOnce(inboxResponse(ds42Mid.slice(40), {
+          hasMore: false,
+          nextCursor: null,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+        }))
+        // Call 7: overlapping bg inbox rejects 500 FIRST
+        .mockImplementationOnce(() => heldOverlapBg.promise)
+        // Call 8: later independent passive bg inbox rejects 500 after summary commits 43
+        .mockRejectedValueOnce({ response: { status: 500, data: { error: { message: '后续被动500' } } } })
+
+      supportApi.getSupportUnreadSummary
+        .mockImplementationOnce(() => heldSummaryFail.promise)
+        .mockResolvedValueOnce({ preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 })
+
+      const r = render(
+        <MemoryRouter initialEntries={['/support?unreadOnly=true']}>
+          <SupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText('R24首条 #101')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      expect(await screen.findByText('R24项 38')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(3))
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42))
+
+      let failedSumPromise: Promise<void> | null = null
+      await act(async () => {
+        failedSumPromise = useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(7))
+
+      await act(async () => {
+        heldManualP3.reject({ response: { status: 500, data: { error: { message: '旧手动500' } } } })
+      })
+      // Overlapping inbox fails 500 FIRST while summary is still held
+      await act(async () => {
+        heldOverlapBg.reject({ response: { status: 500, data: { error: { message: '重叠后台500' } } } })
+      })
+      // Held summary ALSO fails 500 -> reactive settle counter clears transient intent!
+      await act(async () => {
+        heldSummaryFail.reject({ response: { status: 500 } })
+        await failedSumPromise
+      })
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByTestId('support-inbox-retry-reconcile')).toBeNull()
+
+      // Subsequent independent passive refresh (42 -> 43 + bg 500) MUST remain silent (42/43/0/0)!
+      await act(async () => {
+        await useAppStore.getState().refreshSupportUnread()
+        getInvalidationScheduler().publishNow('all.visible')
+      })
+      await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(8))
+      expect(screen.getAllByTestId('support-ticket-row')).toHaveLength(42)
+      expect(screen.getByTestId('support-all-unread')).toHaveTextContent('43')
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByTestId('support-inbox-retry-reconcile')).toBeNull()
+      r.unmount()
+    }
+  })
 })

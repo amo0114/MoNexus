@@ -559,7 +559,9 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     // Candidate 47 vs intervening commit 46 (followed by rebound 47) IS detected as strictly below!
     expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary47)).toBe(true)
 
-    // 5) R22-01: isSupportUnreadRefreshInFlight reflects active and queued trailing refreshes per session scope.
+    // 5) R22-01 / R23-01: isSupportUnreadRefreshInFlight reflects active effective (non-superseded)
+    //    and queued trailing refreshes per session scope, and supportUnreadRefreshSettledVersion
+    //    increments even when a summary response is discarded or fails with HTTP 500.
     expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
     const heldSummary = deferred<{
       preSalesUnread: number
@@ -568,12 +570,24 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
       totalUnread: number
     }>()
     getSupportUnreadSummary.mockImplementationOnce(() => heldSummary.promise)
+    const settledBefore1 = useAppStore.getState().supportUnreadRefreshSettledVersion
     const pendingInFlight = useAppStore.getState().refreshSupportUnread()
     expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(true)
     expect(useAppStore.getState().isSupportUnreadRefreshInFlight('other-scope')).toBe(false)
-    heldSummary.resolve(summary47)
-    await pendingInFlight
+    // A newer inbox sync supersedes the held summary -> already dead/non-effective before resolving!
+    const newerToken = useAppStore.getState().beginSupportUnreadRequest()
+    useAppStore.getState().syncSupportUnreadSummary(summary47, scopeA, newerToken)
     expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
+    heldSummary.resolve(summary46)
+    await pendingInFlight
+    expect(useAppStore.getState().supportUnreadRefreshSettledVersion).toBe(settledBefore1 + 1)
+
+    // Failed summary (HTTP 500) also bumps supportUnreadRefreshSettledVersion on completion.
+    const settledBefore2 = useAppStore.getState().supportUnreadRefreshSettledVersion
+    getSupportUnreadSummary.mockRejectedValueOnce({ response: { status: 500 } })
+    await useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
+    expect(useAppStore.getState().supportUnreadRefreshSettledVersion).toBe(settledBefore2 + 1)
 
     await flush()
   })

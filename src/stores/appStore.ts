@@ -243,6 +243,8 @@ interface AppState {
   setNotificationStreamState: (state: string) => void
   /** add-paid-customer-service-v1：全站客服消息未读汇总（售前 + 售后 + 平台工单，切号即清） */
   supportUnreadSummary: SupportUnreadSummary
+  /** Reactive counter bumped whenever an in-flight `refreshSupportUnread()` settles without starting a trailing refresh (including discarded/failed responses, R23-01). */
+  supportUnreadRefreshSettledVersion: number
   refreshSupportUnread: () => Promise<void>
   /** Reserve a monotonic request-start token so older in-flight inbox/summary responses cannot clobber newer ones. */
   beginSupportUnreadRequest: () => number
@@ -291,6 +293,7 @@ const supportUnreadLastNonIncreasingSeq: Record<'all' | 'pre_sales' | 'after_sal
   platform: 0,
 }
 let supportUnreadInFlightScope: string | null = null
+let supportUnreadInFlightSeq = 0
 let supportUnreadTrailingScope: string | null = null
 
 function hasAnySupportUnreadDecrease(prev: SupportUnreadSummary, next: SupportUnreadSummary): boolean {
@@ -423,6 +426,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   notificationUnreadStatus: 'unknown',
   notificationStreamState: 'disabled',
   supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
+  supportUnreadRefreshSettledVersion: 0,
   setActiveTab: (tab) => set({ activeTab: tab }),
   setNotificationStreamState: (state) => set({ notificationStreamState: state }),
   setStoreQuery: (q) => set({ storeQuery: q }),
@@ -874,7 +878,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (expectedSessionKey !== undefined && getAuthSessionScopeKey(authState) !== expectedSessionKey) {
       return false
     }
-    return supportUnreadInFlightScope === scope || supportUnreadTrailingScope === scope
+    const hasEffectiveInFlight =
+      supportUnreadInFlightScope === scope && supportUnreadInFlightSeq >= supportUnreadAppliedSeq
+    return hasEffectiveInFlight || supportUnreadTrailingScope === scope
   },
 
   syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
@@ -908,8 +914,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
       supportUnreadAppliedSeq = supportUnreadRequestSeq
       markAllSupportUnreadTransitionsAt(supportUnreadAppliedSeq)
       supportUnreadInFlightScope = null
+      supportUnreadInFlightSeq = 0
       supportUnreadTrailingScope = null
-      set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
+      set((state) => ({
+        supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
+        supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+      }))
       return
     }
     const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
@@ -920,6 +930,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
     supportUnreadInFlightScope = scope
     const seq = ++supportUnreadRequestSeq
+    supportUnreadInFlightSeq = seq
     const userId = authState.user.id
     let skipTrailingForAuthFailure = false
     try {
@@ -957,13 +968,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
         set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
       }
     } finally {
+      const shouldStartTrailing = !skipTrailingForAuthFailure && supportUnreadTrailingScope === scope
       if (supportUnreadInFlightScope === scope) {
         supportUnreadInFlightScope = null
+        supportUnreadInFlightSeq = 0
       }
       if (skipTrailingForAuthFailure && supportUnreadTrailingScope === scope) {
         supportUnreadTrailingScope = null
       }
-      if (supportUnreadTrailingScope === scope) {
+      if (shouldStartTrailing) {
         supportUnreadTrailingScope = null
         const latestAuth = useAuthStore.getState()
         const latestScope = latestAuth.user
@@ -971,7 +984,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
           : null
         if (latestScope === scope) {
           void get().refreshSupportUnread()
+        } else {
+          set((state) => ({
+            supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+          }))
         }
+      } else {
+        set((state) => ({
+          supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+        }))
       }
     }
   },
@@ -1002,6 +1023,7 @@ useAuthStore.subscribe((authState) => {
   supportUnreadAppliedSeq = supportUnreadRequestSeq
   markAllSupportUnreadTransitionsAt(supportUnreadAppliedSeq)
   supportUnreadInFlightScope = null
+  supportUnreadInFlightSeq = 0
   supportUnreadTrailingScope = null
   useAppStore.setState((state) => ({
     orderAttentionCount: authState.user ? -1 : 0,
@@ -1009,6 +1031,7 @@ useAuthStore.subscribe((authState) => {
     notificationUnreadStatus: 'unknown',
     notificationStreamState: 'disabled',
     supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
+    supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
     pointsHistoryOpen: authState.user ? state.pointsHistoryOpen : false,
     checkinModalOpen: false,
     activeNavbarPopover: null,
@@ -1049,10 +1072,12 @@ registerIdentityScopedMetadataCleanup(() => {
   supportUnreadRecentCommits.length = 0
   supportUnreadRecentCommitsOverflowSeq = 0
   supportUnreadInFlightScope = null
+  supportUnreadInFlightSeq = 0
   supportUnreadTrailingScope = null
-  useAppStore.setState({
+  useAppStore.setState((state) => ({
     registry: null,
     registryStatus: 'idle',
     supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
-  })
+    supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+  }))
 })
