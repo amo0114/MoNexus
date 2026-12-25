@@ -967,4 +967,199 @@ describe('Desktop multi-column SupportWorkspaceLayout (Phase 2 PR 6)', () => {
     expect(screen.queryByTestId('presales-right-rail')).toBeNull()
     expect(screen.queryByTestId('presales-conversation-row')).toBeNull()
   })
+
+  it('R3-01: detail 404 arriving before delayed inbox 404 does NOT swallow workspace revocation (ticket & pre-sales)', async () => {
+    installViewportMock(1280)
+    const { unmount } = renderWorkspace('/support/TK-1001')
+    await screen.findByTestId('support-ticket-page')
+    await screen.findByTestId('support-ticket-right-rail')
+    await screen.findByTestId('support-ticket-row')
+    await screen.findByTestId('presales-conversation-row')
+    await waitFor(() => expect(supportApi.markTicketRead).toHaveBeenCalledWith('TK-1001', 31))
+
+    // 1. Trigger sync where ticket detail rejects 404 immediately while inbox 404 is delayed.
+    let rejectDelayedInbox: ((err: unknown) => void) | null = null
+    supportApi.getMyTicket.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '工单不存在' } } },
+    })
+    supportApi.listSupportInbox.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        rejectDelayedInbox = reject
+      }),
+    )
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    expect(await screen.findByTestId('support-ticket-not-found')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('support-ticket-row')).toBeNull())
+    await waitFor(() => expect(rejectDelayedInbox).not.toBeNull())
+
+    // Delayed inbox 404 now arrives -> MUST evict remaining rail rows AND activate sticky workspace revocation!
+    act(() => {
+      rejectDelayedInbox?.({
+        response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '无权访问会话列表' } } },
+      })
+    })
+    await waitFor(() => expect(screen.queryByTestId('support-im-list')).toBeNull())
+    expect(screen.queryByTestId('presales-conversation-row')).toBeNull()
+
+    // Keep inbox revoked; flip ticket detail back to 200 with #32 -> next sync MUST NOT fetch detail or /read!
+    supportApi.getMyTicket.mockClear()
+    supportApi.markTicketRead.mockClear()
+    supportApi.getMyTicket.mockResolvedValue({
+      ...ticketDetailFixture,
+      messages: [
+        ...ticketDetailFixture.messages,
+        {
+          id: 32,
+          kind: 'message',
+          author: 'merchant',
+          senderType: 'human',
+          body: '延迟404后不应恢复 #32',
+          eventCode: null,
+          createdAt: '2026-12-24T02:25:00.000Z',
+          attachments: [],
+        },
+      ],
+    })
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(supportApi.getMyTicket).not.toHaveBeenCalled()
+    expect(supportApi.markTicketRead).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('support-ticket-page')).toBeNull()
+    expect(screen.queryByTestId('support-ticket-right-rail')).toBeNull()
+    unmount()
+
+    // Same concurrent race on pre-sales!
+    renderWorkspace('/pre-sales/MNPS-2001')
+    await screen.findByTestId('presales-chat-panel')
+    await screen.findByTestId('presales-right-rail')
+    await waitFor(() => expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith('MNPS-2001', 12))
+
+    let rejectPreSalesInbox: ((err: unknown) => void) | null = null
+    preSalesApi.getBuyerPreSales.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '售前会话不存在' } } },
+    })
+    supportApi.listSupportInbox.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        rejectPreSalesInbox = reject
+      }),
+    )
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('presales-conversation-row')).toBeNull())
+    await waitFor(() => expect(rejectPreSalesInbox).not.toBeNull())
+
+    act(() => {
+      rejectPreSalesInbox?.({
+        response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '无权访问会话列表' } } },
+      })
+    })
+    await waitFor(() => expect(screen.queryByTestId('support-im-list')).toBeNull())
+    expect(screen.queryByTestId('support-ticket-row')).toBeNull()
+
+    preSalesApi.getBuyerPreSales.mockClear()
+    preSalesApi.markBuyerPreSalesRead.mockClear()
+    preSalesApi.getBuyerPreSales.mockResolvedValue({
+      ...preSalesDetailFixture,
+      messages: [
+        ...preSalesDetailFixture.messages,
+        {
+          id: 13,
+          kind: 'message',
+          author: 'merchant',
+          senderType: 'human',
+          authorDisplayName: '星河严选 · 客服',
+          body: '延迟404后不应恢复售前 #13',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          createdAt: '2026-12-24T02:25:00.000Z',
+        },
+      ],
+    })
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(preSalesApi.getBuyerPreSales).not.toHaveBeenCalled()
+    expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('presales-chat-panel')).toBeNull()
+    expect(screen.queryByTestId('presales-right-rail')).toBeNull()
+  })
+
+  it('R3-02: detail 200 re-authorization restores the row on a continuously mounted desktop left rail (ticket & pre-sales)', async () => {
+    installViewportMock(1280)
+    renderWorkspace('/support/TK-1001')
+    await screen.findByTestId('support-ticket-page')
+    await screen.findByTestId('support-ticket-row')
+
+    // 1. Ticket detail 404 evicts ticket & left rail row while rail stays mounted.
+    supportApi.getMyTicket.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '工单暂不可见' } } },
+    })
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    expect(await screen.findByTestId('support-ticket-not-found')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('support-ticket-row')).toBeNull())
+
+    // 2. Ticket detail re-authorizes (200) -> continuously mounted left rail MUST restore support-ticket-row!
+    supportApi.getMyTicket.mockResolvedValue({
+      ...ticketDetailFixture,
+      messages: [
+        ...ticketDetailFixture.messages,
+        {
+          id: 32,
+          kind: 'message',
+          author: 'merchant',
+          senderType: 'human',
+          body: '重授权工单消息 #32',
+          eventCode: null,
+          createdAt: '2026-12-24T02:25:00.000Z',
+          attachments: [],
+        },
+      ],
+    })
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    expect(await screen.findByTestId('support-ticket-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('support-ticket-row')).toBeInTheDocument()
+
+    // 3. Same recovery on pre-sales without unmounting the rail!
+    act(() => {
+      navigateFromTest?.('/pre-sales/MNPS-2001')
+    })
+    await screen.findByTestId('presales-chat-panel')
+    await screen.findByTestId('presales-conversation-row')
+
+    preSalesApi.getBuyerPreSales.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '售前暂不可见' } } },
+    })
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('presales-conversation-row')).toBeNull())
+
+    preSalesApi.getBuyerPreSales.mockResolvedValue(preSalesDetailFixture)
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    expect(await screen.findByTestId('presales-chat-panel')).toBeInTheDocument()
+    expect(await screen.findByTestId('presales-conversation-row')).toBeInTheDocument()
+  })
 })

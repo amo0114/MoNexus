@@ -317,10 +317,6 @@ export default function SupportInboxPanel({
   const bottomSpacerPxRef = useRef(0)
   const pendingAnchorRef = useRef<PendingScrollAnchor | null>(null)
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
-  const revokedRoutePathsRef = useRef<{ sessionKey: string | null; paths: Set<string> }>({
-    sessionKey: currentSessionKey,
-    paths: new Set(),
-  })
   const lastSyncedUrlQRef = useRef<string>(ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '')
 
   // P0-15 / P1-01 / P2-08: render-time session gates guarantee even Commit #1 after an account
@@ -407,21 +403,13 @@ export default function SupportInboxPanel({
     }
   }, [])
 
+  // P1-R2-02 / R3-02: Single source of truth for revoked thread paths lives on SupportWorkspaceLayout
+  // so re-authorization (`notifyThreadAuthorized`) unfilters rows immediately on a mounted rail too.
   const filterOutRevokedItems = useCallback((
     items: readonly UnifiedInboxItem[],
     reqSessionKey: string | null,
   ): UnifiedInboxItem[] => {
-    const rec = revokedRoutePathsRef.current
-    const hasLocalRevocations = rec.sessionKey === reqSessionKey && rec.paths.size > 0
-    return items.filter((item) => {
-      if (isWorkspaceRoutePathRevoked(item.routePath, reqSessionKey)) return false
-      if (hasLocalRevocations) {
-        for (const revokedPath of rec.paths) {
-          if (matchesActiveRoutePath(revokedPath, item.routePath)) return false
-        }
-      }
-      return true
-    })
+    return items.filter((item) => !isWorkspaceRoutePathRevoked(item.routePath, reqSessionKey))
   }, [isWorkspaceRoutePathRevoked])
 
   const setSearchInput = useCallback((value: string) => {
@@ -505,7 +493,6 @@ export default function SupportInboxPanel({
   useEffect(() => {
     if (prevSessionKeyRef.current === currentSessionKey) return
     prevSessionKeyRef.current = currentSessionKey
-    revokedRoutePathsRef.current = { sessionKey: currentSessionKey, paths: new Set() }
     queryGenRef.current += 1
     backgroundSeqRef.current += 1
     backgroundInFlightRef.current = false
@@ -2020,14 +2007,9 @@ export default function SupportInboxPanel({
   const revokeThreadRow = useCallback((routePath: string, reqSessionKey: string | null) => {
     const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
     if (liveSession !== reqSessionKey) return
-    if (revokedRoutePathsRef.current.sessionKey !== reqSessionKey) {
-      revokedRoutePathsRef.current = { sessionKey: reqSessionKey, paths: new Set([routePath]) }
-    } else {
-      revokedRoutePathsRef.current.paths.add(routePath)
-    }
-    backgroundSeqRef.current += 1
-    backgroundInFlightRef.current = false
-    trailingBackgroundRefreshRef.current = false
+    // R3-01: Do NOT bump `backgroundSeqRef` or clear `backgroundInFlightRef` here — an in-flight
+    // inbox request for the same session/query must still be allowed to surface a delayed 401/403/404
+    // workspace revocation, while any 200 response already excludes `routePath` via `filterOutRevokedItems`.
     refreshEpochRef.current += 1
     observedSnapshotPeakRef.current = null
     setInboxState((prev) => {

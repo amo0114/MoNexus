@@ -13600,6 +13600,124 @@ test('Phase 2 PR 6 R3: inbox revocation stays sticky across resyncs, revoked row
     await expect(page.getByTestId('presales-local-send-status')).toHaveCount(0)
     await expect(page.getByTestId('presales-right-rail')).toHaveCount(0)
     await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(0)
+
+    // 5. R3-01: Detail 404 arriving BEFORE a 500ms-delayed inbox 404 must NOT swallow workspace revocation (ticket & pre-sales)!
+    inbox404 = false
+    inboxDelayMs = 0
+    ticketDetail404 = false
+    ticketInjectMsg13 = false
+    preSalesDetail404 = false
+    preSalesDetail503 = false
+    preSalesAiEnabled = true
+    preSalesInjectMsg13 = false
+    ticketReadIds.length = 0
+    preSalesReadIds.length = 0
+
+    // 5a) Ticket R3-01
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-ticket-page')).toBeVisible()
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(1)
+    await expect.poll(() => ticketReadIds.includes(12)).toBe(true)
+
+    ticketDetail404 = true
+    inbox404 = true
+    inboxDelayMs = 500
+    await dispatchVisible()
+    await expect(page.getByTestId('support-ticket-not-found')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(0)
+    // Once delayed 500ms inbox 404 returns, ALL remaining rows MUST clear too!
+    await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(0, { timeout: 5_000 })
+    await expect(page.getByTestId('support-im-list')).toHaveCount(0)
+
+    const r301TicketGetsBefore = ticketDetailGets
+    ticketDetail404 = false
+    ticketInjectMsg13 = true
+    await dispatchVisible()
+    await page.waitForTimeout(350)
+    expect(ticketDetailGets, 'R3-01 ticket: zero detail GET after delayed inbox 404').toBe(r301TicketGetsBefore)
+    expect(ticketReadIds.includes(13), 'R3-01 ticket: zero /read #13 after delayed inbox 404').toBe(false)
+    await expect(page.getByTestId('support-ticket-page')).toHaveCount(0)
+    await expect(page.getByTestId('support-ticket-right-rail')).toHaveCount(0)
+
+    // 5b) Pre-sales R3-01
+    inbox404 = false
+    inboxDelayMs = 0
+    await page.goto(`/pre-sales/${convNo}`)
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible()
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(1)
+    await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(1)
+    await expect.poll(() => preSalesReadIds.includes(12)).toBe(true)
+
+    preSalesDetail404 = true
+    inbox404 = true
+    inboxDelayMs = 500
+    await dispatchVisible()
+    await expect(page.getByTestId('presales-chat-error')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(0, { timeout: 5_000 })
+    await expect(page.getByTestId('support-im-list')).toHaveCount(0)
+
+    const r301PreSalesGetsBefore = preSalesDetailGets
+    preSalesDetail404 = false
+    preSalesInjectMsg13 = true
+    await dispatchVisible()
+    await page.waitForTimeout(350)
+    expect(preSalesDetailGets, 'R3-01 pre-sales: zero detail GET after delayed inbox 404').toBe(r301PreSalesGetsBefore)
+    expect(preSalesReadIds.includes(13), 'R3-01 pre-sales: zero /read #13 after delayed inbox 404').toBe(false)
+    await expect(page.getByTestId('presales-chat-panel')).toHaveCount(0)
+    await expect(page.getByTestId('presales-right-rail')).toHaveCount(0)
+
+    // 6. R3-02: Detail 200 re-authorization restores left-rail row WITHOUT unmounting the rail (ticket & pre-sales)!
+    inbox404 = false
+    inboxDelayMs = 0
+    ticketDetail404 = false
+    ticketInjectMsg13 = false
+    preSalesDetail404 = false
+    preSalesInjectMsg13 = false
+    ticketReadIds.length = 0
+    preSalesReadIds.length = 0
+
+    // 6a) Ticket R3-02
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-ticket-page')).toBeVisible()
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(1)
+
+    ticketDetail404 = true
+    await dispatchVisible()
+    await expect(page.getByTestId('support-ticket-not-found')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(0)
+
+    ticketDetail404 = false
+    ticketInjectMsg13 = true
+    await dispatchVisible()
+    await expect(page.getByTestId('support-ticket-page')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByTestId('support-ticket-right-rail')).toBeVisible()
+    await expect.poll(() => ticketReadIds.includes(13), { timeout: 5_000 }).toBe(true)
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(1, { timeout: 5_000 })
+    await page.locator('[data-testid="support-workspace-rail"] a[href="/support/new"]').waitFor({ state: 'visible' })
+    await page.getByTestId('nav-support').click().catch(async () => {
+      await page.evaluate(() => { window.history.pushState({}, '', '/support'); window.dispatchEvent(new PopStateEvent('popstate')) })
+    })
+    await expect(page.locator('[data-inbox-key="support:901"]')).toHaveCount(1, { timeout: 5_000 })
+
+    // 6b) Pre-sales R3-02 (same continuously mounted rail!)
+    await page.locator('[data-inbox-key="pre_sales:902"] a').click()
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(1)
+
+    preSalesDetail404 = true
+    await dispatchVisible()
+    await expect(page.getByTestId('presales-chat-error')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(0)
+
+    preSalesDetail404 = false
+    preSalesInjectMsg13 = true
+    await dispatchVisible()
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByTestId('presales-right-rail')).toBeVisible()
+    await expect.poll(() => preSalesReadIds.includes(13), { timeout: 5_000 }).toBe(true)
+    await expect(page.locator('[data-inbox-key="pre_sales:902"]')).toHaveCount(1, { timeout: 5_000 })
   } finally {
     await ctx.close()
   }
