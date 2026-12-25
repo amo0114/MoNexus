@@ -9630,6 +9630,7 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
   let releaseSummary1Hold: (() => void) | null = null
   let releaseSummary2Hold: (() => void) | null = null
   let releaseManualHold: (() => void) | null = null
+  let releaseBgFailHold: (() => void) | null = null
   let postTriggerFirstCursor: number | null | undefined = undefined
 
   try {
@@ -9708,6 +9709,9 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
             })
           }
           if (stage === 'trailing_500' && !cursor) {
+            await new Promise<void>((res) => {
+              releaseBgFailHold = res
+            })
             stage = 'fresh'
             return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '后台500' } } })
           }
@@ -9753,6 +9757,9 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
             })
           }
           if (stage === 'fail_once' && !cursor) {
+            await new Promise<void>((res) => {
+              releaseBgFailHold = res
+            })
             stage = 'fail_reconcile'
             return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '空态尾随500' } } })
           }
@@ -9907,13 +9914,19 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
 
     stage = 'trailing_500'
     summaryTotal = 43
-    const bgFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseBgFailHold = null
+    const trailingSum43 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await bgFail
+    await trailingSum43
     await expect(page.getByTestId('support-all-unread')).toHaveText('43')
+    await expect.poll(() => releaseBgFailHold !== null).toBe(true)
+    const bgFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseBgFailHold!()
+    const bgFailRes = await bgFail
+    await bgFailRes.finished()
 
     const manual500 = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
     releaseManualHold!()
@@ -9958,13 +9971,19 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
 
     stage = 'fail_once'
     summaryTotal = 1
-    const emptyBgFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseBgFailHold = null
+    const emptySum1 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await emptyBgFail
+    await emptySum1
     await expect(page.getByTestId('support-all-unread')).toHaveText('1')
+    await expect.poll(() => releaseBgFailHold !== null).toBe(true)
+    const emptyBgFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+    releaseBgFailHold!()
+    const emptyBgFailRes = await emptyBgFail
+    await emptyBgFailRes.finished()
 
     const emptyReconcileFail = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
     releaseManualHold!()
@@ -10012,6 +10031,7 @@ test('Phase 2 PR 5 R20: late independent summary after stale manual, direct manu
     releaseSummary1Hold?.()
     releaseSummary2Hold?.()
     releaseManualHold?.()
+    releaseBgFailHold?.()
     await ctx.close()
   }
 })
