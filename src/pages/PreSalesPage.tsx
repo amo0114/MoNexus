@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, MessageSquare } from 'lucide-react'
+import { ArrowLeft, MessageSquare, PanelRight } from 'lucide-react'
 import { getPreSalesEntry } from '../api/preSales'
 import { getPublicProductDetail } from '../api/catalog'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import PreSalesChatPanel, { type PreSalesPanelSyncSnapshot } from '../components/preSales/PreSalesChatPanel'
-import { PreSalesRightRail } from '../components/preSales/PreSalesContextRail'
+import { PreSalesContextDrawer, PreSalesRightRail } from '../components/preSales/PreSalesContextRail'
+import { useSupportWorkspace } from '../components/support/SupportWorkspaceContext'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useIsDesktopViewport, useIsMobileViewport } from '../hooks/useMediaQuery'
@@ -102,6 +103,7 @@ export default function PreSalesPage() {
   const locState = (location.state as PreSalesLocationState | null) ?? null
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
+  const { inDesktopWorkspace, isWideDesktop, notifyThreadMutated } = useSupportWorkspace()
   const mobileViewport = useMobileVisualViewportRaw(isMobileViewport)
   const isMobileViewportLocked =
     isMobileViewport
@@ -139,6 +141,17 @@ export default function PreSalesPage() {
     scope: string
     snapshot: PreSalesPanelSyncSnapshot
   } | null>(null)
+  const drawerScopeKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}`
+  const [contextDrawerState, setContextDrawerState] = useState<{
+    scope: string
+    open: boolean
+  }>({ scope: drawerScopeKey, open: false })
+
+  useEffect(() => {
+    if (isWideDesktop) {
+      setContextDrawerState((prev) => (prev.open ? { scope: drawerScopeKey, open: false } : prev))
+    }
+  }, [isWideDesktop, drawerScopeKey])
 
   const switchProductActionRef = useRef<(() => void) | null>(null)
   const safeReturn = useMemo(() => resolveSafeReturn(trustedLocState), [trustedLocState])
@@ -290,7 +303,31 @@ export default function PreSalesPage() {
   )
 
   const blockingNewState = isNewEntryLoading || isNewEntryError || isNewEntryUnavailable || isNewRedirectingToExisting
-  const showDesktopRail = isDesktopViewport && !fatalError && !blockingNewState && (!conversationNo || Boolean(detail))
+  const showDesktopRail =
+    (inDesktopWorkspace ? isWideDesktop : isDesktopViewport)
+    && !fatalError
+    && !blockingNewState
+    && (!conversationNo || Boolean(detail))
+  const showDesktopRailSkeleton =
+    (inDesktopWorkspace ? isWideDesktop : isDesktopViewport)
+    && !fatalError
+    && !blockingNewState
+    && Boolean(conversationNo)
+    && panelLoading
+  const showContextDrawerToggle =
+    inDesktopWorkspace
+    && !isWideDesktop
+    && !fatalError
+    && !blockingNewState
+  const canToggleContextDrawer = showContextDrawerToggle && Boolean(detail)
+  const contextDrawerOpen =
+    canToggleContextDrawer
+    && contextDrawerState.scope === drawerScopeKey
+    && contextDrawerState.open
+  const setContextDrawerOpen = useCallback((open: boolean) => {
+    setContextDrawerState({ scope: drawerScopeKey, open })
+  }, [drawerScopeKey])
+  const showWorkspaceTopBar = inDesktopWorkspace && (!safeReturn.isSupportList || showContextDrawerToggle)
   const panelKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}:${merchantId ?? ''}:${productId ?? ''}`
   const preservedDraftForConversation =
     conversationNo
@@ -331,41 +368,84 @@ export default function PreSalesPage() {
       className={
         isMobileViewport
           ? `flex-1 ${mobileMinHeightClass} flex flex-col w-full bg-[var(--color-surface)]`
-          : 'fade-in w-full max-w-[1040px] mx-auto flex-1 min-h-min flex flex-col'
+          : inDesktopWorkspace
+            ? 'fade-in w-full flex-1 min-h-0 flex flex-col'
+            : 'fade-in w-full max-w-[1040px] mx-auto flex-1 min-h-min flex flex-col'
       }
       data-testid="presales-page"
     >
       {/* Desktop / Tablet top lightweight return & navigation row (omitted on mobile where AppBar owns back) */}
-      {!isMobileViewport && (
-        <div className="shrink-0 h-[52px] lg:h-[60px] flex items-center justify-between gap-4">
-          <Link
-            to={safeReturn.returnTo}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-            data-testid="presales-back-link"
-          >
-            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{safeReturn.returnLabel}</span>
-          </Link>
-          {!safeReturn.isSupportList && (
+      {!isMobileViewport && (!inDesktopWorkspace || showWorkspaceTopBar) ? (
+        <div
+          className={
+            inDesktopWorkspace
+              ? 'shrink-0 h-9 mb-2 flex items-center justify-between gap-3'
+              : 'shrink-0 h-[52px] lg:h-[60px] flex items-center justify-between gap-4'
+          }
+        >
+          {!inDesktopWorkspace || !safeReturn.isSupportList ? (
             <Link
-              to="/support?tab=pre-sales"
+              to={safeReturn.returnTo}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-              data-testid="presales-all-messages-link"
+              data-testid="presales-back-link"
             >
-              <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>全部客服消息</span>
+              <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{safeReturn.returnLabel}</span>
             </Link>
+          ) : (
+            <span />
           )}
+          <div className="flex items-center gap-2 shrink-0">
+            {!inDesktopWorkspace && !safeReturn.isSupportList && (
+              <Link
+                to="/support?tab=pre-sales"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
+                data-testid="presales-all-messages-link"
+              >
+                <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>全部客服消息</span>
+              </Link>
+            )}
+            {showContextDrawerToggle && (
+              <button
+                type="button"
+                disabled={!canToggleContextDrawer}
+                onClick={() => setContextDrawerOpen(!contextDrawerOpen)}
+                aria-expanded={contextDrawerOpen}
+                data-testid="workspace-context-drawer-toggle"
+                className="btn-secondary btn-sm inline-flex items-center gap-1.5 !py-1 !px-2.5 text-xs disabled:opacity-50"
+              >
+                <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>商品与店铺</span>
+                {showSwitchProductCard && (
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)]"
+                  />
+                )}
+              </button>
+            )}
+          </div>
         </div>
-      )}
+      ) : null}
 
-      {/* Main workspace: unified reconciliation slot for PreSalesChatPanel across <768px / 768-1023px / ≥1024px (P2-01) */}
-      <div className={isMobileViewport ? `flex-1 ${mobileMinHeightClass} flex flex-col` : 'flex-1 min-h-min flex items-stretch gap-5'}>
+      {/* Main workspace: unified reconciliation slot for PreSalesChatPanel across <768px / 768-1023px / 1024-1279px / ≥1280px (P2-01) */}
+      <div
+        className={
+          isMobileViewport
+            ? `flex-1 ${mobileMinHeightClass} flex flex-col`
+            : inDesktopWorkspace
+              ? 'flex-1 min-h-0 flex items-stretch gap-4'
+              : 'flex-1 min-h-min flex items-stretch gap-5'
+        }
+      >
         <div
           className={
             isMobileViewport
               ? `flex-1 ${mobileMinHeightClass} flex flex-col w-full bg-[var(--color-surface)]`
-              : 'card !p-0 flex-1 min-w-0 min-h-min flex flex-col overflow-hidden'
+              : inDesktopWorkspace
+                ? 'card !p-0 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+                : 'card !p-0 flex-1 min-w-0 min-h-min flex flex-col overflow-hidden'
           }
         >
           {isNewEntryLoading || isNewRedirectingToExisting ? (
@@ -415,7 +495,9 @@ export default function PreSalesPage() {
               returnTo={safeReturn.returnTo}
               returnLabel={safeReturn.returnLabel}
               initialDraft={preservedDraftForConversation}
-              hideInlineProductContext={isDesktopViewport}
+              hideInlineProductContext={inDesktopWorkspace ? (isWideDesktop || contextDrawerOpen) : isDesktopViewport}
+              fillWorkspaceHeight={inDesktopWorkspace}
+              onThreadActivity={inDesktopWorkspace ? notifyThreadMutated : undefined}
               onSyncSnapshotChange={handleSyncSnapshotChange}
               switchProductActionRef={switchProductActionRef}
               onConversationCreated={(created, preservedDraft) => {
@@ -452,9 +534,18 @@ export default function PreSalesPage() {
             showSwitchProductCard={showSwitchProductCard}
             switchingProduct={switchingProduct}
             onSwitchProduct={() => switchProductActionRef.current?.()}
+            inWorkspace={inDesktopWorkspace}
           />
-        ) : isDesktopViewport && !fatalError && !blockingNewState && conversationNo && panelLoading ? (
-          <aside className="w-[288px] shrink-0 flex flex-col gap-4" aria-hidden="true" data-testid="presales-right-rail-skeleton">
+        ) : showDesktopRailSkeleton ? (
+          <aside
+            className={
+              inDesktopWorkspace
+                ? 'w-[280px] 2xl:w-[288px] shrink-0 flex flex-col gap-3.5'
+                : 'w-[288px] shrink-0 flex flex-col gap-4'
+            }
+            aria-hidden="true"
+            data-testid="presales-right-rail-skeleton"
+          >
             <div className="card !p-[18px] space-y-3">
               <Skeleton className="h-4 w-28 rounded" />
               <Skeleton className="h-16 w-full rounded-lg" />
@@ -468,6 +559,27 @@ export default function PreSalesPage() {
           </aside>
         ) : null}
       </div>
+
+      {/* Collapsible context drawer for 1024–1279px desktop 2-column workspace (keyed by session+thread for P0-15). */}
+      {canToggleContextDrawer ? (
+        <PreSalesContextDrawer
+          key={`presales-context-drawer:${drawerScopeKey}`}
+          open={contextDrawerOpen}
+          onOpenChange={setContextDrawerOpen}
+          merchantId={resolvedMerchantId}
+          merchantName={resolvedMerchantName}
+          serviceHoursText={resolvedServiceHours}
+          aiEnabled={resolvedAiEnabled}
+          status={detail?.status ?? null}
+          receptionStatus={detail?.receptionStatus ?? null}
+          currentProduct={detail?.sourceProduct ?? null}
+          isNewConversation={false}
+          candidateProduct={verifiedCandidateProduct}
+          showSwitchProductCard={showSwitchProductCard}
+          switchingProduct={switchingProduct}
+          onSwitchProduct={() => switchProductActionRef.current?.()}
+        />
+      ) : null}
     </div>
   )
 }

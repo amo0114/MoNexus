@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Headset, UserRoundCheck } from 'lucide-react'
+import { ArrowLeft, Headset, PanelRight, UserRoundCheck } from 'lucide-react'
 import {
   confirmTicket,
   escalateTicket,
@@ -31,6 +31,12 @@ import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
 import { findLatestReadWatermarkMessageId } from '../components/support/readReceipt'
+import {
+  SupportTicketContextDrawer,
+  SupportTicketContextRail,
+  TicketEscalationBar,
+} from '../components/support/SupportTicketContextRail'
+import { useSupportWorkspace } from '../components/support/SupportWorkspaceContext'
 import {
   RECEPTION_STATUS_LABELS,
   RECEPTION_STATUS_TONE,
@@ -138,11 +144,20 @@ function mergeRequesterTicket(
   }
 }
 
-function SupportTicketSkeleton() {
+function SupportTicketSkeleton({ inDesktopWorkspace = false }: { inDesktopWorkspace?: boolean }) {
   return (
-    <div className="max-w-3xl mx-auto flex flex-col gap-4" role="status" aria-label="正在加载工单" data-testid="support-ticket-skeleton">
-      <Skeleton className="h-5 w-24" />
-      <div className="card p-4 sm:p-5 space-y-3">
+    <div
+      className={
+        inDesktopWorkspace
+          ? 'card flex-1 min-h-0 flex flex-col gap-4 p-5'
+          : 'max-w-3xl mx-auto flex flex-col gap-4'
+      }
+      role="status"
+      aria-label="正在加载工单"
+      data-testid="support-ticket-skeleton"
+    >
+      {!inDesktopWorkspace && <Skeleton className="h-5 w-24" />}
+      <div className={inDesktopWorkspace ? 'space-y-3 pb-3 border-b border-[var(--color-border)]' : 'card p-4 sm:p-5 space-y-3'}>
         <div className="flex items-start justify-between gap-3">
           <Skeleton className="h-6 w-2/3" />
           <Skeleton className="h-5 w-20 rounded-full shrink-0" />
@@ -153,12 +168,12 @@ function SupportTicketSkeleton() {
           <Skeleton className="h-3.5 w-28" />
         </div>
       </div>
-      <div className="card p-4 sm:p-5 space-y-3">
+      <div className={inDesktopWorkspace ? 'flex-1 space-y-3' : 'card p-4 sm:p-5 space-y-3'}>
         <Skeleton className="h-20 w-5/6 rounded-xl" />
         <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
         <Skeleton className="h-20 w-5/6 rounded-xl" />
       </div>
-      <div className="card p-4 sm:p-5">
+      <div className={inDesktopWorkspace ? 'pt-3 border-t border-[var(--color-border)]' : 'card p-4 sm:p-5'}>
         <Skeleton className="h-24 w-full rounded-xl" />
       </div>
     </div>
@@ -167,9 +182,28 @@ function SupportTicketSkeleton() {
 
 export default function SupportTicketPage() {
   const { ticketNo = '' } = useParams()
+  const { inDesktopWorkspace, isWideDesktop, notifyThreadMutated } = useSupportWorkspace()
   const showToast = useAppStore((s) => s.showToast)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const drawerScopeKey = `${currentSessionKey ?? 'guest'}:${ticketNo}`
+  const [contextDrawerState, setContextDrawerState] = useState<{
+    scope: string
+    open: boolean
+  }>({ scope: drawerScopeKey, open: false })
+  useEffect(() => {
+    if (isWideDesktop) {
+      setContextDrawerState((prev) => (prev.open ? { scope: drawerScopeKey, open: false } : prev))
+    }
+  }, [isWideDesktop, drawerScopeKey])
+  const contextDrawerOpen =
+    inDesktopWorkspace
+    && !isWideDesktop
+    && contextDrawerState.scope === drawerScopeKey
+    && contextDrawerState.open
+  const setContextDrawerOpen = useCallback((open: boolean) => {
+    setContextDrawerState({ scope: drawerScopeKey, open })
+  }, [drawerScopeKey])
   const [ticketState, setTicketState] = useState<{
     ticketNo: string
     sessionKey: string | null
@@ -297,12 +331,13 @@ export default function SupportTicketPage() {
           && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
         ) {
           void refreshSupportUnread()
+          notifyThreadMutated()
         }
       })
       .catch(() => {
         if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
       })
-  }, [refreshSupportUnread])
+  }, [notifyThreadMutated, refreshSupportUnread])
 
   const load = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
     const reqId = ++loadRequestRef.current
@@ -360,6 +395,7 @@ export default function SupportTicketPage() {
         intent.current.reset()
         setBusy(false)
         setWithdrawOpen(false)
+        setContextDrawerState({ scope: `${reqSessionKey ?? 'guest'}:${reqTicketNo}`, open: false })
         setTicketState(null)
         setErrorState({
           ticketNo: reqTicketNo,
@@ -445,6 +481,7 @@ export default function SupportTicketPage() {
       intent.current.reset()
       scrollThreadToBottom()
       advanceReadCursor(reqTicketNo, mergedForRead, reqSessionKey, reqVisitGen)
+      notifyThreadMutated()
       return true
     } catch (err) {
       if (ownsTicket()) {
@@ -460,6 +497,7 @@ export default function SupportTicketPage() {
           intent.current.reset()
           setBusy(false)
           setWithdrawOpen(false)
+          setContextDrawerState({ scope: `${reqSessionKey ?? 'guest'}:${reqTicketNo}`, open: false })
           setTicketState(null)
           setErrorState({
             ticketNo: reqTicketNo,
@@ -490,6 +528,7 @@ export default function SupportTicketPage() {
       const updated = await run()
       if (ownsTicket()) {
         commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, { seq })
+        notifyThreadMutated()
         if (successMessage) showToast(successMessage, 'info')
       }
     } catch (err) {
@@ -504,6 +543,7 @@ export default function SupportTicketPage() {
           intent.current.reset()
           setBusy(false)
           setWithdrawOpen(false)
+          setContextDrawerState({ scope: `${reqSessionKey ?? 'guest'}:${reqTicketNo}`, open: false })
           setTicketState(null)
           setErrorState({
             ticketNo: reqTicketNo,
@@ -523,7 +563,14 @@ export default function SupportTicketPage() {
 
   if (activeError?.kind === 'not_found') {
     return (
-      <div className="card max-w-3xl mx-auto" data-testid="support-ticket-not-found">
+      <div
+        className={
+          inDesktopWorkspace
+            ? 'card flex-1 min-h-0 flex flex-col items-center justify-center'
+            : 'card max-w-3xl mx-auto'
+        }
+        data-testid="support-ticket-not-found"
+      >
         <EmptyState
           icon={Headset}
           spotIcon="empty-support"
@@ -536,12 +583,18 @@ export default function SupportTicketPage() {
   }
   if (activeError) {
     return (
-      <div className="card max-w-3xl mx-auto">
+      <div
+        className={
+          inDesktopWorkspace
+            ? 'card flex-1 min-h-0 flex flex-col items-center justify-center'
+            : 'card max-w-3xl mx-auto'
+        }
+      >
         <ErrorState title="无法打开工单" description={activeError.message} onRetry={() => void load()} testId="support-ticket-error" />
       </div>
     )
   }
-  if (!ticket) return <SupportTicketSkeleton />
+  if (!ticket) return <SupportTicketSkeleton inDesktopWorkspace={inDesktopWorkspace} />
 
   const closed = ticket.status === 'closed'
   const canRequestHuman = Boolean(
@@ -555,109 +608,230 @@ export default function SupportTicketPage() {
   const triggerHandoff = () => {
     void act(() => handoffTicket(ticketNo), '转人工失败，请稍后重试', '已转人工客服接待，请稍候')
   }
+  const triggerConfirmResolved = () => {
+    void act(() => confirmTicket(ticketNo), '操作失败')
+  }
+  const triggerEscalate = () => {
+    void act(() => escalateTicket(ticketNo), '申请失败')
+  }
 
   return (
-    <div className="fade-in max-w-3xl mx-auto flex flex-col gap-4" data-testid="support-ticket-page">
-      <Link to="/support" className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
-        <ArrowLeft className="w-4 h-4" aria-hidden="true" />我的工单
-      </Link>
-      <section className="card p-4 sm:p-5 flex flex-col gap-2.5">
-        <div className="flex items-start justify-between gap-3">
-          <h1 className="font-heading text-lg font-bold text-[var(--color-text)] break-words">{ticket.subject}</h1>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {isMerchantChannel && ticket.receptionStatus && (
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}
-                data-testid="support-reception-status"
-              >
-                {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
-              </span>
-            )}
-            <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`} data-testid="support-status">
-              {STATUS_LABELS[ticket.status]}
-            </span>
-          </div>
-        </div>
-        <div className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3 gap-y-1">
-          <span>{ticket.ticketNo}</span>
-          <span>{categoryLabel(ticket.category)}{ticket.requesterRole === 'merchant' ? ' · 以商家身份' : ''}</span>
-          {ticket.merchantName && <span>店铺 {ticket.merchantName}</span>}
-          {ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
-          <span>提交于 {formatTime(ticket.createdAt)}</span>
-        </div>
+    <div
+      className={
+        inDesktopWorkspace
+          ? 'fade-in flex-1 min-h-0 flex items-stretch gap-4 w-full'
+          : 'fade-in max-w-3xl mx-auto flex flex-col gap-4'
+      }
+      data-testid="support-ticket-page"
+    >
+      {/* Unified center-column reconciliation slot so <TicketThread> & <ReplyComposer> never unmount across 1024px / 1280px resizes. */}
+      <div
+        className={
+          inDesktopWorkspace
+            ? 'card !p-0 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+            : 'flex flex-col gap-4'
+        }
+      >
+        {!inDesktopWorkspace ? (
+          <Link to="/support" className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />我的工单
+          </Link>
+        ) : null}
 
-        {/* Independent "转人工客服" button (separate from platform escalation & contact-platform) */}
-        {canRequestHuman && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs">
-            <span className="text-[var(--color-text-muted)]">需要店铺人工客服直接沟通？点击即可转人工（不影响工单状态与平台介入计时）。</span>
-            <button
-              type="button"
-              className="btn-secondary btn-sm inline-flex items-center gap-1"
-              disabled={busy}
-              onClick={triggerHandoff}
-              data-testid="support-handoff"
-            >
-              <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              转人工客服
-            </button>
-          </div>
-        )}
-
-        {isMerchantChannel && (
-          <AiDisclosureBanner
-            aiEnabled={ticket.aiEnabled}
-            aiDisclosureVersion={ticket.aiDisclosureVersion}
-            serviceHoursText={ticket.serviceHoursText}
-          />
-        )}
-
-        {ticket.status === 'resolved' && (
-          <div className="mt-1 rounded-xl bg-[var(--color-success-bg)] px-3 py-2.5 text-sm text-[var(--color-success-text)] flex flex-wrap items-center justify-between gap-2">
-            <span>{ticket.channel === 'merchant' && !ticket.escalatedAt ? '店铺' : '平台'}已标记为已解决{ticket.autoCloseAt ? `，${formatTime(ticket.autoCloseAt)} 后无回复将自动关闭` : ''}。仍有问题可继续回复。</span>
-            <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => act(() => confirmTicket(ticketNo), '操作失败')}>
-              问题已解决
-            </button>
-          </div>
-        )}
-        {ticket.channel === 'merchant' && !closed && (
-          <EscalationBar ticket={ticket} busy={busy} onEscalate={() => act(() => escalateTicket(ticketNo), '申请失败')} />
-        )}
-      </section>
-      <section className="card p-0 overflow-hidden">
-        <div
-          ref={threadScrollRef}
-          onScroll={handleThreadScroll}
-          className="max-h-[min(52dvh,480px)] sm:max-h-[520px] overflow-y-auto p-4 sm:p-5"
-          data-testid="support-message-list"
+        <section
+          className={
+            inDesktopWorkspace
+              ? 'shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3.5 flex flex-col gap-2'
+              : 'card p-4 sm:p-5 flex flex-col gap-2.5'
+          }
         >
-          <div ref={threadContentRef}>
-            <TicketThread
-              items={requesterThread(ticket.messages, ticket.merchantName)}
-              scope="requester"
-              ticketNo={ticket.ticketNo}
-              showAiHandoff={canRequestHuman}
-              handoffBusy={busy}
-              onRequestHuman={triggerHandoff}
-              readWatermarkMessageId={readWatermarkMessageId}
-            />
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h1
+                className={`font-heading font-bold text-[var(--color-text)] break-words ${
+                  inDesktopWorkspace ? 'text-base leading-6' : 'text-lg'
+                }`}
+              >
+                {ticket.subject}
+              </h1>
+              <div className="mt-1 text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3 gap-y-1">
+                <span>{ticket.ticketNo}</span>
+                <span>{categoryLabel(ticket.category)}{ticket.requesterRole === 'merchant' ? ' · 以商家身份' : ''}</span>
+                {ticket.merchantName && <span>店铺 {ticket.merchantName}</span>}
+                {!inDesktopWorkspace && ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
+                {!inDesktopWorkspace && <span>提交于 {formatTime(ticket.createdAt)}</span>}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+              {isMerchantChannel && ticket.receptionStatus && (
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}
+                  data-testid="support-reception-status"
+                >
+                  {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
+                </span>
+              )}
+              <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`} data-testid="support-status">
+                {STATUS_LABELS[ticket.status]}
+              </span>
+              {inDesktopWorkspace && canRequestHuman && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm inline-flex items-center gap-1 !py-1 !px-2.5 text-xs"
+                  disabled={busy}
+                  onClick={triggerHandoff}
+                  data-testid="support-handoff"
+                >
+                  <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  转人工客服
+                </button>
+              )}
+              {inDesktopWorkspace && !isWideDesktop && (
+                <button
+                  type="button"
+                  onClick={() => setContextDrawerOpen(!contextDrawerOpen)}
+                  aria-expanded={contextDrawerOpen}
+                  data-testid="workspace-context-drawer-toggle"
+                  className="btn-secondary btn-sm inline-flex items-center gap-1.5 !py-1 !px-2.5 text-xs"
+                >
+                  <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>工单详情</span>
+                  {ticket.status === 'resolved' && (
+                    <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)]" />
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      </section>
-      {closed ? (
-        <p className="text-center text-sm text-[var(--color-text-muted)]">
-          工单已关闭。如有新问题，请<Link to="/support/new" className="text-[var(--color-primary)]">新建工单</Link>。
-        </p>
-      ) : (
-        <section className="card p-4 sm:p-5 flex flex-col gap-3">
-          {/* Keyed by session + ticketNo so account switch (P0-15) synchronously clears draft & attachments. */}
-          <ReplyComposer key={`${currentSessionKey ?? 'guest'}:${ticket.ticketNo}`} onSubmit={reply} submitLabel="发送回复" />
-          <div className="flex justify-end">
-            <button type="button" className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer" disabled={busy} onClick={() => setWithdrawOpen(true)}>
-              撤回工单
-            </button>
+
+          {/* Standalone <1024px handoff banner */}
+          {!inDesktopWorkspace && canRequestHuman && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs">
+              <span className="text-[var(--color-text-muted)]">需要店铺人工客服直接沟通？点击即可转人工（不影响工单状态与平台介入计时）。</span>
+              <button
+                type="button"
+                className="btn-secondary btn-sm inline-flex items-center gap-1"
+                disabled={busy}
+                onClick={triggerHandoff}
+                data-testid="support-handoff"
+              >
+                <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                转人工客服
+              </button>
+            </div>
+          )}
+
+          {/* Always keep AI disclosure banner visible in the main chat column across all breakpoints */}
+          {isMerchantChannel && (
+            <AiDisclosureBanner
+              aiEnabled={ticket.aiEnabled}
+              aiDisclosureVersion={ticket.aiDisclosureVersion}
+              serviceHoursText={ticket.serviceHoursText}
+              hideServiceHours={inDesktopWorkspace && isWideDesktop}
+              compact={inDesktopWorkspace}
+            />
+          )}
+
+          {!inDesktopWorkspace && ticket.status === 'resolved' && (
+            <div className="mt-1 rounded-xl bg-[var(--color-success-bg)] px-3 py-2.5 text-sm text-[var(--color-success-text)] flex flex-wrap items-center justify-between gap-2">
+              <span>{ticket.channel === 'merchant' && !ticket.escalatedAt ? '店铺' : '平台'}已标记为已解决{ticket.autoCloseAt ? `，${formatTime(ticket.autoCloseAt)} 后无回复将自动关闭` : ''}。仍有问题可继续回复。</span>
+              <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={triggerConfirmResolved}>
+                问题已解决
+              </button>
+            </div>
+          )}
+          {!inDesktopWorkspace && ticket.channel === 'merchant' && !closed && (
+            <TicketEscalationBar ticket={ticket} busy={busy} onEscalate={triggerEscalate} />
+          )}
+        </section>
+
+        <section
+          className={
+            inDesktopWorkspace
+              ? 'flex-1 min-h-0 flex flex-col bg-[var(--color-background)]'
+              : 'card p-0 overflow-hidden'
+          }
+        >
+          <div
+            ref={threadScrollRef}
+            onScroll={handleThreadScroll}
+            className={
+              inDesktopWorkspace
+                ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5'
+                : 'max-h-[min(52dvh,480px)] sm:max-h-[520px] overflow-y-auto p-4 sm:p-5'
+            }
+            data-testid="support-message-list"
+          >
+            <div ref={threadContentRef}>
+              <TicketThread
+                items={requesterThread(ticket.messages, ticket.merchantName)}
+                scope="requester"
+                ticketNo={ticket.ticketNo}
+                showAiHandoff={canRequestHuman}
+                handoffBusy={busy}
+                onRequestHuman={triggerHandoff}
+                readWatermarkMessageId={readWatermarkMessageId}
+              />
+            </div>
           </div>
         </section>
-      )}
+
+        {closed ? (
+          <p
+            className={
+              inDesktopWorkspace
+                ? 'shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3 text-center text-sm text-[var(--color-text-muted)]'
+                : 'text-center text-sm text-[var(--color-text-muted)]'
+            }
+          >
+            工单已关闭。如有新问题，请<Link to="/support/new" className="text-[var(--color-primary)]">新建工单</Link>。
+          </p>
+        ) : (
+          <section
+            className={
+              inDesktopWorkspace
+                ? 'shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-3.5 flex flex-col gap-2'
+                : 'card p-4 sm:p-5 flex flex-col gap-3'
+            }
+          >
+            {/* Keyed by session + ticketNo so account switch (P0-15) synchronously clears draft & attachments. */}
+            <ReplyComposer key={`${currentSessionKey ?? 'guest'}:${ticket.ticketNo}`} onSubmit={reply} submitLabel="发送回复" />
+            {!inDesktopWorkspace && (
+              <div className="flex justify-end">
+                <button type="button" className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer" disabled={busy} onClick={() => setWithdrawOpen(true)}>
+                  撤回工单
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      {/* Fixed 3rd-column context rail at >=1280px */}
+      {inDesktopWorkspace && isWideDesktop ? (
+        <SupportTicketContextRail
+          ticket={ticket}
+          busy={busy}
+          onConfirmResolved={triggerConfirmResolved}
+          onEscalate={triggerEscalate}
+          onRequestWithdraw={() => setWithdrawOpen(true)}
+        />
+      ) : null}
+
+      {/* Collapsible context drawer at 1024–1279px (keyed by session + ticketNo for P0-15). */}
+      {inDesktopWorkspace && !isWideDesktop ? (
+        <SupportTicketContextDrawer
+          key={`support-ticket-context-drawer:${drawerScopeKey}`}
+          open={contextDrawerOpen}
+          onOpenChange={setContextDrawerOpen}
+          ticket={ticket}
+          busy={busy}
+          onConfirmResolved={triggerConfirmResolved}
+          onEscalate={triggerEscalate}
+          onRequestWithdraw={() => setWithdrawOpen(true)}
+        />
+      ) : null}
+
       <ConfirmDialog
         open={withdrawOpen}
         onOpenChange={setWithdrawOpen}
@@ -667,26 +841,6 @@ export default function SupportTicketPage() {
         tone="danger"
         onConfirm={() => { setWithdrawOpen(false); void act(() => withdrawTicket(ticketNo), '撤回失败') }}
       />
-    </div>
-  )
-}
-
-/**
- * Platform involvement in a merchant conversation: available after the shop's first
- * reply, or once its 24-hour response window has passed. One-way, order untouched.
- */
-function EscalationBar({ ticket, busy, onEscalate }: { ticket: RequesterTicket; busy: boolean; onEscalate: () => void }) {
-  if (ticket.escalatedAt) {
-    return <p className="mt-2 text-sm text-[var(--color-text-muted)]" data-testid="support-escalated">平台已介入本会话，平台客服会在这里回复。</p>
-  }
-  const availableAt = ticket.firstRespondedAt ? null : new Date(ticket.firstResponseDueAt)
-  const waiting = availableAt !== null && availableAt.getTime() > Date.now()
-  return (
-    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--color-text-muted)]">
-      <span>{waiting ? `店铺尚未回复，${formatTime(ticket.firstResponseDueAt)} 后可申请平台介入。` : '与店铺沟通无果时，可以申请平台介入（不影响订单状态）。'}</span>
-      <button type="button" className="btn-secondary btn-sm" disabled={busy || waiting} onClick={onEscalate} data-testid="support-escalate">
-        申请平台介入
-      </button>
     </div>
   )
 }

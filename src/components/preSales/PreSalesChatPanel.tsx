@@ -330,6 +330,10 @@ export interface PreSalesChatPanelProps {
   onSyncSnapshotChange?: (snapshot: PreSalesPanelSyncSnapshot) => void
   /** Exposes the panel's single idempotent switch handler to the desktop right rail. */
   switchProductActionRef?: React.MutableRefObject<(() => void) | null>
+  /** Lock panel and message list to flex parent height inside desktop multi-column workspace. */
+  fillWorkspaceHeight?: boolean
+  /** Notifies mounted desktop workspace rail after read/send/status/switch mutations. */
+  onThreadActivity?: () => void
 }
 
 /**
@@ -363,6 +367,8 @@ export default function PreSalesChatPanel({
   onConversationCreated,
   onSyncSnapshotChange,
   switchProductActionRef,
+  fillWorkspaceHeight = false,
+  onThreadActivity,
 }: PreSalesChatPanelProps) {
   const showToast = useAppStore((s) => s.showToast)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
@@ -420,9 +426,10 @@ export default function PreSalesChatPanel({
   const effectiveUltraStickyMode: 'full' | 'disclosure-only' | 'none' = isUltraCompactKeyboard
     ? ultraStickyMode
     : 'none'
+  const isWorkspaceHeightLocked = fillWorkspaceHeight && !mobileImmersive
   const panelMinHeightClass = isUltraCompactKeyboard
     ? 'min-h-0 overflow-y-auto'
-    : isViewportLocked
+    : isViewportLocked || isWorkspaceHeightLocked
       ? 'min-h-0 overflow-hidden'
       : 'min-h-min'
   const prevKeyboardOpenRef = useRef(keyboardOpen)
@@ -765,13 +772,14 @@ export default function PreSalesChatPanel({
           && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
         ) {
           void refreshSupportUnread()
+          onThreadActivity?.()
         }
       })
       .catch(() => {
         // Keep monotonic cursor conservative on transient failure; allow retry next sync.
         if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
       })
-  }, [getActiveScrollContainer, isThreadBottomActuallyVisible, refreshSupportUnread])
+  }, [getActiveScrollContainer, isThreadBottomActuallyVisible, onThreadActivity, refreshSupportUnread])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
@@ -2170,6 +2178,7 @@ export default function PreSalesChatPanel({
           onConversationCreated?.(created)
         }
         void refreshSupportUnread()
+        onThreadActivity?.()
       } else {
         const key = replayIdempotencyKey ?? sendIntent.current.for({
           visitGen: reqVisitGen,
@@ -2197,6 +2206,7 @@ export default function PreSalesChatPanel({
         if (hadNewer) triggerIncrementalSync()
         scrollThreadToBottom()
         void refreshSupportUnread()
+        onThreadActivity?.()
       }
     } catch (err) {
       if (!owns()) return
@@ -2325,6 +2335,7 @@ export default function PreSalesChatPanel({
       switchIntent.current.reset()
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: switchFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast('已切换当前咨询商品', 'success')
     } catch (err) {
       if (!owns()) return
@@ -2332,7 +2343,7 @@ export default function PreSalesChatPanel({
     } finally {
       if (owns()) setSwitchingProduct(false)
     }
-  }, [candidateProduct, switchingProduct, commitDetailSnapshot, triggerIncrementalSync, showToast])
+  }, [candidateProduct, switchingProduct, commitDetailSnapshot, triggerIncrementalSync, onThreadActivity, showToast])
 
   useEffect(() => {
     if (!switchProductActionRef) return
@@ -2362,6 +2373,7 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: handoffFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast(updated.handoffApplied === false ? '当前已由人工客服接待或排队中' : '已转人工客服，请稍候', 'info')
     } catch (err) {
       if (!owns()) return
@@ -2390,6 +2402,7 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: closeFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast('售前咨询已关闭', 'success')
     } catch (err) {
       if (!owns()) return
@@ -3094,7 +3107,7 @@ export default function PreSalesChatPanel({
           isUltraCompactKeyboard
             ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
             : `flex-1 basis-0 ${
-                isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
+                isViewportLocked || isWorkspaceHeightLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
               } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
                 mobileImmersive ? 'px-3.5 py-3.5' : 'px-5 py-5'
               }`

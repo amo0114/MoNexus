@@ -16,7 +16,7 @@ import FavoriteIsland from './FavoriteIsland'
 import QuietIslandNotice from './QuietIslandNotice'
 import ActionIslandNotice from './ActionIslandNotice'
 import FeedbackIslandHost from './FeedbackIslandHost'
-import { useIsMobileViewport } from '../hooks/useMediaQuery'
+import { useIsDesktopViewport, useIsMobileViewport } from '../hooks/useMediaQuery'
 import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import { useAnnouncements } from '../hooks/useAnnouncements'
 import { NotificationRealtimeBridge } from './NotificationRealtimeBridge'
@@ -36,6 +36,7 @@ import {
   isConversationRoute,
   isPreSalesRoute,
   isProductDetailRoute,
+  isSupportWorkspaceRoute,
 } from '../utils/routeMatch'
 import OfflineBanner from './ui/OfflineBanner'
 
@@ -105,6 +106,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   }, [announcementCenter.open])
   const totalBellUnread = announcements.unreadCount + notificationUnreadCount
   const isMobileViewport = useIsMobileViewport()
+  const isDesktopViewport = useIsDesktopViewport()
+  const isDesktopSupportWorkspace = isDesktopViewport && isSupportWorkspaceRoute(location.pathname)
   const isMobilePreSalesImmersive = isMobileViewport && isPreSalesPage
   const mobilePreSalesViewport = useMobileVisualViewportRaw(isMobilePreSalesImmersive)
   // Lock mobile immersive pre-sales shell to visualViewport whenever not pinch-zoomed and
@@ -310,9 +313,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             : isMobilePreSalesKeyboardOpen
               ? 'fixed inset-0 h-[100dvh] overflow-y-auto overscroll-contain'
               : 'fixed inset-0 h-[100dvh] overflow-hidden'
-          : isPreSalesPage
-            ? 'relative h-[100dvh] min-h-min'
-            : 'relative min-h-[100dvh]'
+          : isDesktopSupportWorkspace
+            ? 'relative h-[100dvh] overflow-hidden'
+            : isPreSalesPage
+              ? 'relative h-[100dvh] min-h-min'
+              : 'relative min-h-[100dvh]'
       } ${isProductDetailPage ? 'product-layout' : ''}`}
       style={shellStyle}
     >
@@ -371,7 +376,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           data-panel-island={isMobileViewport && navCompact && activePanelIslandScope ? activePanelIslandScope : undefined}
           tabIndex={-1}
           className={`navbar-shell chrome-bound ${isMobileViewport ? 't-resize' : ''} pointer-events-auto ${
-            isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : 'max-w-7xl'
+            isAdminPage
+              ? 'max-w-[1600px] px-4 xl:px-6'
+              : isDesktopSupportWorkspace
+                ? 'max-w-[1440px] px-4 xl:px-6'
+                : 'max-w-7xl'
           } mx-auto flex justify-between items-center relative w-full
           transition-[max-width,border-radius,box-shadow,background-color,border-color] duration-200 ${
             shellChromeMode === 'compact'
@@ -566,25 +575,29 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               ? 'max-w-none px-0 shrink-0 h-full min-h-full overflow-hidden flex flex-col'
               : 'max-w-none px-0 flex-1 min-h-0 overflow-hidden flex flex-col'
             : 'max-w-none px-0 flex-1 min-h-min flex flex-col'
-          : isPreSalesPage
-            ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'
-            : isAdminPage
-              ? 'max-w-[1600px] px-4 xl:px-6'
-              : isProductDetailPage
-                ? 'max-w-7xl px-0 md:px-6'
-                : 'max-w-7xl px-4 sm:px-6'
+          : isDesktopSupportWorkspace
+            ? 'max-w-[1440px] px-4 xl:px-6 flex-1 min-h-0 overflow-hidden flex flex-col'
+            : isPreSalesPage
+              ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'
+              : isAdminPage
+                ? 'max-w-[1600px] px-4 xl:px-6'
+                : isProductDetailPage
+                  ? 'max-w-7xl px-0 md:px-6'
+                  : 'max-w-7xl px-4 sm:px-6'
       } mx-auto w-full ${
         isMobilePreSalesImmersive
           ? 'pt-0 pb-0'
-          : isPreSalesPage
-            ? 'pt-0 pb-4 lg:pb-6'
-            : isProductDetailPage
-              ? 'pt-0 md:pt-4'
-              : isConversationPage
-                ? 'pt-3 md:pt-8'
-                : 'pt-6 sm:pt-8'
+          : isDesktopSupportWorkspace
+            ? 'py-3 xl:py-4'
+            : isPreSalesPage
+              ? 'pt-0 pb-4 lg:pb-6'
+              : isProductDetailPage
+                ? 'pt-0 md:pt-4'
+                : isConversationPage
+                  ? 'pt-3 md:pt-8'
+                  : 'pt-6 sm:pt-8'
       } ${
-        isPreSalesPage
+        isPreSalesPage || isDesktopSupportWorkspace
           ? ''
           : bottomTabBarMode === 'floating'
             ? 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
@@ -596,7 +609,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </main>
 
       {bottomTabBarMode === 'inline' && <BottomTabBar inline />}
-      {!isPreSalesPage && <LayoutFooter />}
+      {!isPreSalesPage && !isDesktopSupportWorkspace && <LayoutFooter />}
     </div>
   )
 }
