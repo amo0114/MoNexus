@@ -6,6 +6,7 @@ import SupportPage from './SupportPage'
 import SupportTicketPage from './SupportTicketPage'
 import PreSalesPage from './PreSalesPage'
 import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
+import { getInvalidationScheduler } from '../realtime/runtime'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import type { PreSalesBuyerDetail, RequesterTicket, UnifiedInboxItem } from '../types/support'
@@ -288,9 +289,10 @@ function renderWorkspace(initialEntry = '/support') {
 
 describe('Desktop multi-column SupportWorkspaceLayout (Phase 2 PR 6)', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     setSession(1, 'buyer1@test.local')
     useAppStore.setState({
+      modalDepth: 0,
       supportUnreadSummary: { preSalesUnread: 1, afterSalesUnread: 2, platformTicketUnread: 0, totalUnread: 3 },
     })
     supportApi.listSupportInbox.mockResolvedValue({
@@ -531,5 +533,186 @@ describe('Desktop multi-column SupportWorkspaceLayout (Phase 2 PR 6)', () => {
         expect.objectContaining({ channel: 'after_sales', q: '退款' }),
       ),
     )
+  })
+
+  it('P2-01 & P2-02: downward resize 1100->900->390->1100 clears open drawers while keeping drafts, and re-clicking active row preserves ?productId & draft', async () => {
+    installViewportMock(1100)
+    renderWorkspace('/pre-sales/MNPS-2001?productId=202')
+    await screen.findByTestId('presales-chat-panel')
+    await waitFor(() => expect(screen.getAllByTestId('presales-switch-product-confirm')).toHaveLength(1))
+
+    // Type draft and re-click the already-active pre-sales row -> URL, switch card, and draft MUST stay intact (P2-02).
+    const psInput = screen.getByTestId('presales-composer-input')
+    fireEvent.change(psInput, { target: { value: '保留深链参数草稿' } })
+    fireEvent.click(screen.getByTestId('presales-conversation-row'))
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/pre-sales/MNPS-2001?productId=202')
+    expect(screen.getByTestId('presales-composer-input')).toHaveValue('保留深链参数草稿')
+    expect(screen.getAllByTestId('presales-switch-product-confirm')).toHaveLength(1)
+
+    // Open drawer at 1100px, resize DOWN 900 -> 390 -> 900 -> 1100 -> drawer MUST NOT resurrect (P2-01).
+    fireEvent.click(screen.getByTestId('workspace-context-drawer-toggle'))
+    expect(await screen.findByTestId('workspace-context-drawer')).toBeInTheDocument()
+
+    setViewportWidth(900)
+    await waitFor(() => expect(screen.queryByTestId('workspace-context-drawer')).toBeNull())
+    setViewportWidth(390)
+    setViewportWidth(900)
+    setViewportWidth(1100)
+    expect(screen.queryByTestId('workspace-context-drawer')).toBeNull()
+    expect(screen.getByTestId('presales-composer-input')).toHaveValue('保留深链参数草稿')
+
+    // Same downward-resize check on SupportTicketPage drawer & draft.
+    fireEvent.click(await screen.findByTestId('support-ticket-row'))
+    await screen.findByTestId('support-ticket-page')
+    fireEvent.change(screen.getByLabelText('回复内容'), { target: { value: '工单下缩保留草稿' } })
+    fireEvent.click(screen.getByTestId('workspace-context-drawer-toggle'))
+    expect(await screen.findByTestId('workspace-context-drawer')).toBeInTheDocument()
+
+    setViewportWidth(900)
+    await waitFor(() => expect(screen.queryByTestId('workspace-context-drawer')).toBeNull())
+    setViewportWidth(390)
+    setViewportWidth(1100)
+    expect(screen.queryByTestId('workspace-context-drawer')).toBeNull()
+    expect(screen.getByLabelText('回复内容')).toHaveValue('工单下缩保留草稿')
+  })
+
+  it('P1-02: propagates 401/403/404 access revocation across all panes while preserving EMAIL_VERIFICATION_REQUIRED & product-only 404', async () => {
+    installViewportMock(1100)
+    renderWorkspace('/support/TK-1001')
+    await screen.findByTestId('support-ticket-page')
+    await screen.findByTestId('support-im-list')
+
+    // 1) EMAIL_VERIFICATION_REQUIRED 403 must NOT evict ticket or rail row.
+    supportApi.handoffTicket.mockRejectedValueOnce({
+      response: { status: 403, data: { error: { code: 'EMAIL_VERIFICATION_REQUIRED', message: '请先验证邮箱' } } },
+    })
+    fireEvent.click(screen.getByTestId('support-handoff'))
+    await waitFor(() => expect(supportApi.handoffTicket).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('support-ticket-page')).toBeInTheDocument()
+    expect(screen.getByTestId('support-ticket-row')).toBeInTheDocument()
+
+    // 2) Ticket handoff 404 MUST evict center pane, close open drawer, AND remove ticket row from left rail.
+    fireEvent.click(screen.getByTestId('workspace-context-drawer-toggle'))
+    expect(await screen.findByTestId('workspace-context-drawer')).toBeInTheDocument()
+    supportApi.handoffTicket.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '工单不存在' } } },
+    })
+    fireEvent.click(screen.getByTestId('support-handoff'))
+    expect(await screen.findByTestId('support-ticket-not-found')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-context-drawer')).toBeNull()
+    expect(screen.queryByTestId('support-ticket-row')).toBeNull()
+
+    // 3) Switch to pre-sales row with ?productId=202: product-only 404 keeps conversation & re-verifies detail,
+    //    whereas conversation 404 evicts chat, drawer, and left rail row synchronously!
+    act(() => {
+      navigateFromTest?.('/pre-sales/MNPS-2001?productId=202')
+    })
+    await screen.findByTestId('presales-chat-panel')
+    await waitFor(() => expect(screen.getByTestId('presales-switch-product-confirm')).toBeInTheDocument())
+    const detailCallsBeforeProduct404 = preSalesApi.getBuyerPreSales.mock.calls.length
+    preSalesApi.switchPreSalesContextProduct.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '商品不存在或不属于当前店铺' } } },
+    })
+    fireEvent.click(screen.getByTestId('presales-switch-product-confirm'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales.mock.calls.length).toBeGreaterThan(detailCallsBeforeProduct404))
+    expect(screen.getByTestId('presales-chat-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-conversation-row')).toBeInTheDocument()
+
+    // Conversation 404 on switch product -> evicts chat + drawer + left rail row!
+    fireEvent.click(screen.getByTestId('workspace-context-drawer-toggle'))
+    expect(await screen.findByTestId('workspace-context-drawer')).toBeInTheDocument()
+    preSalesApi.switchPreSalesContextProduct.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '售前会话不存在' } } },
+    })
+    fireEvent.click(screen.getByTestId('presales-switch-product-confirm'))
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-context-drawer')).toBeNull()
+    expect(screen.queryByTestId('presales-conversation-row')).toBeNull()
+  })
+
+  it('P1-02 (inbox revocation & /read 404): inbox 404 evicts active thread + drawer, and /read 404 evicts all panes', async () => {
+    installViewportMock(1100)
+    renderWorkspace('/pre-sales/MNPS-2001')
+    await screen.findByTestId('presales-chat-panel')
+    await screen.findByTestId('support-im-list')
+
+    fireEvent.click(screen.getByTestId('workspace-context-drawer-toggle'))
+    expect(await screen.findByTestId('workspace-context-drawer')).toBeInTheDocument()
+
+    // Inbox background refresh returns 404 -> MUST evict left rail, active pre-sales chat, AND open drawer!
+    supportApi.listSupportInbox.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '无权访问会话列表' } } },
+    })
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-context-drawer')).toBeNull()
+    expect(screen.queryByTestId('support-im-list')).toBeNull()
+  })
+
+  it('P1-02 (/read 404): markTicketRead 404 and markBuyerPreSalesRead 404 evict center pane, drawer, and left rail row', async () => {
+    installViewportMock(1100)
+    supportApi.markTicketRead.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '工单不存在' } } },
+    })
+    renderWorkspace('/support/TK-1001')
+    expect(await screen.findByTestId('support-ticket-not-found')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('support-ticket-row')).toBeNull())
+
+    preSalesApi.markBuyerPreSalesRead.mockRejectedValueOnce({
+      response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '售前会话不存在' } } },
+    })
+    act(() => {
+      navigateFromTest?.('/pre-sales/MNPS-2001')
+    })
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('presales-conversation-row')).toBeNull())
+  })
+
+  it('P1-03: open context drawer blocks /read advancement on realtime arrival and commits once drawer closes', async () => {
+    installViewportMock(1100)
+    renderWorkspace('/pre-sales/MNPS-2001')
+    await screen.findByTestId('presales-chat-panel')
+    await waitFor(() => expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith('MNPS-2001', 12))
+    preSalesApi.markBuyerPreSalesRead.mockClear()
+
+    // Open context drawer (`DialogOverlay` increments `modalDepth > 0`).
+    fireEvent.click(screen.getByTestId('workspace-context-drawer-toggle'))
+    expect(await screen.findByTestId('workspace-context-drawer')).toBeInTheDocument()
+    expect(useAppStore.getState().modalDepth).toBeGreaterThan(0)
+
+    // Inject realtime message #13 while drawer occludes chat -> MUST NOT advance /read!
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce({
+      ...preSalesDetailFixture,
+      lastActivityAt: '2026-12-24T02:05:00.000Z',
+      messages: [
+        ...preSalesDetailFixture.messages,
+        {
+          id: 13,
+          kind: 'message',
+          author: 'merchant',
+          senderType: 'human',
+          authorDisplayName: '星河严选 · 客服',
+          body: '抽屉遮挡期间新消息 #13',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          createdAt: '2026-12-24T02:05:00.000Z',
+        },
+      ],
+    })
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByText('抽屉遮挡期间新消息 #13')).toBeInTheDocument()
+    expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+    // Close drawer -> modalDepth drops to 0 -> /read advances to #13 cleanly!
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByTestId('workspace-context-drawer')).toBeNull())
+    await waitFor(() => expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith('MNPS-2001', 13))
   })
 })

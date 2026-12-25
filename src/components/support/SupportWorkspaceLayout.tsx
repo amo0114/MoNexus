@@ -1,11 +1,16 @@
-import { Suspense, useCallback, useMemo, useRef } from 'react'
+import { Suspense, useCallback, useMemo, useRef, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { useIsDesktopViewport, useIsWideDesktopViewport } from '../../hooks/useMediaQuery'
 import { useAuthStore } from '../../stores/authStore'
 import { RouteErrorBoundary } from '../RouteErrorBoundary'
 import { Skeleton } from '../ui/Skeleton'
 import SupportInboxPanel from './SupportInboxPanel'
-import { SupportWorkspaceContext, type SupportWorkspaceContextValue } from './SupportWorkspaceContext'
+import {
+  SupportWorkspaceContext,
+  type SupportWorkspaceContextValue,
+  type WorkspaceAccessRevocation,
+} from './SupportWorkspaceContext'
 
 function normalizeActiveThreadRoutePath(pathname: string): string | null {
   const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
@@ -44,6 +49,7 @@ function WorkspacePaneFallback({ inDesktopWorkspace }: { inDesktopWorkspace: boo
 export default function SupportWorkspaceLayout() {
   const location = useLocation()
   const authEpoch = useAuthStore((s) => s.authEpoch)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const isDesktopViewport = useIsDesktopViewport()
   const isWideDesktop = useIsWideDesktopViewport()
   const inDesktopWorkspace = isDesktopViewport
@@ -51,17 +57,62 @@ export default function SupportWorkspaceLayout() {
     () => normalizeActiveThreadRoutePath(location.pathname),
     [location.pathname],
   )
+
   const railRefreshRef = useRef<(() => void) | null>(null)
+  const railRevokeRowRef = useRef<((routePath: string, sessionKey: string | null) => void) | null>(null)
+  const revocationSeqRef = useRef(0)
+  const [revocationState, setRevocationState] = useState<WorkspaceAccessRevocation | null>(null)
+
+  const workspaceRevocation =
+    revocationState && revocationState.sessionKey === currentSessionKey
+      ? revocationState
+      : null
+
   const notifyThreadMutated = useCallback(() => {
     railRefreshRef.current?.()
+  }, [])
+
+  const notifyThreadAccessRevoked = useCallback((
+    routePath: string,
+    opts: { sessionKey: string | null; status?: number; message: string },
+  ) => {
+    railRevokeRowRef.current?.(routePath, opts.sessionKey)
+  }, [])
+
+  const handleInboxAccessRevoked = useCallback((opts: {
+    sessionKey: string | null
+    status?: number
+    message: string
+  }) => {
+    const nextId = ++revocationSeqRef.current
+    setRevocationState({
+      id: nextId,
+      sessionKey: opts.sessionKey,
+      scope: 'workspace',
+      status: opts.status,
+      message: opts.message,
+    })
+  }, [])
+
+  const handleInboxRecovered = useCallback((sessionKey: string | null) => {
+    setRevocationState((prev) => (prev && prev.sessionKey === sessionKey ? null : prev))
   }, [])
 
   const contextValue = useMemo<SupportWorkspaceContextValue>(() => ({
     inDesktopWorkspace,
     isWideDesktop: inDesktopWorkspace && isWideDesktop,
     activeRoutePath,
+    workspaceRevocation,
     notifyThreadMutated,
-  }), [inDesktopWorkspace, isWideDesktop, activeRoutePath, notifyThreadMutated])
+    notifyThreadAccessRevoked,
+  }), [
+    inDesktopWorkspace,
+    isWideDesktop,
+    activeRoutePath,
+    workspaceRevocation,
+    notifyThreadMutated,
+    notifyThreadAccessRevoked,
+  ])
 
   return (
     <SupportWorkspaceContext.Provider value={contextValue}>
@@ -80,6 +131,9 @@ export default function SupportWorkspaceLayout() {
               mode="rail"
               activeRoutePath={activeRoutePath}
               externalRefreshRef={railRefreshRef}
+              externalRevokeRowRef={railRevokeRowRef}
+              onInboxAccessRevoked={handleInboxAccessRevoked}
+              onInboxRecovered={handleInboxRecovered}
             />
           </aside>
         ) : null}

@@ -34,11 +34,14 @@ export default function AiDisclosureBanner({
     <div className="flex flex-col gap-2" data-testid="cs-ai-disclosure-wrap">
       {showHours && (
         <div
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5 text-xs text-[var(--color-text-muted)]"
+          className={`inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-xs text-[var(--color-text-muted)] ${
+            compact ? 'px-2.5 py-1 max-w-full min-w-0' : 'px-3 py-1.5'
+          }`}
           data-testid="cs-service-hours"
+          title={compact ? `营业时间：${serviceHoursText}` : undefined}
         >
           <Clock className="w-3.5 h-3.5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
-          <span>营业时间：{serviceHoursText}</span>
+          <span className={compact ? 'truncate' : undefined}>营业时间：{serviceHoursText}</span>
         </div>
       )}
       {showDisclosure && (

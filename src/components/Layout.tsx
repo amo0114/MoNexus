@@ -588,7 +588,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         isMobilePreSalesImmersive
           ? 'pt-0 pb-0'
           : isDesktopSupportWorkspace
-            ? 'py-3 xl:py-4'
+            ? 'py-2 xl:py-3'
             : isPreSalesPage
               ? 'pt-0 pb-4 lg:pb-6'
               : isProductDetailPage

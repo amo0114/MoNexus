@@ -56,6 +56,13 @@ export default function ImConversationRow({
   return (
     <Link
       to={to}
+      onClick={(e) => {
+        // P2-02: Re-clicking the already-active conversation in the desktop workspace rail
+        // keeps the current URL query (e.g. `?productId=...`), router state, and unsent draft intact.
+        if (active && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+          e.preventDefault()
+        }
+      }}
       data-testid={testId}
       aria-current={active ? 'page' : undefined}
       data-active={active ? 'true' : undefined}

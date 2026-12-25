@@ -188,12 +188,21 @@ export interface SupportInboxPanelProps {
   activeRoutePath?: string | null
   /** Optional ref registered by SupportWorkspaceLayout so center-pane thread mutations refresh the rail. */
   externalRefreshRef?: MutableRefObject<(() => void) | null>
+  /** Optional ref registered by SupportWorkspaceLayout to synchronously evict a revoked thread row (P1-02). */
+  externalRevokeRowRef?: MutableRefObject<((routePath: string, sessionKey: string | null) => void) | null>
+  /** Notifies workspace layout when `/api/support/inbox` itself returns 401/403/404 (P1-02). */
+  onInboxAccessRevoked?: (opts: { sessionKey: string | null; status?: number; message: string }) => void
+  /** Clears prior workspace revocation state after inbox subsequently loads cleanly. */
+  onInboxRecovered?: (sessionKey: string | null) => void
 }
 
 export default function SupportInboxPanel({
   mode = 'page',
   activeRoutePath = null,
   externalRefreshRef,
+  externalRevokeRowRef,
+  onInboxAccessRevoked,
+  onInboxRecovered,
 }: SupportInboxPanelProps) {
   const isRail = mode === 'rail'
   const location = useLocation()
@@ -303,6 +312,10 @@ export default function SupportInboxPanel({
   const bottomSpacerPxRef = useRef(0)
   const pendingAnchorRef = useRef<PendingScrollAnchor | null>(null)
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
+  const revokedRoutePathsRef = useRef<{ sessionKey: string | null; paths: Set<string> }>({
+    sessionKey: currentSessionKey,
+    paths: new Set(),
+  })
   const lastSyncedUrlQRef = useRef<string>(ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '')
 
   // P0-15 / P1-01 / P2-08: render-time session gates guarantee even Commit #1 after an account
@@ -389,6 +402,20 @@ export default function SupportInboxPanel({
     }
   }, [])
 
+  const filterOutRevokedItems = useCallback((
+    items: readonly UnifiedInboxItem[],
+    reqSessionKey: string | null,
+  ): UnifiedInboxItem[] => {
+    const rec = revokedRoutePathsRef.current
+    if (rec.sessionKey !== reqSessionKey || rec.paths.size === 0) return items.slice()
+    return items.filter((item) => {
+      for (const revokedPath of rec.paths) {
+        if (matchesActiveRoutePath(revokedPath, item.routePath)) return false
+      }
+      return true
+    })
+  }, [])
+
   const setSearchInput = useCallback((value: string) => {
     setSearchInputState({ sessionKey: getAuthSessionScopeKey(useAuthStore.getState()), value })
   }, [])
@@ -470,6 +497,7 @@ export default function SupportInboxPanel({
   useEffect(() => {
     if (prevSessionKeyRef.current === currentSessionKey) return
     prevSessionKeyRef.current = currentSessionKey
+    revokedRoutePathsRef.current = { sessionKey: currentSessionKey, paths: new Set() }
     queryGenRef.current += 1
     backgroundSeqRef.current += 1
     backgroundInFlightRef.current = false
@@ -510,9 +538,10 @@ export default function SupportInboxPanel({
     }
   }, [currentSessionKey, setBottomSpacerPx, setSearchParams])
 
-  // P1-01: Unified access-eviction handler invalidates ALL outstanding foreground, background,
-  // and pagination generations so no delayed response can ever restore evicted rows.
-  const evictOnAccessError = useCallback((reqSessionKey: string | null, message: string) => {
+  // P1-01 / P1-02: Unified access-eviction handler invalidates ALL outstanding foreground, background,
+  // and pagination generations so no delayed response can ever restore evicted rows, and notifies
+  // the desktop workspace layout so the active center pane + context drawer also evict synchronously.
+  const evictOnAccessError = useCallback((reqSessionKey: string | null, message: string, status?: number) => {
     queryGenRef.current += 1
     backgroundSeqRef.current += 1
     backgroundInFlightRef.current = false
@@ -539,7 +568,8 @@ export default function SupportInboxPanel({
     lastExhaustedSummaryReconcileKeyRef.current = null
     setNewActivityState({ sessionKey: reqSessionKey, visible: false })
     setErrorState({ sessionKey: reqSessionKey, message })
-  }, [setBottomSpacerPx])
+    onInboxAccessRevoked?.({ sessionKey: reqSessionKey, status, message })
+  }, [onInboxAccessRevoked, setBottomSpacerPx])
 
   // Capture ALL viewport-intersecting rows right before committing a background refresh while scrolled
   // down so displacing even 4+ top visible rows still anchors cleanly to a surviving visible row (R3-02).
@@ -551,14 +581,12 @@ export default function SupportInboxPanel({
 
     let visibleTop = 0
     let visibleBottom = Number.POSITIVE_INFINITY
-    let originTop = 0
     if (isRail) {
       const container = railScrollRef.current
       if (!container) return null
       const containerRect = container.getBoundingClientRect()
       visibleTop = containerRect.top
       visibleBottom = containerRect.bottom > containerRect.top ? containerRect.bottom : Number.POSITIVE_INFINITY
-      originTop = containerRect.top
     } else {
       visibleBottom =
         typeof window !== 'undefined' && window.innerHeight > 0
@@ -593,7 +621,9 @@ export default function SupportInboxPanel({
         if (!key) continue
         const oldIndex = indexByKey.get(key)
         if (oldIndex === undefined) continue
-        candidates.push({ key, oldIndex, topOffset: rect.top - originTop })
+        // P1-04: Capture viewport Y coordinates in both modes so any header shift above the
+        // scroll container is also compensated alongside row insertions/removals.
+        candidates.push({ key, oldIndex, topOffset: rect.top })
       }
     }
     if (candidates.length === 0) return null
@@ -651,8 +681,7 @@ export default function SupportInboxPanel({
     }
     if (!targetEl) return
 
-    const originTop = isRail && railScrollRef.current ? railScrollRef.current.getBoundingClientRect().top : 0
-    const newTopOffset = targetEl.getBoundingClientRect().top - originTop
+    const newTopOffset = targetEl.getBoundingClientRect().top
     const delta = newTopOffset - picked.candidate.topOffset
     if (Math.abs(delta) >= 0.5) {
       const currentScroll = getActiveScrollTop()
@@ -1239,10 +1268,11 @@ export default function SupportInboxPanel({
         const fgHasUnfetchedTopArrival = hasAnyUnreadDecrease(committedFgPeak, fgFirstPage.unreadSummary)
         syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
+        onInboxRecovered?.(reqSessionKey)
         const nextInboxState: ScopedInboxState = {
           sessionKey: reqSessionKey,
           queryKey: reqQueryKey,
-          items: fgFirstPage.items,
+          items: filterOutRevokedItems(fgFirstPage.items, reqSessionKey),
           nextCursor: fgFirstPage.nextCursor,
           hasMore: fgFirstPage.hasMore,
           loadedPages: 1,
@@ -1534,7 +1564,7 @@ export default function SupportInboxPanel({
       const nextInboxState: ScopedInboxState = {
         sessionKey: reqSessionKey,
         queryKey: reqQueryKey,
-        items: reconciled.items,
+        items: filterOutRevokedItems(reconciled.items, reqSessionKey),
         nextCursor: reconciled.nextCursor,
         hasMore: reconciled.hasMore,
         loadedPages: reconciled.loadedPages,
@@ -1561,7 +1591,7 @@ export default function SupportInboxPanel({
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'))
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'), httpStatus)
         return
       }
       if (!background) {
@@ -1587,6 +1617,7 @@ export default function SupportInboxPanel({
     captureVisibleAnchors,
     doesSnapshotNeedTopReconcile,
     evictOnAccessError,
+    filterOutRevokedItems,
     getActiveScrollTop,
     getScrollContainerMetrics,
     getSupportUnreadCommitVersion,
@@ -1596,6 +1627,7 @@ export default function SupportInboxPanel({
     hasSupportUnreadNonIncreasingSince,
     isSupportUnreadRefreshInFlight,
     isSupportUnreadRequestStale,
+    onInboxRecovered,
     recordObservedPeakForSnapshot,
     recordUnresolvedManualIntent,
     setBottomSpacerPx,
@@ -1801,7 +1833,7 @@ export default function SupportInboxPanel({
             const nextState: ScopedInboxState = {
               sessionKey: reqSessionKey,
               queryKey: reqQueryKey,
-              items: appendInboxPage(prev.items, next.items),
+              items: filterOutRevokedItems(appendInboxPage(prev.items, next.items), reqSessionKey),
               nextCursor: next.nextCursor,
               hasMore: next.hasMore,
               loadedPages: prev.loadedPages + 1,
@@ -1827,7 +1859,7 @@ export default function SupportInboxPanel({
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'))
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'), httpStatus)
         return
       }
       const latest = inboxStateRef.current
@@ -1914,6 +1946,7 @@ export default function SupportInboxPanel({
     beginSupportUnreadRequest,
     doesSnapshotNeedTopReconcile,
     evictOnAccessError,
+    filterOutRevokedItems,
     getActiveObservedPeak,
     getEffectivePeakForSnapshot,
     getSupportUnreadCommitVersion,
@@ -1975,6 +2008,44 @@ export default function SupportInboxPanel({
     void loadInbox({ background: true })
   }, [loadInbox])
 
+  const revokeThreadRow = useCallback((routePath: string, reqSessionKey: string | null) => {
+    const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
+    if (liveSession !== reqSessionKey) return
+    if (revokedRoutePathsRef.current.sessionKey !== reqSessionKey) {
+      revokedRoutePathsRef.current = { sessionKey: reqSessionKey, paths: new Set([routePath]) }
+    } else {
+      revokedRoutePathsRef.current.paths.add(routePath)
+    }
+    backgroundSeqRef.current += 1
+    backgroundInFlightRef.current = false
+    trailingBackgroundRefreshRef.current = false
+    refreshEpochRef.current += 1
+    observedSnapshotPeakRef.current = null
+    setInboxState((prev) => {
+      if (!prev || prev.sessionKey !== reqSessionKey) return prev
+      const filtered = prev.items.filter((item) => !matchesActiveRoutePath(routePath, item.routePath))
+      if (filtered.length === prev.items.length) return prev
+      const next: ScopedInboxState = {
+        ...prev,
+        items: filtered,
+        snapshotRefreshEpoch: refreshEpochRef.current,
+      }
+      inboxStateRef.current = next
+      return next
+    })
+    if (inboxStateRef.current && inboxStateRef.current.sessionKey === reqSessionKey) {
+      const filtered = inboxStateRef.current.items.filter((item) => !matchesActiveRoutePath(routePath, item.routePath))
+      if (filtered.length !== inboxStateRef.current.items.length) {
+        inboxStateRef.current = {
+          ...inboxStateRef.current,
+          items: filtered,
+          snapshotRefreshEpoch: refreshEpochRef.current,
+        }
+      }
+    }
+    void useAppStore.getState().refreshSupportUnread()
+  }, [])
+
   useEffect(() => {
     if (!externalRefreshRef) return
     externalRefreshRef.current = handleBuyerSync
@@ -1984,6 +2055,16 @@ export default function SupportInboxPanel({
       }
     }
   }, [externalRefreshRef, handleBuyerSync])
+
+  useEffect(() => {
+    if (!externalRevokeRowRef) return
+    externalRevokeRowRef.current = revokeThreadRow
+    return () => {
+      if (externalRevokeRowRef.current === revokeThreadRow) {
+        externalRevokeRowRef.current = null
+      }
+    }
+  }, [externalRevokeRowRef, revokeThreadRow])
 
   useNotificationInvalidation('cs.buyer', handleBuyerSync)
   useNotificationInvalidation('all.visible', handleBuyerSync)
@@ -2156,8 +2237,14 @@ export default function SupportInboxPanel({
         </Link>
       </div>
 
-      {/* Unified channel pills: 全部 / 售前 / 售后 / 平台 */}
-      <div className={`flex flex-wrap ${isRail ? 'gap-1.5 mb-2.5' : 'gap-2 mb-3'}`} role="tablist" aria-label="客服消息频道">
+      {/* Unified channel pills: 全部 / 售前 / 售后 / 平台.
+          In rail mode, lock to a single non-wrapping 4-column row (`h-8 grid-cols-4`) so unread badges
+          appearing or clearing NEVER change rail header height or shift scrolled anchor rows (P1-04). */}
+      <div
+        className={isRail ? 'grid grid-cols-4 gap-1 mb-2.5' : 'flex flex-wrap gap-2 mb-3'}
+        role="tablist"
+        aria-label="客服消息频道"
+      >
         {CHANNEL_TABS.map((tab) => {
           const selected = channel === tab.value
           const Icon = tab.icon
@@ -2172,13 +2259,17 @@ export default function SupportInboxPanel({
               data-testid={tab.testId}
               className={`${
                 selected ? 'btn-primary' : 'btn-secondary'
-              } btn-sm inline-flex items-center ${isRail ? 'gap-1 !px-2 !py-1 !text-xs' : 'gap-1.5'}`}
+              } btn-sm inline-flex items-center justify-center whitespace-nowrap ${
+                isRail ? 'h-8 min-w-0 gap-1 !px-1.5 !py-0 !text-xs' : 'gap-1.5'
+              }`}
             >
-              <Icon className={isRail ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />
-              {tab.label}
+              {!isRail && <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />}
+              <span className="truncate">{tab.label}</span>
               {badge && (
                 <span
-                  className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] leading-none font-bold text-white tabular-nums"
+                  className={`rounded-full bg-[var(--color-danger)] font-bold text-white tabular-nums leading-none shrink-0 ${
+                    isRail ? 'px-1 py-0.5 text-[10px]' : 'px-1.5 py-0.5 text-[10px]'
+                  }`}
                   data-testid={tab.unreadTestId}
                 >
                   {badge}

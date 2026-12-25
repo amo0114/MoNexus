@@ -11985,7 +11985,7 @@ test('Phase 2 PR 6: desktop 3-column (>=1280px) & 2-column+drawer (1024–1279px
         const tok = activeUser.id === userA.id ? fakeTokenA : fakeTokenB
         return route.fulfill({ json: { accessToken: tok, user: activeUser } })
       }
-      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/announcements' || p === '/api/announcements/active') return route.fulfill({ json: [] })
       if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
       if (p === '/api/products/202' && req.method() === 'GET') {
         return route.fulfill({
@@ -12310,6 +12310,12 @@ test('Phase 2 PR 6: desktop 3-column (>=1280px) & 2-column+drawer (1024–1279px
       const center = document.querySelector('[data-testid="support-message-list"]')?.getBoundingClientRect()
       const right = document.querySelector('[data-testid="support-ticket-right-rail"]')?.getBoundingClientRect()
       const scroller = document.querySelector('[data-testid="support-message-list"]') as HTMLElement | null
+      const items = scroller?.querySelectorAll('li')
+      const lastItem = items && items.length > 0 ? items[items.length - 1].getBoundingClientRect() : null
+      const clippedH =
+        center && lastItem
+          ? Math.min(center.bottom, lastItem.bottom, window.innerHeight) - Math.max(center.top, lastItem.top, 0)
+          : 0
       return {
         leftRight: left ? left.x + left.width : -1,
         centerLeft: center ? center.x : -1,
@@ -12317,12 +12323,14 @@ test('Phase 2 PR 6: desktop 3-column (>=1280px) & 2-column+drawer (1024–1279px
         rightLeft: right ? right.x : -1,
         rightRight: right ? right.x + right.width : -1,
         scrollTop: scroller?.scrollTop ?? 0,
+        clippedH,
       }
     })
     expect(threeColTicketGeom.leftRight).toBeLessThanOrEqual(threeColTicketGeom.centerLeft + 1)
     expect(threeColTicketGeom.centerRight).toBeLessThanOrEqual(threeColTicketGeom.rightLeft + 1)
     expect(threeColTicketGeom.rightRight).toBeLessThanOrEqual(1280)
     expect(threeColTicketGeom.scrollTop).toBeGreaterThan(0)
+    expect(threeColTicketGeom.clippedH).toBeGreaterThanOrEqual(20)
     await expect(page.getByText('售后最新消息 #12：已为您核验订单凭证')).toBeVisible()
 
     await page.getByLabel('回复内容').fill('桌面三栏售后回复验证')
@@ -12430,6 +12438,637 @@ test('Phase 2 PR 6: desktop 3-column (>=1280px) & 2-column+drawer (1024–1279px
     const mobileComposerBox = await page.getByTestId('presales-composer-input').boundingBox()
     expect(mobileComposerBox).not.toBeNull()
     expect(mobileComposerBox!.y + mobileComposerBox!.height).toBeLessThanOrEqual(844)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('Phase 2 PR 6 R2: short-screen desktop reachability with important announcement, multi-pane revocation sync, modal-occluded /read gate, zero-to-unread rail anchor stability, and drawer lifecycle guards', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 600 } })
+  const page = await ctx.newPage()
+
+  const buildJwt = (userId: number, sid: string) => {
+    const payload = Buffer.from(
+      JSON.stringify({ userId, role: 'user', sid, exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString('base64url')
+    return `eyJhbGciOiJIUzI1NiJ9.${payload}.sig`
+  }
+  const token = buildJwt(99611, 'pr6-r2-buyer')
+  const user = {
+    id: 99611,
+    username: 'pr6_r2_buyer',
+    email: 'pr6-r2@test.local',
+    nickname: 'PR6复审买家',
+    role: 'user',
+    points: 500,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+
+  const baseTs = Date.parse('2026-12-24T09:00:00.000Z')
+  const ticketNo = 'TK-PR6R2-001'
+  const convNo = 'MNPS-PR6R2-001'
+  const long80Subject = '超长八十字售后工单标题测试用于验证短屏桌面工作台在重要平台公告与AI合规告知同时存在时不会压缩消息列表高度也不会将发送按钮裁出可视区域八十字满格'
+  const longServiceHours = '周一至周五 08:30-23:30，周末与法定节假日 09:00-22:00，晚间值班响应不超过 30 分钟，如遇高峰期请耐心等待店铺人工客服顺序接待'
+
+  let showAnnouncement = true
+  let unreadMode: 'zero' | 'multi' = 'zero'
+  let injectUnreadArrivals = false
+  let injectPreSalesMsg13 = false
+  let ticketSubject = long80Subject
+  let ticketServiceHours = longServiceHours
+  let revokeMode: 'none' | 'ticket_handoff_404' | 'presales_product_404' | 'presales_switch_404' | 'presales_read_404' | 'inbox_404' = 'none'
+  const ticketSends: Array<Record<string, unknown>> = []
+  const preSalesSends: Array<Record<string, unknown>> = []
+  const preSalesReadIds: number[] = []
+  let preSalesDetailGets = 0
+
+  const ticketMessages = Array.from({ length: 12 }, (_, idx) => ({
+    id: idx + 1,
+    kind: 'message' as const,
+    author: idx % 2 === 0 ? ('requester' as const) : ('merchant' as const),
+    senderType: idx % 2 === 0 ? ('human' as const) : ('ai' as const),
+    body: idx === 11 ? '短屏工单最新正文 #12：请直接核验此条消息是否完整可见' : `短屏工单历史消息 #${idx + 1}`,
+    eventCode: null,
+    createdAt: new Date(baseTs - (12 - idx) * 60_000).toISOString(),
+    attachments: [],
+  }))
+
+  const basePreSalesMessages = Array.from({ length: 12 }, (_, idx) => ({
+    id: idx + 1,
+    kind: 'message' as const,
+    author: idx % 2 === 0 ? ('buyer' as const) : ('merchant' as const),
+    senderType: idx % 2 === 0 ? ('human' as const) : ('ai' as const),
+    authorDisplayName: idx % 2 === 0 ? 'PR6复审买家' : '星河严选 · AI 客服',
+    body: idx === 11 ? '短屏售前最新正文 #12：确认可视裁剪与发送按钮命中' : `短屏售前历史消息 #${idx + 1}`,
+    eventCode: null,
+    contextProductIdSnapshot: 100,
+    contextProduct: null,
+    aiDisclosureVersion: idx % 2 === 0 ? '1.2' : null,
+    knowledgeVersionId: null,
+    createdAt: new Date(baseTs - (12 - idx) * 60_000).toISOString(),
+  }))
+
+  const makeRailRow = (idx: number, tsMs: number) => ({
+    key: `support:${800 + idx}`,
+    sourceType: 'support',
+    sourceId: 800 + idx,
+    channel: 'after_sales',
+    businessNo: idx === 0 ? ticketNo : `TK-PR6R2-${String(idx + 1).padStart(3, '0')}`,
+    routePath: `/support/${idx === 0 ? ticketNo : `TK-PR6R2-${String(idx + 1).padStart(3, '0')}`}`,
+    title: idx === 0 ? '星河严选' : `锚点校验店铺 #${idx}`,
+    subtitle: idx === 0 ? ticketSubject : `历史售后 #${idx}`,
+    merchantId: 88,
+    merchantName: idx === 0 ? '星河严选' : `锚点校验店铺 #${idx}`,
+    merchantAvatarUrl: null,
+    requesterRole: 'user',
+    category: 'delivery',
+    subject: idx === 0 ? ticketSubject : `历史售后 #${idx}`,
+    order: { id: 8800 + idx, orderNo: idx === 0 ? 'MN-R2-ORD-88' : `MN-R2-ORD-${idx}`, productName: '高速节点包' },
+    sourceProduct: null,
+    status: 'open',
+    receptionStatus: 'ai_replied',
+    escalatedAt: null,
+    closedAt: null,
+    graceCloseAt: null,
+    createdAt: new Date(tsMs - 300_000).toISOString(),
+    lastVisibleActivityAt: new Date(tsMs).toISOString(),
+    unreadCount: 0,
+    lastMessage: {
+      id: 800 + idx,
+      kind: 'message',
+      author: 'merchant',
+      senderType: 'human',
+      preview: `锚点预览 #${idx}`,
+      hasAttachments: false,
+      createdAt: new Date(tsMs).toISOString(),
+    },
+    readByCounterparty: null,
+  })
+
+  const makePreSalesRailRow = (tsMs: number) => ({
+    key: 'pre_sales:899',
+    sourceType: 'pre_sales',
+    sourceId: 899,
+    channel: 'pre_sales',
+    businessNo: convNo,
+    routePath: `/pre-sales/${convNo}`,
+    title: '星河严选',
+    subtitle: '高速企业专线',
+    merchantId: 88,
+    merchantName: '星河严选',
+    merchantAvatarUrl: null,
+    requesterRole: null,
+    category: null,
+    subject: null,
+    order: null,
+    sourceProduct: { id: 100, name: '高速企业专线', imageUrl: null, price: 880 },
+    status: 'open',
+    receptionStatus: 'ai_replied',
+    escalatedAt: null,
+    closedAt: null,
+    graceCloseAt: null,
+    createdAt: new Date(tsMs - 300_000).toISOString(),
+    lastVisibleActivityAt: new Date(tsMs).toISOString(),
+    unreadCount: 0,
+    lastMessage: {
+      id: 899,
+      kind: 'message',
+      author: 'merchant',
+      senderType: 'ai',
+      preview: '支持企业专线自动开通',
+      hasAttachments: false,
+      createdAt: new Date(tsMs).toISOString(),
+    },
+    readByCounterparty: null,
+  })
+
+  const currentUnreadSummary = () =>
+    unreadMode === 'zero'
+      ? { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 }
+      : { preSalesUnread: 12, afterSalesUnread: 105, platformTicketUnread: 3, totalUnread: 120 }
+
+  try {
+    await page.addInitScript(({ tok, usr, sid }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: tok, user: usr, sessionId: sid, isLoggedIn: true }, version: 0 }),
+      )
+    }, { tok: token, usr: user, sid: 'pr6-r2-buyer' })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: user })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: token, user } })
+      if (p === '/api/announcements' || p === '/api/announcements/active') {
+        return route.fulfill({
+          json: showAnnouncement
+            ? [{
+                id: 901,
+                version: 1,
+                title: '平台重要维护公告：今晚 23:00 进行例行网络优化，届时充值接口将短时维护 5 分钟',
+                content: '重要维护通知正文',
+                presentation: 'important',
+                publishedAt: new Date(baseTs).toISOString(),
+                expiresAt: null,
+                readAt: null,
+                acknowledgedAt: null,
+              }]
+            : [],
+        })
+      }
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/products/202' && req.method() === 'GET') {
+        return route.fulfill({
+          json: { id: 202, name: '同店旗舰企业版', imageUrl: null, price: 1680, merchant: { id: 88, name: '星河严选' } },
+        })
+      }
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({ json: currentUnreadSummary() })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        if (revokeMode === 'inbox_404') {
+          return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '收件箱权限已失效' } } })
+        }
+        const rows = [
+          ...(injectUnreadArrivals
+            ? [{
+                ...makeRailRow(99, baseTs + 120_000),
+                key: 'support:991',
+                sourceId: 991,
+                businessNo: 'TK-ARRIVAL-1',
+                routePath: '/support/TK-ARRIVAL-1',
+                title: '首条未读新会话',
+                unreadCount: 1,
+              }]
+            : []),
+          makeRailRow(0, baseTs),
+          makePreSalesRailRow(baseTs - 10_000),
+          ...Array.from({ length: 16 }, (_, idx) => makeRailRow(idx + 1, baseTs - (idx + 2) * 30_000)),
+        ]
+        return route.fulfill({
+          json: {
+            items: rows.slice(0, 20),
+            nextCursor: null,
+            hasMore: false,
+            unreadSummary: currentUnreadSummary(),
+          },
+        })
+      }
+
+      if (p === `/api/support/tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo,
+            channel: 'merchant',
+            requesterRole: 'user',
+            category: 'delivery',
+            subject: ticketSubject,
+            status: 'open',
+            order: { id: 8800, orderNo: 'MN-R2-ORD-88' },
+            merchantName: '星河严选',
+            createdAt: new Date(baseTs - 300_000).toISOString(),
+            lastActivityAt: new Date(baseTs).toISOString(),
+            lastVisibleActivityAt: new Date(baseTs).toISOString(),
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: new Date(baseTs - 600_000).toISOString(),
+            firstRespondedAt: new Date(baseTs - 200_000).toISOString(),
+            receptionStatus: 'ai_replied',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            serviceHoursText: ticketServiceHours,
+            peerReadReceipt: { lastReadMessageId: 11 },
+            messages: ticketMessages,
+          },
+        })
+      }
+      if (p === `/api/support/tickets/${ticketNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { ticketNo, lastReadMessageId: 12, lastReadAt: new Date(baseTs + 1000).toISOString() } })
+      }
+      if (p === `/api/support/tickets/${ticketNo}/handoff` && req.method() === 'POST') {
+        if (revokeMode === 'ticket_handoff_404') {
+          return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '该工单已失效' } } })
+        }
+        return route.fulfill({ status: 200, json: { ticketNo } })
+      }
+      if (p === `/api/support/tickets/${ticketNo}/messages` && req.method() === 'POST') {
+        const contentType = req.headers()['content-type'] ?? ''
+        let body = ''
+        let aiDisclosureVersion: string | undefined
+        if (contentType.includes('application/json')) {
+          const payload = req.postDataJSON() as { body?: string; aiDisclosureVersion?: string }
+          body = payload.body ?? ''
+          aiDisclosureVersion = payload.aiDisclosureVersion
+        } else {
+          const raw = req.postData() ?? ''
+          body = raw.match(/name="body"\r\n\r\n([\s\S]*?)\r\n--/)?.[1] ?? '短屏回复'
+          aiDisclosureVersion = raw.match(/name="aiDisclosureVersion"\r\n\r\n([\s\S]*?)\r\n--/)?.[1]
+        }
+        ticketSends.push({ body, aiDisclosureVersion })
+        return route.fulfill({
+          json: {
+            ticketNo,
+            channel: 'merchant',
+            requesterRole: 'user',
+            category: 'delivery',
+            subject: ticketSubject,
+            status: 'open',
+            order: { id: 8800, orderNo: 'MN-R2-ORD-88' },
+            merchantName: '星河严选',
+            createdAt: new Date(baseTs - 300_000).toISOString(),
+            lastActivityAt: new Date(baseTs + 10_000).toISOString(),
+            lastVisibleActivityAt: new Date(baseTs + 10_000).toISOString(),
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: new Date(baseTs - 600_000).toISOString(),
+            firstRespondedAt: new Date(baseTs - 200_000).toISOString(),
+            receptionStatus: 'ai_replied',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            serviceHoursText: ticketServiceHours,
+            peerReadReceipt: { lastReadMessageId: 11 },
+            messages: [
+              ...ticketMessages,
+              {
+                id: 13,
+                kind: 'message',
+                author: 'requester',
+                senderType: 'human',
+                body,
+                eventCode: null,
+                createdAt: new Date(baseTs + 10_000).toISOString(),
+                attachments: [],
+              },
+            ],
+          },
+        })
+      }
+
+      if (p === `/api/pre-sales/${convNo}` && req.method() === 'GET') {
+        preSalesDetailGets += 1
+        const msgs = injectPreSalesMsg13
+          ? [
+              ...basePreSalesMessages,
+              {
+                id: 13,
+                kind: 'message' as const,
+                author: 'merchant' as const,
+                senderType: 'human' as const,
+                authorDisplayName: '星河严选 · 客服',
+                body: '抽屉遮挡期间到达的消息 #13',
+                eventCode: null,
+                contextProductIdSnapshot: 100,
+                contextProduct: null,
+                aiDisclosureVersion: null,
+                knowledgeVersionId: null,
+                createdAt: new Date(baseTs + 15_000).toISOString(),
+              },
+            ]
+          : basePreSalesMessages
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 88,
+            merchantName: '星河严选',
+            merchantStatus: 'active',
+            sourceType: 'product',
+            initialProduct: { id: 100, name: '高速企业专线', imageUrl: null, price: 880 },
+            sourceProduct: { id: 100, name: '高速企业专线', imageUrl: null, price: 880 },
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'ai_replied',
+            serviceHoursText: longServiceHours,
+            unreadCount: 0,
+            lastActivityAt: msgs[msgs.length - 1].createdAt,
+            lastVisibleActivityAt: msgs[msgs.length - 1].createdAt,
+            createdAt: new Date(baseTs - 300_000).toISOString(),
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            buyerMessageEpoch: 2,
+            peerReadReceipt: { lastReadMessageId: 11 },
+            messages: msgs,
+          },
+        })
+      }
+      if (p === `/api/pre-sales/${convNo}/read` && req.method() === 'POST') {
+        if (revokeMode === 'presales_read_404') {
+          return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '售前会话不存在' } } })
+        }
+        const payload = req.postDataJSON() as { lastReadMessageId?: number }
+        if (typeof payload.lastReadMessageId === 'number') preSalesReadIds.push(payload.lastReadMessageId)
+        return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: payload.lastReadMessageId ?? 12, lastReadAt: new Date(baseTs + 2000).toISOString() } })
+      }
+      if (p === `/api/pre-sales/${convNo}/context-product` && req.method() === 'POST') {
+        if (revokeMode === 'presales_product_404') {
+          return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '商品不存在或不属于当前店铺' } } })
+        }
+        if (revokeMode === 'presales_switch_404') {
+          return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '售前会话不存在' } } })
+        }
+        return route.fulfill({ status: 200, json: {} })
+      }
+      if (p === `/api/pre-sales/${convNo}/messages` && req.method() === 'POST') {
+        const payload = req.postDataJSON() as Record<string, unknown>
+        preSalesSends.push(payload)
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 88,
+            merchantName: '星河严选',
+            merchantStatus: 'active',
+            sourceType: 'product',
+            initialProduct: { id: 100, name: '高速企业专线', imageUrl: null, price: 880 },
+            sourceProduct: { id: 100, name: '高速企业专线', imageUrl: null, price: 880 },
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'ai_replied',
+            serviceHoursText: longServiceHours,
+            unreadCount: 0,
+            lastActivityAt: new Date(baseTs + 25_000).toISOString(),
+            lastVisibleActivityAt: new Date(baseTs + 25_000).toISOString(),
+            createdAt: new Date(baseTs - 300_000).toISOString(),
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            buyerMessageEpoch: 3,
+            peerReadReceipt: { lastReadMessageId: 11 },
+            messages: basePreSalesMessages,
+          },
+        })
+      }
+
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    // 1. P1-01: Short-screen desktop WITH real important AnnouncementBanner + 80-char subject + long service hours!
+    for (const vp of [
+      { width: 1280, height: 600, label: 'ticket-1280x600-80char' },
+      { width: 1024, height: 640, label: 'ticket-1024x640-80char-longhours' },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.goto(`/support/${ticketNo}`)
+      await expect(page.getByText('平台重要维护公告')).toBeVisible()
+      await expect(page.getByTestId('support-ticket-page')).toBeVisible()
+      await expect(page.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
+
+      const geom = await page.evaluate(() => {
+        const scroller = document.querySelector('[data-testid="support-message-list"]') as HTMLElement | null
+        const items = scroller?.querySelectorAll('li')
+        const last = items && items.length > 0 ? items[items.length - 1] : null
+        const sRect = scroller?.getBoundingClientRect()
+        const lRect = last?.getBoundingClientRect()
+        const clippedTop = sRect && lRect ? Math.max(sRect.top, lRect.top, 0) : 0
+        const clippedBottom = sRect && lRect ? Math.min(sRect.bottom, lRect.bottom, window.innerHeight) : 0
+        return {
+          scrollerH: sRect?.height ?? 0,
+          visibleMsgH: Math.max(0, clippedBottom - clippedTop),
+        }
+      })
+      expect(geom.scrollerH, `${vp.label}: message list height >= 160px`).toBeGreaterThanOrEqual(160)
+      expect(geom.visibleMsgH, `${vp.label}: latest message visibly intersects scroller & viewport`).toBeGreaterThanOrEqual(20)
+
+      // Real reply fill & click hit-test (verifies Send button is reachable & clickable with AI 1.2)
+      const sendsBefore = ticketSends.length
+      await page.getByLabel('回复内容').fill(`短屏发送-${vp.label}`)
+      const sendBtn = page.getByRole('button', { name: '发送回复' })
+      await sendBtn.scrollIntoViewIfNeeded()
+      await sendBtn.click()
+      await expect.poll(() => ticketSends.length).toBe(sendsBefore + 1)
+      expect(ticketSends[ticketSends.length - 1]).toEqual({ body: `短屏发送-${vp.label}`, aiDisclosureVersion: '1.2' })
+    }
+
+    // Short-screen pre-sales 1024x600 with important announcement + product switch card + 3-line draft!
+    await page.setViewportSize({ width: 1024, height: 600 })
+    await page.goto(`/pre-sales/${convNo}?productId=202`)
+    await expect(page.getByText('平台重要维护公告')).toBeVisible()
+    await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+    await page.getByTestId('presales-composer-input').fill('第一行草稿\n第二行草稿\n第三行草稿')
+
+    const psGeom = await page.evaluate(() => {
+      const scroller = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement | null
+      const items = scroller?.querySelectorAll('li')
+      const last = items && items.length > 0 ? items[items.length - 1] : null
+      const sRect = scroller?.getBoundingClientRect()
+      const lRect = last?.getBoundingClientRect()
+      const clippedTop = sRect && lRect ? Math.max(sRect.top, lRect.top, 0) : 0
+      const clippedBottom = sRect && lRect ? Math.min(sRect.bottom, lRect.bottom, window.innerHeight) : 0
+      return {
+        scrollerH: sRect?.height ?? 0,
+        visibleMsgH: Math.max(0, clippedBottom - clippedTop),
+      }
+    })
+    expect(psGeom.scrollerH, 'presales-1024x600: message list height >= 160px').toBeGreaterThanOrEqual(160)
+    expect(psGeom.visibleMsgH, 'presales-1024x600: latest message visibly intersects viewport').toBeGreaterThanOrEqual(20)
+
+    const psSendBtn = page.getByTestId('presales-composer-send')
+    await psSendBtn.scrollIntoViewIfNeeded()
+    await psSendBtn.click()
+    await expect.poll(() => preSalesSends.length).toBe(1)
+    expect(preSalesSends[0]).toMatchObject({ aiDisclosureVersion: '1.2' })
+
+    // 2. P1-04: Zero-unread -> multi-channel unread badges MUST NOT shift rail scroll container or anchor row (1100px & 1280px)!
+    showAnnouncement = false
+    for (const width of [1100, 1280]) {
+      unreadMode = 'zero'
+      injectUnreadArrivals = false
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/support')
+      await expect(page.getByTestId('support-im-list')).toBeVisible()
+
+      const railScroll = page.getByTestId('support-workspace-rail-scroll')
+      await railScroll.evaluate((el) => { el.scrollTop = 350 })
+      await expect.poll(() => railScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(200)
+      const anchor = page.locator('[data-inbox-key="support:807"]')
+      await expect(anchor).toBeVisible()
+      const beforeGeom = await page.evaluate(() => ({
+        railTop: document.querySelector('[data-testid="support-workspace-rail-scroll"]')?.getBoundingClientRect().top ?? 0,
+        anchorTop: document.querySelector('[data-inbox-key="support:807"]')?.getBoundingClientRect().top ?? 0,
+      }))
+
+      unreadMode = 'multi'
+      injectUnreadArrivals = true
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await expect(page.getByTestId('support-inbox-new-pill')).toBeVisible({ timeout: 5_000 })
+      await expect(page.getByTestId('support-all-unread')).toHaveText('99+')
+      await expect(page.getByTestId('support-presales-unread')).toHaveText('12')
+      await expect(page.getByTestId('support-aftersales-unread')).toHaveText('99+')
+      await expect(page.getByTestId('support-platform-unread')).toHaveText('3')
+
+      const afterGeom = await page.evaluate(() => ({
+        railTop: document.querySelector('[data-testid="support-workspace-rail-scroll"]')?.getBoundingClientRect().top ?? 0,
+        anchorTop: document.querySelector('[data-inbox-key="support:807"]')?.getBoundingClientRect().top ?? 0,
+      }))
+      expect(Math.abs(afterGeom.railTop - beforeGeom.railTop), `P1-04 (${width}px): rail header height invariant`).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(afterGeom.anchorTop - beforeGeom.anchorTop), `P1-04 (${width}px): anchor screen Y shift <= 1.5px`).toBeLessThanOrEqual(1.5)
+    }
+
+    // 3. P1-03 + P2-01 + P2-02 + P2-03 on 1100x800 pre-sales with ?productId=202
+    await page.setViewportSize({ width: 1100, height: 800 })
+    await page.goto(`/pre-sales/${convNo}?productId=202`)
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible()
+    await expect.poll(() => preSalesReadIds.includes(12)).toBe(true)
+
+    // P2-02: Re-clicking active row keeps ?productId=202 and typed draft!
+    await page.getByTestId('presales-composer-input').fill('重复点击保留草稿')
+    await page.locator('[data-inbox-key="pre_sales:899"] a').click()
+    expect(page.url()).toContain('?productId=202')
+    await expect(page.getByTestId('presales-composer-input')).toHaveValue('重复点击保留草稿')
+    await expect(page.getByTestId('presales-switch-product-confirm')).toHaveCount(1)
+
+    // P1-03 + P2-03: Open drawer -> inject msg #13 -> ZERO /read while occluded; press Escape -> ZERO duplicate confirm button during 190ms exit; after close -> /read #13 commits!
+    await page.getByTestId('workspace-context-drawer-toggle').click()
+    await expect(page.getByTestId('workspace-context-drawer')).toBeVisible()
+
+    injectPreSalesMsg13 = true
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByText('抽屉遮挡期间到达的消息 #13')).toBeAttached({ timeout: 5_000 })
+    await page.waitForTimeout(200)
+    expect(preSalesReadIds.includes(13), 'P1-03: occluded drawer must NOT advance /read to #13').toBe(false)
+
+    // Install live MutationObserver to verify max simultaneous switch-confirm count is strictly 1 during Escape exit!
+    await page.evaluate(() => {
+      const w = window as unknown as { __maxSwitchBtns?: number; __switchObs?: MutationObserver }
+      const sample = () => document.querySelectorAll('[data-testid="presales-switch-product-confirm"]').length
+      w.__maxSwitchBtns = sample()
+      w.__switchObs?.disconnect()
+      w.__switchObs = new MutationObserver(() => {
+        w.__maxSwitchBtns = Math.max(w.__maxSwitchBtns ?? 0, sample())
+      })
+      w.__switchObs.observe(document.body, { childList: true, subtree: true })
+    })
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('workspace-context-drawer')).toHaveCount(0)
+    await expect(page.getByTestId('presales-switch-product-confirm')).toHaveCount(1)
+    const maxSwitchBtns = await page.evaluate(() => {
+      const w = window as unknown as { __maxSwitchBtns?: number; __switchObs?: MutationObserver }
+      w.__switchObs?.disconnect()
+      return w.__maxSwitchBtns ?? 0
+    })
+    expect(maxSwitchBtns, 'P2-03: zero duplicate switch-product buttons during 190ms exit animation').toBe(1)
+    await expect.poll(() => preSalesReadIds.includes(13), { timeout: 5_000 }).toBe(true)
+
+    // P2-01: Downward resize 1100 -> 900 -> 390 -> 900 -> 1100 clears drawer and preserves draft!
+    await page.getByTestId('workspace-context-drawer-toggle').click()
+    await expect(page.getByTestId('workspace-context-drawer')).toBeVisible()
+    await page.setViewportSize({ width: 900, height: 800 })
+    await expect(page.getByTestId('workspace-context-drawer')).toHaveCount(0)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.setViewportSize({ width: 900, height: 800 })
+    await page.setViewportSize({ width: 1100, height: 800 })
+    await expect(page.getByTestId('workspace-context-drawer')).toHaveCount(0)
+    await expect(page.getByTestId('presales-composer-input')).toHaveValue('重复点击保留草稿')
+
+    // 4. P1-02: Multi-pane access revocation synchronization!
+    // 4a) Product-only 404 keeps conversation open and re-verifies detail
+    const getsBeforeProduct404 = preSalesDetailGets
+    revokeMode = 'presales_product_404'
+    await page.getByTestId('presales-switch-product-confirm').click()
+    await expect.poll(() => preSalesDetailGets).toBeGreaterThan(getsBeforeProduct404)
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible()
+    await expect(page.locator('[data-inbox-key="pre_sales:899"]')).toHaveCount(1)
+
+    // 4b) Conversation 404 on switch product evicts chat, open drawer, AND left rail row synchronously!
+    await page.getByTestId('workspace-context-drawer-toggle').click()
+    await expect(page.getByTestId('workspace-context-drawer')).toBeVisible()
+    revokeMode = 'presales_switch_404'
+    await page.getByTestId('presales-switch-product-confirm').click()
+    await expect(page.getByTestId('presales-chat-error')).toBeVisible()
+    await expect(page.getByTestId('workspace-context-drawer')).toHaveCount(0)
+    await expect(page.locator('[data-inbox-key="pre_sales:899"]')).toHaveCount(0)
+
+    // 4c) Ticket handoff 404 evicts ticket, open drawer, AND left rail row!
+    revokeMode = 'none'
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-ticket-page')).toBeVisible()
+    await expect(page.locator('[data-inbox-key="support:800"]')).toHaveCount(1)
+    await page.getByTestId('workspace-context-drawer-toggle').click()
+    await expect(page.getByTestId('workspace-context-drawer')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('workspace-context-drawer')).toHaveCount(0)
+    revokeMode = 'ticket_handoff_404'
+    await page.getByTestId('support-handoff').click()
+    await expect(page.getByTestId('support-ticket-not-found')).toBeVisible()
+    await expect(page.locator('[data-inbox-key="support:800"]')).toHaveCount(0)
+
+    // 4d) Inbox 404 evicts left rail AND active ticket + open drawer!
+    revokeMode = 'none'
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-ticket-page')).toBeVisible()
+    await page.getByTestId('workspace-context-drawer-toggle').click()
+    await expect(page.getByTestId('workspace-context-drawer')).toBeVisible()
+    revokeMode = 'inbox_404'
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('support-ticket-not-found')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByTestId('workspace-context-drawer')).toHaveCount(0)
+    await expect(page.getByTestId('support-im-list')).toHaveCount(0)
   } finally {
     await ctx.close()
   }

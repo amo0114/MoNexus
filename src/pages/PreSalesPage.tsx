@@ -87,13 +87,18 @@ function resolveSafeReturn(
 }
 
 /**
- * Full-page buyer pre-sales conversation workspace (`/pre-sales/:conversationNo` and `/pre-sales/new`).
- * - Desktop (`≥1024px`): Option B centered 2-column full-height layout (`732px` chat + `288px` context rail, no Footer).
- * - Tablet (`768–1023px`): Single-column card with inline product context bar.
- * - Mobile (`<768px`): Full-screen immersive IM layout (no site Navbar/Footer/BottomTabBar).
+ * Full-page buyer pre-sales conversation workspace (`/pre-sales/:conversationNo` and `/pre-sales/new`):
+ * - `/pre-sales/:conversationNo` inside `SupportWorkspaceLayout`:
+ *   - Wide desktop (`>=1280px`): 3-column workspace (persistent left inbox rail + center chat + fixed right context rail).
+ *   - Compact desktop (`1024–1279px`): 2-column workspace (left inbox rail + center chat + collapsible right context drawer).
+ *   - Tablet (`768–1023px`): Single-column card with inline product context bar.
+ *   - Mobile (`<768px`): Full-screen immersive IM layout (no site Navbar/Footer/BottomTabBar).
+ * - `/pre-sales/new` (outside `SupportWorkspaceLayout`):
+ *   - Desktop (`>=1024px`): Standalone Option B centered 2-column layout (chat + 288px context rail, no Footer).
+ *   - Tablet/Mobile (`<1024px`): Single-column / full-screen immersive layout.
  *
- * Uses one unified JSX reconciliation tree across mobile & desktop breakpoints (`P2-01`)
- * so viewport resize/rotation across `768px` preserves mounted panel state and unsent drafts.
+ * Uses one unified JSX reconciliation tree across all breakpoints (`P2-01`)
+ * so viewport resize/rotation preserves mounted panel state and unsent drafts.
  */
 export default function PreSalesPage() {
   const { conversationNo } = useParams<{ conversationNo?: string }>()
@@ -103,7 +108,14 @@ export default function PreSalesPage() {
   const locState = (location.state as PreSalesLocationState | null) ?? null
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
-  const { inDesktopWorkspace, isWideDesktop, notifyThreadMutated } = useSupportWorkspace()
+  const {
+    inDesktopWorkspace,
+    isWideDesktop,
+    workspaceRevocation,
+    notifyThreadMutated,
+    notifyThreadAccessRevoked,
+  } = useSupportWorkspace()
+  const isTwoColumnWorkspace = inDesktopWorkspace && !isWideDesktop
   const mobileViewport = useMobileVisualViewportRaw(isMobileViewport)
   const isMobileViewportLocked =
     isMobileViewport
@@ -146,12 +158,24 @@ export default function PreSalesPage() {
     scope: string
     open: boolean
   }>({ scope: drawerScopeKey, open: false })
+  const [contextDrawerPresenceState, setContextDrawerPresenceState] = useState<{
+    scope: string
+    mounted: boolean
+  }>({ scope: drawerScopeKey, mounted: false })
 
+  // P2-01: Clear drawer open state whenever leaving 2-column workspace (both >=1280px AND <1024px)
+  // so resizing down to tablet/mobile and back to 1100px never resurrects an old drawer.
   useEffect(() => {
-    if (isWideDesktop) {
+    if (!isTwoColumnWorkspace) {
       setContextDrawerState((prev) => (prev.open ? { scope: drawerScopeKey, open: false } : prev))
     }
-  }, [isWideDesktop, drawerScopeKey])
+  }, [isTwoColumnWorkspace, drawerScopeKey])
+
+  // P1-02: Close open context drawer synchronously on workspace-level access revocation.
+  useEffect(() => {
+    if (!workspaceRevocation || workspaceRevocation.sessionKey !== currentSessionKey) return
+    setContextDrawerState({ scope: drawerScopeKey, open: false })
+  }, [workspaceRevocation, currentSessionKey, drawerScopeKey])
 
   const switchProductActionRef = useRef<(() => void) | null>(null)
   const safeReturn = useMemo(() => resolveSafeReturn(trustedLocState), [trustedLocState])
@@ -324,9 +348,26 @@ export default function PreSalesPage() {
     canToggleContextDrawer
     && contextDrawerState.scope === drawerScopeKey
     && contextDrawerState.open
+  const contextDrawerMounted =
+    canToggleContextDrawer
+    && contextDrawerPresenceState.scope === drawerScopeKey
+    && contextDrawerPresenceState.mounted
   const setContextDrawerOpen = useCallback((open: boolean) => {
     setContextDrawerState({ scope: drawerScopeKey, open })
   }, [drawerScopeKey])
+  const handleContextDrawerPresenceChange = useCallback((mounted: boolean) => {
+    setContextDrawerPresenceState({ scope: drawerScopeKey, mounted })
+  }, [drawerScopeKey])
+  const handleThreadAccessRevoked = useCallback((opts: {
+    sessionKey: string | null
+    status?: number
+    message: string
+  }) => {
+    setContextDrawerState({ scope: drawerScopeKey, open: false })
+    if (conversationNo) {
+      notifyThreadAccessRevoked(`/pre-sales/${conversationNo}`, opts)
+    }
+  }, [conversationNo, drawerScopeKey, notifyThreadAccessRevoked])
   const showWorkspaceTopBar = inDesktopWorkspace && (!safeReturn.isSupportList || showContextDrawerToggle)
   const panelKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}:${merchantId ?? ''}:${productId ?? ''}`
   const preservedDraftForConversation =
@@ -379,7 +420,7 @@ export default function PreSalesPage() {
         <div
           className={
             inDesktopWorkspace
-              ? 'shrink-0 h-9 mb-2 flex items-center justify-between gap-3'
+              ? 'shrink-0 h-8 mb-1.5 flex items-center justify-between gap-3'
               : 'shrink-0 h-[52px] lg:h-[60px] flex items-center justify-between gap-4'
           }
         >
@@ -495,9 +536,15 @@ export default function PreSalesPage() {
               returnTo={safeReturn.returnTo}
               returnLabel={safeReturn.returnLabel}
               initialDraft={preservedDraftForConversation}
-              hideInlineProductContext={inDesktopWorkspace ? (isWideDesktop || contextDrawerOpen) : isDesktopViewport}
+              hideInlineProductContext={
+                inDesktopWorkspace
+                  ? (isWideDesktop || contextDrawerOpen || contextDrawerMounted)
+                  : isDesktopViewport
+              }
               fillWorkspaceHeight={inDesktopWorkspace}
               onThreadActivity={inDesktopWorkspace ? notifyThreadMutated : undefined}
+              onThreadAccessRevoked={inDesktopWorkspace ? handleThreadAccessRevoked : undefined}
+              externalAccessRevocation={inDesktopWorkspace ? workspaceRevocation : null}
               onSyncSnapshotChange={handleSyncSnapshotChange}
               switchProductActionRef={switchProductActionRef}
               onConversationCreated={(created, preservedDraft) => {
@@ -566,6 +613,7 @@ export default function PreSalesPage() {
           key={`presales-context-drawer:${drawerScopeKey}`}
           open={contextDrawerOpen}
           onOpenChange={setContextDrawerOpen}
+          onContentPresenceChange={handleContextDrawerPresenceChange}
           merchantId={resolvedMerchantId}
           merchantName={resolvedMerchantName}
           serviceHoursText={resolvedServiceHours}

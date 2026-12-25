@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowLeftRight,
@@ -243,17 +244,37 @@ export function PreSalesRightRail({
   )
 }
 
+function DrawerContentPresenceTracker({
+  onPresenceChange,
+}: {
+  onPresenceChange?: (mounted: boolean) => void
+}) {
+  const cbRef = useRef(onPresenceChange)
+  cbRef.current = onPresenceChange
+  useEffect(() => {
+    cbRef.current?.(true)
+    return () => {
+      cbRef.current?.(false)
+    }
+  }, [])
+  return null
+}
+
 /**
  * Collapsible right context drawer for desktop 2-column workspace (`1024–1279px`),
  * reusing the exact same cards as `PreSalesRightRail` inside a keyboard-accessible `SideSheet`.
+ * Reports real Radix content mount/unmount presence so inline product switch cards never duplicate
+ * during the 190ms exit animation (`P2-03`).
  */
 export function PreSalesContextDrawer({
   open,
   onOpenChange,
+  onContentPresenceChange,
   ...props
 }: Omit<PreSalesRightRailProps, 'inWorkspace'> & {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onContentPresenceChange?: (mounted: boolean) => void
 }) {
   return (
     <SideSheet
@@ -264,6 +285,7 @@ export function PreSalesContextDrawer({
       size="md"
       testId="workspace-context-drawer"
     >
+      <DrawerContentPresenceTracker onPresenceChange={onContentPresenceChange} />
       <div className="flex flex-col gap-3.5">
         <PreSalesContextCards
           {...props}
