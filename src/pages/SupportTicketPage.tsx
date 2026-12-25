@@ -701,7 +701,7 @@ export default function SupportTicketPage() {
         <section
           className={
             inDesktopWorkspace
-              ? 'shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2.5 flex flex-col gap-1.5'
+              ? `shrink-0 ${isMerchantChannel ? '' : 'border-b border-[var(--color-border)] '}bg-[var(--color-surface)] px-4 pt-2.5 ${isMerchantChannel ? 'pb-1.5' : 'pb-2.5'} flex flex-col gap-1.5`
               : 'card p-4 sm:p-5 flex flex-col gap-2.5'
           }
         >
@@ -782,14 +782,14 @@ export default function SupportTicketPage() {
             </div>
           )}
 
-          {/* Always keep AI disclosure banner visible in the main chat column across all breakpoints */}
-          {isMerchantChannel && (
+          {/* Standalone <1024px AI disclosure banner */}
+          {!inDesktopWorkspace && isMerchantChannel && (
             <AiDisclosureBanner
               aiEnabled={ticket.aiEnabled}
               aiDisclosureVersion={ticket.aiDisclosureVersion}
               serviceHoursText={ticket.serviceHoursText}
-              hideServiceHours={inDesktopWorkspace && isWideDesktop}
-              compact={inDesktopWorkspace}
+              hideServiceHours={false}
+              compact={false}
             />
           )}
 
@@ -806,6 +806,19 @@ export default function SupportTicketPage() {
           )}
         </section>
 
+        {/* Keep AI disclosure banner sticky & visible inside desktop workspace even when short screens scroll to the composer */}
+        {inDesktopWorkspace && isMerchantChannel && (
+          <div className="sticky top-0 z-10 shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 pb-2">
+            <AiDisclosureBanner
+              aiEnabled={ticket.aiEnabled}
+              aiDisclosureVersion={ticket.aiDisclosureVersion}
+              serviceHoursText={ticket.serviceHoursText}
+              hideServiceHours={isWideDesktop}
+              compact
+            />
+          </div>
+        )}
+
         <section
           className={
             inDesktopWorkspace
@@ -818,8 +831,8 @@ export default function SupportTicketPage() {
             onScroll={handleThreadScroll}
             className={
               inDesktopWorkspace
-                ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-4'
-                : 'max-h-[min(52dvh,480px)] sm:max-h-[520px] overflow-y-auto p-4 sm:p-5'
+                ? 'relative flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-4'
+                : 'relative max-h-[min(52dvh,480px)] sm:max-h-[520px] overflow-y-auto p-4 sm:p-5'
             }
             data-testid="support-message-list"
           >

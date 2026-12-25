@@ -2260,7 +2260,7 @@ export default function SupportInboxPanel({
               className={`${
                 selected ? 'btn-primary' : 'btn-secondary'
               } btn-sm inline-flex items-center justify-center whitespace-nowrap ${
-                isRail ? 'h-8 min-w-0 gap-1 !px-1.5 !py-0 !text-xs' : 'gap-1.5'
+                isRail ? 'h-8 min-w-0 gap-0.5 !px-1 !py-0 !text-xs' : 'gap-1.5'
               }`}
             >
               {!isRail && <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />}
@@ -2524,12 +2524,12 @@ export default function SupportInboxPanel({
     >
       {isRail ? (
         <>
-          <div className="shrink-0 p-3.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
+          <div className="shrink-0 px-3 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
             {headerControls}
           </div>
           <div
             ref={railScrollRef}
-            className="flex-1 min-h-0 overflow-y-auto overscroll-contain"
+            className="relative flex-1 min-h-0 overflow-y-auto overscroll-contain"
             style={{ overflowAnchor: 'none' }}
             data-testid="support-workspace-rail-scroll"
           >

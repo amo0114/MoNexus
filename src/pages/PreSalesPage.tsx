@@ -485,7 +485,7 @@ export default function PreSalesPage() {
             isMobileViewport
               ? `flex-1 ${mobileMinHeightClass} flex flex-col w-full bg-[var(--color-surface)]`
               : inDesktopWorkspace
-                ? 'card !p-0 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+                ? 'card !p-0 relative flex-1 min-w-0 min-h-0 flex flex-col overflow-clip'
                 : 'card !p-0 flex-1 min-w-0 min-h-min flex flex-col overflow-hidden'
           }
         >

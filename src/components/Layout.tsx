@@ -314,7 +314,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               ? 'fixed inset-0 h-[100dvh] overflow-y-auto overscroll-contain'
               : 'fixed inset-0 h-[100dvh] overflow-hidden'
           : isDesktopSupportWorkspace
-            ? 'relative h-[100dvh] overflow-hidden'
+            ? 'relative h-[100dvh] overflow-clip'
             : isPreSalesPage
               ? 'relative h-[100dvh] min-h-min'
               : 'relative min-h-[100dvh]'
@@ -576,7 +576,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               : 'max-w-none px-0 flex-1 min-h-0 overflow-hidden flex flex-col'
             : 'max-w-none px-0 flex-1 min-h-min flex flex-col'
           : isDesktopSupportWorkspace
-            ? 'max-w-[1440px] px-4 xl:px-6 flex-1 min-h-0 overflow-hidden flex flex-col'
+            ? 'max-w-[1440px] px-4 xl:px-6 flex-1 min-h-0 overflow-clip flex flex-col'
             : isPreSalesPage
               ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'
               : isAdminPage

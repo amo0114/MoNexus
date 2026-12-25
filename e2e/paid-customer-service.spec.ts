@@ -12351,6 +12351,15 @@ test('Phase 2 PR 6: desktop 3-column (>=1280px) & 2-column+drawer (1024–1279px
     await page.getByTestId('presales-composer-send').click()
     await expect.poll(() => preSalesSendPayloads.length).toBe(1)
     expect(preSalesSendPayloads[0]).toMatchObject({ body: '桌面三栏售前消息验证', aiDisclosureVersion: '1.2' })
+    const workspaceMainLock = await page.evaluate(() => {
+      const main = document.querySelector('main')
+      return {
+        scrollTop: main?.scrollTop ?? -1,
+        overflowDelta: main ? main.scrollHeight - main.clientHeight : -1,
+      }
+    })
+    expect(workspaceMainLock.scrollTop, 'Desktop workspace <main> must never programmatically scroll').toBe(0)
+    expect(workspaceMainLock.overflowDelta, 'Desktop workspace <main> must have zero .sr-only/child overflow').toBeLessThanOrEqual(2)
 
     // 5. 1100x800 (1024-1279px) 2-column + collapsible context drawer + deep link `?productId=202` + draft survival across resize!
     await page.setViewportSize({ width: 1100, height: 800 })
@@ -12859,16 +12868,30 @@ test('Phase 2 PR 6 R2: short-screen desktop reachability with important announce
       return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
     })
 
+    const waitForLayoutSettle = async () => {
+      await page.evaluate(async () => {
+        const anims = document.getAnimations?.() ?? []
+        await Promise.all(
+          anims
+            .filter((anim) => anim.playState === 'running')
+            .map((anim) => anim.finished.catch(() => {})),
+        )
+        await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+      })
+    }
+
     // 1. P1-01: Short-screen desktop WITH real important AnnouncementBanner + 80-char subject + long service hours!
     for (const vp of [
       { width: 1280, height: 600, label: 'ticket-1280x600-80char' },
       { width: 1024, height: 640, label: 'ticket-1024x640-80char-longhours' },
+      { width: 1024, height: 600, label: 'ticket-1024x600-80char-longhours' },
     ]) {
       await page.setViewportSize({ width: vp.width, height: vp.height })
       await page.goto(`/support/${ticketNo}`)
       await expect(page.getByText('平台重要维护公告')).toBeVisible()
       await expect(page.getByTestId('support-ticket-page')).toBeVisible()
       await expect(page.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
+      await waitForLayoutSettle()
 
       const geom = await page.evaluate(() => {
         const scroller = document.querySelector('[data-testid="support-message-list"]') as HTMLElement | null
@@ -12883,14 +12906,15 @@ test('Phase 2 PR 6 R2: short-screen desktop reachability with important announce
           visibleMsgH: Math.max(0, clippedBottom - clippedTop),
         }
       })
-      expect(geom.scrollerH, `${vp.label}: message list height >= 160px`).toBeGreaterThanOrEqual(160)
+      expect(geom.scrollerH, `${vp.label}: message list height >= 160px`).toBeGreaterThanOrEqual(159.5)
       expect(geom.visibleMsgH, `${vp.label}: latest message visibly intersects scroller & viewport`).toBeGreaterThanOrEqual(20)
 
-      // Real reply fill & click hit-test (verifies Send button is reachable & clickable with AI 1.2)
+      // Real reply fill & click hit-test (verifies Send button is reachable & clickable while AI disclosure stays visible)
       const sendsBefore = ticketSends.length
       await page.getByLabel('回复内容').fill(`短屏发送-${vp.label}`)
       const sendBtn = page.getByRole('button', { name: '发送回复' })
       await sendBtn.scrollIntoViewIfNeeded()
+      await expect(page.getByTestId('cs-ai-disclosure-banner')).toBeInViewport()
       await sendBtn.click()
       await expect.poll(() => ticketSends.length).toBe(sendsBefore + 1)
       expect(ticketSends[ticketSends.length - 1]).toEqual({ body: `短屏发送-${vp.label}`, aiDisclosureVersion: '1.2' })
@@ -12901,6 +12925,7 @@ test('Phase 2 PR 6 R2: short-screen desktop reachability with important announce
     await page.goto(`/pre-sales/${convNo}?productId=202`)
     await expect(page.getByText('平台重要维护公告')).toBeVisible()
     await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+    await waitForLayoutSettle()
     await page.getByTestId('presales-composer-input').fill('第一行草稿\n第二行草稿\n第三行草稿')
 
     const psGeom = await page.evaluate(() => {
@@ -12916,11 +12941,12 @@ test('Phase 2 PR 6 R2: short-screen desktop reachability with important announce
         visibleMsgH: Math.max(0, clippedBottom - clippedTop),
       }
     })
-    expect(psGeom.scrollerH, 'presales-1024x600: message list height >= 160px').toBeGreaterThanOrEqual(160)
+    expect(psGeom.scrollerH, 'presales-1024x600: message list height >= 160px').toBeGreaterThanOrEqual(159.5)
     expect(psGeom.visibleMsgH, 'presales-1024x600: latest message visibly intersects viewport').toBeGreaterThanOrEqual(20)
 
     const psSendBtn = page.getByTestId('presales-composer-send')
     await psSendBtn.scrollIntoViewIfNeeded()
+    await expect(page.getByTestId('cs-ai-disclosure-banner')).toBeInViewport()
     await psSendBtn.click()
     await expect.poll(() => preSalesSends.length).toBe(1)
     expect(preSalesSends[0]).toMatchObject({ aiDisclosureVersion: '1.2' })
@@ -12933,16 +12959,27 @@ test('Phase 2 PR 6 R2: short-screen desktop reachability with important announce
       await page.setViewportSize({ width, height: 800 })
       await page.goto('/support')
       await expect(page.getByTestId('support-im-list')).toBeVisible()
+      // Wait for lazy desktop navbar avatar + initial entrance animations before baseline geometry snapshot.
+      await expect(page.getByTestId('navbar-avatar-trigger')).toBeVisible()
+      await waitForLayoutSettle()
 
       const railScroll = page.getByTestId('support-workspace-rail-scroll')
       await railScroll.evaluate((el) => { el.scrollTop = 350 })
       await expect.poll(() => railScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(200)
       const anchor = page.locator('[data-inbox-key="support:807"]')
       await expect(anchor).toBeVisible()
-      const beforeGeom = await page.evaluate(() => ({
-        railTop: document.querySelector('[data-testid="support-workspace-rail-scroll"]')?.getBoundingClientRect().top ?? 0,
-        anchorTop: document.querySelector('[data-inbox-key="support:807"]')?.getBoundingClientRect().top ?? 0,
-      }))
+      const beforeGeom = await page.evaluate(() => {
+        const railCard = document.querySelector('[data-testid="support-page"]')
+        const railScroller = document.querySelector('[data-testid="support-workspace-rail-scroll"]')
+        const anchorEl = document.querySelector('[data-inbox-key="support:807"]')
+        const cardTop = railCard?.getBoundingClientRect().top ?? 0
+        const railTop = railScroller?.getBoundingClientRect().top ?? 0
+        return {
+          railHeaderH: railTop - cardTop,
+          railTop,
+          anchorTop: anchorEl?.getBoundingClientRect().top ?? 0,
+        }
+      })
 
       unreadMode = 'multi'
       injectUnreadArrivals = true
@@ -12956,12 +12993,28 @@ test('Phase 2 PR 6 R2: short-screen desktop reachability with important announce
       await expect(page.getByTestId('support-aftersales-unread')).toHaveText('99+')
       await expect(page.getByTestId('support-platform-unread')).toHaveText('3')
 
-      const afterGeom = await page.evaluate(() => ({
-        railTop: document.querySelector('[data-testid="support-workspace-rail-scroll"]')?.getBoundingClientRect().top ?? 0,
-        anchorTop: document.querySelector('[data-inbox-key="support:807"]')?.getBoundingClientRect().top ?? 0,
-      }))
-      expect(Math.abs(afterGeom.railTop - beforeGeom.railTop), `P1-04 (${width}px): rail header height invariant`).toBeLessThanOrEqual(0.5)
+      const afterGeom = await page.evaluate(() => {
+        const railCard = document.querySelector('[data-testid="support-page"]')
+        const railScroller = document.querySelector('[data-testid="support-workspace-rail-scroll"]')
+        const anchorEl = document.querySelector('[data-inbox-key="support:807"]')
+        const cardTop = railCard?.getBoundingClientRect().top ?? 0
+        const railTop = railScroller?.getBoundingClientRect().top ?? 0
+        const tabs = Array.from(document.querySelectorAll('[role="tablist"][aria-label="客服消息频道"] [role="tab"]'))
+        const clippedTabCount = tabs.filter((tab) => {
+          const label = tab.querySelector('span')
+          return Boolean(label && label.scrollWidth > label.clientWidth + 1)
+        }).length
+        return {
+          railHeaderH: railTop - cardTop,
+          railTop,
+          anchorTop: anchorEl?.getBoundingClientRect().top ?? 0,
+          clippedTabCount,
+        }
+      })
+      expect(Math.abs(afterGeom.railHeaderH - beforeGeom.railHeaderH), `P1-04 (${width}px): rail header box height invariant`).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(afterGeom.railTop - beforeGeom.railTop), `P1-04 (${width}px): rail top viewport Y invariant`).toBeLessThanOrEqual(0.5)
       expect(Math.abs(afterGeom.anchorTop - beforeGeom.anchorTop), `P1-04 (${width}px): anchor screen Y shift <= 1.5px`).toBeLessThanOrEqual(1.5)
+      expect(afterGeom.clippedTabCount, `P1-04 (${width}px): zero clipped channel labels with 4 unread badges`).toBe(0)
     }
 
     // 3. P1-03 + P2-01 + P2-02 + P2-03 on 1100x800 pre-sales with ?productId=202

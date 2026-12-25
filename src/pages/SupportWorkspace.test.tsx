@@ -572,6 +572,7 @@ describe('Desktop multi-column SupportWorkspaceLayout (Phase 2 PR 6)', () => {
     await waitFor(() => expect(screen.queryByTestId('workspace-context-drawer')).toBeNull())
     setViewportWidth(390)
     setViewportWidth(1100)
+    await screen.findByTestId('support-im-list')
     expect(screen.queryByTestId('workspace-context-drawer')).toBeNull()
     expect(screen.getByLabelText('回复内容')).toHaveValue('工单下缩保留草稿')
   })

@@ -3245,8 +3245,8 @@ export default function PreSalesChatPanel({
         ref={scrollRef}
         className={
           isUltraCompactKeyboard
-            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
-            : `flex-1 basis-0 ${
+            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}relative grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
+            : `relative flex-1 basis-0 ${
                 isViewportLocked
                   ? 'min-h-0 overscroll-contain'
                   : isWorkspaceHeightLocked
