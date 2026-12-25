@@ -4,8 +4,9 @@
 - **Branch**: `feat/cs-desktop-workspace`
 - **Base (`origin/develop`)**: `3ddc57163f237cf690aa9dca6baaaa10547fe9a4` (includes merged PR #512, #514, #515, #516, and #518)
 - **Round 1 Handoff SHA**: `e2ae0741bc04dee6270479ac5e1751d5c2db74d7` (Astra R1: `REQUEST_CHANGES` — `0 P0 / 4 P1 / 3 P2 / 1 P3`)
-- **Verified Round 2 Code Commit SHA**: `94bf0c5a6fd788b48146f9d96d2b474e3ff2cd23` (code commits `ce614ee4` + `94bf0c5a`)
-- **Status**: Ready for Round 2 independent review (`Astra`)
+- **Round 2 Handoff SHA**: `d7e2473dbff3dd558fc112084dafcfcb69ba2a8a` (Astra R2: `REQUEST_CHANGES` — `0 P0 / 3 P1 / 0 P2 / 0 P3`; 7/8 R1 items + `94bf0c5a` closed, 3 remaining `P1-02` revocation edge cases)
+- **Verified Round 3 Code Commit SHA**: `b7b4fb52bfac6736557084c958e41ea3592a5bfa`
+- **Status**: Ready for Round 3 independent review (`Astra`)
 
 ## Prior Milestone Terminal Records (PR 1–5 of 6)
 
@@ -51,23 +52,31 @@ Implements `tasks.md` items `6.1`–`6.2` and `specs/cs-im-inbox/spec.md` (`Desk
 | **P3-01** Stale JSDoc layout comment in `PreSalesPage.tsx` | P3 | Updated `PreSalesPage.tsx` JSDoc to describe the desktop 3-column / 2-column+drawer workspace and standalone `/pre-sales/new` layouts accurately. | Verified in diff. |
 | **Additional catch (`94bf0c5a`)** `.sr-only` message timestamps escaping into `<main overflow-hidden>` | P1 (pre-emptive) | Added `relative` to `presales-message-list`, `support-message-list`, `support-workspace-rail-scroll`, and desktop pre-sales card container, and switched desktop workspace shell & `<main>` from `overflow-hidden` to `overflow-clip` so `.sr-only` never inflates `<main>.scrollHeight` and `<main>` can never be programmatically scrolled on composer focus. | `e2e/paid-customer-service.spec.ts` (`Phase 2 PR 6` asserting `main.scrollTop === 0` and `main.scrollHeight - main.clientHeight <= 2` on cold Vite start). |
 
+## Round 2 Review Findings Closure (`d7e2473d..b7b4fb52`)
+
+| Finding | Severity | Root Cause & Fix | Regression Evidence |
+|---|---|---|---|
+| **P1-R2-01** Sticky workspace inbox revocation bypassed by subsequent sync (`visibilitychange` / `cs.buyer`) | P1 | Added synchronous session-scoped `workspaceRevocationRef` + `isWorkspaceRevokedForSession` and explicit `inboxRecoverySeq` + `retryWorkspaceInbox` in `SupportWorkspaceContext` / `SupportWorkspaceLayout`, passed workspace revocation props unconditionally for existing conversations in `PreSalesPage` (surviving `<1024px` resizes), and gated `load` / `loadDetail` / realtime invalidation / degraded polling / mutation `owns()` / `/read` advancement in both `SupportTicketPage` and `PreSalesChatPanel` until the workspace inbox explicitly recovers in the same session. | `src/pages/SupportWorkspace.test.tsx` (`P1-R2-01`) + `e2e/paid-customer-service.spec.ts` (`Phase 2 PR 6 R3` steps 1 & 2, ticket & pre-sales). |
+| **P1-R2-02** Revoked thread row resurrects after `1280 -> 900 -> 1280` breakpoint round-trip | P1 | Lifted session-scoped `revokedRoutePathsRef` (with unified `matchesWorkspaceRoutePath` matcher) from `SupportInboxPanel` up to `SupportWorkspaceLayout` (which stays mounted across `<1024px` <-> `>=1024px` resizes), wired `SupportInboxPanel` (`mode="rail"` & `mode="page"`) to filter via `isRoutePathRevoked` (including before scroll-anchor / new-activity diffing), wired `PreSalesPage` `onThreadAccessRevoked` across all viewports, and cleared a path ONLY on session change or explicit detail 200 via `notifyThreadAuthorized`. | `src/pages/SupportWorkspace.test.tsx` (`P1-R2-02`, both `1280->900->1280` and `900->1280`) + `e2e/paid-customer-service.spec.ts` (`Phase 2 PR 6 R3` step 3 with 500ms delayed static inbox). |
+| **P1-R2-03** Pre-sales pending-send reconciliation GET 404 retains stale conversation & uncertain bubble | P1 | Handled `401`, permission `403` (excluding `EMAIL_VERIFICATION_REQUIRED`), and `404` inside `PreSalesChatPanel.reconcilePendingSend` `catch` for existing conversations (`pendingSend.op === 'message' && pendingSend.conversationNo`), routing through `evictFatal` + `{ outcome: 'revoked' }` for both direct retry and `409 IDEMPOTENCY_KEY_REUSED` reconciliation paths while preserving idempotent retry protection for network / `5xx` / `EMAIL_VERIFICATION_REQUIRED`. | `src/pages/SupportWorkspace.test.tsx` (`P1-R2-03`) + `e2e/paid-customer-service.spec.ts` (`Phase 2 PR 6 R3` step 4, Path A + Path B + 503 control). |
+
 ## Verification Evidence
 
-### Bound to Round 2 Code SHA `94bf0c5a6fd788b48146f9d96d2b474e3ff2cd23`
+### Bound to Round 3 Code SHA `b7b4fb52bfac6736557084c958e41ea3592a5bfa`
 
 | Check / Command | Exit Code | Result |
 |---|---|---|
-| `git diff --check origin/develop..94bf0c5a` | 0 | Clean |
+| `git diff --check origin/develop..b7b4fb52` | 0 | Clean |
 | Forbidden-path diff check (`server/`, `src/components/support/supportLabels.ts`, `src/utils/datetime.ts`, `.github/`, `Dockerfile*`, `docker-compose*`) | 0 | Zero diff |
 | `openspec validate add-cs-read-receipts-and-im-inbox --strict` | 0 | Valid |
 | `npm run check:migrations` | 0 | 2/2 passed |
 | `npm run test:architecture` | 0 | 23/23 passed (`FE-01..FE-03`, static cycles) |
 | `npm run check:architecture` | 0 | Compose env, boundaries, OpenAPI passed |
-| `npx eslint --max-warnings 0` on all 19 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
+| `./node_modules/.bin/eslint --max-warnings 0` on all 19 touched `src/` files + stdin check on `e2e/paid-customer-service.spec.ts` | 0 | 0 errors, 0 warnings |
 | `npm run build` | 0 | `tsc -b && vite build` passed |
-| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **323/323 test files, 2,921/2,921 tests passed** |
-| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 6" --repeat-each=3 --retries=0` | 0 | **6/6 passed** (1.1m, zero retries) |
-| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "mobile full-screen\|mobile chat composer\|Phase 1 PR 3\|Phase 2 PR 5" --retries=0` | 0 | **26/26 passed** (3.1m, zero retries) |
+| `npm test -- --run --maxWorkers=3` (full frontend Vitest suite) | 0 | **323/323 test files, 2,924/2,924 tests passed** (incl. `SupportWorkspace.test.tsx` 15/15) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "Phase 2 PR 6" --repeat-each=3 --retries=0` | 0 | **9/9 passed** (3 specs × 3 runs, 1.1m, zero retries) |
+| Chromium Playwright E2E `e2e/paid-customer-service.spec.ts -g "mobile full-screen\|mobile chat composer\|Phase 1 PR 3\|Phase 2 PR 5" --retries=0` | 0 | **26/26 passed** (2.4m, zero retries) |
 
 ### Not Run Locally (Deferred to GitHub Actions CI)
 - Backend integration test shards (zero `server/` changes in PR 6).
