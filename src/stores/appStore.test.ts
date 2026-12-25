@@ -559,6 +559,22 @@ describe('supportUnreadSummary — monotonic request ordering (Phase 2 PR 5 R2 P
     // Candidate 47 vs intervening commit 46 (followed by rebound 47) IS detected as strictly below!
     expect(useAppStore.getState().hasSupportUnreadCommittedBelowSince(tAnchor, summary47)).toBe(true)
 
+    // 5) R22-01: isSupportUnreadRefreshInFlight reflects active and queued trailing refreshes per session scope.
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
+    const heldSummary = deferred<{
+      preSalesUnread: number
+      afterSalesUnread: number
+      platformTicketUnread: number
+      totalUnread: number
+    }>()
+    getSupportUnreadSummary.mockImplementationOnce(() => heldSummary.promise)
+    const pendingInFlight = useAppStore.getState().refreshSupportUnread()
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(true)
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight('other-scope')).toBe(false)
+    heldSummary.resolve(summary47)
+    await pendingInFlight
+    expect(useAppStore.getState().isSupportUnreadRefreshInFlight(scopeA)).toBe(false)
+
     await flush()
   })
 })

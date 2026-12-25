@@ -169,6 +169,7 @@ export default function SupportPage() {
   const hasSupportUnreadCommittedBelowSince = useAppStore((s) => s.hasSupportUnreadCommittedBelowSince)
   const hasSupportUnreadNonIncreasingSince = useAppStore((s) => s.hasSupportUnreadNonIncreasingSince)
   const getSupportUnreadCommitVersion = useAppStore((s) => s.getSupportUnreadCommitVersion)
+  const isSupportUnreadRefreshInFlight = useAppStore((s) => s.isSupportUnreadRefreshInFlight)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
   const [channel, setChannel] = useState<InboxChannelFilter>(() => parseInboxChannelParam(searchParams))
@@ -243,6 +244,7 @@ export default function SupportPage() {
     queryKey: string
     refreshEpoch: number
     minPages: number
+    overlappingOnly: boolean
   } | null>(null)
   const lastExhaustedSummaryReconcileKeyRef = useRef<string | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
@@ -692,21 +694,22 @@ export default function SupportPage() {
     reqSessionKey: string | null,
     reqQueryKey: string,
     minPages: number,
+    overlappingOnly = false,
   ) => {
     const epoch = refreshEpochRef.current
     const prev = unresolvedManualReconcileRef.current
-    const prevMinPages =
-      prev
+    const sameEpoch =
+      prev !== null
       && prev.sessionKey === reqSessionKey
       && prev.queryKey === reqQueryKey
       && prev.refreshEpoch === epoch
-        ? prev.minPages
-        : 0
+    const prevMinPages = sameEpoch ? prev.minPages : 0
     unresolvedManualReconcileRef.current = {
       sessionKey: reqSessionKey,
       queryKey: reqQueryKey,
       refreshEpoch: epoch,
       minPages: Math.max(prevMinPages, minPages),
+      overlappingOnly: sameEpoch ? (prev.overlappingOnly && overlappingOnly) : overlappingOnly,
     }
   }, [])
 
@@ -989,6 +992,17 @@ export default function SupportPage() {
     const exposeReconcileRetryOnFailure = (errorMessage: string): void => {
       const unresolvedFailure = getMatchingUnresolvedForFailure()
       if (!effectiveReportLoadMoreError && !unresolvedFailure) {
+        const currentUnresolved = unresolvedManualReconcileRef.current
+        if (
+          currentUnresolved?.overlappingOnly
+          && currentUnresolved.sessionKey === reqSessionKey
+          && currentUnresolved.queryKey === reqQueryKey
+          && currentUnresolved.refreshEpoch === refreshEpochRef.current
+          && !trailingBackgroundRefreshRef.current
+          && !isSupportUnreadRefreshInFlight(reqSessionKey)
+        ) {
+          unresolvedManualReconcileRef.current = null
+        }
         return
       }
       const currentUnresolved = unresolvedManualReconcileRef.current
@@ -1408,6 +1422,7 @@ export default function SupportPage() {
             inheritedRetryMinPages,
             fetchedPages,
           ),
+          true,
         )
       }
 
@@ -1511,6 +1526,7 @@ export default function SupportPage() {
     hasSupportUnreadDecreasedSince,
     hasSupportUnreadDecreasedSinceCommitVersion,
     hasSupportUnreadNonIncreasingSince,
+    isSupportUnreadRefreshInFlight,
     isSupportUnreadRequestStale,
     recordObservedPeakForSnapshot,
     recordUnresolvedManualIntent,
@@ -1711,14 +1727,26 @@ export default function SupportPage() {
         ) {
           reconcileMinPages = Math.max(latest.loadedPages, startLoadedPages + 1)
         } else if (!latest.hasMore) {
-          // R19-01: Remember the unresolved user pagination intent for this exhausted snapshot so if
-          // an independent summary commits a top arrival right after this stale response settles, the
-          // follow-up reconciliation preserves pagination depth & error-retry ownership.
-          recordUnresolvedManualIntent(
-            reqSessionKey,
-            reqQueryKey,
-            Math.max(latest.loadedPages, startLoadedPages + 1),
+          // R19-01 / R20-01 / R22-01: Remember unresolved user pagination intent ONLY when an
+          // overlapping refresh/summary is already in flight OR this manual response itself saw a
+          // higher unread count than `latest`'s fetched page 1 (rebound pending). Never recreate
+          // retry ownership after a clean reconciliation already satisfied the pagination request.
+          const hasOverlappingRefresh =
+            backgroundInFlightRef.current
+            || trailingBackgroundRefreshRef.current
+            || isSupportUnreadRefreshInFlight(reqSessionKey)
+          const manualSawHigherUnread = hasAnyUnreadDecrease(
+            next.unreadSummary,
+            latest.snapshotFirstPageUnreadSummary,
           )
+          if (hasOverlappingRefresh || manualSawHigherUnread) {
+            recordUnresolvedManualIntent(
+              reqSessionKey,
+              reqQueryKey,
+              Math.max(latest.loadedPages, startLoadedPages + 1),
+              !manualSawHigherUnread,
+            )
+          }
         }
       } else {
         const manualHasUnfetchedTopArrival = hasAnyUnreadDecrease(
@@ -1816,11 +1844,22 @@ export default function SupportPage() {
             message: getApiErrorMessage(err, '加载更多失败，请重试'),
           })
         } else {
-          recordUnresolvedManualIntent(
-            reqSessionKey,
-            reqQueryKey,
-            Math.max(latest.loadedPages, startLoadedPages + 1),
-          )
+          // R21-02 / R22-01: Suppress the obsolete manual error banner after a newer exhausted
+          // snapshot committed cleanly (R20-02), and retain transient latent intent ONLY while an
+          // overlapping background or unread-summary refresh is actively in flight (R21-02). Never
+          // recreate retry ownership after complete recovery when no overlapping refresh is active.
+          const hasOverlappingRefresh =
+            backgroundInFlightRef.current
+            || trailingBackgroundRefreshRef.current
+            || isSupportUnreadRefreshInFlight(reqSessionKey)
+          if (hasOverlappingRefresh) {
+            recordUnresolvedManualIntent(
+              reqSessionKey,
+              reqQueryKey,
+              Math.max(latest.loadedPages, startLoadedPages + 1),
+              true,
+            )
+          }
         }
       } else {
         setLoadMoreErrorState({
@@ -1859,6 +1898,7 @@ export default function SupportPage() {
     getSupportUnreadCommitVersion,
     hasSupportUnreadCommittedBelowSince,
     isSnapshotInvalidatedByUnread,
+    isSupportUnreadRefreshInFlight,
     isSupportUnreadRequestStale,
     recordObservedPeakForSnapshot,
     recordUnresolvedManualIntent,
@@ -1940,6 +1980,17 @@ export default function SupportPage() {
       return
     }
     if (!hasAnyUnreadDecrease(unreadSummary, activeInbox.snapshotFirstPageUnreadSummary)) {
+      const unresolvedNow = unresolvedManualReconcileRef.current
+      if (
+        unresolvedNow?.overlappingOnly
+        && unresolvedNow.sessionKey === activeInbox.sessionKey
+        && unresolvedNow.queryKey === activeInbox.queryKey
+        && unresolvedNow.refreshEpoch === refreshEpochRef.current
+        && !trailingBackgroundRefreshRef.current
+        && !isSupportUnreadRefreshInFlight(activeInbox.sessionKey)
+      ) {
+        unresolvedManualReconcileRef.current = null
+      }
       return
     }
     const reconcileKey = `${activeInbox.sessionKey ?? ''}|${activeInbox.queryKey}|${activeInbox.snapshotCommitVersion}|${commitVersion}`
@@ -1972,7 +2023,7 @@ export default function SupportPage() {
       minPages,
       reportLoadMoreError: preserveErrorReport,
     })
-  }, [activeInbox, unreadSummary, getSupportUnreadCommitVersion])
+  }, [activeInbox, unreadSummary, getSupportUnreadCommitVersion, isSupportUnreadRefreshInFlight])
 
   useEffect(() => {
     void loadInbox()

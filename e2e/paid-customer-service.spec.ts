@@ -10840,3 +10840,273 @@ test('Phase 2 PR 5 R22: R21-01 bg page-1 arrival peak 500, R21-02 manual 500 bef
     await ctx.close()
   }
 })
+
+test('Phase 2 PR 5 R23: R22-01 obsolete manual 500 or 200 after clean recovery never exposes retry on later passive 43->44 failure', async ({ browser }) => {
+  test.setTimeout(90_000)
+
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  const page = await ctx.newPage()
+  let releaseManualHold: (() => void) | null = null
+
+  const userProfile = {
+    id: 6223,
+    username: 'buyer_pr5_r23',
+    email: 'buyer_pr5_r23@example.com',
+    role: 'user',
+    points: 300,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6223, role: 'user', sid: 'sid-pr5-r23', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const encodeBackendCursor = (item: { lastVisibleActivityAt: string; sourceType: 'support' | 'pre_sales'; sourceId: number }) =>
+    Buffer.from(
+      JSON.stringify({ v: 1, ts: item.lastVisibleActivityAt, t: item.sourceType, id: item.sourceId }),
+    ).toString('base64url')
+
+  const decodeBackendCursor = (cursor: string | null) => {
+    if (!cursor) return null
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v: number
+      ts: string
+      t: 'support' | 'pre_sales'
+      id: number
+    }
+  }
+
+  const makeRow = (idNum: number, title: string, tsMs: number) => {
+    const ts = new Date(tsMs).toISOString()
+    const businessNo = `MNTK20261225-R23-${idNum}`
+    return {
+      key: `support:${idNum}`,
+      sourceType: 'support' as const,
+      sourceId: idNum,
+      channel: 'after_sales' as const,
+      businessNo,
+      routePath: `/support/${businessNo}`,
+      title,
+      subtitle: `子标题 ${idNum}`,
+      merchantId: idNum,
+      merchantName: title,
+      merchantAvatarUrl: null,
+      requesterRole: 'user' as const,
+      category: 'delivery',
+      subject: title,
+      order: { id: idNum, orderNo: `MN-R23-${idNum}`, productName: `商品 ${idNum}` },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'unclaimed',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: ts,
+      lastVisibleActivityAt: ts,
+      unreadCount: 1,
+      lastMessage: {
+        id: 103_000 + idNum,
+        kind: 'message' as const,
+        author: 'merchant' as const,
+        senderType: 'human' as const,
+        preview: `消息 ${idNum}`,
+        hasAttachments: false,
+        createdAt: ts,
+      },
+      readByCounterparty: null,
+    }
+  }
+
+  const sliceBackend = <T extends ReturnType<typeof makeRow>>(dataset: T[], cursor: string | null, limit: number) => {
+    const decoded = decodeBackendCursor(cursor)
+    const filtered = decoded
+      ? dataset.filter((item) => {
+          const tDiff = Date.parse(item.lastVisibleActivityAt) - Date.parse(decoded.ts)
+          if (tDiff !== 0) return tDiff < 0
+          if (item.sourceType !== decoded.t) return item.sourceType < decoded.t
+          return item.sourceId < decoded.id
+        })
+      : dataset
+    const slice = filtered.slice(0, limit)
+    const hasMore = filtered.length > limit
+    const nextCursor = hasMore && slice.length > 0 ? encodeBackendCursor(slice[slice.length - 1]) : null
+    return { items: slice, hasMore, nextCursor }
+  }
+
+  try {
+    const baseTs = Date.UTC(2026, 11, 25, 1, 0, 0)
+    const base42 = Array.from({ length: 42 }, (_, i) => makeRow(700 + i, `R23项 ${i}`, baseTs - i * 60_000))
+    const row101 = makeRow(101, 'R23首条101', baseTs + 120_000)
+    const row102 = makeRow(102, 'R23新到102', baseTs + 180_000)
+    const row103 = makeRow(103, 'R23再新到103', baseTs + 240_000)
+    const ds43Initial = [row101, ...base42]
+    const ds42Mid = [row102, row101, ...base42.slice(0, 40)]
+    const ds43Rebound = [row103, row102, row101, ...base42.slice(0, 40)]
+
+    let obsoleteMode: 'reject_500' | 'resolve_200' = 'reject_500'
+    let stage: 'init' | 'hold_manual' | 'bg42' | 'bg43' | 'passive_500' = 'init'
+    let summaryTotal = 43
+
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/notifications/stream') return route.abort()
+      if (p === '/api/orders/attention-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/config/registry') {
+        return route.fulfill({
+          json: {
+            config: {
+              cs_buyer_pre_sales_enabled: '1',
+              cs_after_sales_enabled: '1',
+              cs_read_receipts_enabled: '1',
+            },
+          },
+        })
+      }
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({
+          json: {
+            preSalesUnread: 0,
+            afterSalesUnread: summaryTotal,
+            platformTicketUnread: 0,
+            totalUnread: summaryTotal,
+          },
+        })
+      }
+      if (p === '/api/support/inbox') {
+        const cursor = url.searchParams.get('cursor')
+        const limit = Number(url.searchParams.get('limit') || '20')
+        if (stage === 'init') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43Initial, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+        if (stage === 'hold_manual' && cursor) {
+          await new Promise<void>((resolve) => {
+            releaseManualHold = resolve
+          })
+          if (obsoleteMode === 'reject_500') {
+            return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '过期手动500' } } })
+          }
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43Initial, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+        if (stage === 'bg42') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds42Mid, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 42, platformTicketUnread: 0, totalUnread: 42 },
+            },
+          })
+        }
+        if (stage === 'bg43') {
+          return route.fulfill({
+            json: {
+              ...sliceBackend(ds43Rebound, cursor, limit),
+              unreadSummary: { preSalesUnread: 0, afterSalesUnread: 43, platformTicketUnread: 0, totalUnread: 43 },
+            },
+          })
+        }
+        return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '无关被动500' } } })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled ${p}` } } })
+    })
+
+    for (const mode of ['reject_500', 'resolve_200'] as const) {
+      await page.goto('about:blank')
+      obsoleteMode = mode
+      stage = 'init'
+      summaryTotal = 43
+      releaseManualHold = null
+
+      const initSum = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      await page.goto('/support?unreadOnly=true')
+      await Promise.all([initSum, expect(page.locator('[data-inbox-key="support:101"]')).toHaveCount(1)])
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(40)
+
+      stage = 'hold_manual'
+      await page.getByTestId('support-inbox-load-more').click()
+      await expect.poll(() => releaseManualHold !== null).toBe(true)
+
+      stage = 'bg42'
+      summaryTotal = 42
+      const bgSum42 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await bgSum42
+      await expect(page.locator('[data-inbox-key="support:102"]')).toHaveCount(1, { timeout: 5_000 })
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(42)
+
+      stage = 'bg43'
+      summaryTotal = 43
+      const bgSum43 = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await bgSum43
+      await expect(page.locator('[data-inbox-key="support:103"]')).toHaveCount(1, { timeout: 5_000 })
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+
+      // Obsolete manual request settles after clean 43-row recovery (zero overlapping refresh!)
+      const obsoleteResP = page.waitForResponse(
+        (res) => res.url().includes('/api/support/inbox') && res.url().includes('cursor='),
+      )
+      releaseManualHold!()
+      const obsoleteRes = await obsoleteResP
+      await obsoleteRes.finished()
+      await page.evaluate(
+        () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+      )
+      await expect(page.getByRole('alert')).toHaveCount(0)
+      await expect(page.getByTestId('support-inbox-retry-reconcile')).toHaveCount(0)
+
+      // Later independent passive all.visible commits summary 44 & inbox fails 500 -> MUST stay silent!
+      stage = 'passive_500'
+      summaryTotal = 44
+      const sum44P = page.waitForResponse((res) => res.url().includes('/api/support/unread-summary'))
+      const passiveFailP = page.waitForResponse((res) => res.url().includes('/api/support/inbox') && res.status() === 500)
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      const [sum44Res, passiveFailRes] = await Promise.all([sum44P, passiveFailP])
+      await Promise.all([sum44Res.finished(), passiveFailRes.finished()])
+      await page.evaluate(
+        () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+      )
+
+      await expect(page.locator('[data-inbox-key]')).toHaveCount(43)
+      await expect(page.getByTestId('support-all-unread')).toHaveText('44')
+      await expect(page.getByRole('alert')).toHaveCount(0)
+      await expect(page.getByTestId('support-inbox-retry-reconcile')).toHaveCount(0)
+    }
+  } finally {
+    releaseManualHold?.()
+    await ctx.close()
+  }
+})

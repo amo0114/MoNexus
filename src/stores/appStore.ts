@@ -258,6 +258,8 @@ interface AppState {
   hasSupportUnreadDecreasedSinceCommitVersion: (commitVersion: number) => boolean
   /** True when any authoritative summary commit with `seq > requestToken` reported a strictly lower count than `summary` on any channel (R12-01). */
   hasSupportUnreadCommittedBelowSince: (requestToken: number, summary: SupportUnreadSummary) => boolean
+  /** True when `refreshSupportUnread()` currently has an in-flight or queued trailing request for the active session scope (R22-01). */
+  isSupportUnreadRefreshInFlight: (expectedSessionKey?: string | null) => boolean
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
 }
@@ -863,6 +865,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
     return supportUnreadRecentCommits.some(
       (entry) => entry.seq > requestToken && hasAnySupportUnreadDecrease(summary, entry.summary),
     )
+  },
+
+  isSupportUnreadRefreshInFlight: (expectedSessionKey) => {
+    const authState = useAuthStore.getState()
+    if (!authState.user) return false
+    const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
+    if (expectedSessionKey !== undefined && getAuthSessionScopeKey(authState) !== expectedSessionKey) {
+      return false
+    }
+    return supportUnreadInFlightScope === scope || supportUnreadTrailingScope === scope
   },
 
   syncSupportUnreadSummary: (summary, expectedSessionKey, requestToken) => {
