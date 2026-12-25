@@ -2,7 +2,14 @@ import { Prisma } from '@prisma/client'
 import { aiCustomerServiceEnabled, getAiRuntimeConfig } from '../../lib/ai/runtimeConfig.js'
 import { businessNumber } from '../../lib/businessNumber.js'
 import {
+  loadPreSalesBuyerListSummariesBatch,
+  type ConversationListSummary,
+  type PreSalesLastMessagePreview,
+} from '../../lib/conversationListSummaries.js'
+import {
   countPreSalesUnreadByConversationIds,
+  getPublicReceiptMessageId,
+  type PeerReadReceipt,
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
 import {
@@ -25,6 +32,7 @@ import {
 import { publishCsSyncBestEffort } from '../../lib/realtimeCsSync.js'
 import {
   getCsRolloutMode,
+  getSystemConfigValue,
   getSystemConfigValues,
   isRolloutModeCoveringMerchant,
 } from '../../lib/systemConfig.js'
@@ -34,9 +42,13 @@ import {
   readMerchantActiveServicePeriod,
   readPeriodGroupLogicalState,
   readPeriodGroupLogicalStatesBatch,
+  type LogicalPeriodGroupState,
 } from '../customerServiceBilling/index.js'
 import { enqueueCsAiTaskInTx, supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
-import { CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION } from '../legal/documents.js'
+import {
+  CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION,
+  CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+} from '../legal/documents.js'
 import {
   readMerchantCsConfig,
   readMerchantCsServiceHoursBatch,
@@ -286,8 +298,6 @@ export async function listBuyerConversations(
   query: { status: 'active' | 'closed' | 'all'; page?: number; pageSize?: number },
 ) {
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
-  const dbNow = await readDbClockTimestamp(prisma)
-
   const where: Prisma.PreSalesConversationWhereInput = {
     buyerUserId,
     ...(query.status === 'active'
@@ -297,22 +307,48 @@ export async function listBuyerConversations(
         : {}),
   }
 
-  const [rows, total] = await Promise.all([
-    prisma.preSalesConversation.findMany({
-      where,
-      include: PRE_SALES_CONVERSATION_INCLUDE,
-      orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-    prisma.preSalesConversation.count({ where }),
-  ])
+  // P1-02: read conversation rows, logical states, unread counts, previews, and receipts within a single
+  // REPEATABLE READ snapshot so concurrent merchant replies never yield torn status/unread/lastMessage state.
+  const { rows, total, logicalStates, serviceHours, unreadCounts, summaryMap } = await prisma.$transaction(
+    async (tx) => {
+      const [dbNow, rows, total, receiptsEnabled] = await Promise.all([
+        readDbClockTimestamp(tx),
+        tx.preSalesConversation.findMany({
+          where,
+          include: PRE_SALES_CONVERSATION_INCLUDE,
+          orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.preSalesConversation.count({ where }),
+        getSystemConfigValue('csReadReceiptsEnabled', tx),
+      ])
 
-  const [logicalStates, serviceHours, unreadCounts] = await Promise.all([
-    readPeriodGroupLogicalStatesBatch(prisma, rows.map((r) => r.servicePeriodGroupId), dbNow),
-    readMerchantCsServiceHoursBatch(prisma, rows.map((r) => r.merchantId)),
-    countPreSalesUnreadByConversationIds(prisma, buyerUserId, 'buyer', rows.map((r) => r.id)),
-  ])
+      if (rows.length === 0) {
+        return {
+          rows,
+          total,
+          logicalStates: new Map<number, LogicalPeriodGroupState>(),
+          serviceHours: new Map<number, string | null>(),
+          unreadCounts: new Map<number, number>(),
+          summaryMap: new Map<number, ConversationListSummary<PreSalesLastMessagePreview>>(),
+        }
+      }
+
+      const [logicalStates, serviceHours, unreadCounts, summaryMap] = await Promise.all([
+        readPeriodGroupLogicalStatesBatch(tx, rows.map((r) => r.servicePeriodGroupId), dbNow),
+        readMerchantCsServiceHoursBatch(tx, rows.map((r) => r.merchantId)),
+        countPreSalesUnreadByConversationIds(tx, buyerUserId, 'buyer', rows.map((r) => r.id)),
+        loadPreSalesBuyerListSummariesBatch(tx, {
+          conversations: rows,
+          receiptsEnabled: receiptsEnabled === 1,
+          receiptEffectiveAt: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
+        }),
+      ])
+      return { rows, total, logicalStates, serviceHours, unreadCounts, summaryMap }
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+  )
 
   return {
     items: rows.map((conv) =>
@@ -321,6 +357,7 @@ export async function listBuyerConversations(
         logicalStates.get(conv.servicePeriodGroupId),
         serviceHours.get(conv.merchantId) ?? null,
         unreadCounts.get(conv.id) ?? 0,
+        summaryMap.get(conv.id) ?? { lastMessage: null, readByCounterparty: null },
       ),
     ),
     total,
@@ -341,7 +378,7 @@ export async function getBuyerConversation(
   if (!conv) throw notFound('售前会话不存在')
 
   const dbNow = await readDbClockTimestamp(prisma)
-  const [messages, logicalState, csConfig, unreadMap, runtime, merchantPilot, rolloutMode] = await Promise.all([
+  const [messages, logicalState, csConfig, unreadMap, runtime, merchantPilot, rolloutMode, receiptsEnabled] = await Promise.all([
     prisma.preSalesMessage.findMany({
       where: {
         conversationId: conv.id,
@@ -359,7 +396,31 @@ export async function getBuyerConversation(
       select: { userId: true, customerServiceAiPilot: true, status: true, user: { select: { role: true } } },
     }),
     getCsRolloutMode('csPreSalesMode'),
+    getSystemConfigValue('csReadReceiptsEnabled'),
   ])
+
+  let peerReadReceipt: PeerReadReceipt | null = null
+  if (receiptsEnabled === 1) {
+    const receiptMessageId = await getPublicReceiptMessageId(prisma, 'pre_sales', conv.id)
+    if (receiptMessageId !== null) {
+      // Defense-in-depth read check: stored watermark must point to an eligible post-cutoff buyer human message.
+      const verified = await prisma.preSalesMessage.findFirst({
+        where: {
+          id: receiptMessageId,
+          conversationId: conv.id,
+          kind: 'message',
+          authorRole: 'buyer',
+          senderType: 'human',
+          authorUserId: conv.buyerUserId,
+          createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
+        },
+        select: { id: true },
+      })
+      if (verified) {
+        peerReadReceipt = { lastReadMessageId: verified.id }
+      }
+    }
+  }
 
   const ownerBanned = merchantPilot ? await isAccountBanned(merchantPilot.userId) : true
 
@@ -386,6 +447,7 @@ export async function getBuyerConversation(
     csConfig.serviceHoursText,
     unreadMap.get(conv.id) ?? 0,
     aiEnabled,
+    peerReadReceipt,
   )
 }
 
@@ -1245,7 +1307,9 @@ export async function markBuyerPreSalesRead(
     conversationId: conv.id,
     clampedLastReadMessageId: clamped,
   })
-  await publishCsSyncBestEffort(buyerUserId, 'buyer', 'read_cursor')
+  if (saved.advanced) {
+    await publishCsSyncBestEffort(buyerUserId, 'buyer', 'read_cursor')
+  }
   return {
     conversationNo,
     lastReadMessageId: saved.lastReadMessageId,

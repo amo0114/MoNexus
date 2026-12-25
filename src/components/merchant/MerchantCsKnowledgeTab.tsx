@@ -1087,7 +1087,7 @@ export default function MerchantCsKnowledgeTab() {
             <span>
               我已确认知识库内容真实准确、不违反平台规则，并已阅读同意
               <Link
-                to="/privacy"
+                to={`/privacy?version=${encodeURIComponent(config.currentGateFingerprints.requiredLegalConsentVersion)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[var(--color-primary)] underline mx-0.5"

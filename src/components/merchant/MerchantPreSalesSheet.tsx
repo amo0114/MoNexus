@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
 import { Bot, Headset, Package, Send, UserCheck, UserMinus, XCircle } from 'lucide-react'
 import {
   claimMerchantPreSales,
@@ -16,6 +16,8 @@ import {
   useCsDegradedPolling,
 } from '../../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
+import { useChatBottomAnchor } from '../../hooks/useChatBottomAnchor'
+import { useMerchantReadReceiptDwell } from '../../hooks/useMerchantReadReceiptDwell'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
@@ -34,6 +36,7 @@ import {
   CHAT_TIME_DIVIDER_CLASS,
 } from '../support/chatStyles'
 import { computeChatTimeDividers } from '../support/chatTimeline'
+import { isEligibleBuyerMessageForMerchantReceipt } from '../support/readReceipt'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -51,10 +54,97 @@ const PRE_SALES_EVENT_LABELS: Record<string, string> = {
   product_switched: '买家切换了咨询商品',
 }
 
+/**
+ * Monotonically merges an incoming merchant pre-sales detail snapshot (`P2-01`):
+ * - Always union-merges `messages` by ID.
+ * - `receiptEffectiveAt` reflects the global admin kill-switch and is arbitrated strictly by
+ *   request-start sequence (`receiptSupersededByOrder`), so a delayed earlier mutation response
+ *   can never re-enable the dwell gate after a newer sync observed `receiptEffectiveAt: null`.
+ * - Conversation header preserves monotonic `closed` and avoids stale mutation overwrites.
+ */
+function mergeMerchantPreSalesDetail(
+  prev: PreSalesMerchantDetail | null,
+  incoming: PreSalesMerchantDetail,
+  opts: {
+    incremental?: boolean
+    isMutation?: boolean
+    headerSupersededByOrder?: boolean
+    receiptSupersededByOrder?: boolean
+  } = {},
+): { merged: PreSalesMerchantDetail; authoritativeHeader: boolean } {
+  if (!prev || prev.conversationNo !== incoming.conversationNo) {
+    return { merged: incoming, authoritativeHeader: true }
+  }
+  const mergedMessages = mergeMessagesById(prev.messages, incoming.messages)
+  const prevMaxId = maxMessageIdOf(prev.messages)
+  const incomingMaxId = maxMessageIdOf(incoming.messages)
+  const prevActivityMs = Date.parse(prev.lastActivityAt) || 0
+  const incomingActivityMs = Date.parse(incoming.lastActivityAt) || 0
+  const incomingStrictlyNewer = incomingMaxId > prevMaxId || incomingActivityMs > prevActivityMs
+  const incomingStrictlyOlder =
+    (!opts.incremental && incoming.messages.length > 0 && incomingMaxId < prevMaxId)
+    || incomingActivityMs < prevActivityMs
+
+  const receiptEffectiveAt = opts.receiptSupersededByOrder
+    ? (prev.receiptEffectiveAt !== undefined ? prev.receiptEffectiveAt : incoming.receiptEffectiveAt)
+    : (incoming.receiptEffectiveAt !== undefined ? incoming.receiptEffectiveAt : prev.receiptEffectiveAt)
+
+  // Separate config-level `receiptEffectiveAt` sequence gating from business header freshness:
+  // ordinary pre-sales claim intentionally does not bump `lastActivityAt` or add a message,
+  // so equal-progress mutations still apply their business state while respecting `receiptSupersededByOrder`.
+  const headerIsStale =
+    incomingStrictlyNewer && !incomingStrictlyOlder
+      ? false
+      : incomingStrictlyOlder
+        ? true
+        : opts.isMutation
+          ? false
+          : Boolean(opts.headerSupersededByOrder)
+
+  if (headerIsStale) {
+    const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
+    return {
+      merged: {
+        ...prev,
+        receiptEffectiveAt,
+        ...(preserveClosed
+          ? {
+              status: incoming.status,
+              storedStatus: incoming.storedStatus,
+              closedAt: incoming.closedAt,
+              closeReason: incoming.closeReason,
+            }
+          : {}),
+        messages: mergedMessages,
+      },
+      authoritativeHeader: false,
+    }
+  }
+
+  const keepPrevClosed = prev.status === 'closed' && incoming.status !== 'closed'
+  return {
+    merged: {
+      ...incoming,
+      receiptEffectiveAt,
+      ...(keepPrevClosed
+        ? {
+            status: prev.status,
+            storedStatus: prev.storedStatus,
+            closedAt: prev.closedAt,
+            closeReason: prev.closeReason,
+          }
+        : {}),
+      messages: mergedMessages,
+    },
+    authoritativeHeader: !opts.headerSupersededByOrder,
+  }
+}
+
 export interface MerchantPreSalesSheetProps {
   self: MerchantMemberSelf
   conversationNo: string | null
   accessGenRef: MutableRefObject<number>
+  occluded?: boolean
   onClose: () => void
   onChanged: () => void
   onAccessDenied: (message: string) => void
@@ -64,14 +154,27 @@ export default function MerchantPreSalesSheet({
   self,
   conversationNo,
   accessGenRef,
+  occluded = false,
   onClose,
   onChanged,
   onAccessDenied,
 }: MerchantPreSalesSheetProps) {
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
-  const [detailState, setDetailState] = useState<{ conversationNo: string; detail: PreSalesMerchantDetail } | null>(null)
-  const [errorState, setErrorState] = useState<{ conversationNo: string; message: string; notFound: boolean } | null>(null)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const [detailState, setDetailState] = useState<{
+    conversationNo: string
+    sessionKey: string | null
+    merchantId: number
+    detail: PreSalesMerchantDetail
+  } | null>(null)
+  const [errorState, setErrorState] = useState<{
+    conversationNo: string
+    sessionKey: string | null
+    merchantId: number
+    message: string
+    notFound: boolean
+  } | null>(null)
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   const [sending, setSending] = useState(false)
@@ -80,16 +183,33 @@ export default function MerchantPreSalesSheet({
 
   const replyIntentRef = useRef(new IntentKey())
   const detailReqRef = useRef(0)
+  const fetchSeqRef = useRef(0)
+  const lastCommittedFetchSeqRef = useRef(0)
+  const lastReceiptConfigSeqRef = useRef(0)
   const openGenRef = useRef(0)
+  const activeScopeRef = useRef<string | null>(`${currentSessionKey ?? 'guest'}:${self.merchantId}:${conversationNo ?? ''}`)
   const activeNoRef = useRef<string | null>(conversationNo)
+  const activeMerchantIdRef = useRef<number>(self.merchantId)
+  const latestDetailSnapshotRef = useRef<{
+    conversationNo: string
+    sessionKey: string | null
+    merchantId: number
+    detail: PreSalesMerchantDetail
+  } | null>(null)
   const detailRef = useRef<PreSalesMerchantDetail | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
-  if (activeNoRef.current !== conversationNo) {
+  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${conversationNo ?? ''}`
+  if (activeScopeRef.current !== sheetScope || activeNoRef.current !== conversationNo) {
+    activeScopeRef.current = sheetScope
     activeNoRef.current = conversationNo
+    activeMerchantIdRef.current = self.merchantId
     openGenRef.current += 1
     detailReqRef.current += 1
+    lastCommittedFetchSeqRef.current = 0
+    lastReceiptConfigSeqRef.current = 0
+    latestDetailSnapshotRef.current = null
     lastReadSentRef.current = 0
   }
 
@@ -102,29 +222,292 @@ export default function MerchantPreSalesSheet({
     }
   }, [])
 
-  const detail = conversationNo && detailState?.conversationNo === conversationNo ? detailState.detail : null
-  const error = conversationNo && errorState?.conversationNo === conversationNo ? errorState : null
-  detailRef.current = detail
+  const detail =
+    conversationNo
+    && detailState?.conversationNo === conversationNo
+    && detailState.sessionKey === currentSessionKey
+    && detailState.merchantId === self.merchantId
+      ? detailState.detail
+      : null
+  const error =
+    conversationNo
+    && errorState?.conversationNo === conversationNo
+    && errorState.sessionKey === currentSessionKey
+    && errorState.merchantId === self.merchantId
+      ? errorState
+      : null
+  detailRef.current =
+    conversationNo
+    && latestDetailSnapshotRef.current?.conversationNo === conversationNo
+    && latestDetailSnapshotRef.current.sessionKey === currentSessionKey
+    && latestDetailSnapshotRef.current.merchantId === self.merchantId
+      ? latestDetailSnapshotRef.current.detail
+      : detail
 
-  const reportReadIfVisible = useCallback((targetNo: string, maxId: number) => {
+  const handleTerminalAccessError = useCallback((
+    err: unknown,
+    targetNo: string,
+    reqSessionKey: string | null,
+    reqMerchantId: number,
+  ): boolean => {
+    const status = (err as { response?: { status?: number } })?.response?.status
+    const code = getApiErrorCode(err)
+    if (status === 403 || code === 'FORBIDDEN') {
+      openGenRef.current += 1
+      detailReqRef.current += 1
+      lastCommittedFetchSeqRef.current = 0
+      lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
+      latestDetailSnapshotRef.current = null
+      detailRef.current = null
+      setDetailState(null)
+      setBusy(false)
+      setSending(false)
+      onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+      return true
+    }
+    if (status === 404) {
+      openGenRef.current += 1
+      detailReqRef.current += 1
+      lastCommittedFetchSeqRef.current = 0
+      lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
+      latestDetailSnapshotRef.current = null
+      detailRef.current = null
+      setDetailState(null)
+      setBusy(false)
+      setSending(false)
+      setErrorState({
+        conversationNo: targetNo,
+        sessionKey: reqSessionKey,
+        merchantId: reqMerchantId,
+        message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
+        notFound: true,
+      })
+      return true
+    }
+    if (status === 401) {
+      openGenRef.current += 1
+      detailReqRef.current += 1
+      lastCommittedFetchSeqRef.current = 0
+      lastReceiptConfigSeqRef.current = 0
+      lastReadSentRef.current = 0
+      latestDetailSnapshotRef.current = null
+      detailRef.current = null
+      setDetailState(null)
+      setBusy(false)
+      setSending(false)
+      return true
+    }
+    return false
+  }, [onAccessDenied])
+
+  const commitDetailSnapshot = useCallback((
+    targetNo: string,
+    reqSessionKey: string | null,
+    reqMerchantId: number,
+    incoming: PreSalesMerchantDetail,
+    opts: { seq: number; incremental?: boolean; isMutation?: boolean },
+  ): PreSalesMerchantDetail => {
+    const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
+    const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
+    const syncBase =
+      latestDetailSnapshotRef.current
+      && latestDetailSnapshotRef.current.conversationNo === targetNo
+      && latestDetailSnapshotRef.current.sessionKey === reqSessionKey
+      && latestDetailSnapshotRef.current.merchantId === reqMerchantId
+        ? latestDetailSnapshotRef.current.detail
+        : null
+    const syncResult = mergeMerchantPreSalesDetail(syncBase, incoming, {
+      incremental: opts.incremental,
+      isMutation: opts.isMutation,
+      headerSupersededByOrder,
+      receiptSupersededByOrder,
+    })
+    if (syncResult.authoritativeHeader && opts.seq > lastCommittedFetchSeqRef.current) {
+      lastCommittedFetchSeqRef.current = opts.seq
+    }
+    if (
+      incoming.receiptEffectiveAt !== undefined
+      && !receiptSupersededByOrder
+      && opts.seq > lastReceiptConfigSeqRef.current
+    ) {
+      lastReceiptConfigSeqRef.current = opts.seq
+    }
+    latestDetailSnapshotRef.current = {
+      conversationNo: targetNo,
+      sessionKey: reqSessionKey,
+      merchantId: reqMerchantId,
+      detail: syncResult.merged,
+    }
+    detailRef.current = syncResult.merged
+    setDetailState((prev) => {
+      const samePrev =
+        prev
+        && prev.conversationNo === targetNo
+        && prev.sessionKey === reqSessionKey
+        && prev.merchantId === reqMerchantId
+          ? prev.detail
+          : null
+      const { merged } = mergeMerchantPreSalesDetail(samePrev, incoming, {
+        incremental: opts.incremental,
+        isMutation: opts.isMutation,
+        headerSupersededByOrder,
+        receiptSupersededByOrder,
+      })
+      return {
+        conversationNo: targetNo,
+        sessionKey: reqSessionKey,
+        merchantId: reqMerchantId,
+        detail: merged,
+      }
+    })
+    return syncResult.merged
+  }, [])
+
+  const {
+    scrollRef: threadScrollRef,
+    contentRef: threadContentRef,
+    onScroll: handleThreadScroll,
+    scrollToBottom: scrollThreadToBottom,
+  } = useChatBottomAnchor<HTMLDivElement, HTMLOListElement>({
+    scopeKey: detail ? `${me?.id ?? 'guest'}:merchant-presales:${detail.conversationNo}` : null,
+    itemCount: detail?.messages.length ?? 0,
+    lastItemKey: detail ? maxMessageIdOf(detail.messages) : null,
+    enabled: Boolean(conversationNo && detail),
+  })
+
+  const reportReadIfVisible = useCallback((
+    targetNo: string,
+    maxId: number,
+    reqSessionKey: string | null = getAuthSessionScopeKey(useAuthStore.getState()),
+    reqOpenGen: number = openGenRef.current,
+    reqAccessGen: number = accessGenRef.current,
+    reqMerchantId: number = activeMerchantIdRef.current,
+  ) => {
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
+    if (activeMerchantIdRef.current !== reqMerchantId) return
     lastReadSentRef.current = maxId
-    void markMerchantPreSalesRead(targetNo, maxId).catch(() => {
+    void markMerchantPreSalesRead(targetNo, maxId).catch((err) => {
+      if (
+        !mountedRef.current
+        || accessGenRef.current !== reqAccessGen
+        || openGenRef.current !== reqOpenGen
+        || activeNoRef.current !== targetNo
+        || activeMerchantIdRef.current !== reqMerchantId
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return
+      }
+      // P1-02: personal /read 401/403/404 must evict the sheet & stop dwell immediately.
+      if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
       if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
     })
-  }, [])
+  }, [accessGenRef, handleTerminalAccessError])
+
+  const receiptEffectiveAtMs = useMemo(() => {
+    const raw = detail?.receiptEffectiveAt
+    if (!raw) return null
+    const ms = Date.parse(raw)
+    return Number.isNaN(ms) ? null : ms
+  }, [detail?.receiptEffectiveAt])
+
+  const receiptCandidates = useMemo(
+    () =>
+      (detail?.messages ?? []).map((m) => ({
+        id: m.id,
+        eligible: isEligibleBuyerMessageForMerchantReceipt(m, receiptEffectiveAtMs, false),
+      })),
+    [detail?.messages, receiptEffectiveAtMs],
+  )
+
+  const commitPublicReceipt = useCallback(async (publicReceiptMessageId: number) => {
+    const currentDetail = detailRef.current
+    const targetNo = currentDetail?.conversationNo ?? activeNoRef.current
+    if (!targetNo || !currentDetail) return 'ok' as const
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
+    const reqOpenGen = openGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqMerchantId = activeMerchantIdRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const readCursorId = Math.max(
+      lastReadSentRef.current,
+      maxMessageIdOf(currentDetail.messages),
+      publicReceiptMessageId,
+    )
+    if (readCursorId <= 0) return 'ok' as const
+    try {
+      await markMerchantPreSalesRead(targetNo, readCursorId, { publicReceiptMessageId })
+      if (
+        mountedRef.current
+        && accessGenRef.current === reqAccessGen
+        && openGenRef.current === reqOpenGen
+        && activeNoRef.current === targetNo
+        && activeMerchantIdRef.current === reqMerchantId
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      ) {
+        lastReadSentRef.current = Math.max(lastReadSentRef.current, readCursorId)
+      }
+      return 'ok' as const
+    } catch (err) {
+      if (
+        !mountedRef.current
+        || accessGenRef.current !== reqAccessGen
+        || openGenRef.current !== reqOpenGen
+        || activeNoRef.current !== targetNo
+        || activeMerchantIdRef.current !== reqMerchantId
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return 'fatal' as const
+      }
+      if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) {
+        return 'fatal' as const
+      }
+      return 'retryable' as const
+    }
+  }, [accessGenRef, handleTerminalAccessError])
+
+  const { registerMessageElement } = useMerchantReadReceiptDwell({
+    scopeKey:
+      detail && conversationNo
+        ? `${currentSessionKey ?? 'guest'}:${self.merchantId}:presales:${detail.conversationNo}`
+        : null,
+    enabled: Boolean(conversationNo && detail && receiptEffectiveAtMs !== null),
+    blocked: occluded || takeoverPrompt !== null || closeOpen,
+    candidates: receiptCandidates,
+    scrollContainerRef: threadScrollRef,
+    onCommitReceipt: commitPublicReceipt,
+  })
+
+  useEffect(() => {
+    if (!conversationNo || !detail || typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      const cur = detailRef.current
+      if (cur && cur.conversationNo === activeNoRef.current) {
+        reportReadIfVisible(cur.conversationNo, maxMessageIdOf(cur.messages))
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [conversationNo, detail, reportReadIfVisible])
 
   const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++detailReqRef.current
+    const seq = ++fetchSeqRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqMerchantId = self.merchantId
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
     if (!background) {
       setErrorState((prev) => (prev?.conversationNo === conversationNo ? null : prev))
     }
     if (!conversationNo) {
+      latestDetailSnapshotRef.current = null
+      detailRef.current = null
       setDetailState(null)
       return
     }
@@ -135,6 +518,7 @@ export default function MerchantPreSalesSheet({
       && reqId === detailReqRef.current
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
+      && activeMerchantIdRef.current === reqMerchantId
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
 
     const currentMaxId = background && detailRef.current?.conversationNo === targetNo
@@ -147,52 +531,32 @@ export default function MerchantPreSalesSheet({
         currentMaxId > 0 ? { afterMessageId: currentMaxId } : undefined,
       )
       if (!stillCurrent()) return
-      let mergedMessages = next.messages
-      setDetailState((prev) => {
-        if (currentMaxId > 0 && prev && prev.conversationNo === targetNo) {
-          mergedMessages = mergeMessagesById(prev.detail.messages, next.messages)
-          return { conversationNo: targetNo, detail: { ...next, messages: mergedMessages } }
-        }
-        return { conversationNo: targetNo, detail: next }
+      const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, next, {
+        seq,
+        incremental: currentMaxId > 0,
       })
       setErrorState(null)
-      reportReadIfVisible(targetNo, maxMessageIdOf(mergedMessages))
+      reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
     } catch (err) {
       if (!stillCurrent()) return
-      const status = (err as { response?: { status?: number } })?.response?.status
-      const code = getApiErrorCode(err)
-      if (status === 403 || code === 'FORBIDDEN') {
-        openGenRef.current += 1
-        detailReqRef.current += 1
-        setDetailState(null)
-        setBusy(false)
-        onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
-        return
-      }
-      if (status === 404) {
-        openGenRef.current += 1
-        detailReqRef.current += 1
-        setDetailState(null)
-        setBusy(false)
-        setErrorState({
-          conversationNo: targetNo,
-          message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
-          notFound: true,
-        })
-        return
-      }
+      if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
       if (!background) {
         setErrorState({
           conversationNo: targetNo,
+          sessionKey: reqSessionKey,
+          merchantId: reqMerchantId,
           message: getApiErrorMessage(err, '售前咨询加载失败'),
           notFound: false,
         })
       }
     }
-  }, [conversationNo, accessGenRef, onAccessDenied, reportReadIfVisible])
+  }, [conversationNo, accessGenRef, commitDetailSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
 
   useEffect(() => {
     openGenRef.current += 1
+    lastCommittedFetchSeqRef.current = 0
+    lastReceiptConfigSeqRef.current = 0
+    latestDetailSnapshotRef.current = null
     replyIntentRef.current.reset()
     setBody('')
     setBusy(false)
@@ -204,7 +568,7 @@ export default function MerchantPreSalesSheet({
       openGenRef.current += 1
       detailReqRef.current += 1
     }
-  }, [loadDetail])
+  }, [loadDetail, currentSessionKey, self.merchantId])
 
   const handleSync = useCallback(() => {
     if (!activeNoRef.current) return
@@ -218,35 +582,42 @@ export default function MerchantPreSalesSheet({
     onPoll: handleSync,
   })
 
-  const applyMutationResult = useCallback((targetNo: string, updated: PreSalesMerchantDetail) => {
-    setDetailState((prev) => {
-      const merged = prev && prev.conversationNo === targetNo
-        ? mergeMessagesById(prev.detail.messages, updated.messages)
-        : updated.messages
-      return { conversationNo: targetNo, detail: { ...updated, messages: merged } }
-    })
-    reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
-  }, [reportReadIfVisible])
+  const applyMutationResult = useCallback((
+    targetNo: string,
+    updated: PreSalesMerchantDetail,
+    reqSessionKey: string | null,
+    reqOpenGen: number,
+    reqAccessGen: number,
+    reqMerchantId: number,
+    seq: number,
+  ) => {
+    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
+    reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
+  }, [commitDetailSnapshot, reportReadIfVisible])
 
   async function runAction(action: () => Promise<PreSalesMerchantDetail>, failureMessage: string) {
     const targetNo = detail?.conversationNo ?? conversationNo
     if (!targetNo) return false
+    const seq = ++fetchSeqRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqMerchantId = self.merchantId
     const owns = () =>
       mountedRef.current
       && accessGenRef.current === reqAccessGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
+      && activeMerchantIdRef.current === reqMerchantId
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setBusy(true)
     try {
       const updated = await action()
-      if (owns()) applyMutationResult(targetNo, updated)
+      if (owns()) applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
       if (
         mountedRef.current
         && accessGenRef.current === reqAccessGen
+        && activeMerchantIdRef.current === reqMerchantId
         && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
       ) {
         onChanged()
@@ -254,26 +625,8 @@ export default function MerchantPreSalesSheet({
       return owns()
     } catch (err) {
       if (owns()) {
-        const status = (err as { response?: { status?: number } })?.response?.status
+        if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return false
         const code = getApiErrorCode(err)
-        if (status === 403 || code === 'FORBIDDEN') {
-          openGenRef.current += 1
-          detailReqRef.current += 1
-          setDetailState(null)
-          onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
-          return false
-        }
-        if (status === 404) {
-          openGenRef.current += 1
-          detailReqRef.current += 1
-          setDetailState(null)
-          setErrorState({
-            conversationNo: targetNo,
-            message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
-            notFound: true,
-          })
-          return false
-        }
         if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner') {
@@ -293,14 +646,17 @@ export default function MerchantPreSalesSheet({
     const targetNo = detail?.conversationNo ?? conversationNo
     const trimmed = body.trim()
     if (!targetNo || !trimmed || sending) return
+    const seq = ++fetchSeqRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqMerchantId = self.merchantId
     const owns = () =>
       mountedRef.current
       && accessGenRef.current === reqAccessGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
+      && activeMerchantIdRef.current === reqMerchantId
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setSending(true)
     try {
@@ -312,39 +668,23 @@ export default function MerchantPreSalesSheet({
       })
       const updated = await replyMerchantPreSales(targetNo, { body: trimmed, takeover }, key)
       if (owns()) {
-        applyMutationResult(targetNo, updated)
+        applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
         setBody('')
         replyIntentRef.current.reset()
+        scrollThreadToBottom()
       }
       if (
         mountedRef.current
         && accessGenRef.current === reqAccessGen
+        && activeMerchantIdRef.current === reqMerchantId
         && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
       ) {
         onChanged()
       }
     } catch (err) {
       if (owns()) {
-        const status = (err as { response?: { status?: number } })?.response?.status
+        if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
         const code = getApiErrorCode(err)
-        if (status === 403 || code === 'FORBIDDEN') {
-          openGenRef.current += 1
-          detailReqRef.current += 1
-          setDetailState(null)
-          onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
-          return
-        }
-        if (status === 404) {
-          openGenRef.current += 1
-          detailReqRef.current += 1
-          setDetailState(null)
-          setErrorState({
-            conversationNo: targetNo,
-            message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
-            notFound: true,
-          })
-          return
-        }
         if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner' && !takeover) {
@@ -479,18 +819,28 @@ export default function MerchantPreSalesSheet({
               </div>
             )}
 
-            <ol className="flex flex-col gap-2.5" aria-label="售前咨询记录">
-              {detail.messages.map((m, idx) => (
-                <Fragment key={m.id}>
-                  {timeDividers[idx] && (
-                    <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
-                      <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
-                    </li>
-                  )}
-                  <PreSalesMerchantMessageItem message={m} />
-                </Fragment>
-              ))}
-            </ol>
+            <div
+              ref={threadScrollRef}
+              onScroll={handleThreadScroll}
+              className="max-h-[min(48dvh,420px)] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5"
+              data-testid="merchant-presales-message-list"
+            >
+              <ol ref={threadContentRef} className="flex flex-col gap-2.5" aria-label="售前咨询记录">
+                {detail.messages.map((m, idx) => (
+                  <Fragment key={m.id}>
+                    {timeDividers[idx] && (
+                      <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                        <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
+                      </li>
+                    )}
+                    <PreSalesMerchantMessageItem
+                      message={m}
+                      registerBubbleRef={registerMessageElement}
+                    />
+                  </Fragment>
+                ))}
+              </ol>
+            </div>
 
             {writable && (
               <form
@@ -563,7 +913,13 @@ export default function MerchantPreSalesSheet({
   )
 }
 
-function PreSalesMerchantMessageItem({ message: m }: { message: PreSalesMerchantMessage }) {
+function PreSalesMerchantMessageItem({
+  message: m,
+  registerBubbleRef,
+}: {
+  message: PreSalesMerchantMessage
+  registerBubbleRef?: (messageId: number, el: HTMLElement | null) => void
+}) {
   if (m.kind === 'event') {
     const label = (m.eventCode && PRE_SALES_EVENT_LABELS[m.eventCode]) || m.body || '会话状态已更新'
     return (
@@ -612,6 +968,7 @@ function PreSalesMerchantMessageItem({ message: m }: { message: PreSalesMerchant
         <span className="sr-only">发送于 {formatTime(m.createdAt)}</span>
       </span>
       <div
+        ref={registerBubbleRef ? (el) => registerBubbleRef(m.id, el) : undefined}
         className={`${CHAT_BUBBLE_BASE_CLASS} text-sm leading-relaxed ${bubbleTone}`}
         title={formatTime(m.createdAt)}
       >

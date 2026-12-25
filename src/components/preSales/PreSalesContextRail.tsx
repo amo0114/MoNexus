@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowLeftRight,
@@ -11,6 +12,7 @@ import {
   Store,
 } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
+import SideSheet from '../ui/SideSheet'
 import type { PreSalesProductBrief, PreSalesStatus, ReceptionStatus } from '../../types/support'
 
 export interface PreSalesServiceInfoProps {
@@ -66,15 +68,11 @@ export interface PreSalesRightRailProps extends PreSalesServiceInfoProps {
   showSwitchProductCard: boolean
   switchingProduct: boolean
   onSwitchProduct: () => void
+  /** Enable independent vertical scrolling inside the 3-column desktop workspace (`>=1280px`). */
+  inWorkspace?: boolean
 }
 
-/**
- * Desktop Option B right context rail (`≥1024px`, 288px fixed width).
- * Strictly separates `candidateProduct` (explicit "发送此商品" confirmation on top)
- * from `currentProduct` (`sourceProduct` / planned product -> "查看商品详情"),
- * followed by honest buyer-visible shop service info (zero merchant quota leakage).
- */
-export function PreSalesRightRail({
+function PreSalesContextCards({
   merchantId,
   merchantName,
   serviceHoursText,
@@ -87,12 +85,13 @@ export function PreSalesRightRail({
   showSwitchProductCard,
   switchingProduct,
   onSwitchProduct,
-}: PreSalesRightRailProps) {
+  onNavigateLink,
+}: Omit<PreSalesRightRailProps, 'inWorkspace'> & { onNavigateLink?: () => void }) {
   const receptionSummary = resolveBuyerReceptionSummary({ aiEnabled, status, receptionStatus })
   const displayProduct = isNewConversation ? candidateProduct : currentProduct
 
   return (
-    <aside className="w-[288px] shrink-0 flex flex-col gap-4" aria-label="商品与店铺信息" data-testid="presales-right-rail">
+    <>
       {/* Explicit candidate product switch card on top when arriving from another product in the same shop */}
       {showSwitchProductCard && candidateProduct && (
         <section
@@ -153,6 +152,7 @@ export function PreSalesRightRail({
           </div>
           <Link
             to={`/product/${displayProduct.id}`}
+            onClick={onNavigateLink}
             className="btn-secondary w-full !py-2 !px-3 !text-xs min-h-[38px]"
           >
             <span>查看商品详情</span>
@@ -171,6 +171,7 @@ export function PreSalesRightRail({
           {merchantId != null && (
             <Link
               to={`/shops/${merchantId}`}
+              onClick={onNavigateLink}
               className="text-xs font-medium text-[var(--color-primary)] hover:underline shrink-0"
               title={`进入 ${merchantName}`}
             >
@@ -203,6 +204,7 @@ export function PreSalesRightRail({
                 交付或售后问题，请前往{' '}
                 <Link
                   to="/orders"
+                  onClick={onNavigateLink}
                   className="font-semibold text-[var(--color-primary)] hover:underline inline-flex items-center gap-0.5"
                 >
                   我的订单
@@ -213,7 +215,84 @@ export function PreSalesRightRail({
           </div>
         </dl>
       </section>
+    </>
+  )
+}
+
+/**
+ * Desktop right context rail (`>=1280px` inside 3-column workspace, or `>=1024px` standalone Option B).
+ * Strictly separates `candidateProduct` (explicit "发送此商品" confirmation on top)
+ * from `currentProduct` (`sourceProduct` / planned product -> "查看商品详情"),
+ * followed by honest buyer-visible shop service info (zero merchant quota leakage).
+ */
+export function PreSalesRightRail({
+  inWorkspace = false,
+  ...props
+}: PreSalesRightRailProps) {
+  return (
+    <aside
+      className={
+        inWorkspace
+          ? 'w-[280px] 2xl:w-[288px] shrink-0 min-h-0 overflow-y-auto overscroll-contain flex flex-col gap-3.5 pr-0.5'
+          : 'w-[288px] shrink-0 flex flex-col gap-4'
+      }
+      aria-label="商品与店铺信息"
+      data-testid="presales-right-rail"
+    >
+      <PreSalesContextCards {...props} />
     </aside>
+  )
+}
+
+function DrawerContentPresenceTracker({
+  onPresenceChange,
+}: {
+  onPresenceChange?: (mounted: boolean) => void
+}) {
+  const cbRef = useRef(onPresenceChange)
+  cbRef.current = onPresenceChange
+  useEffect(() => {
+    cbRef.current?.(true)
+    return () => {
+      cbRef.current?.(false)
+    }
+  }, [])
+  return null
+}
+
+/**
+ * Collapsible right context drawer for desktop 2-column workspace (`1024–1279px`),
+ * reusing the exact same cards as `PreSalesRightRail` inside a keyboard-accessible `SideSheet`.
+ * Reports real Radix content mount/unmount presence so inline product switch cards never duplicate
+ * during the 190ms exit animation (`P2-03`).
+ */
+export function PreSalesContextDrawer({
+  open,
+  onOpenChange,
+  onContentPresenceChange,
+  ...props
+}: Omit<PreSalesRightRailProps, 'inWorkspace'> & {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onContentPresenceChange?: (mounted: boolean) => void
+}) {
+  return (
+    <SideSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="商品与店铺信息"
+      description={props.merchantName}
+      size="md"
+      testId="workspace-context-drawer"
+    >
+      <DrawerContentPresenceTracker onPresenceChange={onContentPresenceChange} />
+      <div className="flex flex-col gap-3.5">
+        <PreSalesContextCards
+          {...props}
+          onNavigateLink={() => onOpenChange(false)}
+        />
+      </div>
+    </SideSheet>
   )
 }
 

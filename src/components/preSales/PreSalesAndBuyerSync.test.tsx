@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PreSalesChatPanel from './PreSalesChatPanel'
@@ -284,15 +285,36 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
   })
 
-  it('P2-01: does NOT mark messages read before scroll container is scrolled to bottom on long threads', async () => {
-    // Mock tall un-scrolled message container geometry before render.
+  it('P2-01: lands synchronously at bottom on initial load, yields when scrolled up, and does NOT mark newly arrived messages read until scrolled back to bottom', async () => {
     const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
     const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 1000 })
+    let currentScrollHeight = 1000
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => currentScrollHeight })
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 300 })
 
     try {
-      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      preSalesApi.getBuyerPreSales
+        .mockResolvedValueOnce(baseConv)
+        .mockResolvedValueOnce({
+          ...baseConv,
+          messages: [
+            ...baseConv.messages,
+            {
+              id: 3,
+              kind: 'message',
+              author: 'merchant',
+              senderType: 'human',
+              authorDisplayName: '极光小店 · 客服',
+              body: '补充一条新回复',
+              eventCode: null,
+              contextProductIdSnapshot: 100,
+              contextProduct: null,
+              aiDisclosureVersion: null,
+              knowledgeVersionId: null,
+              createdAt: '2026-12-21T08:02:00Z',
+            },
+          ],
+        })
       render(
         <MemoryRouter>
           <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
@@ -300,14 +322,30 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       )
 
       const listEl = await screen.findByTestId('presales-message-list')
-      // scrollTop defaults to 0 -> 1000 - 0 - 300 = 700 > 48 -> MUST NOT advance /read yet!
-      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
-
-      // User scrolls to bottom -> 1000 - 700 - 300 = 0 <= 48 -> advances /read to maxMessageId=2!
-      Object.defineProperty(listEl, 'scrollTop', { configurable: true, writable: true, value: 700 })
-      fireEvent.scroll(listEl)
+      // Initial open lands synchronously at bottom (latest message #2 visible) -> marks #2 read.
+      expect(listEl.scrollTop).toBe(1000)
       await waitFor(() =>
         expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2),
+      )
+
+      // Buyer scrolls UP into older history -> stays at scrollTop=0 when new message #3 arrives,
+      // and MUST NOT advance /read to #3 while 1200 - 0 - 300 = 900 > 48.
+      preSalesApi.markBuyerPreSalesRead.mockClear()
+      listEl.scrollTop = 0
+      fireEvent.scroll(listEl)
+      currentScrollHeight = 1200
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.buyer')
+      })
+      expect(await screen.findByText('补充一条新回复')).toBeInTheDocument()
+      expect(listEl.scrollTop).toBe(0)
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+      // Buyer scrolls back down to bottom -> 1200 - 900 - 300 = 0 <= 48 -> advances /read to #3!
+      listEl.scrollTop = 900
+      fireEvent.scroll(listEl)
+      await waitFor(() =>
+        expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 3),
       )
     } finally {
       if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
@@ -3581,5 +3619,165 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     const dismissBtn = await screen.findByTestId('presales-local-send-dismiss')
     expect(dismissBtn.className).toContain('text-[var(--color-text)]')
     expect(dismissBtn.className).not.toContain('text-[var(--color-text-muted)]')
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).placeholder).toBe('输入你想咨询的问题（仅支持纯文本）…')
+  })
+
+  it('keeps mobile composer placeholder single-line without vertical clipping when empty, and restores multi-line wrapping once typing', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+      </MemoryRouter>,
+    )
+
+    const input = (await screen.findByTestId('presales-composer-input')) as HTMLTextAreaElement
+    expect(input.placeholder).toBe('提问（仅支持纯文本）')
+    expect(input.className).toContain('whitespace-nowrap')
+    expect(input.className).toContain('overflow-hidden')
+    expect(input.className).toContain('text-ellipsis')
+    expect(input.className).toContain('placeholder:whitespace-nowrap')
+    expect(input.className).toContain('placeholder:text-ellipsis')
+    expect(input.style.height).toBe('44px')
+
+    // Typing text immediately releases single-line lock so multi-line drafts wrap and scroll naturally.
+    fireEvent.change(input, { target: { value: '第一行内容\n第二行内容' } })
+    expect(input.className).not.toContain('whitespace-nowrap')
+    expect(input.className).toContain('overflow-y-auto')
+
+    // Clearing draft restores single-line placeholder guard and 44px resting height.
+    fireEvent.change(input, { target: { value: '' } })
+    expect(input.className).toContain('whitespace-nowrap')
+    expect(input.className).toContain('overflow-hidden')
+    expect(input.style.height).toBe('44px')
+  })
+
+  it('keeps PreSalesChatPanel anchored to bottom across ResizeObserver height shifts while yielding on manual scroll-up (StrictMode safe)', async () => {
+    const origRO = globalThis.ResizeObserver
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const roCallbacks: Array<() => void> = []
+    let mockScrollHeight = 1100
+    const mockClientHeight = 420
+    globalThis.ResizeObserver = class {
+      private readonly cb: () => void
+      constructor(cb: () => void) {
+        this.cb = cb
+        roCallbacks.push(cb)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => mockScrollHeight })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => mockClientHeight })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <StrictMode>
+          <MemoryRouter>
+            <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+          </MemoryRouter>
+        </StrictMode>,
+      )
+
+      const listEl = await screen.findByTestId('presales-message-list')
+      expect(listEl.scrollTop).toBe(1100)
+
+      // Late image/product-card load grows scrollHeight -> stays anchored at new bottom.
+      mockScrollHeight = 1360
+      act(() => {
+        roCallbacks.forEach((cb) => cb())
+      })
+      expect(listEl.scrollTop).toBe(1360)
+
+      // R1-01: even a small manual upward scroll (16px / 36px — well inside legacy 48px /read tolerance)
+      // MUST immediately disengage auto-follow and NEVER yank back down on content growth.
+      const smallUpTop = mockScrollHeight - mockClientHeight - 36
+      listEl.scrollTop = smallUpTop
+      fireEvent.scroll(listEl)
+      mockScrollHeight = 1440
+      act(() => {
+        roCallbacks.forEach((cb) => cb())
+      })
+      expect(listEl.scrollTop).toBe(smallUpTop)
+
+      // Manual scroll UP into history -> subsequent resize MUST NOT yank user back down.
+      listEl.scrollTop = 60
+      fireEvent.scroll(listEl)
+      mockScrollHeight = 1520
+      act(() => {
+        roCallbacks.forEach((cb) => cb())
+      })
+      expect(listEl.scrollTop).toBe(60)
+    } finally {
+      globalThis.ResizeObserver = origRO
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
+  it('renders strictly ONE 商家已读 watermark on buyer pre-sales messages, advances via cs.buyer incremental sync, and never shows 未读 or ✓✓', async () => {
+    const msgs: PreSalesBuyerDetail['messages'] = [
+      { ...baseConv.messages[0], id: 1, body: '第一条售前咨询', createdAt: '2026-12-24T01:00:00Z' },
+      { ...baseConv.messages[0], id: 2, body: '第二条售前咨询', createdAt: '2026-12-24T01:01:00Z' },
+      { ...baseConv.messages[0], id: 3, body: '第三条最新咨询', createdAt: '2026-12-24T01:02:00Z' },
+    ]
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce({
+        ...baseConv,
+        lastActivityAt: '2026-12-24T01:02:00Z',
+        peerReadReceipt: { lastReadMessageId: 1 },
+        messages: msgs,
+      })
+      .mockResolvedValueOnce({
+        ...baseConv,
+        lastActivityAt: '2026-12-24T01:02:00Z',
+        peerReadReceipt: { lastReadMessageId: 2 },
+        messages: [], // incremental ?afterMessageId=3 with zero new messages
+      })
+      .mockResolvedValueOnce({
+        ...baseConv,
+        lastActivityAt: '2026-12-24T01:02:00Z',
+        peerReadReceipt: null, // kill-switch off
+        messages: [],
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('第三条最新咨询')
+    const items1 = screen.getAllByTestId('presales-message')
+    expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+    expect(within(items1[0]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+    expect(within(items1[1]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+    expect(within(items1[2]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+    expect(screen.queryByText(/未读|✓✓/)).toBeNull()
+
+    // cs.buyer incremental sync advances watermark #1 -> #2 without new messages
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      const items2 = screen.getAllByTestId('presales-message')
+      expect(screen.getAllByTestId('cs-read-receipt-watermark')).toHaveLength(1)
+      expect(within(items2[0]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+      expect(within(items2[1]).getByTestId('cs-read-receipt-watermark')).toHaveTextContent('商家已读')
+      expect(within(items2[2]).getByTestId('presales-message-status')).toHaveTextContent('已发送')
+    })
+
+    // Kill-switch off removes watermark cleanly and reverts to 已发送
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('cs-read-receipt-watermark')).toBeNull()
+      expect(screen.getAllByTestId('presales-message-status')).toHaveLength(3)
+    })
   })
 })

@@ -32,20 +32,21 @@ export async function closeStaleResolvedTickets(now = new Date()): Promise<numbe
       >`
         UPDATE "SupportTicket"
         SET "status" = 'closed',
-            "closedAt" = ${now},
+            "closedAt" = (${now}::timestamptz AT TIME ZONE 'UTC'),
             "closeReason" = 'auto_after_resolved',
             "receptionStatus" = CASE WHEN "receptionStatus" = 'human_active' THEN 'waiting_human' ELSE "receptionStatus" END,
             "claimedByUserId" = NULL,
             "claimedAt" = NULL,
             "claimExpiresAt" = NULL,
             "clarifyConsecutive" = 0,
-            "lastActivityAt" = ${now},
+            "lastActivityAt" = (${now}::timestamptz AT TIME ZONE 'UTC'),
+            "lastVisibleActivityAt" = (${now}::timestamptz AT TIME ZONE 'UTC'),
             "version" = "version" + 1,
-            "updatedAt" = ${now}
-        WHERE "id" = ${id} AND "status" = 'resolved' AND "resolvedAt" <= ${cutoff}
+            "updatedAt" = (${now}::timestamptz AT TIME ZONE 'UTC')
+        WHERE "id" = ${id} AND "status" = 'resolved' AND "resolvedAt" <= (${cutoff}::timestamptz AT TIME ZONE 'UTC')
         RETURNING "id", "channel", "requesterUserId", "merchantId", "assigneeUserId", "escalatedAt"`
       if (rows.length === 0) return false
-      await appendEvent(tx, id, 'closed_auto', '已解决后 3 天无回复，工单已自动关闭')
+      await appendEvent(tx, id, 'closed_auto', '已解决后 3 天无回复，工单已自动关闭', 'public', now)
       await supersedeActiveTasksInTx(tx, 'after_sales', id, 'superseded_by_auto_close', now)
       await emitSupportTicketCsSyncInTx(tx, rows[0], 'support_auto_closed')
       return true

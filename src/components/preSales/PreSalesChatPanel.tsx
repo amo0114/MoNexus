@@ -36,6 +36,18 @@ import {
 import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import {
+  alignOuterViewportToLatest,
+  AUTO_FOLLOW_BOTTOM_TOLERANCE_PX,
+  EMPTY_SCROLL_METRICS,
+  findScrollableOuterAncestor,
+  getExpectedMinScrollTop,
+  isDocumentScrollElement,
+  measureObservedBox,
+  readOuterScrollMetrics,
+  reconcileOuterScrollIntent,
+  type ScrollMetrics,
+} from '../../hooks/useChatBottomAnchor'
+import {
   maxMessageIdOf,
   mergeMessagesById,
   resolveSubmittedAiDisclosureVersion,
@@ -46,6 +58,7 @@ import { useNotificationInvalidation } from '../../hooks/useNotificationInvalida
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
+import { hasPositive2DViewportIntersection, isElementCssVisible } from '../../utils/viewportVisibility'
 import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiDisclosureBanner'
 import {
   CHAT_ACTION_LINK_CLASS,
@@ -60,6 +73,7 @@ import {
   formatChatDividerTime,
   shouldShowChatTimeDivider,
 } from '../support/chatTimeline'
+import { findLatestReadWatermarkMessageId } from '../support/readReceipt'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -72,6 +86,7 @@ import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
 import { PreSalesServiceInfoDialog } from './PreSalesContextRail'
 import type { PreSalesCandidateProduct } from '../../hooks/usePreSalesEntry'
+import type { WorkspaceAccessRevocation } from '../support/SupportWorkspaceContext'
 import type { PreSalesBuyerDetail, PreSalesBuyerMessage } from '../../types/support'
 
 const PRE_SALES_BODY_MAX = 2000
@@ -109,73 +124,13 @@ function closeReasonCopy(closeReason: string | null | undefined): string {
 }
 
 /**
- * Shared 2D visible-viewport intersection check (`P1-01` & `P1-R2-03`).
- * Intersects `targetRect` against `visualViewport` (both X and Y, including
- * pinch-zoom `offsetLeft`/`offsetTop` and `width`/`height`) and every
- * scrolling/clipping ancestor container along both axes.
- */
-function hasPositive2DViewportIntersection(
-  anchorEl: HTMLElement,
-  targetRect: DOMRect,
-): boolean {
-  if (targetRect.width <= 0 || targetRect.height <= 0 || typeof window === 'undefined') {
-    return false
-  }
-  const vv = window.visualViewport
-  const hasValidVvX = Boolean(vv && typeof vv.width === 'number' && vv.width > 0)
-  const hasValidVvY = Boolean(vv && typeof vv.height === 'number' && vv.height > 0)
-  let visibleLeft = hasValidVvX && typeof vv!.offsetLeft === 'number' ? vv!.offsetLeft : 0
-  let visibleTop = hasValidVvY && typeof vv!.offsetTop === 'number' ? vv!.offsetTop : 0
-  let visibleRight = visibleLeft + (hasValidVvX ? vv!.width : window.innerWidth)
-  let visibleBottom = visibleTop + (hasValidVvY ? vv!.height : window.innerHeight)
-
-  let parent = anchorEl.parentElement
-  while (parent && parent !== document.body && parent !== document.documentElement) {
-    const pStyle = window.getComputedStyle(parent)
-    const clipsX = pStyle.overflowX === 'auto' || pStyle.overflowX === 'scroll' || pStyle.overflowX === 'hidden' || pStyle.overflowX === 'clip'
-    const clipsY = pStyle.overflowY === 'auto' || pStyle.overflowY === 'scroll' || pStyle.overflowY === 'hidden' || pStyle.overflowY === 'clip'
-    if (clipsX || clipsY) {
-      const pRect = parent.getBoundingClientRect()
-      if (clipsX) {
-        if (pRect.width <= 0) return false
-        visibleLeft = Math.max(visibleLeft, pRect.left)
-        visibleRight = Math.min(visibleRight, pRect.right)
-      }
-      if (clipsY) {
-        if (pRect.height <= 0) return false
-        visibleTop = Math.max(visibleTop, pRect.top)
-        visibleBottom = Math.min(visibleBottom, pRect.bottom)
-      }
-    }
-    parent = parent.parentElement
-  }
-
-  const intersectW = Math.min(targetRect.right, visibleRight) - Math.max(targetRect.left, visibleLeft)
-  const intersectH = Math.min(targetRect.bottom, visibleBottom) - Math.max(targetRect.top, visibleTop)
-  return intersectW > 0 && intersectH > 0
-}
-
-/**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
  * not CSS-hidden, and visibly intersects `visualViewport` as well as every
  * clipping/scrollable ancestor in 2D before submitting `aiDisclosureVersion` (`R3` / P1-01).
  */
 function isDisclosureBannerActuallyVisible(el: HTMLDivElement | null): boolean {
-  if (!el || !el.isConnected) return false
-  if (typeof window === 'undefined') return true
-  let cur: HTMLElement | null = el
-  while (cur && cur !== document.documentElement) {
-    if (cur.hasAttribute('hidden')) return false
-    const style = window.getComputedStyle(cur)
-    if (
-      style.display === 'none'
-      || style.visibility === 'hidden'
-      || (style.opacity !== '' && Number(style.opacity) === 0)
-    ) {
-      return false
-    }
-    cur = cur.parentElement
-  }
+  if (!isElementCssVisible(el)) return false
+  if (typeof window === 'undefined' || !el) return true
   const rootRect = document.documentElement.getBoundingClientRect()
   const rect = el.getBoundingClientRect()
   const hasRealLayout =
@@ -213,9 +168,23 @@ function mergePreSalesDetail(
 
   if (incomingIsStale) {
     const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
+    const nextReceipt =
+      prev.peerReadReceipt === null
+        ? null
+        : incoming.peerReadReceipt && prev.peerReadReceipt
+          ? {
+              lastReadMessageId: Math.max(
+                prev.peerReadReceipt.lastReadMessageId,
+                incoming.peerReadReceipt.lastReadMessageId,
+              ),
+            }
+          : prev.peerReadReceipt !== undefined
+            ? prev.peerReadReceipt
+            : incoming.peerReadReceipt
     return {
       merged: {
         ...prev,
+        peerReadReceipt: nextReceipt,
         ...(preserveClosed
           ? {
               status: incoming.status,
@@ -233,9 +202,18 @@ function mergePreSalesDetail(
   }
 
   const keepPrevClosed = prev.status === 'closed' && incoming.status !== 'closed'
+  const peerReadReceipt =
+    incoming.peerReadReceipt === undefined
+      ? prev.peerReadReceipt
+      : incoming.peerReadReceipt === null
+        ? null
+        : prev.peerReadReceipt && prev.peerReadReceipt.lastReadMessageId > incoming.peerReadReceipt.lastReadMessageId
+          ? prev.peerReadReceipt
+          : incoming.peerReadReceipt
   return {
     merged: {
       ...incoming,
+      peerReadReceipt,
       ...(keepPrevClosed
         ? {
             status: prev.status,
@@ -353,6 +331,20 @@ export interface PreSalesChatPanelProps {
   onSyncSnapshotChange?: (snapshot: PreSalesPanelSyncSnapshot) => void
   /** Exposes the panel's single idempotent switch handler to the desktop right rail. */
   switchProductActionRef?: React.MutableRefObject<(() => void) | null>
+  /** Lock panel and message list to flex parent height inside desktop multi-column workspace. */
+  fillWorkspaceHeight?: boolean
+  /** Notifies mounted desktop workspace rail after read/send/status/switch mutations. */
+  onThreadActivity?: () => void
+  /** Notifies desktop workspace layout when this thread encounters 401/403/404 access revocation (P1-02). */
+  onThreadAccessRevoked?: (opts: { sessionKey: string | null; status?: number; message: string }) => void
+  /** Notifies workspace layout when detail load succeeds so any prior path-level revocation can clear. */
+  onThreadAuthorized?: (sessionKey: string | null) => void
+  /** Workspace-level access revocation (e.g. inbox 401/403/404) forcing synchronous cache eviction (P1-02). */
+  externalAccessRevocation?: WorkspaceAccessRevocation | null
+  /** Synchronous check for active workspace-level revocation (P1-R2-01). */
+  isExternalWorkspaceRevoked?: (sessionKey: string | null) => boolean
+  /** Monotonic counter incremented when a previously active workspace revocation explicitly recovers. */
+  externalRecoverySeq?: number
 }
 
 /**
@@ -386,9 +378,17 @@ export default function PreSalesChatPanel({
   onConversationCreated,
   onSyncSnapshotChange,
   switchProductActionRef,
+  fillWorkspaceHeight = false,
+  onThreadActivity,
+  onThreadAccessRevoked,
+  onThreadAuthorized,
+  externalAccessRevocation = null,
+  isExternalWorkspaceRevoked,
+  externalRecoverySeq = 0,
 }: PreSalesChatPanelProps) {
   const showToast = useAppStore((s) => s.showToast)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
+  const modalOpen = useAppStore((s) => s.modalDepth > 0)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
 
   const [detailState, setDetailState] = useState<{
@@ -443,8 +443,9 @@ export default function PreSalesChatPanel({
   const effectiveUltraStickyMode: 'full' | 'disclosure-only' | 'none' = isUltraCompactKeyboard
     ? ultraStickyMode
     : 'none'
-  const panelMinHeightClass = isUltraCompactKeyboard
-    ? 'min-h-0 overflow-y-auto'
+  const isWorkspaceHeightLocked = fillWorkspaceHeight && !mobileImmersive
+  const panelMinHeightClass = isUltraCompactKeyboard || isWorkspaceHeightLocked
+    ? 'min-h-0 overflow-y-auto overscroll-contain'
     : isViewportLocked
       ? 'min-h-0 overflow-hidden'
       : 'min-h-min'
@@ -458,7 +459,16 @@ export default function PreSalesChatPanel({
   ultraStickyModeRef.current = effectiveUltraStickyMode
   const pendingScrollToBottomRef = useRef(false)
   const wasAtBottomRef = useRef(false)
+  const outerAnchoredRef = useRef(true)
   const savedScrollRatioRef = useRef<number | null>(null)
+  // R4-02: separate outer scroll-intent tracking (`!isViewportLocked`, active even while pinched)
+  // from programmatic outer alignment (`!isViewportLocked && !pinchZoomed`, paused during zoom)
+  // so scrolling outer UP during pinch-zoom is recorded and never snapped back on zoom exit.
+  const canTrackOuterScroll = !isViewportLocked
+  const canAlignOuter = !isViewportLocked && !mobileViewport.pinchZoomed
+  const canAlignOuterRef = useRef(canAlignOuter)
+  canAlignOuterRef.current = canAlignOuter
+  const prevViewportLockedRef = useRef(isViewportLocked)
   const localSendSeqRef = useRef(0)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -469,6 +479,7 @@ export default function PreSalesChatPanel({
   const headerRef = useRef<HTMLElement>(null)
   const disclosureWrapRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const messageListContentRef = useRef<HTMLOListElement>(null)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
   const disclosureBannerRef = useRef<HTMLDivElement>(null)
   const composerShellRef = useRef<HTMLDivElement>(null)
@@ -476,6 +487,23 @@ export default function PreSalesChatPanel({
   const menuWrapRef = useRef<HTMLDivElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
   const lastAppliedPromptRef = useRef<string | null>(null)
+  const initialScrolledScopeRef = useRef<string | null>(null)
+  const lastScrollMetricsRef = useRef<{
+    el: HTMLDivElement | null
+    scrollTop: number
+    scrollHeight: number
+    clientHeight: number
+  }>({ el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 })
+  const lastOuterMetricsRef = useRef<ScrollMetrics>(EMPTY_SCROLL_METRICS)
+  const threadRoRef = useRef<ResizeObserver | null>(null)
+  const threadObservedTargetsRef = useRef<WeakSet<Element>>(new WeakSet())
+  const threadObservedSizesRef = useRef<WeakMap<Element, { width: number; height: number }>>(new WeakMap())
+  const pendingHandoffSnapshotRef = useRef<{
+    el: HTMLDivElement
+    scrollTop: number
+    scrollHeight: number
+    clientHeight: number
+  } | null>(null)
   const checkReadVisibilityRef = useRef<() => void>(() => {})
   const sendIntent = useRef(new IntentKey())
   const switchIntent = useRef(new IntentKey())
@@ -522,6 +550,11 @@ export default function PreSalesChatPanel({
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
     pendingBgSyncReasonRef.current = 'none'
+    initialScrolledScopeRef.current = null
+    lastScrollMetricsRef.current = { el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
+    outerAnchoredRef.current = true
+    lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
+    pendingHandoffSnapshotRef.current = null
   }
 
   const detail =
@@ -529,6 +562,11 @@ export default function PreSalesChatPanel({
       ? detailState.detail
       : null
   detailRef.current = detail
+
+  const readWatermarkMessageId = useMemo(
+    () => (detail ? findLatestReadWatermarkMessageId(detail.messages, detail.peerReadReceipt, 'buyer') : null),
+    [detail],
+  )
 
   const activeError =
     errorState && errorState.conversationNo === conversationNo && errorState.sessionKey === currentSessionKey
@@ -581,7 +619,12 @@ export default function PreSalesChatPanel({
     setUltraStickyMode('full')
     pendingScrollToBottomRef.current = false
     wasAtBottomRef.current = false
+    outerAnchoredRef.current = true
     savedScrollRatioRef.current = null
+    initialScrolledScopeRef.current = null
+    lastScrollMetricsRef.current = { el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
+    lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
+    pendingHandoffSnapshotRef.current = null
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -641,20 +684,43 @@ export default function PreSalesChatPanel({
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    const minH = isUltraCompactKeyboard ? 30 : mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
-    const maxH = isUltraCompactKeyboard ? 34 : mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
+    const minH = isUltraCompactKeyboard
+      ? 30
+      : mobileImmersive
+        ? (keyboardOpen ? 40 : 44)
+        : isWorkspaceHeightLocked
+          ? 48
+          : 64
+    const maxH = isUltraCompactKeyboard
+      ? 34
+      : mobileImmersive
+        ? (keyboardOpen ? 88 : 110)
+        : isWorkspaceHeightLocked
+          ? 104
+          : 132
+    if (draft.length === 0) {
+      el.style.height = `${minH}px`
+      return
+    }
     el.style.height = 'auto'
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
-  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard])
+  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard, isWorkspaceHeightLocked, isInitialLoading])
 
-  const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
+  const evictFatal = useCallback((
+    targetNo: string | null,
+    sessionKey: string | null,
+    message: string,
+    opts?: { notifyWorkspace?: boolean; status?: number },
+  ) => {
     visitGenRef.current += 1
     loadReqRef.current += 1
+    lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
     pendingBgSyncReasonRef.current = 'none'
     reconcilingRef.current = false
+    detailRef.current = null
     detailCommitSeqRef.current += 1
     sendIntent.current.reset()
     switchIntent.current.reset()
@@ -670,9 +736,39 @@ export default function PreSalesChatPanel({
     setServiceInfoOpen(false)
     setDetailState(null)
     setErrorState({ conversationNo: targetNo, sessionKey, message, fatal: true })
-  }, [])
+    if (opts?.notifyWorkspace !== false && targetNo) {
+      onThreadAccessRevoked?.({ sessionKey, status: opts?.status, message })
+    }
+  }, [onThreadAccessRevoked])
+
+  // P1-02 / P1-R2-01: Track active workspace-level revocation synchronously so subsequent
+  // realtime/visibility syncs and in-flight detail loads never restore chat or advance `/read`
+  // until the workspace inbox explicitly recovers for the same session.
+  const externalAccessRevocationRef = useRef(externalAccessRevocation)
+  externalAccessRevocationRef.current = externalAccessRevocation
+  const isWorkspaceRevoked = useCallback((sessionKey: string | null) => {
+    if (isExternalWorkspaceRevoked?.(sessionKey)) return true
+    const rev = externalAccessRevocationRef.current
+    return Boolean(rev && rev.scope === 'workspace' && rev.sessionKey === sessionKey)
+  }, [isExternalWorkspaceRevoked])
+
+  // P1-02: Propagate workspace-level inbox access revocation (401/403/404) synchronously to this panel.
+  const handledExternalRevocationIdRef = useRef(0)
+  useEffect(() => {
+    if (!externalAccessRevocation || externalAccessRevocation.scope !== 'workspace') return
+    if (externalAccessRevocation.sessionKey !== currentSessionKey) return
+    if (externalAccessRevocation.id <= handledExternalRevocationIdRef.current) return
+    handledExternalRevocationIdRef.current = externalAccessRevocation.id
+    evictFatal(conversationNo, currentSessionKey, externalAccessRevocation.message, {
+      notifyWorkspace: false,
+      status: externalAccessRevocation.status,
+    })
+  }, [externalAccessRevocation, currentSessionKey, conversationNo, evictFatal])
 
   const isThreadBottomActuallyVisible = useCallback((el: HTMLDivElement): boolean => {
+    // P1-03: Never advance /read while an open modal, context drawer, or aria-hidden/inert overlay occludes the chat.
+    if (useAppStore.getState().modalDepth > 0) return false
+    if (typeof document !== 'undefined' && el.closest('[aria-hidden="true"], [inert]')) return false
     const nearInnerBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
     if (!nearInnerBottom) return false
 
@@ -694,6 +790,16 @@ export default function PreSalesChatPanel({
       // P2-02 + P1-R2-03: require strict positive 2D overlap (both X and Y) with visualViewport
       // and all clipping ancestors so offscreen or horizontally panned-away threads never advance /read.
       if (!hasPositive2DViewportIntersection(sentinel, sentinelRect)) return false
+      if (typeof document !== 'undefined' && typeof document.elementsFromPoint === 'function') {
+        const sampleX = (Math.max(scrollRect.left, 0) + Math.min(scrollRect.right, window.innerWidth)) / 2
+        const sampleY = Math.min(scrollRect.bottom - 4, Math.max(scrollRect.top + 4, sentinelRect.top - 4))
+        if (Number.isFinite(sampleX) && Number.isFinite(sampleY) && sampleX >= 0 && sampleY >= 0) {
+          const hit = document.elementsFromPoint(sampleX, sampleY)[0]
+          if (hit && (hit.classList.contains('modal-overlay') || hit.closest('[role="dialog"], [role="alertdialog"]'))) {
+            return false
+          }
+        }
+      }
       const activeStickyMode = ultraStickyModeRef.current
       if (activeStickyMode !== 'none') {
         // R3-02 + R4-01 + R6-01: when ultra-compact sticky top & bottom bars are active, exclude regions
@@ -726,6 +832,7 @@ export default function PreSalesChatPanel({
   }, [])
 
   const advanceReadCursorIfVisible = useCallback((targetNo: string, nextDetail: PreSalesBuyerDetail, reqSessionKey: string | null, reqVisitGen: number) => {
+    if (isWorkspaceRevoked(reqSessionKey)) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const maxId = maxMessageIdOf(nextDetail.messages)
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
@@ -742,13 +849,43 @@ export default function PreSalesChatPanel({
           && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
         ) {
           void refreshSupportUnread()
+          onThreadActivity?.()
         }
       })
-      .catch(() => {
+      .catch((err) => {
         // Keep monotonic cursor conservative on transient failure; allow retry next sync.
         if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (
+          (status === 401 || status === 403 || status === 404)
+          && mountedRef.current
+          && visitGenRef.current === reqVisitGen
+          && activeConvNoRef.current === targetNo
+          && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        ) {
+          evictFatal(
+            targetNo,
+            reqSessionKey,
+            getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+            { status },
+          )
+        }
       })
-  }, [getActiveScrollContainer, isThreadBottomActuallyVisible, refreshSupportUnread])
+  }, [evictFatal, getActiveScrollContainer, isThreadBottomActuallyVisible, isWorkspaceRevoked, onThreadActivity, refreshSupportUnread])
+
+  // P1-03: Re-check real 2D read visibility as soon as an occluding drawer/modal unmounts.
+  const prevModalOpenRef = useRef(modalOpen)
+  useEffect(() => {
+    const wasModalOpen = prevModalOpenRef.current
+    prevModalOpenRef.current = modalOpen
+    if (wasModalOpen && !modalOpen) {
+      checkReadVisibilityRef.current()
+      if (typeof requestAnimationFrame !== 'undefined') {
+        const rafId = requestAnimationFrame(() => checkReadVisibilityRef.current())
+        return () => cancelAnimationFrame(rafId)
+      }
+    }
+  }, [modalOpen])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
@@ -803,6 +940,9 @@ export default function PreSalesChatPanel({
     const source = opts?.source ?? 'realtime'
     const reqVisitGen = visitGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    // P1-R2-01: While workspace-level inbox access is revoked for this session, never re-fetch
+    // conversation details or advance `/read` until the inbox explicitly recovers.
+    if (isWorkspaceRevoked(reqSessionKey)) return
     const currentDetail = detailRef.current
     const hasActiveDetail = Boolean(currentDetail && currentDetail.conversationNo === targetNo)
 
@@ -843,6 +983,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     const clearIfOwnedLoad = () => {
       if (inFlightLoadRef.current?.reqId === reqId) {
@@ -860,6 +1001,7 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       commitDetailSnapshot(targetNo, reqSessionKey, fetched, { incremental: isIncremental, fetchStartSeq })
       setErrorState(null)
+      onThreadAuthorized?.(reqSessionKey)
       const bufferedReason = pendingBgSyncReasonRef.current
       if (bufferedReason !== 'none') {
         pendingBgSyncReasonRef.current = 'none'
@@ -875,7 +1017,12 @@ export default function PreSalesChatPanel({
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || status === 403 || status === 404) {
         pendingBgSyncReasonRef.current = 'none'
-        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'))
+        evictFatal(
+          targetNo,
+          reqSessionKey,
+          getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+          { status },
+        )
         return
       }
       const stillMissingDetail = !detailRef.current || detailRef.current.conversationNo !== targetNo
@@ -904,28 +1051,56 @@ export default function PreSalesChatPanel({
         }
       }
     }
-  }, [conversationNo, commitDetailSnapshot, evictFatal])
+  }, [conversationNo, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, onThreadAuthorized])
 
   useEffect(() => {
     if (!conversationNo) return
+    if (isWorkspaceRevoked(currentSessionKey)) {
+      const rev = externalAccessRevocationRef.current
+      evictFatal(conversationNo, currentSessionKey, rev?.message ?? '无权查看客服消息列表', {
+        notifyWorkspace: false,
+        status: rev?.status,
+      })
+      return
+    }
     void loadDetail()
-  }, [conversationNo, currentSessionKey, loadDetail])
+  }, [conversationNo, currentSessionKey, loadDetail, isWorkspaceRevoked, evictFatal])
+
+  // P1-R2-01: Reload cleanly only after the workspace inbox explicitly recovers in the same session.
+  const prevRecoveryRef = useRef<{ sessionKey: string | null; conversationNo: string | null; seq: number }>({
+    sessionKey: currentSessionKey,
+    conversationNo,
+    seq: externalRecoverySeq,
+  })
+  useEffect(() => {
+    const prev = prevRecoveryRef.current
+    prevRecoveryRef.current = { sessionKey: currentSessionKey, conversationNo, seq: externalRecoverySeq }
+    if (
+      conversationNo
+      && prev.sessionKey === currentSessionKey
+      && prev.conversationNo === conversationNo
+      && externalRecoverySeq > prev.seq
+      && !isWorkspaceRevoked(currentSessionKey)
+    ) {
+      void loadDetail()
+    }
+  }, [externalRecoverySeq, currentSessionKey, conversationNo, isWorkspaceRevoked, loadDetail])
 
   const triggerIncrementalSync = useCallback(() => {
-    if (!activeConvNoRef.current) return
+    if (!activeConvNoRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     void loadDetail({ background: true, incremental: true, source: 'realtime' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   const triggerRealtimeInvalidation = useCallback(() => {
-    if (!activeConvNoRef.current) return
+    if (!activeConvNoRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     invalidationGenRef.current += 1
     void loadDetail({ background: true, incremental: true, source: 'realtime' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   const triggerDegradedPoll = useCallback(() => {
-    if (!activeConvNoRef.current || reconcilingRef.current) return
+    if (!activeConvNoRef.current || reconcilingRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     void loadDetail({ background: true, incremental: true, source: 'poll' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   useNotificationInvalidation('cs.buyer', triggerRealtimeInvalidation)
   useNotificationInvalidation('all.visible', triggerRealtimeInvalidation)
@@ -1098,7 +1273,128 @@ export default function PreSalesChatPanel({
   ])
   const inlineUltraCharCounter = isUltraCompactKeyboard && showCharCounter && !showHumanSensitiveHint
 
-  // R5-01 / R6-01 / R7-01 / R7-02 tiered sticky budget + R5-02 / R6-02 / R7-03 scroll handoff:
+  const syncScrollMetrics = useCallback((el: HTMLDivElement) => {
+    lastScrollMetricsRef.current = {
+      el,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }
+  }, [])
+
+  const detectUserScrolledUp = useCallback((el: HTMLDivElement): boolean => {
+    const prev = lastScrollMetricsRef.current
+    if (prev.el !== el) return false
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const expectedMinScrollTop = getExpectedMinScrollTop(prev, el.scrollHeight, el.clientHeight)
+    return (
+      el.scrollTop < expectedMinScrollTop - 1
+      && maxScroll - el.scrollTop > AUTO_FOLLOW_BOTTOM_TOLERANCE_PX
+    )
+  }, [])
+
+  // R2-03 + R2-01: when the page uses outer document scrolling (short landscape degradation <500px
+  // or >=768px desktop/tablet without viewport lock), minimally align outer scroll so the latest
+  // message stays genuinely on-screen while yielding immediately whenever the buyer scrolls outer up.
+  const alignPreSalesOuterIfAnchored = useCallback((mode: 'initial' | 'anchored' | 'explicit_send') => {
+    if (!canAlignOuterRef.current) return
+    const el = getActiveScrollContainer()
+    if (!el) return
+    const outerEl = findScrollableOuterAncestor(el)
+    if (!outerEl) return
+    const isDocScroll = isDocumentScrollElement(outerEl)
+    if (mode === 'initial' || mode === 'explicit_send') {
+      outerAnchoredRef.current = true
+    } else {
+      reconcileOuterScrollIntent(
+        outerEl,
+        isDocScroll,
+        el,
+        messageListContentRef.current,
+        outerAnchoredRef,
+        lastOuterMetricsRef,
+      )
+    }
+    if (!outerAnchoredRef.current) return
+    alignOuterViewportToLatest(el, messageListContentRef.current, mode, lastOuterMetricsRef)
+  }, [getActiveScrollContainer])
+
+  // R1-02: synchronously reconcile live scroll position from a pre-commit snapshot (before React
+  // removes `overflow-y-auto` and zeros `scrollTop`) or live container so upward scrolls whose
+  // native async `scroll` event has not fired yet are preserved faithfully across container handoffs.
+  const reconcileLiveScrollState = useCallback((snapshot: {
+    el: HTMLDivElement
+    scrollTop: number
+    scrollHeight: number
+    clientHeight: number
+  }) => {
+    const prev = lastScrollMetricsRef.current
+    const maxScroll = Math.max(0, snapshot.scrollHeight - snapshot.clientHeight)
+    const distanceFromBottom = maxScroll - snapshot.scrollTop
+    const sameEl = prev.el === snapshot.el
+    const expectedMinScrollTop = sameEl
+      ? getExpectedMinScrollTop(prev, snapshot.scrollHeight, snapshot.clientHeight)
+      : snapshot.scrollTop
+    const movedUp = sameEl && snapshot.scrollTop < expectedMinScrollTop - 1
+
+    if (distanceFromBottom <= AUTO_FOLLOW_BOTTOM_TOLERANCE_PX) {
+      wasAtBottomRef.current = true
+      savedScrollRatioRef.current = 1
+    } else if (movedUp) {
+      wasAtBottomRef.current = false
+      savedScrollRatioRef.current = maxScroll > 0 ? snapshot.scrollTop / maxScroll : 0
+    } else if (sameEl) {
+      const layoutChanged =
+        Math.abs(snapshot.scrollHeight - prev.scrollHeight) > 1
+        || Math.abs(snapshot.clientHeight - prev.clientHeight) > 1
+      if (!wasAtBottomRef.current || !layoutChanged) {
+        wasAtBottomRef.current = false
+        savedScrollRatioRef.current = maxScroll > 0 ? snapshot.scrollTop / maxScroll : null
+      }
+    } else if (maxScroll > AUTO_FOLLOW_BOTTOM_TOLERANCE_PX) {
+      wasAtBottomRef.current = false
+      savedScrollRatioRef.current = snapshot.scrollTop / maxScroll
+    }
+    lastScrollMetricsRef.current = snapshot
+  }, [])
+
+  const pinActiveContainerIfAnchored = useCallback(() => {
+    if (!mountedRef.current) return
+    const el = getActiveScrollContainer()
+    if (!el) return
+    if (detectUserScrolledUp(el)) {
+      reconcileLiveScrollState({
+        el,
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      })
+      return
+    }
+    if (!wasAtBottomRef.current) return
+    el.scrollTop = el.scrollHeight
+    savedScrollRatioRef.current = 1
+    syncScrollMetrics(el)
+    alignPreSalesOuterIfAnchored('anchored')
+    checkReadVisibilityRef.current()
+  }, [alignPreSalesOuterIfAnchored, detectUserScrolledUp, getActiveScrollContainer, reconcileLiveScrollState, syncScrollMetrics])
+
+  // R1-02 + R6-02: read the outgoing container's live scroll metrics during render — BEFORE React
+  // commits the className swap that removes `overflow-y-auto` and resets scrollTop to 0.
+  // Strictly read-only into `pendingHandoffSnapshotRef` (idempotent under StrictMode double-render).
+  if (prevUltraCompactRef.current !== isUltraCompactKeyboard) {
+    const outgoingEl = isUltraCompactKeyboard ? scrollRef.current : panelRef.current
+    if (outgoingEl) {
+      pendingHandoffSnapshotRef.current = {
+        el: outgoingEl,
+        scrollTop: outgoingEl.scrollTop,
+        scrollHeight: outgoingEl.scrollHeight,
+        clientHeight: outgoingEl.clientHeight,
+      }
+    }
+  }
+
+  // R5-01 / R6-01 / R7-01 / R7-02 tiered sticky budget + R5-02 / R6-02 / R7-03 / R1-02 scroll handoff:
   // 1) Measure strictly invariant element heights (`headerRef`, `disclosureWrapRef`, `composerShellRef` —
   //    with identical padding/border box across all 3 modes so `ultraStickyMode` NEVER oscillates, R7-01)
   //    against `panelRef.clientHeight` to choose `'full'`, `'disclosure-only'` (reordering disclosure
@@ -1106,10 +1402,17 @@ export default function PreSalesChatPanel({
   //    or `'none'` (<~78px physical floor).
   // 2) Whenever the active scroll container switches (`panelRef` <-> `scrollRef`) OR viewport/keyboard/lock
   //    transitions occur (including stepped close passing through <500px short-screen degradation, R7-03),
-  //    reset `panelRef.scrollTop` to 0 on exit and preserve bottom-pin or history scroll position cleanly.
+  //    reconcile the pre-commit outgoing snapshot first (R1-02), reset `panelRef.scrollTop` to 0
+  //    on exit, and preserve bottom-pin or history scroll position cleanly.
   useLayoutEffect(() => {
     const modeChanged = prevUltraCompactRef.current !== isUltraCompactKeyboard
     prevUltraCompactRef.current = isUltraCompactKeyboard
+    const preCommitSnapshot = pendingHandoffSnapshotRef.current
+    pendingHandoffSnapshotRef.current = null
+
+    if (modeChanged && !pendingScrollToBottomRef.current && preCommitSnapshot) {
+      reconcileLiveScrollState(preCommitSnapshot)
+    }
 
     if (!isUltraCompactKeyboard) {
       if (ultraStickyModeStateRef.current !== 'full') {
@@ -1121,17 +1424,29 @@ export default function PreSalesChatPanel({
       if (scrollRef.current) {
         if (pendingScrollToBottomRef.current || (modeChanged && wasAtBottomRef.current)) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+          syncScrollMetrics(scrollRef.current)
           if (modeChanged && wasAtBottomRef.current) {
             requestAnimationFrame(() => {
               if (!mountedRef.current || isUltraCompactKeyboardRef.current || !wasAtBottomRef.current) return
-              if (scrollRef.current) {
-                scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+              const liveList = scrollRef.current
+              if (!liveList) return
+              if (detectUserScrolledUp(liveList)) {
+                reconcileLiveScrollState({
+                  el: liveList,
+                  scrollTop: liveList.scrollTop,
+                  scrollHeight: liveList.scrollHeight,
+                  clientHeight: liveList.clientHeight,
+                })
+                return
               }
+              liveList.scrollTop = liveList.scrollHeight
+              syncScrollMetrics(liveList)
             })
           }
         } else if (modeChanged && savedScrollRatioRef.current !== null) {
           const maxScroll = Math.max(0, scrollRef.current.scrollHeight - scrollRef.current.clientHeight)
           scrollRef.current.scrollTop = Math.round(maxScroll * savedScrollRatioRef.current)
+          syncScrollMetrics(scrollRef.current)
         }
       }
       return
@@ -1140,9 +1455,11 @@ export default function PreSalesChatPanel({
     if (modeChanged && panelRef.current) {
       if (pendingScrollToBottomRef.current || wasAtBottomRef.current) {
         panelRef.current.scrollTop = panelRef.current.scrollHeight
+        syncScrollMetrics(panelRef.current)
       } else if (savedScrollRatioRef.current !== null) {
         const maxScroll = Math.max(0, panelRef.current.scrollHeight - panelRef.current.clientHeight)
         panelRef.current.scrollTop = Math.round(maxScroll * savedScrollRatioRef.current)
+        syncScrollMetrics(panelRef.current)
       }
     }
 
@@ -1170,26 +1487,258 @@ export default function PreSalesChatPanel({
     if (disclosureWrapRef.current) ro.observe(disclosureWrapRef.current)
     if (composerShellRef.current) ro.observe(composerShellRef.current)
     return () => ro.disconnect()
-  }, [isUltraCompactKeyboard, mobileViewport.height, showComposerHelperRow, draft.length, detail])
+  }, [
+    isUltraCompactKeyboard,
+    mobileViewport.height,
+    showComposerHelperRow,
+    draft.length,
+    detail,
+    detectUserScrolledUp,
+    reconcileLiveScrollState,
+    syncScrollMetrics,
+  ])
 
-  // R7-03: keep a buyer who was already at the bottom pinned to the exact bottom across stepped
-  // keyboard close / short-screen degradation / viewport-lock height transitions without affecting
-  // buyers who scrolled up into history (`wasAtBottomRef.current === false`).
+  const detailMessageCount = detail?.messages.length ?? 0
+  const latestDetailMessageId = detail ? maxMessageIdOf(detail.messages) : 0
+  const initialScrollScopeKey =
+    detail && conversationNo && detail.conversationNo === conversationNo
+      ? `${currentSessionKey ?? 'guest'}:${conversationNo}`
+      : null
+
+  const hasRenderedMessageList = Boolean(detail && detail.messages.length > 0)
+
+  // Zero-flash initial bottom positioning + continuous bottom-anchor stability across
+  // incoming messages, image/product-card/banner height shifts, landscape/desktop outer scroll (R2-03),
+  // and keyboard open/close (including R7-03 stepped close). Immediately yields on inner or outer scroll-up.
   useLayoutEffect(() => {
-    if (!mobileImmersive || !wasAtBottomRef.current) return
+    if (prevViewportLockedRef.current !== isViewportLocked) {
+      prevViewportLockedRef.current = isViewportLocked
+      // R3-01 + R4-02: resample outer scroll metrics ONLY across actual `overflow: hidden`
+      // viewport-lock transitions (never on pinch-zoom toggles where `window.scrollY` stays
+      // continuous), and NEVER overwrite `outerAnchoredRef.current`.
+      lastOuterMetricsRef.current = EMPTY_SCROLL_METRICS
+    }
+
     const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
     if (!el) return
-    el.scrollTop = el.scrollHeight
-  }, [mobileImmersive, keyboardOpen, isViewportLocked, isUltraCompactKeyboard, mobileViewport.height])
+
+    if (threadRoRef.current) {
+      for (const target of [el, messageListContentRef.current, isUltraCompactKeyboard ? scrollRef.current : null]) {
+        if (target && !threadObservedTargetsRef.current.has(target)) {
+          threadObservedTargetsRef.current.add(target)
+          threadObservedSizesRef.current.set(target, measureObservedBox(target))
+          threadRoRef.current.observe(target)
+        }
+      }
+    }
+
+    if (initialScrollScopeKey && detailMessageCount > 0 && initialScrolledScopeRef.current !== initialScrollScopeKey) {
+      initialScrolledScopeRef.current = initialScrollScopeKey
+      wasAtBottomRef.current = true
+      outerAnchoredRef.current = true
+      savedScrollRatioRef.current = 1
+      el.scrollTop = el.scrollHeight
+      syncScrollMetrics(el)
+      alignPreSalesOuterIfAnchored('initial')
+      checkReadVisibilityRef.current()
+    } else if (wasAtBottomRef.current) {
+      pinActiveContainerIfAnchored()
+    }
+  }, [
+    initialScrollScopeKey,
+    detailMessageCount,
+    latestDetailMessageId,
+    localOutgoing?.clientId,
+    localOutgoing?.status,
+    mobileImmersive,
+    keyboardOpen,
+    isViewportLocked,
+    canAlignOuter,
+    isUltraCompactKeyboard,
+    mobileViewport.height,
+    isProductExpanded,
+    hasInlineProductBar,
+    showSwitchProductCard,
+    ultraStickyMode,
+    alignPreSalesOuterIfAnchored,
+    pinActiveContainerIfAnchored,
+    syncScrollMetrics,
+  ])
+
+  // Persistent ResizeObserver + outer scroll/resize intent listeners (not torn down on each new message,
+  // and skips initial ResizeObserver `.observe()` replay so outer scroll-up is never overridden, R2-01).
+  useLayoutEffect(() => {
+    const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
+    if (!el) return
+
+    let outerScrollTarget: Window | HTMLElement | null = null
+    let managedOuterEl: HTMLElement | null = null
+    let prevOuterOverflowAnchor = ''
+    let onOuterScroll: (() => void) | null = null
+    let onOuterResize: (() => void) | null = null
+    let outerResizeRaf: number | null = null
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null
+
+    if (canTrackOuterScroll) {
+      const outerEl = findScrollableOuterAncestor(el)
+      if (outerEl) {
+        managedOuterEl = outerEl
+        prevOuterOverflowAnchor = outerEl.style.overflowAnchor
+        outerEl.style.overflowAnchor = 'none'
+        const isDocScroll = isDocumentScrollElement(outerEl)
+        if (lastOuterMetricsRef.current.el !== outerEl) {
+          lastOuterMetricsRef.current = readOuterScrollMetrics(outerEl, isDocScroll)
+        }
+        onOuterScroll = () => {
+          const liveInner = getActiveScrollContainer()
+          if (!liveInner) return
+          reconcileOuterScrollIntent(
+            outerEl,
+            isDocScroll,
+            liveInner,
+            messageListContentRef.current,
+            outerAnchoredRef,
+            lastOuterMetricsRef,
+          )
+        }
+        outerScrollTarget = isDocScroll ? (typeof window !== 'undefined' ? window : null) : outerEl
+        outerScrollTarget?.addEventListener('scroll', onOuterScroll, { passive: true })
+      }
+      onOuterResize = () => {
+        pinActiveContainerIfAnchored()
+        if (typeof requestAnimationFrame !== 'undefined') {
+          if (outerResizeRaf !== null) cancelAnimationFrame(outerResizeRaf)
+          outerResizeRaf = requestAnimationFrame(() => {
+            outerResizeRaf = null
+            if (!mountedRef.current) return
+            pinActiveContainerIfAnchored()
+          })
+        }
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('resize', onOuterResize, { passive: true })
+        vv?.addEventListener('resize', onOuterResize)
+      }
+    }
+
+    let ro: ResizeObserver | null = null
+    const observedSizes = new WeakMap<Element, { width: number; height: number }>()
+    const observedTargets = new WeakSet<Element>()
+    threadObservedSizesRef.current = observedSizes
+    threadObservedTargetsRef.current = observedTargets
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver((entries) => {
+        if (!Array.isArray(entries)) {
+          pinActiveContainerIfAnchored()
+          return
+        }
+        let anyChanged = false
+        for (const entry of entries) {
+          const target = entry.target
+          const nextSize = measureObservedBox(target, entry)
+          const prevSize = observedSizes.get(target)
+          observedSizes.set(target, nextSize)
+          if (!prevSize) continue
+          if (Math.abs(nextSize.width - prevSize.width) > 0.1 || Math.abs(nextSize.height - prevSize.height) > 0.1) {
+            anyChanged = true
+          }
+        }
+        // R3-04: also detect inner scroll-geometry growth that happened before the first RO delivery.
+        const liveEl = getActiveScrollContainer()
+        const prevInner = lastScrollMetricsRef.current
+        if (
+          !anyChanged
+          && liveEl
+          && prevInner.el === liveEl
+          && (
+            Math.abs(liveEl.scrollHeight - prevInner.scrollHeight) > 0.5
+            || Math.abs(liveEl.clientHeight - prevInner.clientHeight) > 0.5
+          )
+        ) {
+          anyChanged = true
+        }
+        if (anyChanged) {
+          pinActiveContainerIfAnchored()
+        }
+      })
+      threadRoRef.current = ro
+      // R3-03 + R3-04: seed baseline sizes synchronously before .observe() and, in unlocked
+      // document-scroll layouts, also observe document.body / #root so delayed banners above
+      // `<main>` (e.g. AnnouncementBanner) keep the latest message on-screen while anchored.
+      const outerFlowTargets: Array<Element | null> = canTrackOuterScroll && typeof document !== 'undefined'
+        ? [document.body, document.getElementById('root')]
+        : []
+      for (const target of [
+        el,
+        messageListContentRef.current,
+        isUltraCompactKeyboard ? scrollRef.current : null,
+        ...outerFlowTargets,
+      ]) {
+        if (target && !observedTargets.has(target)) {
+          observedTargets.add(target)
+          observedSizes.set(target, measureObservedBox(target))
+          ro.observe(target)
+        }
+      }
+    }
+
+    return () => {
+      if (outerResizeRaf !== null && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(outerResizeRaf)
+      }
+      if (managedOuterEl) {
+        managedOuterEl.style.overflowAnchor = prevOuterOverflowAnchor
+      }
+      if (outerScrollTarget && onOuterScroll) {
+        outerScrollTarget.removeEventListener('scroll', onOuterScroll)
+      }
+      if (onOuterResize && typeof window !== 'undefined') {
+        window.removeEventListener('resize', onOuterResize)
+        vv?.removeEventListener('resize', onOuterResize)
+      }
+      ro?.disconnect()
+      if (threadRoRef.current === ro) {
+        threadRoRef.current = null
+      }
+    }
+  }, [
+    initialScrollScopeKey,
+    hasRenderedMessageList,
+    isUltraCompactKeyboard,
+    canTrackOuterScroll,
+    getActiveScrollContainer,
+    pinActiveContainerIfAnchored,
+  ])
 
   const recordActiveScrollPosition = useCallback(() => {
     const el = getActiveScrollContainer()
     if (!el) return
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
-    const bottomThreshold = ultraStickyModeRef.current !== 'none' ? 8 : 48
-    wasAtBottomRef.current = maxScroll - el.scrollTop <= bottomThreshold
+    const distanceFromBottom = maxScroll - el.scrollTop
+    const prev = lastScrollMetricsRef.current
+    const expectedMinScrollTop = prev.el === el
+      ? getExpectedMinScrollTop(prev, el.scrollHeight, el.clientHeight)
+      : el.scrollTop
+    const movedUp = prev.el === el && el.scrollTop < expectedMinScrollTop - 1
+
+    if (distanceFromBottom <= AUTO_FOLLOW_BOTTOM_TOLERANCE_PX) {
+      wasAtBottomRef.current = true
+    } else if (movedUp) {
+      wasAtBottomRef.current = false
+    } else {
+      const layoutChanged =
+        prev.el === el
+        && (
+          Math.abs(el.scrollHeight - prev.scrollHeight) > 1
+          || Math.abs(el.clientHeight - prev.clientHeight) > 1
+        )
+      if (!wasAtBottomRef.current || !layoutChanged) {
+        wasAtBottomRef.current = false
+      }
+    }
     savedScrollRatioRef.current = maxScroll > 0 ? el.scrollTop / maxScroll : null
-  }, [getActiveScrollContainer])
+    syncScrollMetrics(el)
+  }, [getActiveScrollContainer, syncScrollMetrics])
 
   const flushScrollThreadToBottom = useCallback(() => {
     if (!mountedRef.current) return
@@ -1197,9 +1746,12 @@ export default function PreSalesChatPanel({
     if (!el) return
     el.scrollTop = el.scrollHeight
     wasAtBottomRef.current = true
+    outerAnchoredRef.current = true
     savedScrollRatioRef.current = 1
+    syncScrollMetrics(el)
+    alignPreSalesOuterIfAnchored('explicit_send')
     checkReadVisibilityRef.current()
-  }, [getActiveScrollContainer])
+  }, [alignPreSalesOuterIfAnchored, getActiveScrollContainer, syncScrollMetrics])
 
   const scrollThreadToBottom = useCallback(() => {
     pendingScrollToBottomRef.current = true
@@ -1268,6 +1820,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
     const isAuthoritativelyClosed = () =>
       Boolean(targetNo && detailRef.current?.conversationNo === targetNo && detailRef.current.status === 'closed')
     const clearDraftIfMatching = (sentBody: string) => {
@@ -1398,6 +1951,7 @@ export default function PreSalesChatPanel({
     ): Promise<
       | { outcome: 'committed' }
       | { outcome: 'closed' }
+      | { outcome: 'revoked' }
       | { outcome: 'unavailable' }
       | { outcome: 'existing_mismatch' }
       | { outcome: 'stale' }
@@ -1520,7 +2074,28 @@ export default function PreSalesChatPanel({
           invalidationGen: invalidationGenRef.current,
           fetchSeq: fetchSeqRef.current,
         }
-      } catch {
+      } catch (err) {
+        // P1-R2-03: For an existing conversation's reconciliation GET, route 401 / permission 403 / 404
+        // into unified fatal eviction (clearing chat, drawer, local uncertain bubble, and left-rail row)
+        // while keeping network / 5xx / EMAIL_VERIFICATION_REQUIRED on idempotent reconciliation retry.
+        if (pendingSend.op === 'message' && pendingSend.conversationNo) {
+          if (!owns()) return { outcome: 'failed' }
+          const errStatus = (err as { response?: { status?: number } })?.response?.status
+          const errCode = getApiErrorCode(err)
+          if (
+            errStatus === 401
+            || errStatus === 404
+            || (errStatus === 403 && errCode !== 'EMAIL_VERIFICATION_REQUIRED')
+          ) {
+            evictFatal(
+              pendingSend.conversationNo,
+              reqSessionKey,
+              getApiErrorMessage(err, errStatus === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+              { status: errStatus },
+            )
+            return { outcome: 'revoked' }
+          }
+        }
         // P1-R10-01: any failed reconciliation (e.g. 503 on entry or detail GET) MUST persist
         // `requiresReconcileBeforeReplay` so scrolling the disclosure banner back into view
         // never bypasses re-verification with a direct POST.
@@ -1565,7 +2140,7 @@ export default function PreSalesChatPanel({
           setSending(false)
           return
         }
-        if (rec.outcome === 'committed' || rec.outcome === 'closed') {
+        if (rec.outcome === 'committed' || rec.outcome === 'closed' || rec.outcome === 'revoked') {
           sendingRef.current = false
           setSending(false)
           return
@@ -1770,6 +2345,7 @@ export default function PreSalesChatPanel({
           onConversationCreated?.(created)
         }
         void refreshSupportUnread()
+        onThreadActivity?.()
       } else {
         const key = replayIdempotencyKey ?? sendIntent.current.for({
           visitGen: reqVisitGen,
@@ -1797,6 +2373,7 @@ export default function PreSalesChatPanel({
         if (hadNewer) triggerIncrementalSync()
         scrollThreadToBottom()
         void refreshSupportUnread()
+        onThreadActivity?.()
       }
     } catch (err) {
       if (!owns()) return
@@ -1805,7 +2382,7 @@ export default function PreSalesChatPanel({
       // R2-04: always handle fatal auth/404 eviction BEFORE checking authoritative closed state
       // so a late 404/403/401 is never swallowed by a concurrent realtime `closed` transition.
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
-        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'))
+        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'), { status })
         return
       }
       if (isAuthoritativelyClosed()) {
@@ -1866,7 +2443,7 @@ export default function PreSalesChatPanel({
           setLocalOutgoing(null)
           return
         }
-        if (rec.outcome === 'committed' || rec.outcome === 'closed') return
+        if (rec.outcome === 'committed' || rec.outcome === 'closed' || rec.outcome === 'revoked') return
         if (rec.outcome === 'unavailable') {
           markLocalUncertain('当前售前咨询资格不可用', nextPending.attemptedDisclosureVersions)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
@@ -1915,6 +2492,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setSwitchingProduct(true)
     try {
@@ -1925,14 +2503,33 @@ export default function PreSalesChatPanel({
       switchIntent.current.reset()
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: switchFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast('已切换当前咨询商品', 'success')
     } catch (err) {
       if (!owns()) return
-      showToast(getApiErrorMessage(err, '切换商品失败，请稍后重试'), 'error')
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      const message = getApiErrorMessage(err, '切换商品失败，请稍后重试')
+      if (status === 401 || (status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED')) {
+        evictFatal(targetNo, reqSessionKey, message, { status })
+        return
+      }
+      if (status === 404) {
+        // P1-02: Distinguish target-product 404 (keep conversation & re-verify live detail) from
+        // conversation 404 (evict immediately across center pane, drawer, and left rail).
+        if (code === 'PRODUCT_NOT_FOUND' || /商品/.test(message)) {
+          showToast(message, 'error')
+          void loadDetail({ background: true })
+          return
+        }
+        evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '售前会话不存在或无权查看'), { status })
+        return
+      }
+      showToast(message, 'error')
     } finally {
       if (owns()) setSwitchingProduct(false)
     }
-  }, [candidateProduct, switchingProduct, commitDetailSnapshot, triggerIncrementalSync, showToast])
+  }, [candidateProduct, switchingProduct, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, loadDetail, triggerIncrementalSync, onThreadActivity, showToast])
 
   useEffect(() => {
     if (!switchProductActionRef) return
@@ -1954,6 +2551,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setHandoffBusy(true)
     try {
@@ -1962,9 +2560,21 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: handoffFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast(updated.handoffApplied === false ? '当前已由人工客服接待或排队中' : '已转人工客服，请稍候', 'info')
     } catch (err) {
       if (!owns()) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+        evictFatal(
+          targetNo,
+          reqSessionKey,
+          getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权操作该售前会话'),
+          { status },
+        )
+        return
+      }
       showToast(getApiErrorMessage(err, '转人工失败，请稍后重试'), 'error')
     } finally {
       if (owns()) setHandoffBusy(false)
@@ -1981,6 +2591,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setCloseBusy(true)
     setCloseOpen(false)
@@ -1990,9 +2601,21 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: closeFetchSeq })
       if (hadNewer) triggerIncrementalSync()
+      onThreadActivity?.()
       showToast('售前咨询已关闭', 'success')
     } catch (err) {
       if (!owns()) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+        evictFatal(
+          targetNo,
+          reqSessionKey,
+          getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权操作该售前会话'),
+          { status },
+        )
+        return
+      }
       showToast(getApiErrorMessage(err, '关闭失败'), 'error')
     } finally {
       if (owns()) setCloseBusy(false)
@@ -2204,6 +2827,8 @@ export default function PreSalesChatPanel({
       onScroll={isUltraCompactKeyboard ? () => {
         recordActiveScrollPosition()
         checkReadVisibilityRef.current()
+      } : isWorkspaceHeightLocked ? () => {
+        checkReadVisibilityRef.current()
       } : undefined}
       data-testid="presales-chat-panel"
       data-keyboard-open={keyboardOpen ? 'true' : 'false'}
@@ -2216,7 +2841,7 @@ export default function PreSalesChatPanel({
       <div
         ref={stickyTopRef}
         className={
-          effectiveUltraStickyMode === 'disclosure-only'
+          effectiveUltraStickyMode === 'disclosure-only' || isWorkspaceHeightLocked
             ? 'contents'
             : `shrink-0 bg-[var(--color-surface)] ${
                 effectiveUltraStickyMode === 'full'
@@ -2397,7 +3022,12 @@ export default function PreSalesChatPanel({
           </div>
         </header>
       ) : (
-        <header ref={headerRef} className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-5 py-[18px] min-h-[78px] lg:min-h-[82px]">
+        <header
+          ref={headerRef}
+          className={`shrink-0 flex flex-wrap items-center justify-between gap-3 ${
+            isWorkspaceHeightLocked ? 'px-4 py-2.5 min-h-[60px]' : 'px-5 py-[18px] min-h-[78px] lg:min-h-[82px]'
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div
               className="w-11 h-11 rounded-lg bg-[var(--color-primary-tint)] border border-[var(--color-primary-border-subtle)] text-[var(--color-primary)] font-bold text-base flex items-center justify-center shrink-0 select-none"
@@ -2485,7 +3115,9 @@ export default function PreSalesChatPanel({
                 ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
                 : mobileImmersive
                   ? 'px-3 pb-1.5'
-                  : 'px-5 pb-3.5'
+                  : isWorkspaceHeightLocked
+                    ? 'sticky top-0 z-10 bg-[var(--color-surface)] px-4 pb-2'
+                    : 'px-5 pb-3.5'
           }`}
           data-testid="presales-disclosure-wrap"
         >
@@ -2494,7 +3126,7 @@ export default function PreSalesChatPanel({
             aiDisclosureVersion={effectiveDisclosureVersion}
             serviceHoursText={effectiveServiceHoursText}
             hideServiceHours
-            compact={mobileImmersive}
+            compact={mobileImmersive || isWorkspaceHeightLocked}
             ultraCompact={isUltraCompactKeyboard}
             contextMode={disclosureContextMode}
             bannerRef={disclosureBannerRef}
@@ -2510,7 +3142,9 @@ export default function PreSalesChatPanel({
                 ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
                 : mobileImmersive
                   ? 'px-3 pb-1.5'
-                  : 'px-5 pb-3.5'
+                  : isWorkspaceHeightLocked
+                    ? 'px-4 pb-2'
+                    : 'px-5 pb-3.5'
           }`}
           data-testid="presales-disclosure-wrap"
         >
@@ -2565,7 +3199,7 @@ export default function PreSalesChatPanel({
             className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
               effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
             }${
-              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2.5 min-h-[60px]'
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : isWorkspaceHeightLocked ? 'px-4 py-1.5 min-h-[48px]' : 'px-5 py-2.5 min-h-[60px]'
             }`}
             data-testid="presales-switch-product-card"
           >
@@ -2627,7 +3261,7 @@ export default function PreSalesChatPanel({
             className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
               effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
             }${
-              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2 min-h-[56px]'
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : isWorkspaceHeightLocked ? 'px-4 py-1.5 min-h-[48px]' : 'px-5 py-2 min-h-[56px]'
             }`}
             data-testid="presales-inline-product-bar"
           >
@@ -2692,11 +3326,15 @@ export default function PreSalesChatPanel({
         ref={scrollRef}
         className={
           isUltraCompactKeyboard
-            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
-            : `flex-1 basis-0 ${
-                isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
+            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}relative grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
+            : `relative flex-1 basis-0 ${
+                isViewportLocked
+                  ? 'min-h-0 overscroll-contain'
+                  : isWorkspaceHeightLocked
+                    ? 'min-h-[160px] overscroll-contain'
+                    : 'min-h-[225px]'
               } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
-                mobileImmersive ? 'px-3.5 py-3.5' : 'px-5 py-5'
+                mobileImmersive ? 'px-3.5 py-3.5' : isWorkspaceHeightLocked ? 'px-4 py-3.5' : 'px-5 py-5'
               }`
         }
         onScroll={() => {
@@ -2772,7 +3410,7 @@ export default function PreSalesChatPanel({
             )}
           </div>
         ) : (
-          <ol className="flex flex-col gap-3.5" aria-label="售前对话记录">
+          <ol ref={messageListContentRef} className="flex flex-col gap-3.5" aria-label="售前对话记录">
             {detail.messages.map((m, idx) => {
               const dividerLabel = messageTimeDividers[idx] ?? null
               const dividerNode = dividerLabel ? (
@@ -2814,6 +3452,7 @@ export default function PreSalesChatPanel({
                           <img
                             src={m.contextProduct.imageUrl}
                             alt={m.contextProduct.name}
+                            onLoad={pinActiveContainerIfAnchored}
                             className="w-11 h-11 rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)] shrink-0"
                           />
                         ) : (
@@ -2883,12 +3522,21 @@ export default function PreSalesChatPanel({
                       {m.body}
                     </div>
                     {mine && (
-                      <span
-                        className="text-[11px] leading-4 text-[var(--color-text-muted)]"
-                        data-testid="presales-message-status"
-                      >
-                        已发送
-                      </span>
+                      readWatermarkMessageId !== null && m.id === readWatermarkMessageId ? (
+                        <span
+                          className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                          data-testid="cs-read-receipt-watermark"
+                        >
+                          商家已读
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                          data-testid="presales-message-status"
+                        >
+                          已发送
+                        </span>
+                      )
                     )}
                     {isAi && canRequestHuman && (
                       <button
@@ -2960,7 +3608,9 @@ export default function PreSalesChatPanel({
                 ? keyboardOpen
                   ? 'gap-1.5 px-3 pt-2 pb-2'
                   : 'gap-1.5 px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]'
-                : 'gap-1.5 px-5 pt-3.5 pb-3'
+                : isWorkspaceHeightLocked
+                  ? 'gap-1 px-4 pt-2.5 pb-2.5'
+                  : 'gap-1.5 px-5 pt-3.5 pb-3'
           }`}
           data-testid="presales-composer-shell"
         >
@@ -2969,17 +3619,23 @@ export default function PreSalesChatPanel({
               ref={textareaRef}
               rows={mobileImmersive ? 1 : 2}
               className={`input flex-1 resize-none ${
+                mobileImmersive && draft.length === 0
+                  ? 'whitespace-nowrap overflow-hidden text-ellipsis placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis'
+                  : 'overflow-y-auto'
+              } ${
                 isUltraCompactKeyboard
                   ? 'min-h-[30px] max-h-[34px] py-1 text-sm leading-[18px]'
                   : mobileImmersive
                     ? keyboardOpen
                       ? 'min-h-[40px] max-h-[88px] py-2 text-base leading-[22px]'
                       : 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]'
-                    : 'min-h-[64px] max-h-[132px] text-sm'
+                    : isWorkspaceHeightLocked
+                      ? 'min-h-[48px] max-h-[104px] py-2 text-sm'
+                      : 'min-h-[64px] max-h-[132px] text-sm'
               }`}
               value={draft}
               maxLength={PRE_SALES_BODY_MAX}
-              placeholder="输入你想咨询的问题（仅支持纯文本）…"
+              placeholder={mobileImmersive ? '提问（仅支持纯文本）' : '输入你想咨询的问题（仅支持纯文本）…'}
               aria-label="售前咨询消息"
               disabled={sending}
               onChange={(e) => {

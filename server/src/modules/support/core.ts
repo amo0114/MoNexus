@@ -75,9 +75,14 @@ export async function appendEvent(
   })
 }
 
-/** Every write bumps the version and activity time on the already-locked row. */
-export function touchData(now = new Date()) {
+/** Internal / triage write: bumps version and lastActivityAt ONLY (never buyer-visible lastVisibleActivityAt). */
+export function touchInternalData(now = new Date()) {
   return { version: { increment: 1 }, lastActivityAt: now }
+}
+
+/** Buyer-visible public write: bumps version, lastActivityAt, and lastVisibleActivityAt together. */
+export function touchVisibleData(now = new Date()) {
+  return { version: { increment: 1 }, lastActivityAt: now, lastVisibleActivityAt: now }
 }
 
 export async function notifySupport(
@@ -298,6 +303,7 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
           claimedAt: null,
           claimExpiresAt: null,
           lastActivityAt: input.now,
+          lastVisibleActivityAt: input.now,
           version: { increment: 1 },
         },
       })

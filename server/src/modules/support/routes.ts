@@ -20,11 +20,13 @@ import {
   createConversationSchema,
   createTicketSchema,
   detailQuerySchema,
+  inboxQuerySchema,
   joinStaffSchema,
   markReadSchema,
   merchantAssignSchema,
   merchantClaimSchema,
   merchantListQuerySchema,
+  merchantMarkReadSchema,
   merchantReplySchema,
   merchantResolveSchema,
   orderIdParamSchema,
@@ -41,6 +43,7 @@ const params = { params: ticketNoParamSchema }
 // Authorization runs before multer so unauthenticated uploads are never buffered.
 router.use(authenticate, requireActiveUser)
 router.get('/unread-summary', controller.unreadSummary)
+router.get('/inbox', validate({ query: inboxQuerySchema }), controller.inbox)
 router.get('/tickets', validate({ query: listMineQuerySchema }), controller.list)
 router.post('/tickets', requireVerifiedEmail, parseAttachments, validate({ body: createTicketSchema }), controller.create)
 router.get('/tickets/:ticketNo', validate({ ...params, query: detailQuerySchema }), controller.detail)
@@ -86,7 +89,7 @@ memberRouter.get('/tickets/:ticketNo/attachments/:attachmentId', read, validate(
 memberRouter.post('/tickets/:ticketNo/messages', write, validate(params), parseAttachments, validate({ body: merchantReplySchema }), merchantController.reply)
 memberRouter.post('/tickets/:ticketNo/claim', write, validate({ ...params, body: merchantClaimSchema }), merchantController.claim)
 memberRouter.post('/tickets/:ticketNo/release', write, validate(params), merchantController.release)
-memberRouter.post('/tickets/:ticketNo/read', read, validate({ ...params, body: markReadSchema }), merchantController.markRead)
+memberRouter.post('/tickets/:ticketNo/read', read, validate({ ...params, body: merchantMarkReadSchema }), merchantController.markRead)
 memberRouter.post('/tickets/:ticketNo/assign', write, validate({ ...params, body: merchantAssignSchema }), merchantController.assign)
 memberRouter.post('/tickets/:ticketNo/resolve', write, validate({ ...params, body: merchantResolveSchema }), merchantController.resolve)
 memberRouter.post('/tickets/:ticketNo/close', write, validate({ ...params, body: adminCloseSchema }), merchantController.close)

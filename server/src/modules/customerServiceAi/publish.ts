@@ -1118,6 +1118,7 @@ export async function transitionLeasedTaskTerminal(params: {
               claimedAt: null,
               claimExpiresAt: null,
               lastActivityAt: dbNow,
+              lastVisibleActivityAt: dbNow,
               version: { increment: 1 },
             },
           })

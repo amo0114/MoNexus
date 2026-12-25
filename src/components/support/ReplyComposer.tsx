@@ -58,15 +58,19 @@ export function ImagePicker({ files, onChange, disabled }: { files: File[]; onCh
 }
 
 /** Text + images reply box shared by requester and admin views. */
-export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeholder, extra }: {
+export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeholder, extra, compact = false }: {
   onSubmit: (body: string, files: File[]) => Promise<boolean>
   submitLabel?: string
   placeholder?: string
   extra?: React.ReactNode
+  /** Compact density for desktop multi-column workspace so short screens keep message list & submit button visible (P1-01). */
+  compact?: boolean
 }) {
   const [body, setBody] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [sending, setSending] = useState(false)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const compactFileInputRef = useRef<HTMLInputElement>(null)
   const trimmed = body.trim()
 
   async function submit() {
@@ -76,6 +80,7 @@ export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeh
       if (await onSubmit(trimmed, files)) {
         setBody('')
         setFiles([])
+        setFileError(null)
       }
     } finally {
       setSending(false)
@@ -83,9 +88,9 @@ export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeh
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className={compact ? 'flex flex-col gap-2' : 'flex flex-col gap-3'}>
       <textarea
-        className="input resize-y min-h-[96px]"
+        className={`input ${compact ? 'resize-y min-h-[56px] max-h-[140px] py-2 text-sm' : 'resize-y min-h-[96px]'}`}
         value={body}
         maxLength={BODY_MAX}
         placeholder={placeholder ?? '描述你的问题或补充信息'}
@@ -93,14 +98,72 @@ export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeh
         disabled={sending}
         onChange={(e) => setBody(e.target.value)}
       />
-      <ImagePicker files={files} onChange={setFiles} disabled={sending} />
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {extra}
-        <button type="button" className="btn-primary px-4 py-2 text-sm inline-flex items-center gap-1.5" disabled={!trimmed || sending} onClick={submit}>
-          {sending && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-          {submitLabel}
-        </button>
-      </div>
+      {compact ? (
+        <>
+          {files.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {files.map((file, i) => (
+                <span key={`${file.name}-${i}`} className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] px-2 py-0.5 text-xs text-[var(--color-text-muted)] max-w-[160px]">
+                  <span className="truncate">{file.name}</span>
+                  <button type="button" aria-label={`移除 ${file.name}`} disabled={sending} onClick={() => setFiles(files.filter((_, j) => j !== i))} className="cursor-pointer">
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {fileError && <p className="text-xs text-[var(--color-danger)]" role="alert">{fileError}</p>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {files.length < MAX_FILES && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm inline-flex items-center gap-1 shrink-0 !py-1 !px-2.5 text-xs"
+                  disabled={sending}
+                  onClick={() => compactFileInputRef.current?.click()}
+                >
+                  <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />添加图片
+                </button>
+              )}
+              <input
+                ref={compactFileInputRef}
+                type="file"
+                accept={ACCEPT.join(',')}
+                multiple
+                hidden
+                data-testid="support-file-input"
+                onChange={(e) => {
+                  const result = pickImages(files, e.target.files)
+                  setFileError(result.error)
+                  if (!result.error) setFiles(result.files)
+                  e.target.value = ''
+                }}
+              />
+              <span className="text-[11px] text-[var(--color-text-muted)] truncate">
+                最多 3 张图片（≤5MB），请勿包含敏感信息
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {extra}
+              <button type="button" className="btn-primary !px-3.5 !py-1.5 text-xs inline-flex items-center gap-1.5" disabled={!trimmed || sending} onClick={submit}>
+                {sending && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                {submitLabel}
+              </button>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <ImagePicker files={files} onChange={setFiles} disabled={sending} />
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {extra}
+            <button type="button" className="btn-primary px-4 py-2 text-sm inline-flex items-center gap-1.5" disabled={!trimmed || sending} onClick={submit}>
+              {sending && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+              {submitLabel}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }

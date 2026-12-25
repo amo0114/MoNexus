@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, FileText, Fingerprint, ListTree } from 'lucide-react'
 import {
   getLegalDocument,
@@ -22,9 +22,11 @@ import { Skeleton } from '../../components/ui/Skeleton'
  */
 
 type LoadState =
-  | { kind: 'loading'; slug: LegalDocumentSlug }
-  | { kind: 'ready'; slug: LegalDocumentSlug; document: LegalDocument }
-  | { kind: 'error'; slug: LegalDocumentSlug; notFound: boolean }
+  | { kind: 'loading'; slug: LegalDocumentSlug; version: string | undefined }
+  | { kind: 'ready'; slug: LegalDocumentSlug; version: string | undefined; document: LegalDocument }
+  | { kind: 'error'; slug: LegalDocumentSlug; version: string | undefined; notFound: boolean }
+
+const LEGAL_VERSION_PARAM_RE = /^[0-9A-Za-z._-]{1,32}$/
 
 const SERIF = "font-['Noto_Serif_SC','Songti_SC','STSong','SimSun',serif]"
 
@@ -35,32 +37,53 @@ function scrollToSection(index: number) {
 }
 
 export default function LegalDocumentPage({ slug }: { slug: LegalDocumentSlug }) {
-  const [state, setState] = useState<LoadState>({ kind: 'loading', slug })
+  const [searchParams] = useSearchParams()
+  const rawVersionParam = searchParams.get('version')
+  const trimmedVersionParam = rawVersionParam?.trim() ?? ''
+  const requestedVersion = trimmedVersionParam !== '' ? trimmedVersionParam : undefined
+  const isInvalidVersionParam = requestedVersion !== undefined && !LEGAL_VERSION_PARAM_RE.test(requestedVersion)
+
+  const [state, setState] = useState<LoadState>(() =>
+    isInvalidVersionParam
+      ? { kind: 'error', slug, version: requestedVersion, notFound: true }
+      : { kind: 'loading', slug, version: requestedVersion },
+  )
   const requestRef = useRef(0)
 
-  const loadDocument = useCallback((targetSlug: LegalDocumentSlug) => {
+  const loadDocument = useCallback((targetSlug: LegalDocumentSlug, targetVersion: string | undefined) => {
     const reqId = ++requestRef.current
-    setState({ kind: 'loading', slug: targetSlug })
-    getLegalDocument(targetSlug)
+    if (targetVersion !== undefined && !LEGAL_VERSION_PARAM_RE.test(targetVersion)) {
+      setState({ kind: 'error', slug: targetSlug, version: targetVersion, notFound: true })
+      return
+    }
+    setState({ kind: 'loading', slug: targetSlug, version: targetVersion })
+    getLegalDocument(targetSlug, targetVersion)
       .then((document) => {
-        if (reqId === requestRef.current) setState({ kind: 'ready', slug: targetSlug, document })
+        if (reqId === requestRef.current) {
+          setState({ kind: 'ready', slug: targetSlug, version: targetVersion, document })
+        }
       })
       .catch((err) => {
         if (reqId !== requestRef.current) return
         const status = (err as { response?: { status?: number } })?.response?.status
-        setState({ kind: 'error', slug: targetSlug, notFound: status === 404 })
+        setState({ kind: 'error', slug: targetSlug, version: targetVersion, notFound: status === 404 })
       })
   }, [])
 
   useEffect(() => {
-    loadDocument(slug)
+    loadDocument(slug, requestedVersion)
     return () => {
       requestRef.current += 1
     }
-  }, [slug, loadDocument])
+  }, [slug, requestedVersion, loadDocument])
 
-  // Render-time slug isolation: never flash the previous legal document when switching slugs.
-  const activeState: LoadState = state.slug === slug ? state : { kind: 'loading', slug }
+  // Render-time (slug, version) isolation: never flash a stale document or stale pinned version.
+  const activeState: LoadState =
+    state.slug === slug && state.version === requestedVersion
+      ? state
+      : isInvalidVersionParam
+        ? { kind: 'error', slug, version: requestedVersion, notFound: true }
+        : { kind: 'loading', slug, version: requestedVersion }
   const title = activeState.kind === 'ready' ? activeState.document.title : LEGAL_DOCUMENT_TITLES[slug]
 
   useEffect(() => {
@@ -219,7 +242,7 @@ export default function LegalDocumentPage({ slug }: { slug: LegalDocumentSlug })
               <ErrorState
                 title={activeState.notFound ? '页面不存在或暂不可用' : '文档加载失败'}
                 description={activeState.notFound ? '未能找到对应的法律文档，请返回商城。' : '网络或服务暂时不可用，请重试。'}
-                onRetry={activeState.notFound ? undefined : () => loadDocument(slug)}
+                onRetry={activeState.notFound ? undefined : () => loadDocument(slug, requestedVersion)}
                 action={
                   <Link to="/" className="btn-secondary btn-sm">
                     返回商城

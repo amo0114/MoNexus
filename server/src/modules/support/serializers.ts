@@ -1,4 +1,6 @@
 import type { Prisma } from '@prisma/client'
+import type { SupportLastMessagePreview } from '../../lib/conversationListSummaries.js'
+import type { PeerReadReceipt } from '../../lib/conversationReadState.js'
 import { autoCloseAt } from './core.js'
 import { ESCALATION_RESPONSE_MS } from './schema.js'
 
@@ -52,6 +54,7 @@ export function serializeRequesterTicket(
     aiEnabled?: boolean
     aiDisclosureVersion?: string | null
     serviceHoursText?: string | null
+    peerReadReceipt?: PeerReadReceipt | null
   },
 ) {
   const merchantName = ticket.channel === 'merchant' ? ticket.merchant?.name ?? null : null
@@ -59,12 +62,17 @@ export function serializeRequesterTicket(
   const aiEnabled = isMerchantChannel ? Boolean(options?.aiEnabled) : false
   const aiDisclosureVersion = isMerchantChannel && aiEnabled ? (options?.aiDisclosureVersion ?? null) : null
   const serviceHoursText = isMerchantChannel ? (options?.serviceHoursText ?? null) : null
+  const peerReadReceipt = isMerchantChannel ? (options?.peerReadReceipt ?? null) : null
   return {
     ...baseTicket(ticket),
+    // Buyer/requester views expose only buyer-visible public activity timestamps (never internal notes or triage).
+    lastActivityAt: ticket.lastVisibleActivityAt,
+    lastVisibleActivityAt: ticket.lastVisibleActivityAt,
     merchantName,
     aiEnabled,
     aiDisclosureVersion,
     serviceHoursText,
+    peerReadReceipt,
     ...(options?.unreadCount !== undefined ? { unreadCount: options.unreadCount } : {}),
     messages: messages.map((m) => {
       const author = m.authorRole === 'admin'
@@ -96,10 +104,24 @@ export function serializeRequesterTicket(
   }
 }
 
-export function serializeRequesterListItem(ticket: TicketRow, unreadCount?: number) {
+export function serializeRequesterListItem(
+  ticket: TicketRow,
+  options?: {
+    unreadCount?: number
+    lastMessage?: SupportLastMessagePreview | null
+    readByCounterparty?: boolean | null
+  },
+) {
+  const isMerchantChannel = ticket.channel === 'merchant'
   return {
     ...baseTicket(ticket),
-    ...(unreadCount !== undefined ? { unreadCount } : {}),
+    // Buyer/requester list exposes only public-activity timestamp (never internal note or triage activity).
+    lastActivityAt: ticket.lastVisibleActivityAt,
+    lastVisibleActivityAt: ticket.lastVisibleActivityAt,
+    merchantName: isMerchantChannel ? ticket.merchant?.name ?? null : null,
+    lastMessage: options?.lastMessage ?? null,
+    readByCounterparty: isMerchantChannel ? (options?.readByCounterparty ?? null) : null,
+    ...(options?.unreadCount !== undefined ? { unreadCount: options.unreadCount } : {}),
   }
 }
 

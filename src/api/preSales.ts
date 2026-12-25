@@ -186,10 +186,24 @@ export async function closeMerchantPreSales(conversationNo: string): Promise<Pre
 export async function markMerchantPreSalesRead(
   conversationNo: string,
   lastReadMessageId: number,
-): Promise<{ conversationNo: string; lastReadMessageId: number; lastReadAt: string }> {
-  const { data } = await api.post<{ conversationNo: string; lastReadMessageId: number; lastReadAt: string }>(
+  options?: { publicReceiptMessageId?: number },
+): Promise<{
+  conversationNo: string
+  lastReadMessageId: number
+  lastReadAt: string
+  publicReceiptMessageId?: number | null
+}> {
+  const payload = options?.publicReceiptMessageId !== undefined
+    ? { lastReadMessageId, publicReceiptMessageId: options.publicReceiptMessageId }
+    : { lastReadMessageId }
+  const { data } = await api.post<{
+    conversationNo: string
+    lastReadMessageId: number
+    lastReadAt: string
+    publicReceiptMessageId?: number | null
+  }>(
     `${merchantBase}/${encodeURIComponent(conversationNo)}/read`,
-    { lastReadMessageId },
+    payload,
   )
   return data
 }

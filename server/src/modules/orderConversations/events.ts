@@ -44,7 +44,7 @@ export async function appendOrderEventToConversations(
   const now = new Date()
   for (const ticket of tickets) {
     await tx.supportTicketMessage.create({
-      data: { ticketId: ticket.id, authorRole: 'system', senderType: 'system', kind: 'event', visibility: 'public', body: EVENT_TEXT[event], eventCode: `order_${event}` },
+      data: { ticketId: ticket.id, authorRole: 'system', senderType: 'system', kind: 'event', visibility: 'public', body: EVENT_TEXT[event], eventCode: `order_${event}`, createdAt: now },
     })
     const escalate = event === 'dispute_escalated' && !ticket.escalatedAt
     await tx.supportTicket.update({
@@ -52,6 +52,7 @@ export async function appendOrderEventToConversations(
       data: {
         version: { increment: 1 },
         lastActivityAt: now,
+        lastVisibleActivityAt: now,
         ...(escalate ? { escalatedAt: now, escalatedByRole: 'system' } : {}),
       },
     })

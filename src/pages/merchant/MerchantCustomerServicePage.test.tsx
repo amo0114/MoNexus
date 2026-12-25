@@ -456,7 +456,7 @@ describe('MerchantCustomerServicePage', () => {
     fireEvent.click(await screen.findByTestId('merchant-cs-tab-knowledge'))
     // Initially persisted pass #50 is confirmed & privacy v1.2 link is shown.
     expect(await screen.findByTestId('merchant-cs-preview-confirmed')).toHaveTextContent('#50')
-    expect(screen.getByTestId('merchant-cs-privacy-link')).toHaveAttribute('href', '/privacy')
+    expect(screen.getByTestId('merchant-cs-privacy-link')).toHaveAttribute('href', '/privacy?version=1.2')
     expect(screen.getByTestId('merchant-cs-privacy-link')).toHaveTextContent('《隐私政策》')
 
     // Check legal consent for pass #50.

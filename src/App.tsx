@@ -49,6 +49,7 @@ const PortableRestoreSetupPage = lazyRoute(() => import('./pages/PortableRestore
 const LegalDocumentPage = lazyRoute(() => import('./pages/legal/LegalDocumentPage'))
 const CreditsPage = lazyRoute(() => import('./pages/CreditsPage'))
 const NotificationsPage = lazyRoute(() => import('./pages/NotificationsPage'))
+const SupportWorkspaceLayout = lazyRoute(() => import('./components/support/SupportWorkspaceLayout'))
 const SupportPage = lazyRoute(() => import('./pages/SupportPage'))
 const SupportNewPage = lazyRoute(() => import('./pages/SupportNewPage'))
 const SupportTicketPage = lazyRoute(() => import('./pages/SupportTicketPage'))
@@ -229,11 +230,13 @@ export default function App() {
               <Route path="/recharge" element={<RechargePage />} />
               <Route path="/orders" element={<OrdersPage />} />
               <Route path="/notifications" element={<NotificationsPage />} />
-              <Route path="/support" element={<SupportPage />} />
               <Route path="/support/new" element={<SupportNewPage />} />
-              <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
               <Route path="/pre-sales/new" element={<PreSalesPage />} />
-              <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+              <Route element={<SupportWorkspaceLayout />}>
+                <Route path="/support" element={<SupportPage />} />
+                <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+                <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+              </Route>
               {/* Owner and staff share one workbench; staff keep role=user, the server checks membership. */}
               <Route path="/merchant-support" element={<MerchantSupportPage />} />
               <Route path="/merchant-support/join" element={<MerchantSupportJoinPage />} />

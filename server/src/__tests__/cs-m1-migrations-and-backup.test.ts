@@ -186,6 +186,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
     expect(emptyPrefix).toContain('DROP CONSTRAINT IF EXISTS "SupportTicketMessage_aiTaskId_fkey"')
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."CustomerServicePlan";')
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."AiModelChannelRegistry";')
+    expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."ConversationReceiptState";')
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesContextSwitchReceipt";'))
       .toBeLessThan(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesMessage";'))
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."CustomerServiceQuotaLedger";'))
@@ -239,11 +240,15 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "knowledgeVersionId",
           DROP COLUMN IF EXISTS "citedKnowledgeItemIds",
           DROP COLUMN IF EXISTS "aiGenerationId";
+        DROP INDEX IF EXISTS public."SupportTicketMessage_ticketId_visibility_id_idx";
+        DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_last_visible_activity_trg" ON public."SupportTicketMessage";
+        DROP FUNCTION IF EXISTS public.support_ticket_message_sync_last_visible_activity();
         DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_sender_type_trg" ON public."SupportTicketMessage";
         DROP FUNCTION IF EXISTS public.support_ticket_message_sync_sender_type();
         ALTER TABLE public."SupportTicket"
           DROP CONSTRAINT IF EXISTS "SupportTicket_claimedByUserId_fkey",
           DROP CONSTRAINT IF EXISTS "SupportTicket_receptionStatus_check",
+          DROP COLUMN IF EXISTS "lastVisibleActivityAt",
           DROP COLUMN IF EXISTS "receptionStatus",
           DROP COLUMN IF EXISTS "claimedByUserId",
           DROP COLUMN IF EXISTS "claimedAt",
@@ -252,6 +257,8 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "buyerMessageEpoch",
           DROP COLUMN IF EXISTS "clarifyCountTotal",
           DROP COLUMN IF EXISTS "clarifyConsecutive";
+        DROP INDEX IF EXISTS public."SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_requester_channel_visible_id_idx";
         ALTER TABLE public."AiGeneration"
           DROP CONSTRAINT IF EXISTS "AiGeneration_merchantId_fkey",
           DROP COLUMN IF EXISTS "merchantId";
@@ -271,6 +278,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP TABLE public."CustomerServiceOutageCompensation";
         DROP TABLE public."CustomerServiceAiTask";
         DROP TABLE public."PreSalesConversation";
+        DROP TABLE public."ConversationReceiptState";
         DROP TABLE public."ConversationReadState";
         DROP TABLE public."CustomerServiceEntitlement";
         DROP TABLE public."CustomerServicePurchaseOrder";
@@ -298,6 +306,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."CustomerServicePlan"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."PreSalesConversation"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."AiModelChannelRegistry"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
 
       // Path 2: v3 SQL restore (`videoObjects = []`) onto M1-migrated target DB + post-restore migrate deploy.
       await restoreDatabase(preM1Dump, [], { databaseUrl: dstUrl })
@@ -326,5 +335,132 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${dstDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
       await fsp.rm(tmpDir, { recursive: true, force: true })
     }
-  }, 120_000)
+  }, 240_000)
+
+  it('restores an M1-migrated backup missing only ConversationReceiptState cleanly without running the full pre-M1 drop preamble (P3-02)', async () => {
+    const baseUrl = new URL(process.env.DATABASE_URL!)
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12)
+    const srcDb = `monexus_test_rr_src_${suffix}`
+    const dstDb = `monexus_test_rr_dst_${suffix}`
+    const makeDbUrl = (dbName: string, includePass: boolean) => {
+      const next = new URL(baseUrl.toString())
+      next.pathname = `/${dbName}`
+      next.searchParams.delete('schema')
+      if (!includePass) next.password = ''
+      return next.toString()
+    }
+    const pgEnv = { ...process.env, ...(baseUrl.password ? { PGPASSWORD: decodeURIComponent(baseUrl.password) } : {}) }
+    const adminUrlNoPass = makeDbUrl('postgres', false)
+    const srcUrlNoPass = makeDbUrl(srcDb, false)
+    const dstUrlNoPass = makeDbUrl(dstDb, false)
+    const dstUrl = makeDbUrl(dstDb, true)
+    const tmpDir = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'monexus-rr-backup-'))
+    const psqlScalar = async (dbUrl: string, sql: string) =>
+      (await execFileAsync('psql', ['-X', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '--dbname', dbUrl, '-c', sql], { env: pgEnv })).stdout.trim()
+
+    try {
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${srcDb}"`], { env: pgEnv })
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${dstDb}"`], { env: pgEnv })
+
+      const baseSchemaSql = pathMod.join(tmpDir, 'schema.sql')
+      const baseMigrationsSql = pathMod.join(tmpDir, 'migrations.sql')
+      const testDbNoPass = makeDbUrl(baseUrl.pathname.replace(/^\//, ''), false)
+      await execFileAsync('pg_dump', ['--schema-only', '--no-owner', '--no-privileges', '--file', baseSchemaSql, '--dbname', testDbNoPass], { env: pgEnv })
+      await execFileAsync('pg_dump', ['--data-only', '--no-owner', '--no-privileges', '--table=public."_prisma_migrations"', '--file', baseMigrationsSql, '--dbname', testDbNoPass], { env: pgEnv })
+      for (const db of [srcUrlNoPass, dstUrlNoPass]) {
+        await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseSchemaSql], { env: pgEnv })
+        await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseMigrationsSql], { env: pgEnv })
+      }
+
+      // Keep ALL M1 tables intact; remove ONLY post-M1 PR1/PR2/PR4 objects (ConversationReceiptState,
+      // SupportTicket.lastVisibleActivityAt, sync trigger/function, PR 2 & PR 4 indexes) + their migration rows.
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c', `
+        DROP TABLE public."ConversationReceiptState";
+        DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_last_visible_activity_trg" ON public."SupportTicketMessage";
+        DROP FUNCTION IF EXISTS public.support_ticket_message_sync_last_visible_activity();
+        DROP INDEX IF EXISTS public."SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_requester_channel_visible_id_idx";
+        DROP INDEX IF EXISTS public."SupportTicketMessage_ticketId_visibility_id_idx";
+        DROP INDEX IF EXISTS public."PreSalesConversation_buyerUserId_lastActivityAt_id_idx";
+        DROP INDEX IF EXISTS public."PreSalesConversation_buyer_status_activity_id_idx";
+        ALTER TABLE public."SupportTicket" DROP COLUMN IF EXISTS "lastVisibleActivityAt";
+        DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261223120000_add_conversation_receipt_state';
+        INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
+        VALUES ('m1-pre-receipt-backup@test.local', 'hash-placeholder', 'M1PreReceipt', 'admin', 'active', NOW(), NOW());
+      `], { env: pgEnv })
+
+      const m1Dump = pathMod.join(tmpDir, 'm1-pre-receipt.dump')
+      await execFileAsync('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--file', m1Dump, '--dbname', srcUrlNoPass], { env: pgEnv })
+      const m1Toc = (await execFileAsync('pg_restore', ['--list', m1Dump], { env: pgEnv })).stdout
+      expect(archiveIncludesCustomerServiceTables(m1Toc)).toBe(true)
+
+      const prefix = legacyTargetOnlyDropPrefix(m1Toc)
+      expect(prefix).toBe('DROP TABLE IF EXISTS public."ConversationReceiptState";\n')
+
+      // Direct restore + post-restore migrate deploy recreates ConversationReceiptState cleanly.
+      await restoreDatabase(m1Dump, undefined, { databaseUrl: dstUrl })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'm1-pre-receipt-backup@test.local'`)).toBe('m1-pre-receipt-backup@test.local')
+      await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupportTicket' AND column_name='lastVisibleActivityAt')`,
+        ),
+      ).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'SupportTicketMessage_sync_last_visible_activity_trg' AND NOT tgisinternal)`,
+        ),
+      ).toBe('t')
+
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT to_regclass('public."SupportTicket_requester_channel_visible_id_idx"') IS NOT NULL AND to_regclass('public."PreSalesConversation_buyer_status_activity_id_idx"') IS NOT NULL`,
+        ),
+      ).toBe('t')
+
+      // v3 restore + post-restore migrate deploy.
+      await restoreDatabase(m1Dump, [], { databaseUrl: dstUrl })
+      await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupportTicket' AND column_name='lastVisibleActivityAt')`,
+        ),
+      ).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'SupportTicketMessage_sync_last_visible_activity_trg' AND NOT tgisinternal)`,
+        ),
+      ).toBe('t')
+
+      // Mid-transaction failure rolls back atomically, preserving target ConversationReceiptState canary row.
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dstUrlNoPass, '-c', `
+        INSERT INTO public."ConversationReceiptState" ("conversationType", "conversationId", "readerSide", "lastViewedPublicMessageId", "updatedAt")
+        VALUES ('pre_sales', 424242, 'merchant', 99, NOW());
+      `], { env: pgEnv })
+      await expect(
+        restoreDatabase(m1Dump, [{
+          storedObjectId: 999999,
+          key: 'product-videos/v1/22222222-2222-4222-8222-222222222222/video.mp4',
+          archivePath: `video-objects/${'c'.repeat(64)}`,
+          mimeType: 'video/mp4',
+          size: 123,
+          sha256: 'd'.repeat(64),
+        }], { databaseUrl: dstUrl }),
+      ).rejects.toThrow()
+      expect(
+        await psqlScalar(dstUrlNoPass, `SELECT "lastViewedPublicMessageId" FROM public."ConversationReceiptState" WHERE "conversationId" = 424242`),
+      ).toBe('99')
+    } finally {
+      await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${srcDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${dstDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await fsp.rm(tmpDir, { recursive: true, force: true })
+    }
+  }, 180_000)
 })

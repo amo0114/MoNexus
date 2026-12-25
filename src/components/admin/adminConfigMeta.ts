@@ -42,6 +42,8 @@ export interface ConfigItemMeta {
   min?: number
   max?: number
   options?: Array<{ value: number; label: string }>
+  /** When placed in the `ai` group, still visible to `settings.manage` admins without `ai.manage`. */
+  settingsManageAccessible?: boolean
 }
 
 export const CONFIG_METAS: Record<AdminSystemConfigKey, ConfigItemMeta> = {
@@ -792,6 +794,14 @@ export const CONFIG_METAS: Record<AdminSystemConfigKey, ConfigItemMeta> = {
     type: 'switch',
     label: 'Chat 兼容协议显式发送 store=false',
     description: '开启后 openai_chat 请求显式发送 store=false；关闭时省略该字段以兼容第三方网关（Responses 协议始终发送 store=false）。',
+  },
+  csReadReceiptsEnabled: {
+    key: 'csReadReceiptsEnabled',
+    group: 'ai',
+    type: 'switch',
+    label: '客服消息店铺级已读回执开关',
+    description: '开启后，店铺在职真人客服查看买家公开消息会推进并向买家展示「商家已读」；关闭后立即停用推进与展示，不影响未读计数。',
+    settingsManageAccessible: true,
   },
 
   // g. 高级运维 (3 项)

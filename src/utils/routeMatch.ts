@@ -39,6 +39,12 @@ export const PRE_SALES_ROUTE_PATTERNS = [
   '/pre-sales/:conversationNo',
 ] as const
 
+export const SUPPORT_WORKSPACE_ROUTE_PATTERNS = [
+  '/support',
+  '/support/:ticketNo',
+  '/pre-sales/:conversationNo',
+] as const
+
 export const CONVERSATION_ROUTE_PATTERNS = [
   ...PRE_SALES_ROUTE_PATTERNS,
   '/support/new',
@@ -119,6 +125,11 @@ export function isLoginRoute(pathname: string): boolean {
 
 export function isPreSalesRoute(pathname: string): boolean {
   return matchesAny(PRE_SALES_ROUTE_PATTERNS, pathname)
+}
+
+export function isSupportWorkspaceRoute(pathname: string): boolean {
+  if (matchesAny(['/support/new', '/pre-sales/new'], pathname)) return false
+  return matchesAny(SUPPORT_WORKSPACE_ROUTE_PATTERNS, pathname)
 }
 
 export function isConversationRoute(pathname: string): boolean {

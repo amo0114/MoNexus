@@ -13,6 +13,7 @@ import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
 import {
   discardUnrecorded,
   discardUploadsOnPreCommitError,
@@ -30,7 +31,8 @@ import {
   idempotencyReused,
   lockTicket,
   notifySupport,
-  touchData,
+  touchInternalData,
+  touchVisibleData,
   type Tx,
 } from './core.js'
 import {
@@ -128,7 +130,7 @@ export async function getForMember(member: MerchantMember, ticketNo: string, aft
   const id = await memberTicketId(member, ticketNo)
   const ticket = await prisma.supportTicket.findUniqueOrThrow({ where: { id }, include: INCLUDE })
   // Platform internal notes are excluded by the query itself.
-  const [messages, unreadMap] = await Promise.all([
+  const [messages, unreadMap, receiptsEnabled] = await Promise.all([
     prisma.supportTicketMessage.findMany({
       where: {
         ticketId: id,
@@ -142,9 +144,11 @@ export async function getForMember(member: MerchantMember, ticketNo: string, aft
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     }),
     countSupportUnreadByTicketIds(prisma, member.userId, 'merchant', [id]),
+    getSystemConfigValue('csReadReceiptsEnabled'),
   ])
   return {
     ...serializeItem(ticket, new Date(), unreadMap.get(id) ?? 0),
+    receiptEffectiveAt: receiptsEnabled === 1 ? CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT.toISOString() : null,
     messages: messages.map((m) => ({
       id: m.id,
       kind: m.kind,
@@ -322,9 +326,9 @@ export async function replyAsMember(
       await tx.supportTicket.update({
         where: { id: ticket.id },
         data: input.internal
-          ? touchData(now)
+          ? touchInternalData(now)
           : {
-              ...touchData(now),
+              ...touchVisibleData(now),
               status: 'waiting_requester',
               firstRespondedAt: ticket.firstRespondedAt ?? now,
               receptionStatus: 'human_active',
@@ -415,7 +419,7 @@ export function claimAsMember(member: MerchantMember, ticketNo: string, takeover
     await tx.supportTicket.update({
       where: { id: ticket.id },
       data: {
-        ...touchData(now),
+        ...touchInternalData(now),
         receptionStatus: 'human_active',
         claimedByUserId: member.userId,
         claimedAt: now,
@@ -444,7 +448,7 @@ export function releaseAsMember(member: MerchantMember, ticketNo: string) {
     await tx.supportTicket.update({
       where: { id: ticket.id },
       data: {
-        ...touchData(now),
+        ...touchInternalData(now),
         receptionStatus: 'waiting_human',
         claimedByUserId: null,
         claimedAt: null,
@@ -478,8 +482,8 @@ export function assignAsMember(member: MerchantMember, ticketNo: string, assigne
         throw conflict('只能分派给本店的店主或客服')
     }
     const event = await appendEvent(tx, ticket.id, 'assigned', assigneeUserId === null ? '已取消分派' : '已分派处理人', 'merchant_internal')
-    // Deliberately does NOT modify receptionStatus / claimedByUserId (claim != assign).
-    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), assigneeUserId } })
+    // Deliberately does NOT modify receptionStatus / claimedByUserId (claim != assign) or buyer-visible activity.
+    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchInternalData(), assigneeUserId } })
     if (assigneeUserId !== null && assigneeUserId !== member.userId)
       await notifySupport(tx, ticket, 'support.assigned_merchant', { userId: assigneeUserId, role: 'merchant' }, event.id)
     await emitSupportTicketCsSyncInTx(tx, ticket, 'support_assigned')
@@ -493,14 +497,14 @@ export function resolveAsMember(member: MerchantMember, ticketNo: string, note: 
     const now = new Date()
     if (note) {
       await tx.supportTicketMessage.create({
-        data: { ticketId: ticket.id, authorUserId: member.userId, authorRole: 'merchant', kind: 'message', visibility: 'public', body: note },
+        data: { ticketId: ticket.id, authorUserId: member.userId, authorRole: 'merchant', kind: 'message', visibility: 'public', body: note, createdAt: now },
       })
     }
-    const event = await appendEvent(tx, ticket.id, 'resolved', '商家已标记为已解决，3 天内无回复将自动关闭')
+    const event = await appendEvent(tx, ticket.id, 'resolved', '商家已标记为已解决，3 天内无回复将自动关闭', 'public', now)
     await tx.supportTicket.update({
       where: { id: ticket.id },
       data: {
-        ...touchData(now),
+        ...touchVisibleData(now),
         status: 'resolved',
         resolvedAt: now,
         firstRespondedAt: ticket.firstRespondedAt ?? now,
@@ -524,13 +528,13 @@ export function closeAsMember(member: MerchantMember, ticketNo: string, reason: 
     assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能关闭')
     const now = new Date()
     await tx.supportTicketMessage.create({
-      data: { ticketId: ticket.id, authorUserId: member.userId, authorRole: 'merchant', kind: 'message', visibility: 'merchant_internal', body: `关闭原因：${reason}` },
+      data: { ticketId: ticket.id, authorUserId: member.userId, authorRole: 'merchant', kind: 'message', visibility: 'merchant_internal', body: `关闭原因：${reason}`, createdAt: now },
     })
-    await appendEvent(tx, ticket.id, 'closed_by_merchant', '商家已关闭该会话')
+    await appendEvent(tx, ticket.id, 'closed_by_merchant', '商家已关闭该会话', 'public', now)
     await tx.supportTicket.update({
       where: { id: ticket.id },
       data: {
-        ...touchData(now),
+        ...touchVisibleData(now),
         status: 'closed',
         closedAt: now,
         closeReason: 'merchant_closed',

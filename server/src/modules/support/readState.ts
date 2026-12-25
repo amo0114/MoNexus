@@ -1,12 +1,28 @@
 import {
   countPreSalesUnreadByConversationIds,
   countSupportUnreadByTicketIds,
+  getPublicReceiptMessageId,
+  upsertPublicReceiptMonotonic,
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
+import {
+  lockAccountGovernanceSharedAsc,
+  lockCsReadReceiptsConfigShared,
+  lockMerchantRowShared,
+  lockMerchantStaffShared,
+  readDbClockTimestamp,
+} from '../../lib/csLocks.js'
 import { notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
-import { publishCsSyncBestEffort } from '../../lib/realtimeCsSync.js'
-import type { MerchantMember } from './merchantMembers.js'
+import {
+  emitCsSyncInTx,
+  publishCsSyncBestEffort,
+  recordCsSyncMetrics,
+  type PendingCsSyncMetric,
+} from '../../lib/realtimeCsSync.js'
+import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
+import { assertActiveMerchantMemberReadInTx, type MerchantMember } from './merchantMembers.js'
 
 export async function markRequesterTicketRead(
   userId: number,
@@ -32,7 +48,9 @@ export async function markRequesterTicketRead(
     conversationId: ticket.id,
     clampedLastReadMessageId: clamped,
   })
-  await publishCsSyncBestEffort(userId, 'buyer', 'read_cursor')
+  if (saved.advanced) {
+    await publishCsSyncBestEffort(userId, 'buyer', 'read_cursor')
+  }
   return {
     ticketNo,
     lastReadMessageId: saved.lastReadMessageId,
@@ -44,37 +62,106 @@ export async function markMerchantTicketRead(
   member: MerchantMember,
   ticketNo: string,
   requestedLastReadMessageId: number,
+  requestedPublicReceiptMessageId?: number,
 ) {
-  const ticket = await prisma.supportTicket.findFirst({
-    where: {
-      ticketNo,
-      merchantId: member.merchantId,
-      channel: 'merchant',
-      requesterUserId: { not: member.userId },
-    },
-    select: { id: true },
-  })
-  if (!ticket) throw notFound('会话不存在')
+  const { result, pendingMetrics } = await prisma.$transaction(async (tx) => {
+    const metrics: PendingCsSyncMetric[] = []
+    // Canonical shared locks (Slot 2 -> 3 -> 3.5 -> 4) serialize against kill-switch toggles
+    // and concurrent staff revocation / ban without blocking concurrent readers.
+    await lockCsReadReceiptsConfigShared(tx)
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    await assertActiveMerchantMemberReadInTx(tx, member)
 
-  const latestVisible = await prisma.supportTicketMessage.findFirst({
-    where: { ticketId: ticket.id, visibility: { in: ['public', 'merchant_internal'] } },
-    orderBy: { id: 'desc' },
-    select: { id: true },
+    const ticket = await tx.supportTicket.findFirst({
+      where: {
+        ticketNo,
+        merchantId: member.merchantId,
+        channel: 'merchant',
+        requesterUserId: { not: member.userId },
+      },
+      select: { id: true, requesterUserId: true },
+    })
+    if (!ticket) throw notFound('会话不存在')
+
+    const dbNow = await readDbClockTimestamp(tx)
+    const latestVisible = await tx.supportTicketMessage.findFirst({
+      where: { ticketId: ticket.id, visibility: { in: ['public', 'merchant_internal'] } },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    })
+    const clamped = Math.min(requestedLastReadMessageId, latestVisible?.id ?? 0)
+    const saved = await upsertReadCursorMonotonic(tx, {
+      principalUserId: member.userId,
+      participantRole: 'merchant',
+      conversationType: 'support',
+      conversationId: ticket.id,
+      clampedLastReadMessageId: clamped,
+      now: dbNow,
+    })
+
+    const receiptsEnabled = (await getSystemConfigValue('csReadReceiptsEnabled', tx)) === 1
+    let publicReceiptMessageId: number | null = null
+    let publicReceiptAdvanced = false
+
+    if (receiptsEnabled) {
+      if (
+        requestedPublicReceiptMessageId !== undefined
+        && requestedPublicReceiptMessageId <= saved.lastReadMessageId
+      ) {
+        // Exact target match only (never clamp to latest): must be a post-cutoff requester human public message.
+        const eligibleTarget = await tx.supportTicketMessage.findFirst({
+          where: {
+            id: requestedPublicReceiptMessageId,
+            ticketId: ticket.id,
+            kind: 'message',
+            visibility: 'public',
+            authorRole: 'user',
+            senderType: 'human',
+            authorUserId: ticket.requesterUserId,
+            createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
+          },
+          select: { id: true },
+        })
+        if (eligibleTarget) {
+          const receipt = await upsertPublicReceiptMonotonic(tx, {
+            conversationType: 'support',
+            conversationId: ticket.id,
+            targetMessageId: eligibleTarget.id,
+            now: dbNow,
+          })
+          publicReceiptMessageId = receipt.lastViewedPublicMessageId > 0 ? receipt.lastViewedPublicMessageId : null
+          publicReceiptAdvanced = receipt.advanced
+        } else {
+          publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'support', ticket.id)
+        }
+      } else {
+        publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'support', ticket.id)
+      }
+    }
+
+    if (saved.advanced) {
+      await emitCsSyncInTx(tx, member.userId, 'merchant', 'read_cursor', { deferMetrics: metrics })
+    }
+    if (publicReceiptAdvanced) {
+      await emitCsSyncInTx(tx, ticket.requesterUserId, 'buyer', 'read_receipt', { deferMetrics: metrics })
+    }
+
+    return {
+      result: {
+        ticketNo,
+        lastReadMessageId: saved.lastReadMessageId,
+        lastReadAt: saved.lastReadAt.toISOString(),
+        publicReceiptMessageId,
+      },
+      pendingMetrics: metrics,
+    }
   })
-  const clamped = Math.min(requestedLastReadMessageId, latestVisible?.id ?? 0)
-  const saved = await upsertReadCursorMonotonic(prisma, {
-    principalUserId: member.userId,
-    participantRole: 'merchant',
-    conversationType: 'support',
-    conversationId: ticket.id,
-    clampedLastReadMessageId: clamped,
-  })
-  await publishCsSyncBestEffort(member.userId, 'merchant', 'read_cursor')
-  return {
-    ticketNo,
-    lastReadMessageId: saved.lastReadMessageId,
-    lastReadAt: saved.lastReadAt.toISOString(),
-  }
+
+  // Record metrics strictly after transaction commit so rollbacks never inflate counters (P2-01).
+  recordCsSyncMetrics(pendingMetrics)
+  return result
 }
 
 export async function markAdminTicketRead(
@@ -101,7 +188,9 @@ export async function markAdminTicketRead(
     conversationId: ticket.id,
     clampedLastReadMessageId: clamped,
   })
-  await publishCsSyncBestEffort(adminId, 'admin', 'read_cursor')
+  if (saved.advanced) {
+    await publishCsSyncBestEffort(adminId, 'admin', 'read_cursor')
+  }
   return {
     ticketNo,
     lastReadMessageId: saved.lastReadMessageId,

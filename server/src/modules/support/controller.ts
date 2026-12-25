@@ -6,6 +6,7 @@ import type { CreateTicketInput } from './schema.js'
 import * as tickets from './tickets.js'
 import * as banAppeal from './banAppeal.js'
 import * as conversations from './conversations.js'
+import * as inboxService from './inbox.js'
 import * as readState from './readState.js'
 
 type Handler = (req: Request, res: Response) => Promise<unknown>
@@ -26,6 +27,10 @@ const files = (req: Request) => validateImages(req.files as Express.Multer.File[
 
 export const unreadSummary = handle(async (req, res) => {
   res.json(await readState.getRequesterUnreadSummary(req.user!.userId))
+})
+
+export const inbox = handle(async (req, res) => {
+  res.json(await inboxService.listUnifiedInbox(req.user!.userId, req.query as never))
 })
 
 export const list = handle(async (req, res) => {

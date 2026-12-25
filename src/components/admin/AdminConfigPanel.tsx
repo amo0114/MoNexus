@@ -276,8 +276,15 @@ function SystemConfigPanel({ allowProviderSettings }: { allowProviderSettings: b
     )
   }
 
-  const currentGroupDef = CONFIG_GROUPS.find((g) => g.id === activeGroup) || CONFIG_GROUPS[0]
-  const currentItems = configs.filter((c) => CONFIG_METAS[c.key]?.group === activeGroup)
+  const canManageAi = can('ai')
+  const visibleAiItems = configs.filter(
+    (c) => CONFIG_METAS[c.key]?.group === 'ai' && (canManageAi || Boolean(CONFIG_METAS[c.key]?.settingsManageAccessible)),
+  )
+  const visibleGroups = CONFIG_GROUPS.filter((group) => group.id !== 'ai' || canManageAi || visibleAiItems.length > 0)
+  const currentGroupDef = visibleGroups.find((g) => g.id === activeGroup) || visibleGroups[0]
+  const currentItems = activeGroup === 'ai'
+    ? visibleAiItems
+    : configs.filter((c) => CONFIG_METAS[c.key]?.group === activeGroup)
 
   return (
     <div className="space-y-6">
@@ -295,7 +302,7 @@ function SystemConfigPanel({ allowProviderSettings }: { allowProviderSettings: b
         aria-label="系统配置分组"
         className="flex flex-wrap items-center gap-1.5 p-1 bg-[var(--color-background)] rounded-xl border border-[var(--color-border)]"
       >
-        {CONFIG_GROUPS.filter((group) => group.id !== 'ai' || can('ai')).map((group) => {
+        {visibleGroups.map((group) => {
           const isActive = activeGroup === group.id
           return (
             <button
@@ -336,7 +343,7 @@ function SystemConfigPanel({ allowProviderSettings }: { allowProviderSettings: b
 
         {/* 组内主体 */}
         <div className="p-4 sm:p-6">
-          {activeGroup === 'ai' && can('ai') && <AdminAiSettingsPanel />}
+          {activeGroup === 'ai' && canManageAi && <AdminAiSettingsPanel />}
           {activeGroup === 'system' ? (
             <AdminSystemInfoPanel />
           ) : activeGroup === 'registration' ? (

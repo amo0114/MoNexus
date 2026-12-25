@@ -15,7 +15,7 @@ import {
   emitSupportTicketCsSyncInTx,
   lockTicket,
   notifySupport,
-  touchData,
+  touchInternalData,
   type Tx,
 } from './core.js'
 import { MAX_MERCHANT_STAFF, STAFF_INVITE_TTL_MS } from './schema.js'
@@ -109,6 +109,35 @@ export async function assertActiveMerchantMemberWriteInTx(tx: Tx, member: Mercha
   const capabilities = merchantCapabilities(merchant.status, ownerBanned, merchant.user.role)
   if (!capabilities.includes('orders.existing.write')) {
     throw forbidden('店铺当前不可处理客服会话')
+  }
+}
+
+/**
+ * Re-verify active shop membership, live ban status (member & owner), and
+ * `history.read` capability INSIDE an already-locked transaction (Slot 3 ->
+ * Slot 3.5 -> Slot 4 shared locks). Serializes merchant `/read` receipt
+ * advancement against concurrent `removeStaff` / `leaveShop` / `createBan`.
+ */
+export async function assertActiveMerchantMemberReadInTx(tx: Tx, member: MerchantMember): Promise<void> {
+  const merchant = await tx.merchant.findUnique({
+    where: { id: member.merchantId },
+    select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+  })
+  if (!merchant) throw forbidden('店铺不存在或不可操作')
+  if (member.memberRole === 'owner') {
+    if (merchant.userId !== member.userId) throw forbidden('你不再是该店铺的店主')
+  } else {
+    const activeStaff = await tx.merchantStaff.findFirst({
+      where: { merchantId: member.merchantId, userId: member.userId, status: 'active' },
+      select: { id: true },
+    })
+    if (!activeStaff) throw forbidden('你已不再是该店铺的在职客服')
+  }
+  if (await isAccountBanned(member.userId, tx)) throw forbidden('账号已被封禁')
+  const ownerBanned = merchant.userId === member.userId ? false : await isAccountBanned(merchant.userId, tx)
+  const capabilities = merchantCapabilities(merchant.status, ownerBanned, merchant.user.role)
+  if (!capabilities.includes('history.read')) {
+    throw forbidden('店铺当前不可访问客服会话')
   }
 }
 
@@ -399,7 +428,7 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
         await tx.supportTicket.update({
           where: { id: ticket.id },
           data: {
-            ...touchData(now),
+            ...touchInternalData(now),
             receptionStatus: 'waiting_human',
             claimedByUserId: null,
             claimedAt: null,

@@ -50,11 +50,13 @@ export const close = handle(async (req, res) => {
 })
 
 export const markRead = handle(async (req, res) => {
+  const body = req.body as { lastReadMessageId: number; publicReceiptMessageId?: number }
   res.json(
     await merchantService.markMerchantPreSalesRead(
       memberOf(res),
       conversationNo(req),
-      (req.body as { lastReadMessageId: number }).lastReadMessageId,
+      body.lastReadMessageId,
+      body.publicReceiptMessageId,
     ),
   )
 })
