@@ -1961,15 +1961,16 @@ export default function SupportPage() {
   useNotificationInvalidation('all.visible', handleBuyerSync)
   useCsDegradedPolling({ enabled: true, onPoll: handleBuyerSync })
 
-  // R19-01: When the rendered snapshot has already exhausted its cursor (`!hasMore`, so "加载更多" is
+  // R19-01 / R24-01: When the rendered snapshot has already exhausted its cursor (`!hasMore`, so "加载更多" is
   // hidden), an independent authoritative unread summary commit strictly above `snapshotFirstPageUnreadSummary`
-  // proves an unfetched top-of-list arrival (including when the summary arrives after an older manual
-  // pagination response already settled). Reconcile once per (session, query, snapshot, commitVersion)
-  // while deferring to any already-running background refresh (e.g. same-tick `all.visible` / `cs.buyer`).
+  // proves an unfetched top-of-list arrival, and an authoritative decrease while a manual/retry owner is active
+  // (e.g. overlapping inbox failed 500 before held summary committed 41) proves unread invalidation. Reconcile
+  // once per (session, query, snapshot, commitVersion) while deferring to any already-running background refresh
+  // and keeping discarded, failed, or unchanged summaries silent.
   useEffect(() => {
     if (
       !activeInbox
-      || activeInbox.hasMore
+      || (activeInbox.hasMore && Boolean(activeInbox.nextCursor))
       || activeInbox.snapshotRefreshEpoch !== refreshEpochRef.current
       || foregroundLoadingRef.current
       || backgroundInFlightRef.current
@@ -1995,16 +1996,6 @@ export default function SupportPage() {
       clearSettledOverlappingIntentIfIdle()
       return
     }
-    if (!hasAnyUnreadDecrease(unreadSummary, activeInbox.snapshotFirstPageUnreadSummary)) {
-      clearSettledOverlappingIntentIfIdle()
-      return
-    }
-    const reconcileKey = `${activeInbox.sessionKey ?? ''}|${activeInbox.queryKey}|${activeInbox.snapshotCommitVersion}|${commitVersion}`
-    if (lastExhaustedSummaryReconcileKeyRef.current === reconcileKey) {
-      clearSettledOverlappingIntentIfIdle()
-      return
-    }
-    lastExhaustedSummaryReconcileKeyRef.current = reconcileKey
     const unresolved = unresolvedManualReconcileRef.current
     const matchesUnresolved =
       unresolved !== null
@@ -2016,6 +2007,20 @@ export default function SupportPage() {
       existingRetry !== null
       && existingRetry.sessionKey === activeInbox.sessionKey
       && existingRetry.queryKey === activeInbox.queryKey
+    const hasSummaryIncrease = hasAnyUnreadDecrease(unreadSummary, activeInbox.snapshotFirstPageUnreadSummary)
+    const hasSummaryDecrease = hasAnyUnreadDecrease(activeInbox.snapshotFirstPageUnreadSummary, unreadSummary)
+    const shouldReconcileDecrease =
+      hasSummaryDecrease && (activeLoadMoreTokenRef.current !== null || matchesUnresolved || matchesRetry)
+    if (!hasSummaryIncrease && !shouldReconcileDecrease) {
+      clearSettledOverlappingIntentIfIdle()
+      return
+    }
+    const reconcileKey = `${activeInbox.sessionKey ?? ''}|${activeInbox.queryKey}|${activeInbox.snapshotCommitVersion}|${commitVersion}`
+    if (lastExhaustedSummaryReconcileKeyRef.current === reconcileKey) {
+      clearSettledOverlappingIntentIfIdle()
+      return
+    }
+    lastExhaustedSummaryReconcileKeyRef.current = reconcileKey
     if (matchesUnresolved) {
       unresolvedManualReconcileRef.current = null
     }
