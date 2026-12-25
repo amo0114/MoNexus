@@ -31,6 +31,7 @@ import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
 import ImConversationRow from './ImConversationRow'
 import InboxFilterSheet from './InboxFilterSheet'
+import { matchesWorkspaceRoutePath, useSupportWorkspace } from './SupportWorkspaceContext'
 import {
   formatUnreadBadge,
   getUnifiedInboxStatusPrefix,
@@ -172,13 +173,7 @@ function isBareSupportPath(pathname: string): boolean {
 }
 
 function matchesActiveRoutePath(activeRoutePath: string | null, itemRoutePath: string): boolean {
-  if (!activeRoutePath) return false
-  if (activeRoutePath === itemRoutePath) return true
-  try {
-    return decodeURIComponent(activeRoutePath) === decodeURIComponent(itemRoutePath)
-  } catch {
-    return false
-  }
+  return matchesWorkspaceRoutePath(activeRoutePath, itemRoutePath)
 }
 
 export interface SupportInboxPanelProps {
@@ -188,6 +183,8 @@ export interface SupportInboxPanelProps {
   activeRoutePath?: string | null
   /** Optional ref registered by SupportWorkspaceLayout so center-pane thread mutations refresh the rail. */
   externalRefreshRef?: MutableRefObject<(() => void) | null>
+  /** Optional ref registered by SupportWorkspaceLayout to trigger foreground inbox recovery reload. */
+  externalRetryRef?: MutableRefObject<(() => void) | null>
   /** Optional ref registered by SupportWorkspaceLayout to synchronously evict a revoked thread row (P1-02). */
   externalRevokeRowRef?: MutableRefObject<((routePath: string, sessionKey: string | null) => void) | null>
   /** Notifies workspace layout when `/api/support/inbox` itself returns 401/403/404 (P1-02). */
@@ -200,11 +197,19 @@ export default function SupportInboxPanel({
   mode = 'page',
   activeRoutePath = null,
   externalRefreshRef,
+  externalRetryRef,
   externalRevokeRowRef,
   onInboxAccessRevoked,
   onInboxRecovered,
 }: SupportInboxPanelProps) {
   const isRail = mode === 'rail'
+  const {
+    isRoutePathRevoked: isWorkspaceRoutePathRevoked,
+    notifyInboxAccessRevoked: workspaceNotifyInboxAccessRevoked,
+    notifyInboxRecovered: workspaceNotifyInboxRecovered,
+  } = useSupportWorkspace()
+  const reportInboxAccessRevoked = onInboxAccessRevoked ?? workspaceNotifyInboxAccessRevoked
+  const reportInboxRecovered = onInboxRecovered ?? workspaceNotifyInboxRecovered
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const ownsInboxUrlParams = !isRail || isBareSupportPath(location.pathname)
@@ -407,14 +412,17 @@ export default function SupportInboxPanel({
     reqSessionKey: string | null,
   ): UnifiedInboxItem[] => {
     const rec = revokedRoutePathsRef.current
-    if (rec.sessionKey !== reqSessionKey || rec.paths.size === 0) return items.slice()
+    const hasLocalRevocations = rec.sessionKey === reqSessionKey && rec.paths.size > 0
     return items.filter((item) => {
-      for (const revokedPath of rec.paths) {
-        if (matchesActiveRoutePath(revokedPath, item.routePath)) return false
+      if (isWorkspaceRoutePathRevoked(item.routePath, reqSessionKey)) return false
+      if (hasLocalRevocations) {
+        for (const revokedPath of rec.paths) {
+          if (matchesActiveRoutePath(revokedPath, item.routePath)) return false
+        }
       }
       return true
     })
-  }, [])
+  }, [isWorkspaceRoutePathRevoked])
 
   const setSearchInput = useCallback((value: string) => {
     setSearchInputState({ sessionKey: getAuthSessionScopeKey(useAuthStore.getState()), value })
@@ -568,8 +576,8 @@ export default function SupportInboxPanel({
     lastExhaustedSummaryReconcileKeyRef.current = null
     setNewActivityState({ sessionKey: reqSessionKey, visible: false })
     setErrorState({ sessionKey: reqSessionKey, message })
-    onInboxAccessRevoked?.({ sessionKey: reqSessionKey, status, message })
-  }, [onInboxAccessRevoked, setBottomSpacerPx])
+    reportInboxAccessRevoked({ sessionKey: reqSessionKey, status, message })
+  }, [reportInboxAccessRevoked, setBottomSpacerPx])
 
   // Capture ALL viewport-intersecting rows right before committing a background refresh while scrolled
   // down so displacing even 4+ top visible rows still anchors cleanly to a surviving visible row (R3-02).
@@ -1268,7 +1276,7 @@ export default function SupportInboxPanel({
         const fgHasUnfetchedTopArrival = hasAnyUnreadDecrease(committedFgPeak, fgFirstPage.unreadSummary)
         syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
-        onInboxRecovered?.(reqSessionKey)
+        reportInboxRecovered(reqSessionKey)
         const nextInboxState: ScopedInboxState = {
           sessionKey: reqSessionKey,
           queryKey: reqQueryKey,
@@ -1540,17 +1548,18 @@ export default function SupportInboxPanel({
           hasMore: combinedHasMore,
         },
       })
+      const visibleReconciledItems = filterOutRevokedItems(reconciled.items, reqSessionKey)
 
       if (anchorSnapshot) {
         if (reconciled.discontinuousReset) {
           setHasNewActivity(true)
         } else {
-          const picked = pickSurvivingScrollAnchor(anchorSnapshot.candidates, prevLatest.items, reconciled.items)
+          const picked = pickSurvivingScrollAnchor(anchorSnapshot.candidates, prevLatest.items, visibleReconciledItems)
           const fallbackCutoffItem = prevLatest.items[anchorSnapshot.candidates[0].oldIndex] ?? null
           if (
             detectNewActivityAboveAnchor(
               prevLatest.items,
-              reconciled.items,
+              visibleReconciledItems,
               picked?.candidate.key ?? null,
               fallbackCutoffItem,
             )
@@ -1564,7 +1573,7 @@ export default function SupportInboxPanel({
       const nextInboxState: ScopedInboxState = {
         sessionKey: reqSessionKey,
         queryKey: reqQueryKey,
-        items: filterOutRevokedItems(reconciled.items, reqSessionKey),
+        items: visibleReconciledItems,
         nextCursor: reconciled.nextCursor,
         hasMore: reconciled.hasMore,
         loadedPages: reconciled.loadedPages,
@@ -1627,7 +1636,7 @@ export default function SupportInboxPanel({
     hasSupportUnreadNonIncreasingSince,
     isSupportUnreadRefreshInFlight,
     isSupportUnreadRequestStale,
-    onInboxRecovered,
+    reportInboxRecovered,
     recordObservedPeakForSnapshot,
     recordUnresolvedManualIntent,
     setBottomSpacerPx,
@@ -2046,6 +2055,10 @@ export default function SupportInboxPanel({
     void useAppStore.getState().refreshSupportUnread()
   }, [])
 
+  const handleForegroundRetry = useCallback(() => {
+    void loadInbox()
+  }, [loadInbox])
+
   useEffect(() => {
     if (!externalRefreshRef) return
     externalRefreshRef.current = handleBuyerSync
@@ -2055,6 +2068,16 @@ export default function SupportInboxPanel({
       }
     }
   }, [externalRefreshRef, handleBuyerSync])
+
+  useEffect(() => {
+    if (!externalRetryRef) return
+    externalRetryRef.current = handleForegroundRetry
+    return () => {
+      if (externalRetryRef.current === handleForegroundRetry) {
+        externalRetryRef.current = null
+      }
+    }
+  }, [externalRetryRef, handleForegroundRetry])
 
   useEffect(() => {
     if (!externalRevokeRowRef) return

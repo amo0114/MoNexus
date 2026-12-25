@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { useIsDesktopViewport, useIsWideDesktopViewport } from '../../hooks/useMediaQuery'
@@ -8,6 +8,7 @@ import { Skeleton } from '../ui/Skeleton'
 import SupportInboxPanel from './SupportInboxPanel'
 import {
   SupportWorkspaceContext,
+  matchesWorkspaceRoutePath,
   type SupportWorkspaceContextValue,
   type WorkspaceAccessRevocation,
 } from './SupportWorkspaceContext'
@@ -59,14 +60,72 @@ export default function SupportWorkspaceLayout() {
   )
 
   const railRefreshRef = useRef<(() => void) | null>(null)
+  const railRetryRef = useRef<(() => void) | null>(null)
   const railRevokeRowRef = useRef<((routePath: string, sessionKey: string | null) => void) | null>(null)
   const revocationSeqRef = useRef(0)
-  const [revocationState, setRevocationState] = useState<WorkspaceAccessRevocation | null>(null)
+  // P1-R2-02: Session-scoped revoked thread paths live on SupportWorkspaceLayout (stays mounted
+  // across `<1024px` <-> `>=1024px` resizes) so remounted inbox rails never resurrect revoked rows.
+  const revokedRoutePathsRef = useRef<{ sessionKey: string | null; paths: Set<string> }>({
+    sessionKey: currentSessionKey,
+    paths: new Set(),
+  })
+  // P1-R2-01: Synchronous workspace revocation ref ensures same-tick or in-flight detail requests
+  // observe inbox revocation immediately, before React commits the follow-up render.
+  const workspaceRevocationRef = useRef<WorkspaceAccessRevocation | null>(null)
+  const [workspaceAuthState, setWorkspaceAuthState] = useState<{
+    revocation: WorkspaceAccessRevocation | null
+    recoverySeq: number
+    recoverySessionKey: string | null
+  }>({
+    revocation: null,
+    recoverySeq: 0,
+    recoverySessionKey: null,
+  })
+
+  if (revokedRoutePathsRef.current.sessionKey !== currentSessionKey) {
+    revokedRoutePathsRef.current = { sessionKey: currentSessionKey, paths: new Set() }
+  }
+  if (
+    workspaceRevocationRef.current
+    && workspaceRevocationRef.current.sessionKey !== currentSessionKey
+  ) {
+    workspaceRevocationRef.current = null
+  }
+
+  useEffect(() => {
+    setWorkspaceAuthState((prev) => {
+      if (
+        (prev.revocation && prev.revocation.sessionKey !== currentSessionKey)
+        || (prev.recoverySessionKey !== null && prev.recoverySessionKey !== currentSessionKey)
+      ) {
+        return { revocation: null, recoverySeq: 0, recoverySessionKey: null }
+      }
+      return prev
+    })
+  }, [currentSessionKey])
 
   const workspaceRevocation =
-    revocationState && revocationState.sessionKey === currentSessionKey
-      ? revocationState
+    workspaceAuthState.revocation && workspaceAuthState.revocation.sessionKey === currentSessionKey
+      ? workspaceAuthState.revocation
       : null
+  const inboxRecoverySeq =
+    workspaceAuthState.recoverySessionKey === currentSessionKey
+      ? workspaceAuthState.recoverySeq
+      : 0
+
+  const isWorkspaceRevokedForSession = useCallback((sessionKey: string | null): boolean => {
+    const rev = workspaceRevocationRef.current
+    return Boolean(rev && rev.scope === 'workspace' && rev.sessionKey === sessionKey)
+  }, [])
+
+  const isRoutePathRevoked = useCallback((routePath: string, sessionKey: string | null): boolean => {
+    const rec = revokedRoutePathsRef.current
+    if (rec.sessionKey !== sessionKey || rec.paths.size === 0) return false
+    for (const revokedPath of rec.paths) {
+      if (matchesWorkspaceRoutePath(revokedPath, routePath)) return true
+    }
+    return false
+  }, [])
 
   const notifyThreadMutated = useCallback(() => {
     railRefreshRef.current?.()
@@ -76,7 +135,31 @@ export default function SupportWorkspaceLayout() {
     routePath: string,
     opts: { sessionKey: string | null; status?: number; message: string },
   ) => {
+    const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
+    if (liveSession !== opts.sessionKey) return
+    if (revokedRoutePathsRef.current.sessionKey !== opts.sessionKey) {
+      revokedRoutePathsRef.current = { sessionKey: opts.sessionKey, paths: new Set([routePath]) }
+    } else {
+      revokedRoutePathsRef.current.paths.add(routePath)
+    }
     railRevokeRowRef.current?.(routePath, opts.sessionKey)
+  }, [])
+
+  const notifyThreadAuthorized = useCallback((routePath: string, sessionKey: string | null) => {
+    const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
+    if (liveSession !== sessionKey) return
+    const rec = revokedRoutePathsRef.current
+    if (rec.sessionKey !== sessionKey || rec.paths.size === 0) return
+    let removed = false
+    for (const revokedPath of Array.from(rec.paths)) {
+      if (matchesWorkspaceRoutePath(revokedPath, routePath)) {
+        rec.paths.delete(revokedPath)
+        removed = true
+      }
+    }
+    if (removed) {
+      railRefreshRef.current?.()
+    }
   }, [])
 
   const handleInboxAccessRevoked = useCallback((opts: {
@@ -84,18 +167,44 @@ export default function SupportWorkspaceLayout() {
     status?: number
     message: string
   }) => {
+    const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
+    if (liveSession !== opts.sessionKey) return
     const nextId = ++revocationSeqRef.current
-    setRevocationState({
+    const nextRevocation: WorkspaceAccessRevocation = {
       id: nextId,
       sessionKey: opts.sessionKey,
       scope: 'workspace',
       status: opts.status,
       message: opts.message,
-    })
+    }
+    workspaceRevocationRef.current = nextRevocation
+    setWorkspaceAuthState((prev) => ({
+      ...prev,
+      revocation: nextRevocation,
+    }))
   }, [])
 
   const handleInboxRecovered = useCallback((sessionKey: string | null) => {
-    setRevocationState((prev) => (prev && prev.sessionKey === sessionKey ? null : prev))
+    const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
+    if (liveSession !== sessionKey) return
+    if (
+      workspaceRevocationRef.current
+      && workspaceRevocationRef.current.sessionKey === sessionKey
+    ) {
+      workspaceRevocationRef.current = null
+    }
+    setWorkspaceAuthState((prev) => {
+      if (!prev.revocation || prev.revocation.sessionKey !== sessionKey) return prev
+      return {
+        revocation: null,
+        recoverySeq: prev.recoverySeq + 1,
+        recoverySessionKey: sessionKey,
+      }
+    })
+  }, [])
+
+  const retryWorkspaceInbox = useCallback(() => {
+    railRetryRef.current?.()
   }, [])
 
   const contextValue = useMemo<SupportWorkspaceContextValue>(() => ({
@@ -103,15 +212,29 @@ export default function SupportWorkspaceLayout() {
     isWideDesktop: inDesktopWorkspace && isWideDesktop,
     activeRoutePath,
     workspaceRevocation,
+    inboxRecoverySeq,
+    isWorkspaceRevokedForSession,
     notifyThreadMutated,
     notifyThreadAccessRevoked,
+    notifyThreadAuthorized,
+    isRoutePathRevoked,
+    notifyInboxAccessRevoked: handleInboxAccessRevoked,
+    notifyInboxRecovered: handleInboxRecovered,
+    retryWorkspaceInbox,
   }), [
     inDesktopWorkspace,
     isWideDesktop,
     activeRoutePath,
     workspaceRevocation,
+    inboxRecoverySeq,
+    isWorkspaceRevokedForSession,
     notifyThreadMutated,
     notifyThreadAccessRevoked,
+    notifyThreadAuthorized,
+    isRoutePathRevoked,
+    handleInboxAccessRevoked,
+    handleInboxRecovered,
+    retryWorkspaceInbox,
   ])
 
   return (
@@ -131,6 +254,7 @@ export default function SupportWorkspaceLayout() {
               mode="rail"
               activeRoutePath={activeRoutePath}
               externalRefreshRef={railRefreshRef}
+              externalRetryRef={railRetryRef}
               externalRevokeRowRef={railRevokeRowRef}
               onInboxAccessRevoked={handleInboxAccessRevoked}
               onInboxRecovered={handleInboxRecovered}

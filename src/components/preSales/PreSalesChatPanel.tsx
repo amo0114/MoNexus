@@ -337,8 +337,14 @@ export interface PreSalesChatPanelProps {
   onThreadActivity?: () => void
   /** Notifies desktop workspace layout when this thread encounters 401/403/404 access revocation (P1-02). */
   onThreadAccessRevoked?: (opts: { sessionKey: string | null; status?: number; message: string }) => void
+  /** Notifies workspace layout when detail load succeeds so any prior path-level revocation can clear. */
+  onThreadAuthorized?: (sessionKey: string | null) => void
   /** Workspace-level access revocation (e.g. inbox 401/403/404) forcing synchronous cache eviction (P1-02). */
   externalAccessRevocation?: WorkspaceAccessRevocation | null
+  /** Synchronous check for active workspace-level revocation (P1-R2-01). */
+  isExternalWorkspaceRevoked?: (sessionKey: string | null) => boolean
+  /** Monotonic counter incremented when a previously active workspace revocation explicitly recovers. */
+  externalRecoverySeq?: number
 }
 
 /**
@@ -375,7 +381,10 @@ export default function PreSalesChatPanel({
   fillWorkspaceHeight = false,
   onThreadActivity,
   onThreadAccessRevoked,
+  onThreadAuthorized,
   externalAccessRevocation = null,
+  isExternalWorkspaceRevoked,
+  externalRecoverySeq = 0,
 }: PreSalesChatPanelProps) {
   const showToast = useAppStore((s) => s.showToast)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
@@ -706,6 +715,7 @@ export default function PreSalesChatPanel({
   ) => {
     visitGenRef.current += 1
     loadReqRef.current += 1
+    lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
     pendingBgSyncReasonRef.current = 'none'
@@ -730,6 +740,17 @@ export default function PreSalesChatPanel({
       onThreadAccessRevoked?.({ sessionKey, status: opts?.status, message })
     }
   }, [onThreadAccessRevoked])
+
+  // P1-02 / P1-R2-01: Track active workspace-level revocation synchronously so subsequent
+  // realtime/visibility syncs and in-flight detail loads never restore chat or advance `/read`
+  // until the workspace inbox explicitly recovers for the same session.
+  const externalAccessRevocationRef = useRef(externalAccessRevocation)
+  externalAccessRevocationRef.current = externalAccessRevocation
+  const isWorkspaceRevoked = useCallback((sessionKey: string | null) => {
+    if (isExternalWorkspaceRevoked?.(sessionKey)) return true
+    const rev = externalAccessRevocationRef.current
+    return Boolean(rev && rev.scope === 'workspace' && rev.sessionKey === sessionKey)
+  }, [isExternalWorkspaceRevoked])
 
   // P1-02: Propagate workspace-level inbox access revocation (401/403/404) synchronously to this panel.
   const handledExternalRevocationIdRef = useRef(0)
@@ -811,6 +832,7 @@ export default function PreSalesChatPanel({
   }, [])
 
   const advanceReadCursorIfVisible = useCallback((targetNo: string, nextDetail: PreSalesBuyerDetail, reqSessionKey: string | null, reqVisitGen: number) => {
+    if (isWorkspaceRevoked(reqSessionKey)) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const maxId = maxMessageIdOf(nextDetail.messages)
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
@@ -849,7 +871,7 @@ export default function PreSalesChatPanel({
           )
         }
       })
-  }, [evictFatal, getActiveScrollContainer, isThreadBottomActuallyVisible, onThreadActivity, refreshSupportUnread])
+  }, [evictFatal, getActiveScrollContainer, isThreadBottomActuallyVisible, isWorkspaceRevoked, onThreadActivity, refreshSupportUnread])
 
   // P1-03: Re-check real 2D read visibility as soon as an occluding drawer/modal unmounts.
   const prevModalOpenRef = useRef(modalOpen)
@@ -918,6 +940,9 @@ export default function PreSalesChatPanel({
     const source = opts?.source ?? 'realtime'
     const reqVisitGen = visitGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    // P1-R2-01: While workspace-level inbox access is revoked for this session, never re-fetch
+    // conversation details or advance `/read` until the inbox explicitly recovers.
+    if (isWorkspaceRevoked(reqSessionKey)) return
     const currentDetail = detailRef.current
     const hasActiveDetail = Boolean(currentDetail && currentDetail.conversationNo === targetNo)
 
@@ -958,6 +983,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     const clearIfOwnedLoad = () => {
       if (inFlightLoadRef.current?.reqId === reqId) {
@@ -975,6 +1001,7 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       commitDetailSnapshot(targetNo, reqSessionKey, fetched, { incremental: isIncremental, fetchStartSeq })
       setErrorState(null)
+      onThreadAuthorized?.(reqSessionKey)
       const bufferedReason = pendingBgSyncReasonRef.current
       if (bufferedReason !== 'none') {
         pendingBgSyncReasonRef.current = 'none'
@@ -1024,28 +1051,56 @@ export default function PreSalesChatPanel({
         }
       }
     }
-  }, [conversationNo, commitDetailSnapshot, evictFatal])
+  }, [conversationNo, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, onThreadAuthorized])
 
   useEffect(() => {
     if (!conversationNo) return
+    if (isWorkspaceRevoked(currentSessionKey)) {
+      const rev = externalAccessRevocationRef.current
+      evictFatal(conversationNo, currentSessionKey, rev?.message ?? '无权查看客服消息列表', {
+        notifyWorkspace: false,
+        status: rev?.status,
+      })
+      return
+    }
     void loadDetail()
-  }, [conversationNo, currentSessionKey, loadDetail])
+  }, [conversationNo, currentSessionKey, loadDetail, isWorkspaceRevoked, evictFatal])
+
+  // P1-R2-01: Reload cleanly only after the workspace inbox explicitly recovers in the same session.
+  const prevRecoveryRef = useRef<{ sessionKey: string | null; conversationNo: string | null; seq: number }>({
+    sessionKey: currentSessionKey,
+    conversationNo,
+    seq: externalRecoverySeq,
+  })
+  useEffect(() => {
+    const prev = prevRecoveryRef.current
+    prevRecoveryRef.current = { sessionKey: currentSessionKey, conversationNo, seq: externalRecoverySeq }
+    if (
+      conversationNo
+      && prev.sessionKey === currentSessionKey
+      && prev.conversationNo === conversationNo
+      && externalRecoverySeq > prev.seq
+      && !isWorkspaceRevoked(currentSessionKey)
+    ) {
+      void loadDetail()
+    }
+  }, [externalRecoverySeq, currentSessionKey, conversationNo, isWorkspaceRevoked, loadDetail])
 
   const triggerIncrementalSync = useCallback(() => {
-    if (!activeConvNoRef.current) return
+    if (!activeConvNoRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     void loadDetail({ background: true, incremental: true, source: 'realtime' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   const triggerRealtimeInvalidation = useCallback(() => {
-    if (!activeConvNoRef.current) return
+    if (!activeConvNoRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     invalidationGenRef.current += 1
     void loadDetail({ background: true, incremental: true, source: 'realtime' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   const triggerDegradedPoll = useCallback(() => {
-    if (!activeConvNoRef.current || reconcilingRef.current) return
+    if (!activeConvNoRef.current || reconcilingRef.current || isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     void loadDetail({ background: true, incremental: true, source: 'poll' })
-  }, [loadDetail])
+  }, [isWorkspaceRevoked, loadDetail])
 
   useNotificationInvalidation('cs.buyer', triggerRealtimeInvalidation)
   useNotificationInvalidation('all.visible', triggerRealtimeInvalidation)
@@ -1765,6 +1820,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
     const isAuthoritativelyClosed = () =>
       Boolean(targetNo && detailRef.current?.conversationNo === targetNo && detailRef.current.status === 'closed')
     const clearDraftIfMatching = (sentBody: string) => {
@@ -1895,6 +1951,7 @@ export default function PreSalesChatPanel({
     ): Promise<
       | { outcome: 'committed' }
       | { outcome: 'closed' }
+      | { outcome: 'revoked' }
       | { outcome: 'unavailable' }
       | { outcome: 'existing_mismatch' }
       | { outcome: 'stale' }
@@ -2017,7 +2074,28 @@ export default function PreSalesChatPanel({
           invalidationGen: invalidationGenRef.current,
           fetchSeq: fetchSeqRef.current,
         }
-      } catch {
+      } catch (err) {
+        // P1-R2-03: For an existing conversation's reconciliation GET, route 401 / permission 403 / 404
+        // into unified fatal eviction (clearing chat, drawer, local uncertain bubble, and left-rail row)
+        // while keeping network / 5xx / EMAIL_VERIFICATION_REQUIRED on idempotent reconciliation retry.
+        if (pendingSend.op === 'message' && pendingSend.conversationNo) {
+          if (!owns()) return { outcome: 'failed' }
+          const errStatus = (err as { response?: { status?: number } })?.response?.status
+          const errCode = getApiErrorCode(err)
+          if (
+            errStatus === 401
+            || errStatus === 404
+            || (errStatus === 403 && errCode !== 'EMAIL_VERIFICATION_REQUIRED')
+          ) {
+            evictFatal(
+              pendingSend.conversationNo,
+              reqSessionKey,
+              getApiErrorMessage(err, errStatus === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+              { status: errStatus },
+            )
+            return { outcome: 'revoked' }
+          }
+        }
         // P1-R10-01: any failed reconciliation (e.g. 503 on entry or detail GET) MUST persist
         // `requiresReconcileBeforeReplay` so scrolling the disclosure banner back into view
         // never bypasses re-verification with a direct POST.
@@ -2062,7 +2140,7 @@ export default function PreSalesChatPanel({
           setSending(false)
           return
         }
-        if (rec.outcome === 'committed' || rec.outcome === 'closed') {
+        if (rec.outcome === 'committed' || rec.outcome === 'closed' || rec.outcome === 'revoked') {
           sendingRef.current = false
           setSending(false)
           return
@@ -2365,7 +2443,7 @@ export default function PreSalesChatPanel({
           setLocalOutgoing(null)
           return
         }
-        if (rec.outcome === 'committed' || rec.outcome === 'closed') return
+        if (rec.outcome === 'committed' || rec.outcome === 'closed' || rec.outcome === 'revoked') return
         if (rec.outcome === 'unavailable') {
           markLocalUncertain('当前售前咨询资格不可用', nextPending.attemptedDisclosureVersions)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
@@ -2414,6 +2492,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setSwitchingProduct(true)
     try {
@@ -2450,7 +2529,7 @@ export default function PreSalesChatPanel({
     } finally {
       if (owns()) setSwitchingProduct(false)
     }
-  }, [candidateProduct, switchingProduct, commitDetailSnapshot, evictFatal, loadDetail, triggerIncrementalSync, onThreadActivity, showToast])
+  }, [candidateProduct, switchingProduct, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, loadDetail, triggerIncrementalSync, onThreadActivity, showToast])
 
   useEffect(() => {
     if (!switchProductActionRef) return
@@ -2472,6 +2551,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setHandoffBusy(true)
     try {
@@ -2511,6 +2591,7 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
 
     setCloseBusy(true)
     setCloseOpen(false)

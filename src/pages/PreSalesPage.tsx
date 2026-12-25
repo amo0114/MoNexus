@@ -112,8 +112,11 @@ export default function PreSalesPage() {
     inDesktopWorkspace,
     isWideDesktop,
     workspaceRevocation,
+    inboxRecoverySeq,
+    isWorkspaceRevokedForSession,
     notifyThreadMutated,
     notifyThreadAccessRevoked,
+    notifyThreadAuthorized,
   } = useSupportWorkspace()
   const isTwoColumnWorkspace = inDesktopWorkspace && !isWideDesktop
   const mobileViewport = useMobileVisualViewportRaw(isMobileViewport)
@@ -368,6 +371,11 @@ export default function PreSalesPage() {
       notifyThreadAccessRevoked(`/pre-sales/${conversationNo}`, opts)
     }
   }, [conversationNo, drawerScopeKey, notifyThreadAccessRevoked])
+  const handleThreadAuthorized = useCallback((sessionKey: string | null) => {
+    if (conversationNo) {
+      notifyThreadAuthorized(`/pre-sales/${conversationNo}`, sessionKey)
+    }
+  }, [conversationNo, notifyThreadAuthorized])
   const showWorkspaceTopBar = inDesktopWorkspace && (!safeReturn.isSupportList || showContextDrawerToggle)
   const panelKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}:${merchantId ?? ''}:${productId ?? ''}`
   const preservedDraftForConversation =
@@ -543,8 +551,11 @@ export default function PreSalesPage() {
               }
               fillWorkspaceHeight={inDesktopWorkspace}
               onThreadActivity={inDesktopWorkspace ? notifyThreadMutated : undefined}
-              onThreadAccessRevoked={inDesktopWorkspace ? handleThreadAccessRevoked : undefined}
-              externalAccessRevocation={inDesktopWorkspace ? workspaceRevocation : null}
+              onThreadAccessRevoked={conversationNo ? handleThreadAccessRevoked : undefined}
+              onThreadAuthorized={conversationNo ? handleThreadAuthorized : undefined}
+              externalAccessRevocation={conversationNo ? workspaceRevocation : null}
+              isExternalWorkspaceRevoked={conversationNo ? isWorkspaceRevokedForSession : undefined}
+              externalRecoverySeq={conversationNo ? inboxRecoverySeq : 0}
               onSyncSnapshotChange={handleSyncSnapshotChange}
               switchProductActionRef={switchProductActionRef}
               onConversationCreated={(created, preservedDraft) => {

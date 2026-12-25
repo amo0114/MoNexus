@@ -186,8 +186,12 @@ export default function SupportTicketPage() {
     inDesktopWorkspace,
     isWideDesktop,
     workspaceRevocation,
+    inboxRecoverySeq,
+    isWorkspaceRevokedForSession,
     notifyThreadMutated,
     notifyThreadAccessRevoked,
+    notifyThreadAuthorized,
+    retryWorkspaceInbox,
   } = useSupportWorkspace()
   const showToast = useAppStore((s) => s.showToast)
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
@@ -236,6 +240,13 @@ export default function SupportTicketPage() {
   const ticketRef = useRef<RequesterTicket | null>(null)
   const mountedRef = useRef(true)
   const handledRevocationIdRef = useRef(0)
+  const workspaceRevocationRef = useRef(workspaceRevocation)
+  workspaceRevocationRef.current = workspaceRevocation
+  const isWorkspaceRevoked = useCallback((sessionKey: string | null) => {
+    if (isWorkspaceRevokedForSession(sessionKey)) return true
+    const rev = workspaceRevocationRef.current
+    return Boolean(rev && rev.scope === 'workspace' && rev.sessionKey === sessionKey)
+  }, [isWorkspaceRevokedForSession])
   currentTicketNoRef.current = ticketNo
 
   useEffect(() => {
@@ -338,6 +349,7 @@ export default function SupportTicketPage() {
   ) => {
     visitGenRef.current += 1
     loadRequestRef.current += 1
+    lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
     latestSnapshotRef.current = null
     ticketRef.current = null
@@ -379,6 +391,7 @@ export default function SupportTicketPage() {
 
   const advanceReadCursor = useCallback((targetNo: string, nextTicket: RequesterTicket, reqSessionKey: string | null, reqVisitGen: number) => {
     if (typeof markTicketRead !== 'function') return
+    if (isWorkspaceRevoked(reqSessionKey)) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     // P1-03: Never advance /read while a modal or context drawer occludes the conversation.
     if (useAppStore.getState().modalDepth > 0) return
@@ -414,7 +427,7 @@ export default function SupportTicketPage() {
           )
         }
       })
-  }, [evictTicketOnAccessError, notifyThreadMutated, refreshSupportUnread])
+  }, [evictTicketOnAccessError, isWorkspaceRevoked, notifyThreadMutated, refreshSupportUnread])
 
   // P1-03: Once an occluding drawer/modal closes, re-evaluate read advancement for the visible thread.
   const prevModalOpenRef = useRef(modalOpen)
@@ -427,11 +440,14 @@ export default function SupportTicketPage() {
   }, [modalOpen, ticketNo, currentSessionKey, advanceReadCursor])
 
   const load = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
+    const reqTicketNo = ticketNo
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    // P1-R2-01: While workspace-level inbox access is revoked for this session, never re-fetch
+    // ticket details or advance `/read` until the inbox explicitly recovers.
+    if (isWorkspaceRevoked(reqSessionKey)) return
     const reqId = ++loadRequestRef.current
     const seq = ++fetchSeqRef.current
-    const reqTicketNo = ticketNo
     const reqVisitGen = visitGenRef.current
-    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
     const current = ticketRef.current
     const afterMessageId = opts?.incremental && current && current.ticketNo === reqTicketNo
@@ -452,6 +468,7 @@ export default function SupportTicketPage() {
         || visitGenRef.current !== reqVisitGen
         || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+        || isWorkspaceRevoked(reqSessionKey)
       ) {
         return
       }
@@ -460,6 +477,7 @@ export default function SupportTicketPage() {
         incremental: Boolean(afterMessageId && afterMessageId > 0),
       })
       setErrorState(null)
+      notifyThreadAuthorized(`/support/${reqTicketNo}`, reqSessionKey)
       advanceReadCursor(reqTicketNo, merged, reqSessionKey, reqVisitGen)
     } catch (err) {
       if (
@@ -491,11 +509,12 @@ export default function SupportTicketPage() {
         })
       }
     }
-  }, [ticketNo, advanceReadCursor, commitTicketSnapshot, evictTicketOnAccessError])
+  }, [ticketNo, advanceReadCursor, commitTicketSnapshot, evictTicketOnAccessError, isWorkspaceRevoked, notifyThreadAuthorized])
 
   const handleBuyerSync = useCallback(() => {
+    if (isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
     void load({ background: true, incremental: true })
-  }, [load])
+  }, [isWorkspaceRevoked, load])
   useNotificationInvalidation('cs.buyer', handleBuyerSync)
   useNotificationInvalidation('all.visible', handleBuyerSync)
   useCsDegradedPolling({
@@ -513,12 +532,43 @@ export default function SupportTicketPage() {
     setBusy(false)
     setTicketState(null)
     setErrorState(null)
+    if (isWorkspaceRevoked(currentSessionKey)) {
+      const rev = workspaceRevocationRef.current
+      evictTicketOnAccessError(
+        ticketNo,
+        currentSessionKey,
+        rev?.status,
+        rev?.message ?? '无权查看客服消息列表',
+        { notifyWorkspace: false },
+      )
+      return () => {
+        visitGenRef.current += 1
+        loadRequestRef.current += 1
+      }
+    }
     void load()
     return () => {
       visitGenRef.current += 1
       loadRequestRef.current += 1
     }
-  }, [load, currentSessionKey])
+  }, [load, ticketNo, currentSessionKey, isWorkspaceRevoked, evictTicketOnAccessError])
+
+  // P1-R2-01: Reload cleanly only after the workspace inbox explicitly recovers in the same session.
+  const prevRecoveryRef = useRef<{ sessionKey: string | null; seq: number }>({
+    sessionKey: currentSessionKey,
+    seq: inboxRecoverySeq,
+  })
+  useEffect(() => {
+    const prev = prevRecoveryRef.current
+    prevRecoveryRef.current = { sessionKey: currentSessionKey, seq: inboxRecoverySeq }
+    if (
+      prev.sessionKey === currentSessionKey
+      && inboxRecoverySeq > prev.seq
+      && !isWorkspaceRevoked(currentSessionKey)
+    ) {
+      void load()
+    }
+  }, [inboxRecoverySeq, currentSessionKey, isWorkspaceRevoked, load])
 
   const isMerchantChannel = ticket?.channel === 'merchant'
   const readWatermarkMessageId = useMemo(
@@ -542,6 +592,7 @@ export default function SupportTicketPage() {
       && visitGenRef.current === reqVisitGen
       && currentTicketNoRef.current === reqTicketNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
     try {
       const key = intent.current.for({
         visitGen: reqVisitGen,
@@ -591,6 +642,7 @@ export default function SupportTicketPage() {
       && visitGenRef.current === reqVisitGen
       && currentTicketNoRef.current === reqTicketNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
     setBusy(true)
     try {
       const updated = await run()
@@ -641,6 +693,11 @@ export default function SupportTicketPage() {
     )
   }
   if (activeError) {
+    const workspaceCurrentlyRevoked = Boolean(
+      workspaceRevocation
+      && workspaceRevocation.scope === 'workspace'
+      && workspaceRevocation.sessionKey === currentSessionKey,
+    )
     return (
       <div
         className={
@@ -649,7 +706,16 @@ export default function SupportTicketPage() {
             : 'card max-w-3xl mx-auto'
         }
       >
-        <ErrorState title="无法打开工单" description={activeError.message} onRetry={() => void load()} testId="support-ticket-error" />
+        <ErrorState
+          title="无法打开工单"
+          description={activeError.message}
+          onRetry={
+            workspaceCurrentlyRevoked
+              ? (inDesktopWorkspace ? retryWorkspaceInbox : undefined)
+              : () => void load()
+          }
+          testId="support-ticket-error"
+        />
       </div>
     )
   }
