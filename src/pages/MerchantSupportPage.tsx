@@ -848,31 +848,33 @@ export default function MerchantSupportPage() {
 
   useEffect(() => {
     if (!self || channel !== 'after_sales') return
+    const activeListRequests = activeListRequestsRef.current
     listFilterGenRef.current += 1
     committedListSeqRef.current = 0
-    activeListRequestsRef.current.clear()
+    activeListRequests.clear()
     dataHasSharedReadonlyRef.current = false
     void load()
     return () => {
       listFilterGenRef.current += 1
       listRequestRef.current += 1
       foregroundListRequestRef.current += 1
-      activeListRequestsRef.current.clear()
+      activeListRequests.clear()
     }
   }, [self, channel, load])
 
   useEffect(() => {
     if (!self || channel !== 'pre_sales') return
+    const activePreSalesRequests = activePreSalesRequestsRef.current
     preSalesFilterGenRef.current += 1
     preSalesCommittedSeqRef.current = 0
-    activePreSalesRequestsRef.current.clear()
+    activePreSalesRequests.clear()
     preSalesHasSharedReadonlyRef.current = false
     void loadPreSales()
     return () => {
       preSalesFilterGenRef.current += 1
       preSalesReqRef.current += 1
       preSalesForegroundReqRef.current += 1
-      activePreSalesRequestsRef.current.clear()
+      activePreSalesRequests.clear()
     }
   }, [self, channel, loadPreSales])
 
@@ -1641,11 +1643,12 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
   meIdRef.current = me?.id ?? null
   const refreshDetailRef = useRef<(opts?: { background?: boolean }) => void>(() => {})
 
+  const forceInternalReply = Boolean(viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote)
   useEffect(() => {
-    if (viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote) {
+    if (forceInternalReply) {
       setInternal(true)
     }
-  }, [viewerAccess?.canReplyPublic, viewerAccess?.canPostInternalNote])
+  }, [forceInternalReply])
 
   const commitPublicReceipt = useCallback(async (publicReceiptMessageId: number) => {
     if (typeof markMemberTicketRead !== 'function') return 'ok' as const
@@ -1843,7 +1846,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
         })
       }
     }
-  }, [ticketNo, accessGenRef, commitTicketSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
+  }, [ticketNo, accessGenRef, liveStrictConfirmGenRef, commitTicketSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
 
   const handleDetailSync = useCallback((opts?: { background?: boolean }) => {
     if (!activeTicketNoRef.current) return

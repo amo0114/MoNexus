@@ -690,7 +690,7 @@ export default function MerchantPreSalesSheet({
         })
       }
     }
-  }, [conversationNo, accessGenRef, commitDetailSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
+  }, [conversationNo, accessGenRef, liveStrictConfirmGenRef, commitDetailSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
 
   useEffect(() => {
     openGenRef.current += 1

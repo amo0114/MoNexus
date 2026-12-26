@@ -340,4 +340,53 @@ describe('AnnouncementCenter Tab Prioritization (NTF-11)', () => {
       unsubSlowSibling()
     }
   })
+
+  it('AC-RT-026: switches from announcements to messages when the last acknowledgement-required announcement is acknowledged while unread messages exist', async () => {
+    useAppStore.setState({ notificationUnreadCount: 1 })
+    getNotifications.mockResolvedValue({ notifications: [], nextCursor: null, hasMore: false })
+    const unacked: PublicAnnouncement = {
+      ...sampleAnnouncement,
+      requireAck: true,
+      acknowledgedAt: null,
+    }
+    const acked: PublicAnnouncement = {
+      ...unacked,
+      acknowledgedAt: new Date().toISOString(),
+      readAt: new Date().toISOString(),
+    }
+
+    const { rerender } = render(
+      <BrowserRouter>
+        <AnnouncementCenter
+          open={true}
+          onOpenChange={vi.fn()}
+          items={[unacked]}
+          unreadCount={1}
+          forceAnnouncementTab={true}
+          onMarkRead={vi.fn().mockResolvedValue(undefined)}
+          onAcknowledge={vi.fn().mockResolvedValue(undefined)}
+        />
+      </BrowserRouter>,
+    )
+
+    expect(screen.getByTestId('notification-center-tab-announcements')).toHaveAttribute('aria-selected', 'true')
+
+    rerender(
+      <BrowserRouter>
+        <AnnouncementCenter
+          open={true}
+          onOpenChange={vi.fn()}
+          items={[acked]}
+          unreadCount={0}
+          forceAnnouncementTab={false}
+          onMarkRead={vi.fn().mockResolvedValue(undefined)}
+          onAcknowledge={vi.fn().mockResolvedValue(undefined)}
+        />
+      </BrowserRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('notification-center-tab-messages')).toHaveAttribute('aria-selected', 'true')
+    })
+  })
 })

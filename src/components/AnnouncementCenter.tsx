@@ -134,22 +134,22 @@ export default function AnnouncementCenter({
     return 'announcements'
   }, [forceAnnouncementTab, notificationUnreadCount])
 
-  const prevOpenForTabRef = useRef(false)
+  const prevTabTriggerRef = useRef<{ open: boolean; forceAnnouncementTab: boolean }>({
+    open: false,
+    forceAnnouncementTab: false,
+  })
   useEffect(() => {
     if (!open) {
-      prevOpenForTabRef.current = false
+      prevTabTriggerRef.current = { open: false, forceAnnouncementTab }
       // P2-01: Closing the dialog invalidates any pending message navigation, so release the
       // message button's disabled state instead of leaving it stuck on reopen.
       setWorkingAction((current) => (current?.kind === 'message' ? null : current))
       return
     }
-    if (!prevOpenForTabRef.current) {
-      prevOpenForTabRef.current = true
+    const prev = prevTabTriggerRef.current
+    prevTabTriggerRef.current = { open: true, forceAnnouncementTab }
+    if (!prev.open || prev.forceAnnouncementTab !== forceAnnouncementTab) {
       setTab(defaultTab)
-      return
-    }
-    if (forceAnnouncementTab) {
-      setTab('announcements')
     }
   }, [open, defaultTab, forceAnnouncementTab])
 

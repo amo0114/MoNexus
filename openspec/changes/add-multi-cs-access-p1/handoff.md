@@ -2,7 +2,7 @@
 
 - Spec / 契约: `openspec/changes/add-multi-cs-access-p1/`（`proposal.md`、`design.md`、`specs/*`、`tasks.md` — R6 获批版）
 - 方案评审线: `[多客服 P1+P2 方案线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3A20a654ed-945d-43b5-8176-0c4dd832df3a)`（R6 `APPROVE`）
-- 代码审查线: `[多客服 P1+P2 审查线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3Amulti-cs-p1-code-review-r1)`（R6 唯一 P2 已闭环，按 Owner 2026-12-26 授权进入 R7 终审至 `APPROVE`）
+- 代码审查线: `[多客服 P1+P2 审查线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3Amulti-cs-p1-code-review-r1)`（R7 `APPROVE` @ `8adae255`；补提极小前端 CI 修复增量进入 R8 快速终审同步至最新 HEAD）
 - 写入负责人: gemini-4-neon (xhigh)（更新时间 2026-12-26）
 - 分支 / worktree: `feat/multi-cs-p1` / `/root/projects/worktrees/feat-multi-cs-p1`
 - Base: `origin/develop@49e4f931bd2c2712ffbb4de9e3db89e60a32fdae`
@@ -43,32 +43,36 @@
 - **R5 复审闭环（commit `9d6679e4`，1 P1 + 1 P2，零 P0）**：
   - **[P1]** `src/utils/notificationMerge.ts` 的 `appendUniqueNotifications` 按服务端 `id` 降序去重合并，确保游标回退后重新加载的页 2+ 同订单客服回复（如 ID 100）始终位于旧订单通知（如 ID 99）之前，`groupNotificationsByOrder` 保留最新客服回复为主卡片并正确导航 `/support/T88`；补齐 `notificationMerge.test.ts` 与真实调度器/路由回归测试 `NotificationsPage.csAccess.test.tsx`。
   - **[P2]** `MerchantSupportPage.tsx` 与 `MerchantPreSalesSheet.tsx` 在拒绝跨代次 `shared_readonly` 快照后的自动重拉，以及无有效快照时被撤权/后台同步触发的重拉失败路径上，均退出加载骨架并展示可重试的 `<ErrorState>`（保留已有合法快照时的后台静默刷新语义），同时修复严格模式二次确认清除已缓存 `shared_readonly` 列表时同步重置 `committedListSeqRef` / `preSalesCommittedSeqRef` 并以 `activeListRequestsRef` / `activePreSalesRequestsRef` 避免并发列表请求耗尽后停留骨架；补齐 6 条双通道列表/详情回归用例。
-- **R6 复审闭环（唯一 P2，零 P0/P1）**：
-  - **[P2]** `src/utils/notificationMerge.ts` 的 `appendUniqueNotifications` 在保留按服务端 `id` 降序合并的同时恢复既有「`history` 优先」去重语义（`if (!byId.has(item.id))`），防止重叠在途的分页响应在 `markAllAsRead` / `markAsRead` 成功后将已确认的 `read` 状态回退为 `unread`；在 `notificationMerge.test.ts` 与 `NotificationsPage.csAccess.test.tsx` 补齐并发回归测试。
+- **R6 复审闭环与 R7 `APPROVE`（commit `8adae255`）**：
+  - **[P2]** `src/utils/notificationMerge.ts` 的 `appendUniqueNotifications` 在保留按服务端 `id` 降序合并的同时恢复既有「`history` 优先」去重语义（`if (!byId.has(item.id))`），防止重叠在途的分页响应在 `markAllAsRead` / `markAsRead` 成功后将已确认的 `read` 状态回退为 `unread`；在 `notificationMerge.test.ts` 与 `NotificationsPage.csAccess.test.tsx` 补齐并发回归测试。Astra R7 给出 **`APPROVE`**。
+- **前端 CI 专项收口**：
+  - 消除本次改动在 `MerchantSupportPage.tsx` 与 `MerchantPreSalesSheet.tsx` 引入的 5 条 `react-hooks/exhaustive-deps` 告警，使 `npm run lint` 回到 64 条告警（`<= 65` 预算，零新增告警）。
+  - 修复 `AnnouncementCenter.tsx` 在必读公告确认完毕（`forceAnnouncementTab: true -> false`）且存在未读消息时自动切换回 `messages` 标签页（满足 `AC-RT-026`），并在 `AnnouncementCenter.test.tsx` 补齐回归用例。
 
 ## 待完成
-- 提交 R6 修复 commit，送固定 Astra 审查线 R7 复审至 `APPROVE`
-- 推送 `feat/multi-cs-p1`、创建 PR（base `develop`，创建时即带 `run-e2e` 标签）、逐项核对 CI 至 `CI OK`
+- 固定 Astra 审查线增量复核最新 HEAD SHA 至 `APPROVE`
+- 核对全量 CI（含 E2E）逐项至 `CI OK`
 - 停下等待 Owner 批准合入 `develop`（不自行合并/发版/部署）
 
 ## 待 Owner 后续知悉（非阻塞）
 1. **独立 P1（售后工单页 `aiDisclosureVersion` 缺 2D 可视区门禁）**：与 Astra 一致确认不纳入本 PR，另立小 `fix/` PR 同步修复 `SupportTicketPage.tsx` 与 `SupportNewPage.tsx`。
 2. **隐私政策法律文本（`privacy` v1.3）**：未改 `privacy` 版本与 AI 告知 v1.2 文案，已在店主开关处提供平台隐私/审计责任告知与二次确认；若后续需补充条款，另起 `privacy` v1.4 变更。
 
-## 验证记录（R6 修复后最新全量结果）
+## 验证记录（最新全量结果）
 | 命令 | 结果（exit code） | 说明 |
 |---|---|---|
 | `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy` | 0 | 全新空库 PG 16.15 全量 173 个迁移部署通过（后端代码自 `493d4fc8` 未改动） |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | 后端 `tsc` + `check:build` 通过 |
+| `npm run lint` | 0 | 0 errors / 64 warnings（`<= 65` 预算，零新增告警） |
 | `npm run build` | 0 | 前端 `tsc -b && vite build` 通过 |
 | `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构测试、架构与 OpenAPI 检查、2/2 迁移安全测试与静态检查全通过 |
 | `openspec validate add-multi-cs-access-p1 --strict && git diff --check origin/develop` | 0 | OpenSpec 严格校验与空白检查通过 |
-| `npm test` | 0 | 329/329 前端测试文件、3,009/3,009 用例全通过（含 `NotificationsPage.csAccess.test.tsx` 6/6、`MerchantCsP1.test.tsx` 21/21、`notificationMerge.test.ts` 3/3） |
+| `npm test` | 0 | 329/329 前端测试文件、3,010/3,010 用例全通过（含 `AnnouncementCenter.test.tsx` 7/7、`NotificationsPage.csAccess.test.tsx` 6/6、`MerchantCsP1.test.tsx` 21/21） |
 | `cs-m1-migrations-and-backup.test.ts` | 0 | 4/4 通过（`493d4fc8` 验证，后端无改动） |
 | 12 套后端客服/工单/通知集成测试（`multi-cs-p1-access-and-duty`、`cs-read-receipts`、`pre-sales-conversations`、`support-merchant-conversations`、`cs-im-list-backend`、`cs-m1-review-fixes`、`cs-realtime-and-auth`、`cs-unified-inbox`、`support-after-sales-ai`、`support-tickets`、`notification-expiry`、`notification-remediation-concurrency`） | 0 | 12/12 文件、79/79 用例全通过（`493d4fc8` 验证，后端无改动） |
 
 ## 未运行 / 无法验证
-- 完整 Playwright E2E 套件（`paid-customer-service.spec.ts`、`support-merchant-conversations.spec.ts`、`notification-realtime.spec.ts` 等）与全量后端非客服域套件未在本地全部重跑，将随 PR 带 `run-e2e` 标签在 GitHub Actions CI 全量执行并逐项核对至 `CI OK`。
+- 完整 Playwright E2E 与后端全量 6 分片交由 GitHub Actions CI（携带 `run-e2e` 标签）验证并逐项核对至 `CI OK`。
 
 ## 下一步
-- 提交 R6 修复 commit，送固定 Astra 代码审查线 R7 复审至 `APPROVE`。
+- 等待最新 HEAD 的 Astra 增量复核 `APPROVE` 与全量 CI `CI OK`，然后停下等待 Owner 批准合入 `develop`。
