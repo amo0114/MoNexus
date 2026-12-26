@@ -813,18 +813,18 @@ export async function reconcileAndPublishShopPresence(
     await deferFailedShopInRedis(merchantId, 5_000, timings).catch((err) => {
       logger.warn({ err, merchantId, trigger: options.trigger }, 'cs presence defer after retry exhaustion failed')
     })
-    const fallbackView = options.viewer
-      ? await readMerchantShopPresence(
+    const fallbackRead = options.viewer
+      ? await readMerchantShopPresenceWithMode(
           { merchantId, userId: options.viewer.userId, isOwner: options.viewer.isOwner },
           timings,
-        )
-      : null
+        ).catch(() => ({ presenceMode: 'degraded' as const, shopPresence: null }))
+      : { presenceMode: 'redis' as const, shopPresence: null }
     return {
       ok: false,
-      presenceMode: fallbackView?.presenceMode ?? 'redis',
+      presenceMode: fallbackRead.presenceMode,
       emitMerchant: false,
       emitBuyer: false,
-      shopPresence: fallbackView,
+      shopPresence: fallbackRead.shopPresence,
     }
   } catch (err) {
     logger.warn({ err, merchantId, trigger: options.trigger }, 'cs presence reconcile degraded')
@@ -881,20 +881,28 @@ export async function readDegradedMerchantShopPresence(
 }
 
 /**
- * Pure passive read for merchant workbench (`GET /presence`, steady-state heartbeat,
- * and `GET /members` enrichment). NEVER writes `digestKey` or consumes `dirtyKey`
- * and NEVER deletes unexpired users absent from the PG snapshot.
+ * Pure passive read returning both the explicit `presenceMode` and the viewer snapshot
+ * (`R2-P2-01`), so callers never lose an explicit `'degraded'` signal even when
+ * `shopPresence` is `null`.
  */
-export async function readMerchantShopPresence(
+export async function readMerchantShopPresenceWithMode(
   viewer: { merchantId: number; userId: number; isOwner: boolean },
   overrides?: Partial<PresenceTimings>,
-): Promise<MerchantShopPresenceView | null> {
+): Promise<{ presenceMode: CsPresenceMode; shopPresence: MerchantShopPresenceView | null }> {
   const timings = resolvePresenceTimings(overrides)
   let pg = await loadShopPresencePgSnapshot(prisma, viewer.merchantId)
-  if (!pg) return null
+  if (!pg) {
+    return {
+      presenceMode: isPresenceRedisEnabled() ? 'redis' : 'disabled',
+      shopPresence: null,
+    }
+  }
 
   if (!isPresenceRedisEnabled()) {
-    return buildMerchantViewFromSnapshot(pg, 'disabled', null, viewer, timings, pg.dbNow)
+    return {
+      presenceMode: 'disabled',
+      shopPresence: buildMerchantViewFromSnapshot(pg, 'disabled', null, viewer, timings, pg.dbNow),
+    }
   }
 
   try {
@@ -932,7 +940,10 @@ export async function readMerchantShopPresence(
       }
     }
     if (read.status !== 'OK') {
-      return buildMerchantViewFromSnapshot(pg, 'degraded', null, viewer, timings, pg.dbNow)
+      return {
+        presenceMode: 'degraded',
+        shopPresence: buildMerchantViewFromSnapshot(pg, 'degraded', null, viewer, timings, pg.dbNow),
+      }
     }
 
     if (read.needsReconcile) {
@@ -945,19 +956,38 @@ export async function readMerchantShopPresence(
     }
 
     const sanitizedCounts = read.counts.map((c) => (c < 0 ? 0 : c))
-    return buildMerchantViewFromSnapshot(
-      pg,
-      'redis',
-      sanitizedCounts,
-      viewer,
-      timings,
-      new Date(read.nowMs || Date.now()),
-    )
+    return {
+      presenceMode: 'redis',
+      shopPresence: buildMerchantViewFromSnapshot(
+        pg,
+        'redis',
+        sanitizedCounts,
+        viewer,
+        timings,
+        new Date(read.nowMs || Date.now()),
+      ),
+    }
   } catch (err) {
     logger.warn({ err, merchantId: viewer.merchantId }, 'readMerchantShopPresence degraded')
     csPresenceEventsTotal.inc({ event: 'read', outcome: 'degraded' })
-    return buildMerchantViewFromSnapshot(pg, 'degraded', null, viewer, timings, pg.dbNow)
+    return {
+      presenceMode: 'degraded',
+      shopPresence: buildMerchantViewFromSnapshot(pg, 'degraded', null, viewer, timings, pg.dbNow),
+    }
   }
+}
+
+/**
+ * Pure passive read for merchant workbench (`GET /presence`, steady-state heartbeat,
+ * and `GET /members` enrichment). NEVER writes `digestKey` or consumes `dirtyKey`
+ * and NEVER deletes unexpired users absent from the PG snapshot.
+ */
+export async function readMerchantShopPresence(
+  viewer: { merchantId: number; userId: number; isOwner: boolean },
+  overrides?: Partial<PresenceTimings>,
+): Promise<MerchantShopPresenceView | null> {
+  const res = await readMerchantShopPresenceWithMode(viewer, overrides)
+  return res.shopPresence
 }
 
 /**

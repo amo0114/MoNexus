@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { config } from '../../config/index.js'
 import { buildDutyTenureKey } from '../../lib/csAccessPolicy.js'
 import {
@@ -11,6 +12,7 @@ import {
 import {
   readDegradedMerchantShopPresence,
   readMerchantShopPresence,
+  readMerchantShopPresenceWithMode,
   reconcileAndPublishShopPresence,
   type MerchantShopPresenceView,
 } from '../../lib/csPresenceSync.js'
@@ -72,6 +74,7 @@ async function rollbackHeartbeatLease(input: {
   sidScope: string
   leaseId: string
   dutyTenureKey: string
+  writeToken: string
 }): Promise<void> {
   try {
     const rollback = await releaseMemberLease({
@@ -80,6 +83,7 @@ async function rollbackHeartbeatLease(input: {
       sidScope: input.sidScope,
       leaseId: input.leaseId,
       expectedTenureKey: input.dutyTenureKey,
+      expectedWriteToken: input.writeToken,
     })
     if (rollback.needsReconcile) {
       void reconcileAndPublishShopPresence(input.merchantId, {
@@ -142,6 +146,9 @@ export async function heartbeatMerchantPresence(
 
   const sidScope = normalizeSidScope(sid)
   const staffIdNum = member.memberRole === 'owner' ? 0 : (member.staffId ?? 0)
+  // Per-heartbeat unique write token so a stalled heartbeat rollback can NEVER delete a newer
+  // concurrent heartbeat's renewed lease on the same (sid, leaseId, tenure) (R2-P1-01).
+  const writeToken = randomBytes(12).toString('hex')
 
   let hbResult
   try {
@@ -153,6 +160,7 @@ export async function heartbeatMerchantPresence(
       tenureKey: dutyTenureKey,
       staffIdNum,
       visibility: input.visibility,
+      writeToken,
     })
   } catch (err) {
     logger.warn({ err, merchantId: member.merchantId, userId: member.userId }, 'presence heartbeat degraded')
@@ -198,6 +206,7 @@ export async function heartbeatMerchantPresence(
       sidScope,
       leaseId: input.leaseId,
       dutyTenureKey,
+      writeToken,
     })
     throw verifyErr
   }
@@ -209,6 +218,7 @@ export async function heartbeatMerchantPresence(
       sidScope,
       leaseId: input.leaseId,
       dutyTenureKey,
+      writeToken,
     })
     if (verified.code === 'SESSION_REVOKED') {
       csPresenceEventsTotal.inc({ event: 'heartbeat', outcome: 'session_revoked' })
@@ -221,30 +231,37 @@ export async function heartbeatMerchantPresence(
   csPresenceEventsTotal.inc({ event: 'heartbeat', outcome: 'ok' })
 
   let shopPresence: MerchantShopPresenceView | null
+  let effectivePresenceMode: CsPresenceMode
   if (hbResult.isEdge) {
     const reconciled = await reconcileAndPublishShopPresence(member.merchantId, {
       trigger: 'presence_online',
       viewer: { userId: member.userId, isOwner: member.memberRole === 'owner' },
     })
     shopPresence = reconciled.shopPresence
+    effectivePresenceMode = reconciled.presenceMode
   } else {
-    shopPresence = await readMerchantShopPresence(viewer)
+    const readRes = await readMerchantShopPresenceWithMode(viewer).catch((err) => {
+      logger.warn({ err, merchantId: member.merchantId, userId: member.userId }, 'steady-state presence read degraded')
+      csPresenceEventsTotal.inc({ event: 'read', outcome: 'degraded' })
+      return { presenceMode: 'degraded' as const, shopPresence: null }
+    })
+    shopPresence = readRes.shopPresence
+    effectivePresenceMode = readRes.presenceMode
+  }
+  if (shopPresence?.presenceMode === 'degraded') {
+    effectivePresenceMode = 'degraded'
+  } else if (shopPresence?.presenceMode === 'disabled') {
+    effectivePresenceMode = 'disabled'
   }
 
-  const effectivePresenceMode: CsPresenceMode =
-    shopPresence?.presenceMode === 'degraded'
-      ? 'degraded'
-      : shopPresence?.presenceMode === 'disabled'
-        ? 'disabled'
-        : 'redis'
-
+  const isRedisHealthy = effectivePresenceMode === 'redis'
   return {
-    ok: effectivePresenceMode === 'redis',
+    ok: isRedisHealthy,
     presenceMode: effectivePresenceMode,
     leaseId: input.leaseId,
     dutyTenureKey,
-    activeLeaseCount: effectivePresenceMode === 'redis' ? hbResult.nextCount : null,
-    leaseExpiresAt: effectivePresenceMode === 'redis' ? new Date(hbResult.expiresAtMs).toISOString() : null,
+    activeLeaseCount: isRedisHealthy ? hbResult.nextCount : null,
+    leaseExpiresAt: isRedisHealthy ? new Date(hbResult.expiresAtMs).toISOString() : null,
     leaseTtlMs: config.csPresence.leaseTtlMs,
     heartbeatIntervalMs: config.csPresence.heartbeatIntervalMs,
     shopPresence,

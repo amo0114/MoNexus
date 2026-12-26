@@ -78,6 +78,8 @@ function readRetryAfterHeader(err: unknown): unknown {
 interface CapturedRequestContext {
   reqSeq: number
   scopeEpoch: number
+  leaseEpoch: number
+  leaseId: string
   scopeKey: string
   sessionKey: string
   expectedTenureKey: string
@@ -129,6 +131,7 @@ export function useMerchantCsPresence({
 
   const mountedRef = useRef(true)
   const scopeEpochRef = useRef(0)
+  const leaseEpochRef = useRef(0)
   const liveScopeKeyRef = useRef<string | null>(scopeKey)
   liveScopeKeyRef.current = scopeKey
   const liveTenureKeyRef = useRef<string | null>(dutyTenureKey)
@@ -139,13 +142,14 @@ export function useMerchantCsPresence({
 
   const requestSeqRef = useRef(0)
   const lastCommittedSeqRef = useRef(0)
-  const inFlightCountRef = useRef(0)
-  const heartbeatInFlightRef = useRef(false)
+  const inFlightHeartbeatSeqsRef = useRef<Set<number>>(new Set())
+  const inFlightSnapshotSeqsRef = useRef<Set<number>>(new Set())
   const lastHeartbeatFinishedAtRef = useRef(0)
 
   const heartbeatIntervalMsRef = useRef(DEFAULT_HEARTBEAT_INTERVAL_MS)
   const leaseTtlMsRef = useRef(DEFAULT_LEASE_TTL_MS)
   const backoffUntilMsRef = useRef(0)
+  const backoffMinReqSeqRef = useRef(0)
   const consecutive429Ref = useRef(0)
   const stoppedForScopeRef = useRef(false)
   const timerRef = useRef<number | null>(null)
@@ -165,7 +169,9 @@ export function useMerchantCsPresence({
   const isCapturedContextStillValid = useCallback((captured: CapturedRequestContext): boolean => {
     if (!mountedRef.current) return false
     if (scopeEpochRef.current !== captured.scopeEpoch) return false
+    if (leaseEpochRef.current !== captured.leaseEpoch) return false
     if (liveScopeKeyRef.current !== captured.scopeKey) return false
+    if (leaseIdRef.current !== captured.leaseId) return false
     const liveAuthState = useAuthStore.getState()
     if (getAuthSessionScopeKey(liveAuthState) !== captured.sessionKey) return false
     if (
@@ -249,9 +255,14 @@ export function useMerchantCsPresence({
           heartbeatIntervalMsRef.current * Math.pow(2, consecutive429Ref.current),
         )
       }
-      backoffUntilMsRef.current = Date.now() + delayMs
+      // R2-P1-03: never shorten an existing active backoff window, and latch the newest
+      // already-issued reqSeq so pre-existing in-flight 200s cannot clear the 429 window.
+      const now = Date.now()
+      const nextBackoffUntil = Math.max(backoffUntilMsRef.current, now + delayMs)
+      backoffUntilMsRef.current = nextBackoffUntil
+      backoffMinReqSeqRef.current = Math.max(backoffMinReqSeqRef.current, requestSeqRef.current)
       setRateLimitedScope(captured.scopeKey)
-      scheduleNextTimer(delayMs)
+      scheduleNextTimer(Math.max(0, nextBackoffUntil - now))
       return
     }
     setNetworkErrorScope(captured.scopeKey)
@@ -273,7 +284,7 @@ export function useMerchantCsPresence({
       return
     }
     if (
-      heartbeatInFlightRef.current
+      inFlightHeartbeatSeqsRef.current.size > 0
       && (reason === 'timer' || reason === 'visibility' || reason === 'all_visible')
     ) {
       return
@@ -289,16 +300,18 @@ export function useMerchantCsPresence({
     const currentSessionKey = getAuthSessionScopeKey(authState)
     if (!currentSessionKey) return
 
+    const activeLeaseId = leaseIdRef.current
     const captured: CapturedRequestContext = {
       reqSeq: ++requestSeqRef.current,
       scopeEpoch: scopeEpochRef.current,
+      leaseEpoch: leaseEpochRef.current,
+      leaseId: activeLeaseId,
       scopeKey: currentScopeKey,
       sessionKey: currentSessionKey,
       expectedTenureKey: currentTenureKey,
       expectedUserId: authState.user?.id ?? null,
       authContext: getAuthSessionContext(authState),
     }
-    const activeLeaseId = leaseIdRef.current
     const visibility: 'visible' | 'hidden' =
       typeof document !== 'undefined' && document.visibilityState === 'hidden'
         ? 'hidden'
@@ -306,8 +319,7 @@ export function useMerchantCsPresence({
 
     if (typeof heartbeatMerchantPresence !== 'function') return
 
-    inFlightCountRef.current += 1
-    heartbeatInFlightRef.current = true
+    inFlightHeartbeatSeqsRef.current.add(captured.reqSeq)
     hasHeartbeatedLeaseIdRef.current = activeLeaseId
 
     try {
@@ -344,9 +356,16 @@ export function useMerchantCsPresence({
       lastHeartbeatFinishedAtRef.current = Date.now()
       heartbeatIntervalMsRef.current = res.heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS
       leaseTtlMsRef.current = res.leaseTtlMs || DEFAULT_LEASE_TTL_MS
-      backoffUntilMsRef.current = 0
-      consecutive429Ref.current = 0
-      setRateLimitedScope(null)
+      // R2-P1-03: only a fresh request issued AFTER an active 429 backoff expires may clear it.
+      if (
+        captured.reqSeq > backoffMinReqSeqRef.current
+        && Date.now() >= backoffUntilMsRef.current
+      ) {
+        backoffUntilMsRef.current = 0
+        backoffMinReqSeqRef.current = 0
+        consecutive429Ref.current = 0
+        setRateLimitedScope(null)
+      }
 
       if (res.presenceMode === 'disabled') {
         if (res.shopPresence) {
@@ -372,8 +391,7 @@ export function useMerchantCsPresence({
     } catch (err) {
       handleRequestFailure(err, captured, true)
     } finally {
-      inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1)
-      heartbeatInFlightRef.current = false
+      inFlightHeartbeatSeqsRef.current.delete(captured.reqSeq)
     }
   }, [clearScheduledTimer, handleRequestFailure, isCapturedContextStillValid, scheduleNextTimer])
 
@@ -390,7 +408,7 @@ export function useMerchantCsPresence({
       return
     }
     if (reason === 'cs_merchant') {
-      if (inFlightCountRef.current > 0) return
+      if (inFlightHeartbeatSeqsRef.current.size + inFlightSnapshotSeqsRef.current.size > 0) return
       if (now - lastHeartbeatFinishedAtRef.current < MERCHANT_SYNC_COALESCE_GAP_MS) return
     }
 
@@ -401,6 +419,8 @@ export function useMerchantCsPresence({
     const captured: CapturedRequestContext = {
       reqSeq: ++requestSeqRef.current,
       scopeEpoch: scopeEpochRef.current,
+      leaseEpoch: leaseEpochRef.current,
+      leaseId: leaseIdRef.current,
       scopeKey: currentScopeKey,
       sessionKey: currentSessionKey,
       expectedTenureKey: currentTenureKey,
@@ -410,7 +430,7 @@ export function useMerchantCsPresence({
 
     if (typeof getMerchantPresence !== 'function') return
 
-    inFlightCountRef.current += 1
+    inFlightSnapshotSeqsRef.current.add(captured.reqSeq)
     try {
       const res = await getMerchantPresence()
       if (!isCapturedContextStillValid(captured)) return
@@ -430,9 +450,15 @@ export function useMerchantCsPresence({
       lastCommittedSeqRef.current = captured.reqSeq
       heartbeatIntervalMsRef.current = res.heartbeatIntervalMs || heartbeatIntervalMsRef.current
       leaseTtlMsRef.current = res.leaseTtlMs || leaseTtlMsRef.current
-      backoffUntilMsRef.current = 0
-      consecutive429Ref.current = 0
-      setRateLimitedScope(null)
+      if (
+        captured.reqSeq > backoffMinReqSeqRef.current
+        && Date.now() >= backoffUntilMsRef.current
+      ) {
+        backoffUntilMsRef.current = 0
+        backoffMinReqSeqRef.current = 0
+        consecutive429Ref.current = 0
+        setRateLimitedScope(null)
+      }
       setNetworkErrorScope(null)
       setPresenceState({ scopeKey: captured.scopeKey, data: res })
       if (res.presenceMode === 'disabled') {
@@ -442,7 +468,7 @@ export function useMerchantCsPresence({
     } catch (err) {
       handleRequestFailure(err, captured, false)
     } finally {
-      inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1)
+      inFlightSnapshotSeqsRef.current.delete(captured.reqSeq)
     }
   }, [clearScheduledTimer, handleRequestFailure, isCapturedContextStillValid])
 
@@ -466,10 +492,14 @@ export function useMerchantCsPresence({
   // session/merchant/tenure change, bind visibility/BFCache/pagehide handlers.
   useEffect(() => {
     scopeEpochRef.current += 1
+    leaseEpochRef.current += 1
     clearScheduledTimer()
     lastCommittedSeqRef.current = 0
     backoffUntilMsRef.current = 0
+    backoffMinReqSeqRef.current = 0
     consecutive429Ref.current = 0
+    inFlightHeartbeatSeqsRef.current.clear()
+    inFlightSnapshotSeqsRef.current.clear()
     lastHeartbeatFinishedAtRef.current = 0
     stoppedForScopeRef.current = false
     setPresenceState(null)
@@ -526,6 +556,12 @@ export function useMerchantCsPresence({
     const onPageShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return
       if (!mountedRef.current || liveScopeKeyRef.current !== scopeKey || stoppedForScopeRef.current) return
+      // R2-P1-04: invalidate pre-BFCache in-flight requests (success, 401/403/409, and finally)
+      // while preserving any active 429 backoff deadline across the rotation.
+      leaseEpochRef.current += 1
+      clearScheduledTimer()
+      inFlightHeartbeatSeqsRef.current.clear()
+      inFlightSnapshotSeqsRef.current.clear()
       const rotated = generatePresenceLeaseId()
       leaseIdRef.current = rotated
       hasHeartbeatedLeaseIdRef.current = null
@@ -533,6 +569,8 @@ export function useMerchantCsPresence({
       setLeaseIdState(rotated)
       if (Date.now() >= backoffUntilMsRef.current) {
         void sendHeartbeatRef.current('bfcache')
+      } else {
+        scheduleNextTimer()
       }
     }
 

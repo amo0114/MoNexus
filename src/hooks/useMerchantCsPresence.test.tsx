@@ -637,4 +637,174 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     expect(result.current.shopPresence?.self.dutyTenureKey).toBe('m:1:owner')
     expect(onTenureConflict).toHaveBeenCalledTimes(2)
   })
+
+  it('R2-P1-03: pre-429 in-flight newer 200 NEVER clears 600s backoff and shorter concurrent 429 NEVER shrinks window', async () => {
+    const reqA = deferred<MerchantPresenceHeartbeatResponse>()
+    const reqB = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockReturnValueOnce(reqA.promise)
+      .mockReturnValueOnce(reqB.promise)
+
+    const { result } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+    // Issue concurrent B BEFORE A receives 429
+    act(() => {
+      result.current.triggerHeartbeat()
+    })
+    const leaseB = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
+
+    // A (older seq=1) receives 429 Retry-After: 600 FIRST
+    reqA.reject({ response: { status: 429, headers: { 'retry-after': '600' } } })
+    await flushMicrotasks()
+    expect(result.current.rateLimited).toBe(true)
+
+    // B (newer seq=2, already in-flight BEFORE 429) resolves 200 -> MUST NOT clear 429 or arm 45s timer!
+    reqB.resolve(makeHeartbeatRes(leaseB, { shopStatus: 'human_online' }))
+    await flushMicrotasks()
+    expect(result.current.rateLimited).toBe(true)
+
+    // Advancing 45s MUST NOT send a 3rd heartbeat!
+    await act(async () => {
+      vi.advanceTimersByTime(45_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+
+    // Advancing to 599s still sends ZERO heartbeats
+    await act(async () => {
+      vi.advanceTimersByTime(554_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+
+    // At 600s, fresh request #3 fires, succeeds, and clears rateLimited!
+    apiMocks.heartbeatMerchantPresence.mockImplementationOnce(async (input: { leaseId: string }) =>
+      makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(1_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(3)
+    expect(result.current.rateLimited).toBe(false)
+
+    // Concurrent 429s: 600s followed by 30s MUST keep the full 600s window!
+    const c1 = deferred<MerchantPresenceHeartbeatResponse>()
+    const c2 = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockReturnValueOnce(c1.promise)
+      .mockReturnValueOnce(c2.promise)
+    act(() => {
+      result.current.triggerHeartbeat()
+      result.current.triggerHeartbeat()
+    })
+    c1.reject({ response: { status: 429, headers: { 'retry-after': '600' } } })
+    await flushMicrotasks()
+    c2.reject({ response: { status: 429, headers: { 'retry-after': '30' } } })
+    await flushMicrotasks()
+    await act(async () => {
+      vi.advanceTimersByTime(60_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(5)
+  })
+
+  it('R2-P1-04: BFCache lease rotation invalidates pre-rotation 200 and 401 while preserving active 429 backoff', async () => {
+    // (a) Old pre-BFCache 200 returning before new rotated heartbeat resolves MUST NOT commit stale state
+    const oldHb200 = deferred<MerchantPresenceHeartbeatResponse>()
+    const newHb200 = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockReturnValueOnce(oldHb200.promise)
+      .mockReturnValueOnce(newHb200.promise)
+
+    const { result, unmount } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+    const oldLease = apiMocks.heartbeatMerchantPresence.mock.calls[0][0].leaseId
+
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'))
+      const evt = new Event('pageshow') as PageTransitionEvent
+      Object.defineProperty(evt, 'persisted', { value: true })
+      window.dispatchEvent(evt)
+    })
+    const newLease = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
+    expect(newLease).not.toBe(oldLease)
+
+    oldHb200.resolve(makeHeartbeatRes(oldLease, { shopStatus: 'human_online' }))
+    await flushMicrotasks()
+    // Pre-BFCache snapshot MUST be ignored!
+    expect(result.current.shopPresence).toBeNull()
+
+    newHb200.resolve(makeHeartbeatRes(newLease, { shopStatus: 'human_away' }))
+    await flushMicrotasks()
+    expect(result.current.shopPresence?.shopStatus).toBe('human_away')
+    unmount()
+
+    // (b) Old pre-BFCache 401 returning before new rotated heartbeat resolves MUST NOT permanently stop renewals
+    apiMocks.heartbeatMerchantPresence.mockReset()
+    const oldHb401 = deferred<MerchantPresenceHeartbeatResponse>()
+    const newHbOk = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockReturnValueOnce(oldHb401.promise)
+      .mockReturnValueOnce(newHbOk.promise)
+      .mockImplementationOnce(async (input: { leaseId: string }) =>
+        makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
+      )
+
+    const { result: res2, unmount: unmount2 } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'))
+      const evt = new Event('pageshow') as PageTransitionEvent
+      Object.defineProperty(evt, 'persisted', { value: true })
+      window.dispatchEvent(evt)
+    })
+    const lease2 = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
+
+    oldHb401.reject({ response: { status: 401, data: { error: { code: 'UNAUTHORIZED' } } } })
+    await flushMicrotasks()
+    newHbOk.resolve(makeHeartbeatRes(lease2, { shopStatus: 'human_online' }))
+    await flushMicrotasks()
+    expect(res2.current.shopPresence?.shopStatus).toBe('human_online')
+
+    // Advancing 45s MUST fire heartbeat #3 (not permanently stopped by pre-BFCache 401)!
+    await act(async () => {
+      vi.advanceTimersByTime(45_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(3)
+    unmount2()
+
+    // (c) BFCache restore during an active 600s 429 backoff preserves the remaining backoff deadline!
+    apiMocks.heartbeatMerchantPresence.mockReset()
+    apiMocks.heartbeatMerchantPresence
+      .mockRejectedValueOnce({ response: { status: 429, headers: { 'retry-after': '600' } } })
+      .mockImplementationOnce(async (input: { leaseId: string }) =>
+        makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
+      )
+    const { result: res3 } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+    await flushMicrotasks()
+    expect(res3.current.rateLimited).toBe(true)
+
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+      window.dispatchEvent(new Event('pagehide'))
+      const evt = new Event('pageshow') as PageTransitionEvent
+      Object.defineProperty(evt, 'persisted', { value: true })
+      window.dispatchEvent(evt)
+    })
+    await flushMicrotasks()
+    // No immediate BFCache heartbeat during active 429 backoff!
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(589_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(1_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+    expect(res3.current.rateLimited).toBe(false)
+  })
 })

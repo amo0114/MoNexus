@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { config } from '../config/index.js'
 import type { CsDutyStatus } from './csAccessPolicy.js'
 import { isRedisConfigured, runRedisCommandWithTimeout } from './redis.js'
@@ -458,6 +459,7 @@ local seqTtlMs = tonumber(ARGV[13])
 local dirtyTtlMs = tonumber(ARGV[14])
 local digestTtlMs = tonumber(ARGV[15])
 local hashBase = ARGV[16]
+local writeToken = ARGV[17] or ''
 
 local nowMs = redisNowMs()
 
@@ -514,7 +516,7 @@ end
 
 local expiresAtMs = nowMs + ttlMs
 redis.call('ZADD', leasesKey, expiresAtMs, compositeId)
-redis.call('HSET', metaKey, compositeId, tenureKey .. '|' .. tostring(staffIdNum) .. '|' .. sidScope .. '|' .. visibility)
+redis.call('HSET', metaKey, compositeId, tenureKey .. '|' .. tostring(staffIdNum) .. '|' .. sidScope .. '|' .. visibility .. '|' .. writeToken)
 
 local nextCount = recomputeMemberIndex(
   leasesKey, metaKey, shopUsersKey, userShopsKey,
@@ -559,6 +561,7 @@ local seqTtlMs = tonumber(ARGV[7])
 local dirtyTtlMs = tonumber(ARGV[8])
 local digestTtlMs = tonumber(ARGV[9])
 local hashBase = ARGV[10]
+local expectedWriteToken = ARGV[11] or ''
 
 local nowMs = redisNowMs()
 
@@ -582,7 +585,13 @@ local existingMeta = redis.call('HGET', metaKey, compositeId)
 if existingMeta ~= false then
   local mTenure = string.match(existingMeta, '^([^|]+)|')
   if mTenure ~= expectedTenureKey then
-    return {'MISMATCH', 0, prevCount, prevCount, liveSeq}
+    return {'MISMATCH', 0, prevCount, prevCount, liveSeq, 0}
+  end
+  if expectedWriteToken ~= '' then
+    local mWriteToken = string.match(existingMeta, '^[^|]+|[^|]+|[^|]+|[^|]+|([^|]*)$')
+    if mWriteToken ~= expectedWriteToken then
+      return {'TOKEN_MISMATCH', 0, prevCount, prevCount, liveSeq, 0}
+    end
   end
 end
 
@@ -597,6 +606,7 @@ local nextCount = recomputeMemberIndex(
 refreshExistingDigestAndSeqTtl(digestKey, seqKey, digestTtlMs, seqTtlMs)
 
 local wentOffline = (hadEntryBefore and nextCount == 0)
+local selfNaturalExpiry = (hadEntryBefore and prevCount == 0 and nextCount == 0)
 local overdueOrphan = (
   initialActiveScore ~= false
   and tonumber(initialActiveScore) <= nowMs
@@ -606,7 +616,7 @@ local overdueOrphan = (
 local needsReconcile = (wentOffline or prunedOther > 0 or overdueOrphan)
 if needsReconcile then
   local coldHint = (wentOffline and prunedOther == 0 and not overdueOrphan)
-    and ((prunedSelfExpired > 0 and prevCount == 0) and ('LP:' .. userId) or ('LF:' .. userId))
+    and (selfNaturalExpiry and ('LP:' .. userId) or ('LF:' .. userId))
     or 'MULTI'
   liveSeq = markDirty(
     seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
@@ -700,16 +710,17 @@ if mode == 'revoke_tenure' then
     leasesKey, metaKey, shopUsersKey, userShopsKey,
     merchantId, userId, nowMs, leaseKeyTtlMs, userShopsTtlMs
   )
-  -- P1-02: if any other colleague expired concurrently (prunedOther > 0) or an overdue orphan
-  -- was detected, forbid merchant recipient deduction.
+  -- P1-02 + R2-P1-02: if any colleague expired concurrently, an overdue orphan was detected,
+  -- or this member's own leases had already naturally expired before revocation, forbid recipient deduction.
+  local selfNaturalExpiry = (hadEntryBefore and prevCount == 0 and nextCount == 0)
   local overdueOrphan = (
     initialActiveScore ~= false
     and tonumber(initialActiveScore) <= nowMs
     and (tonumber(redis.call('ZCARD', shopUsersKey)) or 0) == 0
     and redis.call('EXISTS', dirtyKey) == 0
   )
-  local effectiveForceFull = (newForceFull == 1 or prunedOther > 0 or overdueOrphan) and 1 or 0
-  local coldHint = (prunedOther == 0 and not overdueOrphan and nextCount == 0 and prunedSelfExpired == 0)
+  local effectiveForceFull = (newForceFull == 1 or prunedOther > 0 or overdueOrphan or selfNaturalExpiry) and 1 or 0
+  local coldHint = (prunedOther == 0 and not overdueOrphan and nextCount == 0 and not selfNaturalExpiry and prunedSelfExpired == 0)
     and ('MR:' .. tostring(revokedStaffIdNum) .. ':' .. prevDutyStatus .. ':' .. (removedMatching > 0 and '1' or '0'))
     or 'MULTI'
   liveSeq = markDirty(
@@ -777,6 +788,7 @@ elseif mode == 'sessions' then
     merchantId, userId, nowMs, leaseKeyTtlMs, userShopsTtlMs
   )
   local wentOffline = (hadEntryBefore and nextCount == 0)
+  local selfNaturalExpiry = (hadEntryBefore and prevCount == 0 and nextCount == 0)
   local overdueOrphan = (
     initialActiveScore ~= false
     and tonumber(initialActiveScore) <= nowMs
@@ -784,10 +796,12 @@ elseif mode == 'sessions' then
     and redis.call('EXISTS', dirtyKey) == 0
   )
   if wentOffline or prunedOther > 0 or overdueOrphan then
-    -- P1-02: if any colleague expired concurrently or an overdue orphan was detected, force full merchant sync.
-    local effectiveForceFull = (newForceFull == 1 or prunedOther > 0 or overdueOrphan) and 1 or 0
+    -- P1-02 + R2-P1-02: if any colleague expired concurrently, an overdue orphan was detected,
+    -- or this user's own leases had already naturally expired before session revocation,
+    -- force full merchant sync so independent natural expiry is never deducted.
+    local effectiveForceFull = (newForceFull == 1 or prunedOther > 0 or overdueOrphan or selfNaturalExpiry) and 1 or 0
     local coldHint = (effectiveForceFull == 1 and wentOffline and prunedOther == 0 and not overdueOrphan)
-      and ((prunedSelfExpired > 0 and prevCount == 0) and ('LP:' .. userId) or ('LF:' .. userId))
+      and (selfNaturalExpiry and ('LP:' .. userId) or ('LF:' .. userId))
       or 'MULTI'
     liveSeq = markDirty(
       seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
@@ -1251,12 +1265,16 @@ export async function heartbeatMemberLease(
     tenureKey: string
     staffIdNum: number
     visibility: PresenceVisibility
+    writeToken?: string
   },
   overrides?: Partial<PresenceTimings>,
 ): Promise<HeartbeatLeaseResult> {
   const timings = resolvePresenceTimings(overrides)
   const keys = presenceKeys(input.merchantId, input.userId)
   const compositeId = `${input.sidScope}:${input.leaseId}`
+  const writeToken = input.writeToken && input.writeToken.length > 0
+    ? input.writeToken
+    : randomBytes(12).toString('hex')
   const raw = (await runRedisCommandWithTimeout('cs_presence_heartbeat', (client) =>
     client.eval(
       HEARTBEAT_LEASE_LUA,
@@ -1287,6 +1305,7 @@ export async function heartbeatMemberLease(
       String(timings.dirtyTtlMs),
       String(timings.digestTtlMs),
       keys.base,
+      writeToken,
     ),
   )) as unknown[]
 
@@ -1320,6 +1339,7 @@ export async function releaseMemberLease(
     sidScope: string
     leaseId: string
     expectedTenureKey: string
+    expectedWriteToken?: string
   },
   overrides?: Partial<PresenceTimings>,
 ): Promise<ReleaseLeaseResult> {
@@ -1348,11 +1368,12 @@ export async function releaseMemberLease(
       String(timings.dirtyTtlMs),
       String(timings.digestTtlMs),
       keys.base,
+      input.expectedWriteToken ?? '',
     ),
   )) as unknown[]
 
   const code = String(raw?.[0] ?? '')
-  if (code === 'MISMATCH') {
+  if (code === 'MISMATCH' || code === 'TOKEN_MISMATCH') {
     return {
       status: 'MISMATCH',
       released: false,
