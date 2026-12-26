@@ -1975,7 +1975,19 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
         return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, totalUnread: 0 } })
       }
       if (path === '/api/merchant-support/self') {
-        return route.fulfill({ json: { merchantId: 10, merchantName: '示例店铺', memberRole: 'owner', canWrite: true } })
+        return route.fulfill({
+          json: {
+            merchantId: 10,
+            merchantName: '示例店铺',
+            memberRole: 'owner',
+            canWrite: true,
+            canManageTeamPolicy: true,
+            sharedReadEnabled: false,
+            dutyStatus: 'active',
+            dutyStatusVersion: 1,
+            dutyTenureKey: 'm:10:owner',
+          },
+        })
       }
       if (path === '/api/merchant-support/customer-service/summary') {
         return route.fulfill({ json: null })
@@ -2024,6 +2036,7 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
       if (path === `/api/merchant-support/tickets/${ticketNo}` && req.method() === 'GET') {
         return route.fulfill({
           json: {
+            accessState: 'full',
             ticketNo,
             category: 'delivery',
             subject: '商家售后外层让权验证',
@@ -2048,6 +2061,22 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
             claimedAt: null,
             claimExpiresAt: null,
             receptionStatus: 'waiting_human',
+            viewerAccess: {
+              mode: 'owner_handler',
+              sharedReadEnabled: false,
+              canReadFullText: true,
+              canClaim: true,
+              canRelease: false,
+              canTakeover: false,
+              canReplyPublic: true,
+              canPostInternalNote: true,
+              canAssign: true,
+              canResolve: true,
+              canClose: true,
+              canEscalate: true,
+              canEmitPublicReceipt: true,
+              publicReceiptEpoch: 'unclaimed:owner:10:0',
+            } satisfies import('../src/types/support').ViewerAccess,
             createdAt: '2026-12-23T09:00:00.000Z',
             lastActivityAt: '2026-12-23T09:11:00.000Z',
             resolvedAt: null,
@@ -2110,6 +2139,7 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
       if (path === `/api/merchant-support/pre-sales/${convNo}` && req.method() === 'GET') {
         return route.fulfill({
           json: {
+            accessState: 'full',
             conversationNo: convNo,
             merchantId: 10,
             merchantName: '示例店铺',
@@ -2126,6 +2156,22 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
             claimedBy: null,
             claimedAt: null,
             claimExpiresAt: null,
+            viewerAccess: {
+              mode: 'owner_handler',
+              sharedReadEnabled: false,
+              canReadFullText: true,
+              canClaim: true,
+              canRelease: false,
+              canTakeover: false,
+              canReplyPublic: true,
+              canPostInternalNote: false,
+              canAssign: false,
+              canResolve: false,
+              canClose: true,
+              canEscalate: false,
+              canEmitPublicReceipt: true,
+              publicReceiptEpoch: 'unclaimed:owner:10:0',
+            } satisfies import('../src/types/support').ViewerAccess,
             serviceHoursText: '每日 09:00-23:00',
             unreadCount: 0,
             lastActivityAt: '2026-12-23T08:11:00.000Z',
@@ -3039,7 +3085,19 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
         return route.fulfill({ json: { preSalesUnread: 120, afterSalesUnread: 2, platformTicketUnread: 0, totalUnread: 122 } })
       }
       if (p === '/api/merchant-support/self') {
-        return route.fulfill({ json: { merchantId: 88, merchantName: '星河严选', memberRole: 'owner', canWrite: true } })
+        return route.fulfill({
+          json: {
+            merchantId: 88,
+            merchantName: '星河严选',
+            memberRole: 'owner',
+            canWrite: true,
+            canManageTeamPolicy: true,
+            sharedReadEnabled: false,
+            dutyStatus: 'active',
+            dutyStatusVersion: 1,
+            dutyTenureKey: 'm:88:owner',
+          },
+        })
       }
       if (p === '/api/merchant-support/unread-summary') {
         return route.fulfill({ json: { preSalesUnread: 1, afterSalesUnread: 1, totalUnread: 2 } })
@@ -3057,6 +3115,7 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       if (p === `/api/merchant-support/pre-sales/${convNo}` && req.method() === 'GET') {
         return route.fulfill({
           json: {
+            accessState: 'full',
             conversationNo: convNo,
             merchantId: 88,
             merchantName: '星河严选',
@@ -3073,6 +3132,22 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
             claimedBy: null,
             claimedAt: null,
             claimExpiresAt: null,
+            viewerAccess: {
+              mode: 'owner_handler',
+              sharedReadEnabled: false,
+              canReadFullText: true,
+              canClaim: true,
+              canRelease: false,
+              canTakeover: false,
+              canReplyPublic: true,
+              canPostInternalNote: false,
+              canAssign: false,
+              canResolve: false,
+              canClose: true,
+              canEscalate: false,
+              canEmitPublicReceipt: true,
+              publicReceiptEpoch: 'unclaimed:owner:88:0',
+            } satisfies import('../src/types/support').ViewerAccess,
             serviceHoursText: null,
             unreadCount: 1,
             lastActivityAt: '2026-12-24T01:17:00.000Z',
@@ -3098,6 +3173,7 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
       if (p === `/api/merchant-support/tickets/${ticketNo}` && req.method() === 'GET') {
         return route.fulfill({
           json: {
+            accessState: 'full',
             ticketNo,
             category: 'delivery',
             subject: 'PR3 售后回执工单',
@@ -3115,6 +3191,22 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
             autoCloseAt: null,
             closedAt: null,
             receptionStatus: 'waiting_human',
+            viewerAccess: {
+              mode: 'owner_handler',
+              sharedReadEnabled: false,
+              canReadFullText: true,
+              canClaim: true,
+              canRelease: false,
+              canTakeover: false,
+              canReplyPublic: true,
+              canPostInternalNote: true,
+              canAssign: true,
+              canResolve: true,
+              canClose: true,
+              canEscalate: true,
+              canEmitPublicReceipt: true,
+              publicReceiptEpoch: 'unclaimed:owner:88:0',
+            } satisfies import('../src/types/support').ViewerAccess,
             receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
             messages: longSupportMsgs,
           },

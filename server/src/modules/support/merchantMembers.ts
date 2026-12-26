@@ -1,7 +1,18 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { NextFunction, Request, Response } from 'express'
 import { Prisma, type SupportTicket } from '@prisma/client'
-import { lockPreSalesConversationForUpdate, readDbClockTimestamp } from '../../lib/csLocks.js'
+import {
+  readEffectiveDutyState,
+  type CsDutyStatus,
+  type CsMemberActor,
+} from '../../lib/csAccessPolicy.js'
+import {
+  lockMerchantCsDutyExclusive,
+  lockMerchantRowShared,
+  lockMerchantStaffExclusive,
+  lockPreSalesConversationForUpdate,
+  readDbClockTimestamp,
+} from '../../lib/csLocks.js'
 import { conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
@@ -9,7 +20,11 @@ import { isAccountBanned } from '../accountGovernance/status.js'
 import { supersedeActiveTasksBatchInTx, type CsTaskChannel } from '../customerServiceTasks/index.js'
 import { isOperatingMerchant, merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
 import { lockUserRefreshSessionMutations } from '../auth/sessionService.js'
-import { NotificationDispatcher, type SupportNotificationType } from '../notifications/dispatcher.js'
+import {
+  NotificationDispatcher,
+  publishReadInvalidation,
+  type SupportNotificationType,
+} from '../notifications/dispatcher.js'
 import {
   appendEvent,
   emitSupportTicketCsSyncInTx,
@@ -26,9 +41,21 @@ export type MerchantMember = {
   merchantName: string
   ownerUserId: number
   memberRole: 'owner' | 'staff'
+  /** Active `MerchantStaff.id` for staff members; `null` for the shop owner. */
+  staffId: number | null
   canRead: boolean
   canWrite: boolean
   canInviteStaff: boolean
+  /** Owner with `history.read` (includes suspended & read-only owners who must be able to disable shared-read). */
+  canManageTeamPolicy: boolean
+}
+
+export type VerifiedMerchantMemberTx = CsMemberActor & {
+  ownerUserId: number
+  merchantStatus: string
+  ownerRole: string
+  canInviteStaff: boolean
+  canManageTeamPolicy: boolean
 }
 
 /**
@@ -45,34 +72,44 @@ export async function resolveMerchantMember(userId: number): Promise<MerchantMem
   const staff = owned?.status === 'active' || owned?.status === 'suspended' ? null
     : await prisma.merchantStaff.findFirst({
       where: { userId, status: 'active' },
-      select: { merchant: { select: shopSelect } },
+      select: { id: true, merchant: { select: shopSelect } },
     })
   const merchant = staff?.merchant ?? owned
   if (!merchant) return null
   // The owner's ban suspends every member, as it does the owner's own shop.
   const banned = await isAccountBanned(merchant.userId)
   const capabilities = merchantCapabilities(merchant.status, banned, merchant.user.role)
+  const canRead = capabilities.includes('history.read')
+  const canWrite = capabilities.includes('orders.existing.write')
+  const isOwner = !staff
   return {
     userId,
     merchantId: merchant.id,
     merchantName: merchant.name,
     ownerUserId: merchant.userId,
-    memberRole: staff ? 'staff' : 'owner',
-    canRead: capabilities.includes('history.read'),
-    canWrite: capabilities.includes('orders.existing.write'),
-    canInviteStaff: !staff && capabilities.includes('operations.read'),
+    memberRole: isOwner ? 'owner' : 'staff',
+    staffId: staff ? staff.id : null,
+    canRead,
+    canWrite,
+    canInviteStaff: isOwner && capabilities.includes('operations.read'),
+    canManageTeamPolicy: isOwner && canRead,
   }
 }
 
-/** `any`: membership alone, so staff can always leave a shop whatever its state. */
-export function requireMerchantMember(access: 'any' | 'read' | 'write' | 'owner') {
+/**
+ * `any`: membership alone, so staff can always leave a shop whatever its state.
+ * `owner_read`: owner with `history.read` (allows disabling shared-read even when `canWrite` is false).
+ */
+export function requireMerchantMember(access: 'any' | 'read' | 'write' | 'owner' | 'owner_read') {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
       const member = await resolveMerchantMember(req.user!.userId)
       if (!member) throw forbidden('你不是任何店铺的成员')
       if (access !== 'any' && !member.canRead) throw forbidden('店铺当前不可处理订单会话')
       if ((access === 'write' || access === 'owner') && !member.canWrite) throw forbidden('店铺当前不可处理订单会话')
-      if (access === 'owner' && member.memberRole !== 'owner') throw forbidden('只有店主可以管理客服')
+      if ((access === 'owner' || access === 'owner_read') && member.memberRole !== 'owner') {
+        throw forbidden('只有店主可以管理客服与店铺协作设置')
+      }
       res.locals.merchantMember = member
       next()
     } catch (err) {
@@ -83,18 +120,18 @@ export function requireMerchantMember(access: 'any' | 'read' | 'write' | 'owner'
 
 export const memberOf = (res: Response) => res.locals.merchantMember as MerchantMember
 
-/**
- * Re-verify active shop membership, live ban status (member & owner), and
- * `orders.existing.write` capability INSIDE an already-locked transaction
- * (after holding Slot 3 account governance + Slot 3.5 merchant-staff SH + Slot 4 Merchant SH).
- * Eliminates the P0-01 race between `revokeStaff` and in-flight merchant writes.
- */
-export async function assertActiveMerchantMemberWriteInTx(tx: Tx, member: MerchantMember): Promise<void> {
+async function verifyActiveMerchantMemberInTx(
+  tx: Tx,
+  member: MerchantMember,
+  requiredCapability: 'history.read' | 'orders.existing.write',
+  deniedMessage: string,
+): Promise<VerifiedMerchantMemberTx> {
   const merchant = await tx.merchant.findUnique({
     where: { id: member.merchantId },
     select: { id: true, userId: true, status: true, user: { select: { role: true } } },
   })
   if (!merchant) throw forbidden('店铺不存在或不可操作')
+  let staffId: number | null = null
   if (member.memberRole === 'owner') {
     if (merchant.userId !== member.userId) throw forbidden('你不再是该店铺的店主')
   } else {
@@ -103,42 +140,55 @@ export async function assertActiveMerchantMemberWriteInTx(tx: Tx, member: Mercha
       select: { id: true },
     })
     if (!activeStaff) throw forbidden('你已不再是该店铺的在职客服')
+    staffId = activeStaff.id
   }
   if (await isAccountBanned(member.userId, tx)) throw forbidden('账号已被封禁')
   const ownerBanned = merchant.userId === member.userId ? false : await isAccountBanned(merchant.userId, tx)
   const capabilities = merchantCapabilities(merchant.status, ownerBanned, merchant.user.role)
-  if (!capabilities.includes('orders.existing.write')) {
-    throw forbidden('店铺当前不可处理客服会话')
+  if (!capabilities.includes(requiredCapability)) {
+    throw forbidden(deniedMessage)
+  }
+  const canRead = capabilities.includes('history.read')
+  const canWrite = capabilities.includes('orders.existing.write')
+  const isOwner = member.memberRole === 'owner'
+  return {
+    userId: member.userId,
+    merchantId: member.merchantId,
+    ownerUserId: merchant.userId,
+    merchantStatus: merchant.status,
+    ownerRole: merchant.user.role,
+    memberRole: member.memberRole,
+    staffId,
+    canRead,
+    canWrite,
+    canInviteStaff: isOwner && capabilities.includes('operations.read'),
+    canManageTeamPolicy: isOwner && canRead,
   }
 }
 
 /**
  * Re-verify active shop membership, live ban status (member & owner), and
- * `history.read` capability INSIDE an already-locked transaction (Slot 3 ->
- * Slot 3.5 -> Slot 4 shared locks). Serializes merchant `/read` receipt
- * advancement against concurrent `removeStaff` / `leaveShop` / `createBan`.
+ * `orders.existing.write` capability INSIDE an already-locked transaction
+ * (after holding Slot 3 account governance + Slot 3.5 merchant-staff SH + Slot 4 Merchant SH).
+ * Returns the live verified actor including active `staffId`.
  */
-export async function assertActiveMerchantMemberReadInTx(tx: Tx, member: MerchantMember): Promise<void> {
-  const merchant = await tx.merchant.findUnique({
-    where: { id: member.merchantId },
-    select: { id: true, userId: true, status: true, user: { select: { role: true } } },
-  })
-  if (!merchant) throw forbidden('店铺不存在或不可操作')
-  if (member.memberRole === 'owner') {
-    if (merchant.userId !== member.userId) throw forbidden('你不再是该店铺的店主')
-  } else {
-    const activeStaff = await tx.merchantStaff.findFirst({
-      where: { merchantId: member.merchantId, userId: member.userId, status: 'active' },
-      select: { id: true },
-    })
-    if (!activeStaff) throw forbidden('你已不再是该店铺的在职客服')
-  }
-  if (await isAccountBanned(member.userId, tx)) throw forbidden('账号已被封禁')
-  const ownerBanned = merchant.userId === member.userId ? false : await isAccountBanned(merchant.userId, tx)
-  const capabilities = merchantCapabilities(merchant.status, ownerBanned, merchant.user.role)
-  if (!capabilities.includes('history.read')) {
-    throw forbidden('店铺当前不可访问客服会话')
-  }
+export async function assertActiveMerchantMemberWriteInTx(
+  tx: Tx,
+  member: MerchantMember,
+): Promise<VerifiedMerchantMemberTx> {
+  return verifyActiveMerchantMemberInTx(tx, member, 'orders.existing.write', '店铺当前不可处理客服会话')
+}
+
+/**
+ * Re-verify active shop membership, live ban status (member & owner), and
+ * `history.read` capability INSIDE an already-locked transaction (Slot 3 ->
+ * Slot 3.5 -> Slot 4 shared locks). Returns the live verified actor including active `staffId`.
+ */
+export async function assertActiveMerchantMemberReadInTx(
+  tx: Tx,
+  member: MerchantMember,
+): Promise<VerifiedMerchantMemberTx> {
+  return verifyActiveMerchantMemberInTx(tx, member, 'history.read', '店铺当前不可访问客服会话')
 }
 
 /**
@@ -164,8 +214,11 @@ export async function merchantMemberIds(db: Tx | typeof prisma, merchantId: numb
 }
 
 /**
- * Merchant-side recipients: the assignee when there is one, otherwise the owner
- * and every active staff member. The actor never notifies themself.
+ * Merchant-side recipients:
+ * - On an actively claimed conversation (`preferClaimant`): notifies ONLY the active claimant (never bystanders).
+ * - On `owner` events (escalated / platform replied): notifies owner + assignee + active claimant (never bystanders).
+ * - On `everyone` (unclaimed new ticket / release / timeout): notifies all shop members.
+ * The actor never notifies themself.
  */
 export async function notifyMerchantSide(
   tx: Tx,
@@ -175,31 +228,22 @@ export async function notifyMerchantSide(
   options: { actorUserId?: number | null; everyone?: boolean; owner?: boolean; preferClaimant?: boolean } = {},
 ) {
   const members = await merchantMemberIds(tx, ticket.merchantId!)
-  // `preferClaimant`: buyer follow-up on a `human_active` ticket notifies the active claimant first (P2-01).
-  // `owner`: the assignee plus the owner, who stays informed of platform involvement.
-  const activeClaimant = options.preferClaimant
-    && ticket.receptionStatus === 'human_active'
+  const activeClaimant = ticket.receptionStatus === 'human_active'
     && ticket.claimedByUserId
     && members.includes(ticket.claimedByUserId)
     ? ticket.claimedByUserId
     : null
   const recipients = options.everyone
     ? members
-    : activeClaimant
+    : options.preferClaimant && activeClaimant
       ? [activeClaimant]
       : options.owner
-        ? [members[0], ticket.assigneeUserId]
+        ? [members[0], ticket.assigneeUserId, activeClaimant]
         : ticket.assigneeUserId ? [ticket.assigneeUserId] : members
   for (const userId of new Set(recipients)) {
     if (!userId || userId === options.actorUserId || userId === ticket.requesterUserId) continue
     await notifySupport(tx, ticket, type, { userId, role: 'merchant' }, messageId)
   }
-}
-
-// Serialize staffing capacity and membership mutations. Create/accept also use a
-// shared Merchant row lock, compatible with existing orders' shared locks.
-async function lockMerchantStaff(tx: Tx, merchantId: number) {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`merchant-staff:${merchantId}`}, 0))`
 }
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
@@ -252,16 +296,41 @@ export async function listStaff(member: MerchantMember) {
   return { staff, invites, limit: MAX_MERCHANT_STAFF, canInviteStaff: member.canInviteStaff }
 }
 
-/** Members the conversation can be assigned to; staff only see nicknames of their colleagues. */
+/** Members the conversation can be assigned to; includes effective PG duty status. */
 export async function assignableMembers(member: MerchantMember) {
-  const ids = await merchantMemberIds(prisma, member.merchantId)
-  const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, nickname: true, email: true } })
-  return users.map((u) => ({
-    id: u.id,
-    nickname: u.nickname,
-    email: member.memberRole === 'owner' ? u.email : null,
-    role: u.id === member.ownerUserId ? 'owner' : 'staff',
-  }))
+  const [merchant, staffRows] = await Promise.all([
+    prisma.merchant.findUniqueOrThrow({ where: { id: member.merchantId }, select: { userId: true } }),
+    prisma.merchantStaff.findMany({
+      where: { merchantId: member.merchantId, status: 'active' },
+      select: { id: true, userId: true },
+    }),
+  ])
+  const staffIdByUser = new Map<number, number>(staffRows.map((s) => [s.userId, s.id]))
+  const ids = [merchant.userId, ...staffRows.map((s) => s.userId)]
+  const [users, dutyRows] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, nickname: true, email: true } }),
+    prisma.merchantCsDutyState.findMany({
+      where: { merchantId: member.merchantId, userId: { in: ids } },
+      select: { userId: true, staffId: true, dutyStatus: true, statusUpdatedAt: true, version: true },
+    }),
+  ])
+  const dutyByUser = new Map(dutyRows.map((d) => [d.userId, d]))
+  return users.map((u) => {
+    const isOwner = u.id === member.ownerUserId
+    const effective = readEffectiveDutyState(dutyByUser.get(u.id) ?? null, {
+      merchantId: member.merchantId,
+      memberRole: isOwner ? 'owner' : 'staff',
+      staffId: isOwner ? null : (staffIdByUser.get(u.id) ?? null),
+    })
+    return {
+      id: u.id,
+      nickname: u.nickname,
+      email: member.memberRole === 'owner' ? u.email : null,
+      role: isOwner ? 'owner' : 'staff',
+      dutyStatus: effective.dutyStatus as CsDutyStatus,
+      dutyStatusUpdatedAt: effective.statusUpdatedAt ? effective.statusUpdatedAt.toISOString() : null,
+    }
+  })
 }
 
 export async function acceptInvite(userId: number, token: string) {
@@ -278,7 +347,7 @@ export async function acceptInvite(userId: number, token: string) {
       if (await isAccountBanned(userId, tx)) throw forbidden('账号已被封禁')
       const invite = await tx.merchantStaffInvite.findUnique({ where: { tokenHash: hashToken(token) }, select: { merchantId: true } })
       if (!invite) throw conflict('邀请链接无效或已失效')
-      await lockMerchantStaff(tx, invite.merchantId)
+      await lockMerchantStaffExclusive(tx, invite.merchantId)
       const merchant = await activeInvitingShop(tx, invite.merchantId)
       if (!merchant) throw conflict('邀请链接无效或已失效，请联系店主重新发送')
       // Atomic claim: an expired, revoked or already-used invite never matches.
@@ -292,7 +361,31 @@ export async function acceptInvite(userId: number, token: string) {
       const count = await tx.merchantStaff.count({ where: { merchantId: invite.merchantId, status: 'active' } })
       if (count >= MAX_MERCHANT_STAFF) throw conflict(`每家店铺最多 ${MAX_MERCHANT_STAFF} 名客服`)
       const invitedBy = await tx.merchantStaffInvite.findUniqueOrThrow({ where: { id: claimed[0].id }, select: { createdByUserId: true } })
-      await tx.merchantStaff.create({ data: { merchantId: invite.merchantId, userId, invitedByUserId: invitedBy.createdByUserId } })
+      const createdStaff = await tx.merchantStaff.create({
+        data: { merchantId: invite.merchantId, userId, invitedByUserId: invitedBy.createdByUserId },
+        select: { id: true },
+      })
+      // R5-P1-01: On re-hire, bind any existing prior-tenure duty row to the new MerchantStaff.id,
+      // force `offline`, and advance version via canonical `nextVersion = existing.version + 1`.
+      await lockMerchantCsDutyExclusive(tx, invite.merchantId, userId)
+      const existingDuty = await tx.merchantCsDutyState.findUnique({
+        where: { merchantId_userId: { merchantId: invite.merchantId, userId } },
+        select: { version: true },
+      })
+      if (existingDuty) {
+        const now = await readDbClockTimestamp(tx)
+        await tx.merchantCsDutyState.update({
+          where: { merchantId_userId: { merchantId: invite.merchantId, userId } },
+          data: {
+            staffId: createdStaff.id,
+            dutyStatus: 'offline',
+            statusUpdatedAt: now,
+            updatedByUserId: userId,
+            version: existingDuty.version + 1,
+            updatedAt: now,
+          },
+        })
+      }
       return { merchantId: merchant.id, merchantName: merchant.name }
     })
   } catch (err) {
@@ -302,16 +395,59 @@ export async function acceptInvite(userId: number, token: string) {
   }
 }
 
-/** Removal and leaving take effect on the next request and release the member's open assignments & reception claims. */
+/**
+ * Removal and leaving take effect immediately:
+ * - Resets duty state to `offline` & advances version (`Slot 4.5 EX`).
+ * - Releases open assignments/claims and unconditionally clears `lastHandledByUserId`/`lastHandledStaffId`
+ *   across ALL statuses (including rows that raced to `closed` while waiting for Slot 5).
+ * - Keeps historical `assigneeUserId` & prior `assigneeStaffId` on `closed` tickets for audit while
+ *   guaranteeing zero prior-tenure resurrection upon re-hire.
+ */
 async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereInput, actorUserId: number) {
+  let revokedUserId: number | null = null
   await prisma.$transaction(async (tx) => {
-    await lockMerchantStaff(tx, merchantId)
+    await lockMerchantStaffExclusive(tx, merchantId)
     const row = await tx.merchantStaff.findFirst({ where: { ...where, merchantId, status: 'active' } })
     if (!row) throw notFound('客服不存在')
+    revokedUserId = row.userId
     const now = await readDbClockTimestamp(tx)
+
+    // Slot 4 SH -> Slot 4.5 EX before touching duty state or Slot 5 conversations.
+    await lockMerchantRowShared(tx, merchantId)
+    await lockMerchantCsDutyExclusive(tx, merchantId, row.userId)
+
     await tx.merchantStaff.update({
       where: { id: row.id },
       data: { status: 'revoked', revokedAt: now, revokedByUserId: actorUserId },
+    })
+
+    // Always consume a duty version on revocation (absent 0 -> 1, existing v -> v + 1).
+    const existingDuty = await tx.merchantCsDutyState.findUnique({
+      where: { merchantId_userId: { merchantId, userId: row.userId } },
+      select: { version: true },
+    })
+    const nextDutyVersion = (existingDuty?.version ?? 0) + 1
+    await tx.merchantCsDutyState.upsert({
+      where: { merchantId_userId: { merchantId, userId: row.userId } },
+      create: {
+        merchantId,
+        userId: row.userId,
+        staffId: row.id,
+        dutyStatus: 'offline',
+        statusUpdatedAt: now,
+        updatedByUserId: actorUserId,
+        version: nextDutyVersion,
+        createdAt: now,
+        updatedAt: now,
+      },
+      update: {
+        staffId: row.id,
+        dutyStatus: 'offline',
+        statusUpdatedAt: now,
+        updatedByUserId: actorUserId,
+        version: nextDutyVersion,
+        updatedAt: now,
+      },
     })
 
     const remainingMembers = await merchantMemberIds(tx, merchantId)
@@ -324,15 +460,15 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
       ? merchantCapabilities(shop.status, shopOwnerBanned, shop.user.role).includes('history.read')
       : false
 
-    // M3a strictly monotonic batch lock order (design.md §3.3 & P1-02):
-    //   Slot 3.5 EX (merchant-staff)
-    //   -> Phase 1: pre-lock ALL candidate PreSalesConversations (Slot 5, id ASC EX)
-    //   -> Phase 2: pre-lock ALL candidate SupportTickets (Slot 5, id ASC EX)
-    //   -> Phase 3: re-verify locked rows & update conversation/ticket state
-    //   -> Phase 4: single unified batch Slot 8 lock (id ASC EX) over union of affected tasks across both channels.
-    const [claimedPreSalesCandidates, affectedTicketCandidates] = await Promise.all([
+    // Strictly monotonic 4-phase batch lock order (Slot 3.5 EX -> 4 SH -> 4.5 EX -> 5 EX -> 8 EX):
+    // Query ALL statuses (including closed) so terminal `lastHandled*` is cleared even when
+    // buyer/admin/auto close raced before Phase 1/2 acquired Slot 5 row locks.
+    const [preSalesCandidates, ticketCandidates] = await Promise.all([
       tx.preSalesConversation.findMany({
-        where: { merchantId, status: { not: 'closed' }, claimedByUserId: row.userId },
+        where: {
+          merchantId,
+          OR: [{ claimedByUserId: row.userId }, { lastHandledByUserId: row.userId }],
+        },
         select: { id: true },
         orderBy: { id: 'asc' },
       }),
@@ -340,8 +476,11 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
         where: {
           merchantId,
           channel: 'merchant',
-          status: { not: 'closed' },
-          OR: [{ claimedByUserId: row.userId }, { assigneeUserId: row.userId }],
+          OR: [
+            { claimedByUserId: row.userId },
+            { assigneeUserId: row.userId },
+            { lastHandledByUserId: row.userId },
+          ],
         },
         select: { id: true },
         orderBy: { id: 'asc' },
@@ -349,80 +488,115 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
     ])
 
     // Phase 1: pre-lock all candidate PreSalesConversation rows in id ASC order.
-    for (const candidate of claimedPreSalesCandidates) {
+    for (const candidate of preSalesCandidates) {
       await lockPreSalesConversationForUpdate(tx, candidate.id)
     }
 
     // Phase 2: pre-lock all candidate SupportTicket rows in id ASC order.
     const lockedTickets: SupportTicket[] = []
-    for (const candidate of affectedTicketCandidates) {
+    for (const candidate of ticketCandidates) {
       lockedTickets.push(await lockTicket(tx, candidate.id))
     }
 
-    // Phase 3: re-verify locked rows & mutate conversation/ticket state; collect Slot 8 task invalidation targets.
+    // Phase 3: re-verify locked rows & mutate conversation/ticket state; collect Slot 8 targets.
     const taskInvalidationTargets: Array<{ channel: CsTaskChannel; conversationId: number }> = []
 
-    for (const candidate of claimedPreSalesCandidates) {
+    for (const candidate of preSalesCandidates) {
       const conv = await tx.preSalesConversation.findUnique({ where: { id: candidate.id } })
-      if (!conv || conv.status === 'closed' || conv.claimedByUserId !== row.userId) continue
-      await tx.preSalesConversation.update({
-        where: { id: conv.id },
-        data: {
-          receptionStatus: 'waiting_human',
-          claimedByUserId: null,
-          claimedAt: null,
-          claimExpiresAt: null,
-          lastActivityAt: now,
-          version: { increment: 1 },
-        },
-      })
-      const event = await tx.preSalesMessage.create({
-        data: {
-          conversationId: conv.id,
-          authorUserId: null,
-          authorRole: 'system',
-          senderType: 'system',
-          kind: 'event',
-          body: '原认领客服已离任，售前会话已自动释放回待人工队列',
-          eventCode: 'staff_revoked_claim_released',
-          createdAt: now,
-        },
-      })
-      taskInvalidationTargets.push({ channel: 'pre_sales', conversationId: conv.id })
-      for (const uid of new Set(remainingMembers)) {
-        if (uid === row.userId || uid === conv.buyerUserId) continue
-        if (await isAccountBanned(uid, tx)) continue
-        await NotificationDispatcher.emitPreSales(
-          {
-            type: 'presales.claim_timeout_merchant',
-            recipientUserId: uid,
-            recipientRole: 'merchant',
-            conversation: { id: conv.id, conversationNo: conv.conversationNo, merchantId: conv.merchantId },
-            occurrenceId: event.id,
+      if (!conv) continue
+      const clearActiveClaim = conv.status !== 'closed' && conv.claimedByUserId === row.userId
+      const clearLastHandled = conv.lastHandledByUserId === row.userId || conv.lastHandledStaffId === row.id
+
+      if (clearActiveClaim) {
+        await tx.preSalesConversation.update({
+          where: { id: conv.id },
+          data: {
+            receptionStatus: 'waiting_human',
+            claimedByUserId: null,
+            claimedAt: null,
+            claimExpiresAt: null,
+            lastHandledByUserId: null,
+            lastHandledStaffId: null,
+            claimEpoch: { increment: 1 },
+            lastActivityAt: now,
+            version: { increment: 1 },
           },
-          tx,
-        )
-      }
-      if (!(await isAccountBanned(conv.buyerUserId, tx))) {
-        await emitCsSyncInTx(tx, conv.buyerUserId, 'buyer', 'staff_revoked_claim_released')
-      }
-      if (shopCanRead) {
-        const eligible: number[] = []
+        })
+        const event = await tx.preSalesMessage.create({
+          data: {
+            conversationId: conv.id,
+            authorUserId: null,
+            authorRole: 'system',
+            senderType: 'system',
+            kind: 'event',
+            body: '原认领客服已离任，售前会话已自动释放回待人工队列',
+            eventCode: 'staff_revoked_claim_released',
+            createdAt: now,
+          },
+        })
+        taskInvalidationTargets.push({ channel: 'pre_sales', conversationId: conv.id })
         for (const uid of new Set(remainingMembers)) {
-          if (uid === conv.buyerUserId) continue
-          if (!(await isAccountBanned(uid, tx))) eligible.push(uid)
+          if (uid === row.userId || uid === conv.buyerUserId) continue
+          if (await isAccountBanned(uid, tx)) continue
+          await NotificationDispatcher.emitPreSales(
+            {
+              type: 'presales.claim_timeout_merchant',
+              recipientUserId: uid,
+              recipientRole: 'merchant',
+              conversation: { id: conv.id, conversationNo: conv.conversationNo, merchantId: conv.merchantId },
+              occurrenceId: event.id,
+            },
+            tx,
+          )
         }
-        if (eligible.length > 0) {
-          await emitCsSyncInTx(tx, eligible, 'merchant', 'staff_revoked_claim_released')
+        if (!(await isAccountBanned(conv.buyerUserId, tx))) {
+          await emitCsSyncInTx(tx, conv.buyerUserId, 'buyer', 'staff_revoked_claim_released')
         }
+        if (shopCanRead) {
+          const eligible: number[] = []
+          for (const uid of new Set(remainingMembers)) {
+            if (uid === conv.buyerUserId) continue
+            if (!(await isAccountBanned(uid, tx))) eligible.push(uid)
+          }
+          if (eligible.length > 0) {
+            await emitCsSyncInTx(tx, eligible, 'merchant', 'staff_revoked_claim_released')
+          }
+        }
+      } else if (clearLastHandled) {
+        await tx.preSalesConversation.update({
+          where: { id: conv.id },
+          data: {
+            lastHandledByUserId: null,
+            lastHandledStaffId: null,
+            claimEpoch: { increment: 1 },
+            version: { increment: 1 },
+          },
+        })
       }
     }
 
     for (const ticket of lockedTickets) {
-      if (ticket.status === 'closed') continue
+      const clearLastHandled = ticket.lastHandledByUserId === row.userId || ticket.lastHandledStaffId === row.id
+      if (ticket.status === 'closed') {
+        // Keep `assigneeUserId` & historical `assigneeStaffId` for owner/admin audit;
+        // unconditionally clear `lastHandled*` even when close raced with revocation.
+        if (clearLastHandled) {
+          await tx.supportTicket.update({
+            where: { id: ticket.id },
+            data: {
+              lastHandledByUserId: null,
+              lastHandledStaffId: null,
+              claimEpoch: { increment: 1 },
+              version: { increment: 1 },
+            },
+          })
+        }
+        continue
+      }
+
       const clearAssign = ticket.assigneeUserId === row.userId
       const clearClaim = ticket.claimedByUserId === row.userId
-      if (!clearAssign && !clearClaim) continue
+      if (!clearAssign && !clearClaim && !clearLastHandled) continue
 
       if (clearClaim) {
         await tx.supportTicket.update({
@@ -433,7 +607,12 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
-            ...(clearAssign ? { assigneeUserId: null } : {}),
+            lastHandledByUserId: null,
+            lastHandledStaffId: null,
+            claimEpoch: { increment: 1 },
+            ...(clearAssign
+              ? { assigneeUserId: null, assigneeStaffId: null, assignmentEpoch: { increment: 1 } }
+              : {}),
           },
         })
         const event = await appendEvent(
@@ -456,7 +635,15 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
       } else {
         await tx.supportTicket.update({
           where: { id: ticket.id },
-          data: { assigneeUserId: null },
+          data: {
+            ...(clearAssign
+              ? { assigneeUserId: null, assigneeStaffId: null, assignmentEpoch: { increment: 1 } }
+              : {}),
+            ...(clearLastHandled
+              ? { lastHandledByUserId: null, lastHandledStaffId: null, claimEpoch: { increment: 1 } }
+              : {}),
+            version: { increment: 1 },
+          },
         })
       }
     }
@@ -466,9 +653,13 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
       await supersedeActiveTasksBatchInTx(tx, taskInvalidationTargets, 'superseded_by_staff_revoked', now)
     }
 
-    // E5: proactively push zero-body cs.sync so active merchant views immediately re-auth and clear on 403/404.
+    // E5: proactively push zero-body cs.sync so active merchant views & notification caches immediately purge.
     await emitCsSyncInTx(tx, row.userId, 'merchant', 'staff_revoked')
   })
+
+  if (revokedUserId !== null) {
+    await publishReadInvalidation(revokedUserId)
+  }
 }
 
 export const removeStaff = (member: MerchantMember, staffId: number) =>

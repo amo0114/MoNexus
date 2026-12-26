@@ -418,7 +418,16 @@ const CUSTOMER_SERVICE_V1_TABLES = [
   'CustomerServiceAiCircuitState',
 ] as const
 
+const MULTI_CS_P1_TABLES = [
+  'MerchantCsPolicyAudit',
+  'MerchantCsDutyState',
+] as const
+
 const TARGET_ONLY_LEGACY_TABLES = [
+  ...MULTI_CS_P1_TABLES.map((name) => ({
+    name,
+    pattern: new RegExp(`^\\s*\\d+;\\s+\\d+\\s+\\d+\\s+TABLE\\s+public\\s+"?${name}"?(?:\\s|$)`, 'im'),
+  })),
   ...CUSTOMER_SERVICE_V1_TABLES.map((name) => ({
     name,
     pattern: new RegExp(`^\\s*\\d+;\\s+\\d+\\s+\\d+\\s+TABLE\\s+public\\s+"?${name}"?(?:\\s|$)`, 'im'),
@@ -429,6 +438,23 @@ const TARGET_ONLY_LEGACY_TABLES = [
   { name: 'AiModelChannelRegistry', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AiModelChannelRegistry"?(?:\s|$)/im },
   { name: 'ConversationReceiptState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?ConversationReceiptState"?(?:\s|$)/im },
 ] as const
+
+const MULTI_CS_P1_TARGET_ONLY_PREAMBLE = [
+  // Break Multi-CS P1 triggers, functions, and reverse FKs on pre-P1 / M1 / pre-M1 archives
+  // independently of CS v1 preamble so full M1 and pre-P1 archives restore cleanly.
+  'DROP TRIGGER IF EXISTS "MerchantCsPolicyAudit_immutable_trg" ON public."MerchantCsPolicyAudit";',
+  'DROP FUNCTION IF EXISTS public.cs_policy_audit_immutable();',
+  'DROP TRIGGER IF EXISTS "PreSalesConversation_sync_last_handled_trg" ON public."PreSalesConversation";',
+  'DROP FUNCTION IF EXISTS public.cs_sync_presales_last_handled();',
+  'DROP TRIGGER IF EXISTS "SupportTicket_sync_last_handled_trg" ON public."SupportTicket";',
+  'DROP FUNCTION IF EXISTS public.cs_sync_support_ticket_last_handled();',
+  'ALTER TABLE IF EXISTS public."PreSalesConversation" DROP CONSTRAINT IF EXISTS "PreSalesConversation_lastHandledByUserId_fkey";',
+  'ALTER TABLE IF EXISTS public."PreSalesConversation" DROP CONSTRAINT IF EXISTS "PreSalesConversation_lastHandledStaffId_fkey";',
+  'ALTER TABLE IF EXISTS public."SupportTicket" DROP CONSTRAINT IF EXISTS "SupportTicket_lastHandledByUserId_fkey";',
+  'ALTER TABLE IF EXISTS public."SupportTicket" DROP CONSTRAINT IF EXISTS "SupportTicket_lastHandledStaffId_fkey";',
+  'ALTER TABLE IF EXISTS public."SupportTicket" DROP CONSTRAINT IF EXISTS "SupportTicket_assigneeStaffId_fkey";',
+  'ALTER TABLE IF EXISTS public."MerchantCsConfig" DROP CONSTRAINT IF EXISTS "MerchantCsConfig_staffSharedReadUpdatedByUserId_fkey";',
+].join('\n') + '\n'
 
 const CS_V1_TARGET_ONLY_PREAMBLE = [
   // Break reverse FKs added onto pre-M1 tables before dropping target-only CS tables or parents.
@@ -473,10 +499,13 @@ export function archiveIncludesCustomerServiceTables(toc: string): boolean {
 }
 
 export function legacyTargetOnlyDropPrefix(toc: string): string {
+  const p1Names = new Set<string>(MULTI_CS_P1_TABLES)
   const csNames = new Set<string>(CUSTOMER_SERVICE_V1_TABLES)
   const missingTables = TARGET_ONLY_LEGACY_TABLES.filter(table => !table.pattern.test(toc))
+  const needsP1Preamble = missingTables.some(table => p1Names.has(table.name))
   const needsCsPreamble = missingTables.some(table => csNames.has(table.name))
-  const preamble = needsCsPreamble ? CS_V1_TARGET_ONLY_PREAMBLE : ''
+  const preamble = (needsP1Preamble ? MULTI_CS_P1_TARGET_ONLY_PREAMBLE : '')
+    + (needsCsPreamble ? CS_V1_TARGET_ONLY_PREAMBLE : '')
   const drops = missingTables
     .map(table => `DROP TABLE IF EXISTS public."${table.name}";\n`)
     .join('')

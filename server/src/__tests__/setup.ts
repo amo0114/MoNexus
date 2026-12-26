@@ -30,6 +30,8 @@ beforeEach(async ({ task }) => {
     "SettlementAdjustment",
     "OrderAfterSalesCase",
     "CustomerServiceAiCircuitState",
+    "MerchantCsPolicyAudit",
+    "MerchantCsDutyState",
     "ConversationReceiptState",
     "ConversationReadState",
     "PreSalesContextSwitchReceipt",

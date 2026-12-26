@@ -929,17 +929,27 @@ describe('Phase 2 · PR 4 — Unified Multi-Channel Inbox API (GET /api/support/
       .send({ priority: 'high' })
       .expect(200)
 
-    // Advance public read receipts on pre-sales & after-sales
+    // Advance public read receipts on pre-sales & after-sales (passing live publicReceiptEpoch)
     await setConfig('csReadReceiptsEnabled', 1)
+    const psMerchantDetail = await api.get(`/api/merchant-support/pre-sales/${ps.conversationNo}`).set(shop.h).expect(200)
+    const asMerchantDetail = await api.get(`/api/merchant-support/tickets/${asTicket.ticketNo}`).set(shop.h).expect(200)
     await api
       .post(`/api/merchant-support/pre-sales/${ps.conversationNo}/read`)
       .set(shop.h)
-      .send({ lastReadMessageId: psMsgId, publicReceiptMessageId: psMsgId })
+      .send({
+        lastReadMessageId: psMsgId,
+        publicReceiptMessageId: psMsgId,
+        publicReceiptEpoch: psMerchantDetail.body.viewerAccess.publicReceiptEpoch,
+      })
       .expect(200)
     await api
       .post(`/api/merchant-support/tickets/${asTicket.ticketNo}/read`)
       .set(shop.h)
-      .send({ lastReadMessageId: asMsgId, publicReceiptMessageId: asMsgId })
+      .send({
+        lastReadMessageId: asMsgId,
+        publicReceiptMessageId: asMsgId,
+        publicReceiptEpoch: asMerchantDetail.body.viewerAccess.publicReceiptEpoch,
+      })
       .expect(200)
 
     const withReceipts = await api.get('/api/support/inbox').set(buyer.h).expect(200)

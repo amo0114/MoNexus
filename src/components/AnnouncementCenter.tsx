@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Bell, CheckCheck, CircleAlert, Inbox, Megaphone, ShieldCheck } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog'
@@ -14,6 +14,7 @@ import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext, getAuthSessionScopeKey } from '../auth/sessionContext'
 import { formatDateTime } from '../utils/datetime'
 import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
+import { pruneSupportNotifications } from '../utils/notificationMerge'
 import {
   DEFAULT_PRESALES_RETURN,
   DEFAULT_TICKET_RETURN,
@@ -104,10 +105,13 @@ export default function AnnouncementCenter({
   const previousMessageOwnerKeyRef = useRef(messageOwnerKey)
   const mountedRef = useRef(true)
   const openRef = useRef(open)
+  const tabRef = useRef<CenterTab>(tab)
+  const previewSeqRef = useRef(0)
   const openMessageSeqRef = useRef(0)
   const announcementActionSeqRef = useRef(0)
   const latestLocationKeyRef = useRef(location.key)
   currentMessageOwnerKeyRef.current = messageOwnerKey
+  tabRef.current = tab
   if (openRef.current !== open || latestLocationKeyRef.current !== location.key) {
     if (!open || latestLocationKeyRef.current !== location.key) {
       openMessageSeqRef.current += 1
@@ -130,15 +134,24 @@ export default function AnnouncementCenter({
     return 'announcements'
   }, [forceAnnouncementTab, notificationUnreadCount])
 
+  const prevTabTriggerRef = useRef<{ open: boolean; forceAnnouncementTab: boolean }>({
+    open: false,
+    forceAnnouncementTab: false,
+  })
   useEffect(() => {
     if (!open) {
+      prevTabTriggerRef.current = { open: false, forceAnnouncementTab }
       // P2-01: Closing the dialog invalidates any pending message navigation, so release the
       // message button's disabled state instead of leaving it stuck on reopen.
       setWorkingAction((current) => (current?.kind === 'message' ? null : current))
       return
     }
-    setTab(defaultTab)
-  }, [open, defaultTab])
+    const prev = prevTabTriggerRef.current
+    prevTabTriggerRef.current = { open: true, forceAnnouncementTab }
+    if (!prev.open || prev.forceAnnouncementTab !== forceAnnouncementTab) {
+      setTab(defaultTab)
+    }
+  }, [open, defaultTab, forceAnnouncementTab])
 
   useEffect(() => {
     setWorkingAction((current) => (current?.kind === 'message' ? null : current))
@@ -147,6 +160,7 @@ export default function AnnouncementCenter({
   useEffect(() => {
     if (previousMessageOwnerKeyRef.current === messageOwnerKey) return
     previousMessageOwnerKeyRef.current = messageOwnerKey
+    previewSeqRef.current += 1
     openMessageSeqRef.current += 1
     announcementActionSeqRef.current += 1
     setMessageSnapshot(null)
@@ -155,51 +169,81 @@ export default function AnnouncementCenter({
     if (open) onOpenChange(false)
   }, [messageOwnerKey, onOpenChange, open])
 
-  useEffect(() => {
-    if (!open || tab !== 'messages') return
-    let active = true
-    const requestOwnerKey = messageOwnerKey
-    setMessagesLoading(true)
-    getNotifications({ limit: MESSAGE_PREVIEW_LIMIT })
+  const loadMessagesPreview = useCallback((opts?: { showLoading?: boolean; purgeSupportFirst?: boolean }) => {
+    const requestOwnerKey = currentMessageOwnerKeyRef.current
+    const reqSeq = ++previewSeqRef.current
+    if (opts?.purgeSupportFirst) {
+      setMessageSnapshot((current) => (
+        current?.ownerKey === requestOwnerKey
+          ? { ...current, items: pruneSupportNotifications(current.items) }
+          : current
+      ))
+    }
+    if (!openRef.current || tabRef.current !== 'messages') {
+      setMessagesLoading(false)
+      return
+    }
+    if (opts?.showLoading) setMessagesLoading(true)
+    void getNotifications({ limit: MESSAGE_PREVIEW_LIMIT })
       .then((data) => {
-        if (active && currentMessageOwnerKeyRef.current === requestOwnerKey) {
+        if (
+          mountedRef.current
+          && reqSeq === previewSeqRef.current
+          && currentMessageOwnerKeyRef.current === requestOwnerKey
+        ) {
           setMessageSnapshot({ ownerKey: requestOwnerKey, items: data.notifications })
         }
       })
       .catch((err) => {
-        if (active && currentMessageOwnerKeyRef.current === requestOwnerKey) {
+        if (
+          mountedRef.current
+          && reqSeq === previewSeqRef.current
+          && currentMessageOwnerKeyRef.current === requestOwnerKey
+        ) {
           const status = (err as { response?: { status?: number } })?.response?.status
-          if (status !== 404) {
+          if (opts?.showLoading && status !== 404) {
             showToast(getApiErrorMessage(err, '加载消息失败'), 'error')
           }
-          setMessageSnapshot({ ownerKey: requestOwnerKey, items: [] })
+          if (status !== 404 || opts?.showLoading) {
+            setMessageSnapshot({ ownerKey: requestOwnerKey, items: [] })
+          }
         }
       })
       .finally(() => {
-        if (active && currentMessageOwnerKeyRef.current === requestOwnerKey) setMessagesLoading(false)
+        // Always terminate loading when the latest valid request settles (including background
+        // invalidations that superseded an initial `showLoading: true` request, fixing P2-01).
+        if (
+          mountedRef.current
+          && reqSeq === previewSeqRef.current
+          && currentMessageOwnerKeyRef.current === requestOwnerKey
+        ) {
+          setMessagesLoading(false)
+        }
       })
+  }, [showToast])
+
+  useEffect(() => {
+    if (!open || tab !== 'messages') return
+    loadMessagesPreview({ showLoading: true })
     return () => {
-      active = false
+      previewSeqRef.current += 1
     }
-  }, [messageOwnerKey, open, tab, showToast])
+  }, [messageOwnerKey, open, tab, loadMessagesPreview])
 
   // SPEC-NOTIFY-RT-001 (T-FE-003): reload the latest messages when the messages
   // tab is open and a notifications invalidation arrives (no skeleton swap).
   useNotificationInvalidation('notifications', () => {
-    if (!open || tab !== 'messages') return
-    const requestOwnerKey = messageOwnerKey
-    void getNotifications({ limit: MESSAGE_PREVIEW_LIMIT })
-      .then((data) => {
-        if (currentMessageOwnerKeyRef.current === requestOwnerKey) {
-          setMessageSnapshot({ ownerKey: requestOwnerKey, items: data.notifications })
-        }
-      })
-      .catch((err) => {
-        const status = (err as { response?: { status?: number } })?.response?.status
-        if (status !== 404 && currentMessageOwnerKeyRef.current === requestOwnerKey) {
-          setMessageSnapshot({ ownerKey: requestOwnerKey, items: [] })
-        }
-      })
+    loadMessagesPreview()
+  })
+  // Multi-CS P1 (R2-P1-02): authority/claim/policy changes must purge cached support rows
+  // immediately (even while closed) and monotonically replace the preview snapshot.
+  useNotificationInvalidation('notifications.cs_access', () => {
+    loadMessagesPreview({ purgeSupportFirst: true })
+    void refreshNotificationUnread({ force: true })
+  })
+  useNotificationInvalidation('all.visible', () => {
+    loadMessagesPreview({ purgeSupportFirst: true })
+    void refreshNotificationUnread({ force: true })
   })
 
   async function markRead(announcement: PublicAnnouncement) {
@@ -298,6 +342,11 @@ export default function AnnouncementCenter({
       onOpenChange(false)
       navigate(item.deeplink, returnState ? { state: returnState } : undefined)
     } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 404 && item.category === 'support') {
+        loadMessagesPreview({ purgeSupportFirst: true })
+        void refreshNotificationUnread()
+      }
       if (stillOwnsNavigation()) {
         showToast(getApiErrorMessage(err, '打开消息失败'), 'error')
       }

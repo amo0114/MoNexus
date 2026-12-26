@@ -25,10 +25,12 @@ import {
   markReadSchema,
   merchantAssignSchema,
   merchantClaimSchema,
+  merchantDutyStatusSchema,
   merchantListQuerySchema,
   merchantMarkReadSchema,
   merchantReplySchema,
   merchantResolveSchema,
+  merchantSharedReadSchema,
   orderIdParamSchema,
   staffInviteParamSchema,
   staffParamSchema,
@@ -76,10 +78,14 @@ const memberRouter = Router()
 const read = requireMerchantMember('read')
 const write = requireMerchantMember('write')
 const owner = requireMerchantMember('owner')
+const ownerRead = requireMerchantMember('owner_read')
 memberRouter.use(authenticate, requireActiveUser, requireVerifiedEmail)
 memberRouter.post('/join', validate({ body: joinStaffSchema }), merchantController.join)
 memberRouter.post('/leave', requireMerchantMember('any'), merchantController.leave)
 memberRouter.get('/self', read, merchantController.self)
+memberRouter.put('/duty-status', read, validate({ body: merchantDutyStatusSchema }), merchantController.updateDutyStatus)
+memberRouter.get('/settings', ownerRead, merchantController.teamSettings)
+memberRouter.put('/settings/shared-read', ownerRead, validate({ body: merchantSharedReadSchema }), merchantController.updateSharedRead)
 memberRouter.get('/unread-summary', read, merchantController.unreadSummary)
 memberRouter.get('/customer-service/summary', read, merchantController.customerServiceSummary)
 memberRouter.get('/tickets', read, validate({ query: merchantListQuerySchema }), merchantController.list)

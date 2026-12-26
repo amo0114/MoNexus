@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Bot, Headset, MessageCircle, RefreshCw, Sparkles, UserCheck, UserMinus, Users } from 'lucide-react'
+import { Bot, Headset, MessageCircle, RefreshCw, Sparkles, Users } from 'lucide-react'
 import { fetchMeWithRoleHealing } from '../api/auth'
 import {
   claimMemberTicket,
@@ -23,6 +23,7 @@ import {
   releaseMemberTicket,
   removeStaff,
   revokeStaffInvite,
+  updateDutyStatus,
   type MemberView,
 } from '../api/merchantSupport'
 import { listMerchantPreSales, type MerchantPreSalesView } from '../api/preSales'
@@ -60,12 +61,26 @@ import {
 } from '../components/support/supportLabels'
 import MerchantShell from '../components/merchant/MerchantShell'
 import MerchantPreSalesSheet from '../components/merchant/MerchantPreSalesSheet'
+import MerchantCsDutyBar from '../components/merchant/MerchantCsDutyBar'
+import MerchantCsSharedReadControl from '../components/merchant/MerchantCsSharedReadControl'
+import { MerchantCsReceptionBar, StrictModeClaimRequiredCard } from '../components/merchant/MerchantCsReceptionBar'
+import {
+  CS_DUTY_STATUS_LABELS,
+  getApiErrorStatus,
+  isAlreadyClaimedError,
+  isClaimRequiredError,
+  isDutyNotActiveError,
+  isRedactedTicketActionResponse,
+  isShopRevocationError,
+  resolveAfterSalesViewerAccess,
+} from '../components/merchant/merchantCsAccess'
 import type {
   AssignableMember,
   MemberTicket,
   MemberTicketSummary,
   MerchantMemberSelf,
   MerchantStaffCsSummary,
+  MerchantTicketActionResponse,
   MerchantUnreadSummary,
   Page,
   PreSalesMerchantListItem,
@@ -78,6 +93,8 @@ type WorkbenchChannel = 'after_sales' | 'pre_sales'
 
 const VIEWS: Array<[MemberView, string]> = [
   ['active', '未关闭'],
+  ['waiting_human', '待人工'],
+  ['claimed_by_me', '我接待的'],
   ['mine', '分派给我'],
   ['unassigned', '未分派'],
   ['escalated', '平台已介入'],
@@ -275,6 +292,8 @@ export default function MerchantSupportPage() {
   const listFilterGenRef = useRef(0)
   const foregroundListRequestRef = useRef(0)
   const committedListSeqRef = useRef(0)
+  const activeListRequestsRef = useRef<Set<number>>(new Set())
+  const dataHasSharedReadonlyRef = useRef(false)
   const activeFilterRef = useRef({ view, page })
   activeFilterRef.current = { view, page }
 
@@ -282,11 +301,15 @@ export default function MerchantSupportPage() {
   const preSalesFilterGenRef = useRef(0)
   const preSalesForegroundReqRef = useRef(0)
   const preSalesCommittedSeqRef = useRef(0)
+  const activePreSalesRequestsRef = useRef<Set<number>>(new Set())
+  const preSalesHasSharedReadonlyRef = useRef(false)
   const activePreSalesFilterRef = useRef({ view: preSalesView, page: preSalesPage })
   activePreSalesFilterRef.current = { view: preSalesView, page: preSalesPage }
 
   const channelRef = useRef<WorkbenchChannel>(channel)
   channelRef.current = channel
+  const strictPolicyConfirmGenRef = useRef(0)
+  const [strictPolicyConfirmGen, setStrictPolicyConfirmGen] = useState(0)
   const selfRef = useRef<MerchantMemberSelf | null>(self)
   selfRef.current = self
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
@@ -388,10 +411,14 @@ export default function MerchantSupportPage() {
     listRequestRef.current += 1
     foregroundListRequestRef.current += 1
     committedListSeqRef.current = 0
+    activeListRequestsRef.current.clear()
+    dataHasSharedReadonlyRef.current = false
     preSalesFilterGenRef.current += 1
     preSalesReqRef.current += 1
     preSalesForegroundReqRef.current += 1
     preSalesCommittedSeqRef.current = 0
+    activePreSalesRequestsRef.current.clear()
+    preSalesHasSharedReadonlyRef.current = false
     selfRef.current = null
     setSelfState(null)
     setUnreadState(null)
@@ -449,38 +476,94 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
-      const prevMerchantId = selfRef.current?.merchantId ?? null
+      const prevSelf = selfRef.current
+      const prevMerchantId = prevSelf?.merchantId ?? null
       const merchantChanged = prevMerchantId !== null && prevMerchantId !== next.merchantId
-      if (merchantChanged) {
-        // P0-01: same-session shop switch must synchronously invalidate all prior shop generations,
-        // clear cached lists/errors/unread/summaries, and close open drawers before rendering new shop.
+      const tenureChanged = prevSelf !== null && (prevSelf.dutyTenureKey ?? null) !== (next.dutyTenureKey ?? null)
+      const sharedReadRevoked =
+        prevSelf !== null
+        && prevSelf.memberRole !== 'owner'
+        && prevSelf.sharedReadEnabled === true
+        && next.sharedReadEnabled === false
+      const strictPolicyConfirmed =
+        prevSelf !== null
+        && next.memberRole !== 'owner'
+        && next.sharedReadEnabled === false
+      let purgedStaleSharedAfterList = false
+      let purgedStaleSharedPreList = false
+      if (merchantChanged || tenureChanged || sharedReadRevoked) {
+        // P0-01: shop switch, same-shop re-hire (tenure change), or owner disabling shared-read MUST
+        // synchronously invalidate all prior list/sheet generations and clear cached lists/unread/summaries
+        // so revoked bystander data never remains visible if a background refresh fails or arrives late.
         accessGenRef.current += 1
         listFilterGenRef.current += 1
         listRequestRef.current += 1
         foregroundListRequestRef.current += 1
         committedListSeqRef.current = 0
+        activeListRequestsRef.current.clear()
+        dataHasSharedReadonlyRef.current = false
         preSalesFilterGenRef.current += 1
         preSalesReqRef.current += 1
         preSalesForegroundReqRef.current += 1
         preSalesCommittedSeqRef.current = 0
+        activePreSalesRequestsRef.current.clear()
+        preSalesHasSharedReadonlyRef.current = false
         setUnreadState(null)
-        setCsSummaryState(null)
         setDataState(null)
         setErrorState(null)
         setPreSalesDataState(null)
         setPreSalesErrorState(null)
-        setStaffOpen(false)
-        setLeaveOpen(false)
-        if (openNoRef.current || openPreSalesNoRef.current) {
-          setStaleSheetGuard({
-            merchantId: next.merchantId,
-            ticketNo: openNoRef.current,
-            preSalesNo: openPreSalesNoRef.current,
-          })
+        if (merchantChanged || tenureChanged) {
+          setCsSummaryState(null)
+          setStaffOpen(false)
+          setLeaveOpen(false)
+          if (openNoRef.current || openPreSalesNoRef.current) {
+            setStaleSheetGuard({
+              merchantId: next.merchantId,
+              ticketNo: openNoRef.current,
+              preSalesNo: openPreSalesNoRef.current,
+            })
+          }
+          clearOpenSheetsRef.current()
         }
-        clearOpenSheetsRef.current()
+      } else if (strictPolicyConfirmed) {
+        // Even if prior `/self` was already stale `sharedReadEnabled=false` when a bystander sheet/list
+        // loaded under a briefly enabled shared-read window, a fresh strict `/self` confirmation MUST
+        // purge any cached `shared_readonly` list/sheet state immediately without disturbing normal strict views.
+        if (dataHasSharedReadonlyRef.current) {
+          purgedStaleSharedAfterList = true
+          committedListSeqRef.current = 0
+          dataHasSharedReadonlyRef.current = false
+          setDataState(null)
+          setErrorState(null)
+        } else {
+          setDataState((prev) => (
+            prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
+          ))
+        }
+        if (preSalesHasSharedReadonlyRef.current) {
+          purgedStaleSharedPreList = true
+          preSalesCommittedSeqRef.current = 0
+          preSalesHasSharedReadonlyRef.current = false
+          setPreSalesDataState(null)
+          setPreSalesErrorState(null)
+        } else {
+          setPreSalesDataState((prev) => (
+            prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
+          ))
+        }
+      }
+      if (strictPolicyConfirmed) {
+        strictPolicyConfirmGenRef.current += 1
+        setStrictPolicyConfirmGen(strictPolicyConfirmGenRef.current)
       }
       selfRef.current = next
+      if (purgedStaleSharedAfterList && channelRef.current === 'after_sales' && activeListRequestsRef.current.size === 0) {
+        void loadRef.current({ background: false })
+      }
+      if (purgedStaleSharedPreList && channelRef.current === 'pre_sales' && activePreSalesRequestsRef.current.size === 0) {
+        void loadPreSalesRef.current({ background: false })
+      }
       setSelfState((prev) => (
         prev
         && prev.sessionKey === reqSessionKey
@@ -488,6 +571,12 @@ export default function MerchantSupportPage() {
         && prev.self.merchantName === next.merchantName
         && prev.self.memberRole === next.memberRole
         && prev.self.canWrite === next.canWrite
+        && prev.self.canManageTeamPolicy === next.canManageTeamPolicy
+        && prev.self.sharedReadEnabled === next.sharedReadEnabled
+        && prev.self.dutyStatus === next.dutyStatus
+        && prev.self.dutyStatusVersion === next.dutyStatusVersion
+        && prev.self.dutyTenureKey === next.dutyTenureKey
+        && prev.self.dutyStatusUpdatedAt === next.dutyStatusUpdatedAt
           ? prev
           : { sessionKey: reqSessionKey, self: next }
       ))
@@ -528,10 +617,14 @@ export default function MerchantSupportPage() {
     listRequestRef.current += 1
     foregroundListRequestRef.current += 1
     committedListSeqRef.current = 0
+    activeListRequestsRef.current.clear()
+    dataHasSharedReadonlyRef.current = false
     preSalesFilterGenRef.current += 1
     preSalesReqRef.current += 1
     preSalesForegroundReqRef.current += 1
     preSalesCommittedSeqRef.current = 0
+    activePreSalesRequestsRef.current.clear()
+    preSalesHasSharedReadonlyRef.current = false
     selfRef.current = null
     setSelfState(null)
     setFatalState(null)
@@ -559,8 +652,10 @@ export default function MerchantSupportPage() {
     const reqId = ++listRequestRef.current
     const reqFilterGen = listFilterGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = strictPolicyConfirmGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
+    activeListRequestsRef.current.add(reqId)
     if (!background) foregroundListRequestRef.current = reqId
     const reqView = view
     const reqPage = page
@@ -569,6 +664,7 @@ export default function MerchantSupportPage() {
     }
     try {
       const next = await listMemberTickets({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
+      activeListRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -581,10 +677,25 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
+      // R4-P0: reject any in-flight `shared_readonly` list response started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current
+        && selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
+        && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
+      ) {
+        if (reqId === listRequestRef.current || (committedListSeqRef.current === 0 && activeListRequestsRef.current.size === 0)) {
+          void loadRef.current({ background: committedListSeqRef.current > 0 })
+        }
+        return
+      }
       committedListSeqRef.current = reqId
+      dataHasSharedReadonlyRef.current = next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       setDataState({ sessionKey: reqSessionKey, merchantId: reqMerchantId, view: reqView, page: reqPage, data: next })
       setErrorState(null)
     } catch (err) {
+      activeListRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -604,10 +715,11 @@ export default function MerchantSupportPage() {
         evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
         return
       }
+      const noOtherInFlightWithoutSnapshot =
+        committedListSeqRef.current === 0 && activeListRequestsRef.current.size === 0
       if (
-        background
-        || reqId !== foregroundListRequestRef.current
-        || committedListSeqRef.current > 0
+        committedListSeqRef.current > 0
+        || (!noOtherInFlightWithoutSnapshot && (background || reqId !== foregroundListRequestRef.current))
       ) {
         return
       }
@@ -621,8 +733,10 @@ export default function MerchantSupportPage() {
     const reqId = ++preSalesReqRef.current
     const reqFilterGen = preSalesFilterGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = strictPolicyConfirmGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
+    activePreSalesRequestsRef.current.add(reqId)
     if (!background) preSalesForegroundReqRef.current = reqId
     const reqView = preSalesView
     const reqPage = preSalesPage
@@ -631,6 +745,7 @@ export default function MerchantSupportPage() {
     }
     try {
       const next = await listMerchantPreSales({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
+      activePreSalesRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -643,10 +758,25 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
+      // R4-P0: reject any in-flight `shared_readonly` pre-sales list response started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current
+        && selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
+        && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
+      ) {
+        if (reqId === preSalesReqRef.current || (preSalesCommittedSeqRef.current === 0 && activePreSalesRequestsRef.current.size === 0)) {
+          void loadPreSalesRef.current({ background: preSalesCommittedSeqRef.current > 0 })
+        }
+        return
+      }
       preSalesCommittedSeqRef.current = reqId
+      preSalesHasSharedReadonlyRef.current = next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       setPreSalesDataState({ sessionKey: reqSessionKey, merchantId: reqMerchantId, view: reqView, page: reqPage, data: next })
       setPreSalesErrorState(null)
     } catch (err) {
+      activePreSalesRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -666,10 +796,11 @@ export default function MerchantSupportPage() {
         evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
         return
       }
+      const noOtherInFlightWithoutSnapshot =
+        preSalesCommittedSeqRef.current === 0 && activePreSalesRequestsRef.current.size === 0
       if (
-        background
-        || reqId !== preSalesForegroundReqRef.current
-        || preSalesCommittedSeqRef.current > 0
+        preSalesCommittedSeqRef.current > 0
+        || (!noOtherInFlightWithoutSnapshot && (background || reqId !== preSalesForegroundReqRef.current))
       ) {
         return
       }
@@ -707,7 +838,7 @@ export default function MerchantSupportPage() {
   useNotificationInvalidation('all.visible', handleMerchantSync)
   useCsDegradedPolling({
     enabled: Boolean(self) && !fatal,
-    onPoll: refreshCurrentList,
+    onPoll: handleMerchantSync,
   })
 
   useEffect(() => {
@@ -717,25 +848,33 @@ export default function MerchantSupportPage() {
 
   useEffect(() => {
     if (!self || channel !== 'after_sales') return
+    const activeListRequests = activeListRequestsRef.current
     listFilterGenRef.current += 1
     committedListSeqRef.current = 0
+    activeListRequests.clear()
+    dataHasSharedReadonlyRef.current = false
     void load()
     return () => {
       listFilterGenRef.current += 1
       listRequestRef.current += 1
       foregroundListRequestRef.current += 1
+      activeListRequests.clear()
     }
   }, [self, channel, load])
 
   useEffect(() => {
     if (!self || channel !== 'pre_sales') return
+    const activePreSalesRequests = activePreSalesRequestsRef.current
     preSalesFilterGenRef.current += 1
     preSalesCommittedSeqRef.current = 0
+    activePreSalesRequests.clear()
+    preSalesHasSharedReadonlyRef.current = false
     void loadPreSales()
     return () => {
       preSalesFilterGenRef.current += 1
       preSalesReqRef.current += 1
       preSalesForegroundReqRef.current += 1
+      activePreSalesRequests.clear()
     }
   }, [self, channel, loadPreSales])
 
@@ -812,6 +951,7 @@ export default function MerchantSupportPage() {
     return wrapContent(<div className={showMerchantShell ? undefined : 'max-w-5xl mx-auto'}><TableSkeleton /></div>)
   }
 
+  const canOpenTeamSettings = self.memberRole === 'owner' && (self.canManageTeamPolicy ?? self.canWrite)
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
   const preSalesPages = preSalesData ? Math.max(1, Math.ceil(preSalesData.total / preSalesData.pageSize)) : 1
 
@@ -834,7 +974,7 @@ export default function MerchantSupportPage() {
               <Sparkles className="w-4 h-4" aria-hidden="true" />付费客服设置
             </Link>
           )}
-          {self.memberRole === 'owner' && self.canWrite && (
+          {canOpenTeamSettings && (
             <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => setStaffOpen(true)} data-testid="merchant-support-staff">
               <Users className="w-4 h-4" aria-hidden="true" />客服管理
             </button>
@@ -846,6 +986,7 @@ export default function MerchantSupportPage() {
             type="button"
             className="btn-secondary btn-sm inline-flex items-center gap-1"
             onClick={() => {
+              void loadSelf({ background: true })
               loadAuxSummaries()
               if (channel === 'pre_sales') void loadPreSales()
               else void load()
@@ -861,6 +1002,15 @@ export default function MerchantSupportPage() {
           店铺当前状态只允许查看会话。
         </p>
       )}
+
+      <MerchantCsDutyBar
+        self={self}
+        onDutyUpdated={() => {
+          void loadSelf({ background: true })
+          refreshCurrentList()
+        }}
+        onAccessDenied={evictRevokedView}
+      />
 
       {csSummary && (
         <div
@@ -983,6 +1133,8 @@ export default function MerchantSupportPage() {
                       <span>{t.buyer.nickname ?? t.buyer.email}</span>
                       <span>处理人 {t.assignee?.nickname ?? '未分派'}</span>
                       {t.claimedBy && <span>接待中 {t.claimedBy.nickname ?? `#${t.claimedBy.id}`}</span>}
+                      {t.viewerAccess?.mode === 'claimable' && <span className="text-[var(--color-primary)] font-medium">认领后可看全文</span>}
+                      {t.viewerAccess?.mode === 'shared_readonly' && <span className="text-[var(--color-text-muted)]">旁观只读</span>}
                       {t.escalatedAt && <span className="text-[var(--color-warning-text)]">平台已介入</span>}
                       {t.overdue && <span className="text-[var(--color-danger)] font-semibold">超过 24 小时未回复</span>}
                     </span>
@@ -1054,6 +1206,8 @@ export default function MerchantSupportPage() {
                       <span>{item.conversationNo}</span>
                       <span>买家 {item.buyer.nickname ?? item.buyer.email}</span>
                       <span>接待人 {item.claimedBy?.nickname ?? '未认领'}</span>
+                      {item.viewerAccess?.mode === 'claimable' && <span className="text-[var(--color-primary)] font-medium">认领后可看全文</span>}
+                      {item.viewerAccess?.mode === 'shared_readonly' && <span className="text-[var(--color-text-muted)]">旁观只读</span>}
                       <span>最近活跃 {formatTime(item.lastActivityAt)}</span>
                     </span>
                   </button>
@@ -1072,57 +1226,82 @@ export default function MerchantSupportPage() {
       )}
 
       <ConversationSheet
-        key={`conv:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
+        key={`conv:${currentSessionKey ?? 'guest'}:${self.merchantId}:${self.dutyTenureKey ?? self.memberRole}`}
         self={self}
         ticketNo={effectiveOpenNo}
         accessGenRef={accessGenRef}
+        strictPolicyConfirmGen={strictPolicyConfirmGen}
+        strictPolicyConfirmGenRef={strictPolicyConfirmGenRef}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenNo(null)}
         onChanged={refreshCurrentList}
+        onDutyChanged={() => void loadSelf({ background: true })}
         onAccessDenied={evictRevokedView}
       />
       <MerchantPreSalesSheet
-        key={`presales:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
+        key={`presales:${currentSessionKey ?? 'guest'}:${self.merchantId}:${self.dutyTenureKey ?? self.memberRole}`}
         self={self}
         conversationNo={effectiveOpenPreSalesNo}
         accessGenRef={accessGenRef}
+        strictPolicyConfirmGen={strictPolicyConfirmGen}
+        strictPolicyConfirmGenRef={strictPolicyConfirmGenRef}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenPreSalesNo(null)}
         onChanged={refreshCurrentList}
+        onDutyChanged={() => void loadSelf({ background: true })}
         onAccessDenied={evictRevokedView}
       />
-      {self.memberRole === 'owner' && self.canWrite && (
-        <StaffSheet key={`staff:${currentSessionKey ?? 'guest'}:${self.merchantId}`} open={staffOpen} onOpenChange={setStaffOpen} />
+      {canOpenTeamSettings && (
+        <StaffSheet
+          key={`staff:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
+          open={staffOpen}
+          canManageStaff={self.canWrite}
+          onOpenChange={setStaffOpen}
+          onPolicyChanged={() => {
+            void loadSelf({ background: true })
+            refreshCurrentList()
+          }}
+        />
       )}
       {leaveDialog}
     </div>,
   )
 }
 
-function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onClose, onChanged, onAccessDenied }: {
+function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGen = 0, strictPolicyConfirmGenRef, occluded = false, onClose, onChanged, onDutyChanged, onAccessDenied }: {
   self: MerchantMemberSelf
   ticketNo: string | null
   accessGenRef: MutableRefObject<number>
+  strictPolicyConfirmGen?: number
+  strictPolicyConfirmGenRef?: MutableRefObject<number>
   occluded?: boolean
   onClose: () => void
   onChanged: () => void
+  onDutyChanged?: () => void
   onAccessDenied: (message: string) => void
 }) {
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const localStrictPolicyConfirmGenRef = useRef(strictPolicyConfirmGen)
+  localStrictPolicyConfirmGenRef.current = strictPolicyConfirmGen
+  const liveStrictConfirmGenRef = strictPolicyConfirmGenRef ?? localStrictPolicyConfirmGenRef
   const [ticketState, setTicketState] = useState<{
+    scope: string
     ticketNo: string
     sessionKey: string | null
     merchantId: number
+    strictPolicyConfirmGen: number
     ticket: MemberTicket
   } | null>(null)
   const [errorState, setErrorState] = useState<{
+    scope: string
     ticketNo: string
     sessionKey: string | null
     merchantId: number
     message: string
     notFound: boolean
+    claimRequired?: boolean
   } | null>(null)
   const [membersState, setMembersState] = useState<{
     sessionKey: string | null
@@ -1132,6 +1311,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const [internal, setInternal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [closeReason, setCloseReason] = useState('')
+  const [accessEpoch, setAccessEpoch] = useState(0)
   const [takeoverPrompt, setTakeoverPrompt] = useState<
     | { mode: 'claim' }
     | { mode: 'reply'; body: string; files: File[] }
@@ -1145,20 +1325,57 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const lastCommittedFetchSeqRef = useRef(0)
   const lastReceiptConfigSeqRef = useRef(0)
   const openGenRef = useRef(0)
-  const activeScopeRef = useRef<string | null>(`${currentSessionKey ?? 'guest'}:${self.merchantId}:${ticketNo ?? ''}`)
-  const activeTicketNoRef = useRef<string | null>(ticketNo)
-  const activeMerchantIdRef = useRef<number>(self.merchantId)
+  const accessEpochRef = useRef(0)
   const latestTicketSnapshotRef = useRef<{
+    scope: string
     ticketNo: string
     sessionKey: string | null
     merchantId: number
     ticket: MemberTicket
   } | null>(null)
+  const prevAuthRef = useRef({
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
+  })
+  const policyRevocationGenRef = useRef(0)
+  const prevAuth = prevAuthRef.current
+  const cachedIsSharedReadonly =
+    ticketState?.ticket.viewerAccess?.mode === 'shared_readonly'
+    || latestTicketSnapshotRef.current?.ticket.viewerAccess?.mode === 'shared_readonly'
+  const strictPolicyReconfirmedOnBystander =
+    self.memberRole !== 'owner'
+    && !self.sharedReadEnabled
+    && prevAuth.strictPolicyConfirmGen !== strictPolicyConfirmGen
+    && cachedIsSharedReadonly
+  const authTightened =
+    prevAuth.merchantId !== self.merchantId
+    || prevAuth.dutyTenureKey !== (self.dutyTenureKey ?? null)
+    || prevAuth.memberRole !== self.memberRole
+    || (self.memberRole !== 'owner' && prevAuth.sharedReadEnabled && !self.sharedReadEnabled)
+    || strictPolicyReconfirmedOnBystander
+  if (authTightened) {
+    policyRevocationGenRef.current += 1
+  }
+  prevAuthRef.current = {
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
+  }
+  const policyRevocationGen = policyRevocationGenRef.current
+
+  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${policyRevocationGen}:${ticketNo ?? ''}`
+  const activeScopeRef = useRef<string | null>(sheetScope)
+  const activeTicketNoRef = useRef<string | null>(ticketNo)
+  const activeMerchantIdRef = useRef<number>(self.merchantId)
   const ticketRef = useRef<MemberTicket | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
-  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${ticketNo ?? ''}`
   if (activeScopeRef.current !== sheetScope || activeTicketNoRef.current !== ticketNo) {
     activeScopeRef.current = sheetScope
     activeTicketNoRef.current = ticketNo
@@ -1166,11 +1383,14 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     openGenRef.current += 1
     detailRequestRef.current += 1
     membersRequestRef.current += 1
+    accessEpochRef.current += 1
     membersLoadedScopeRef.current = null
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestTicketSnapshotRef.current = null
+    ticketRef.current = null
     lastReadSentRef.current = 0
+    replyIntent.current.reset()
   }
 
   useEffect(() => {
@@ -1185,14 +1405,16 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
 
   const ticket =
     ticketNo
-    && ticketState?.ticketNo === ticketNo
+    && ticketState?.scope === sheetScope
+    && ticketState.ticketNo === ticketNo
     && ticketState.sessionKey === currentSessionKey
     && ticketState.merchantId === self.merchantId
       ? ticketState.ticket
       : null
   const error =
     ticketNo
-    && errorState?.ticketNo === ticketNo
+    && errorState?.scope === sheetScope
+    && errorState.ticketNo === ticketNo
     && errorState.sessionKey === currentSessionKey
     && errorState.merchantId === self.merchantId
       ? errorState
@@ -1203,11 +1425,33 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       : []
   ticketRef.current =
     ticketNo
-    && latestTicketSnapshotRef.current?.ticketNo === ticketNo
+    && latestTicketSnapshotRef.current?.scope === sheetScope
+    && latestTicketSnapshotRef.current.ticketNo === ticketNo
     && latestTicketSnapshotRef.current.sessionKey === currentSessionKey
     && latestTicketSnapshotRef.current.merchantId === self.merchantId
       ? latestTicketSnapshotRef.current.ticket
       : ticket
+
+  const purgeConversationSheetCache = useCallback(() => {
+    openGenRef.current += 1
+    detailRequestRef.current += 1
+    membersRequestRef.current += 1
+    accessEpochRef.current += 1
+    membersLoadedScopeRef.current = null
+    lastCommittedFetchSeqRef.current = 0
+    lastReceiptConfigSeqRef.current = 0
+    lastReadSentRef.current = 0
+    latestTicketSnapshotRef.current = null
+    ticketRef.current = null
+    replyIntent.current.reset()
+    setAccessEpoch(accessEpochRef.current)
+    setTicketState(null)
+    setMembersState(null)
+    setTakeoverPrompt(null)
+    setCloseReason('')
+    setInternal(false)
+    setBusy(false)
+  }, [])
 
   const handleTerminalAccessError = useCallback((
     err: unknown,
@@ -1215,75 +1459,59 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     reqSessionKey: string | null,
     reqMerchantId: number,
   ): boolean => {
-    const status = (err as { response?: { status?: number } })?.response?.status
-    const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
-    if (status === 403 || code === 'FORBIDDEN') {
-      openGenRef.current += 1
-      detailRequestRef.current += 1
-      membersRequestRef.current += 1
-      membersLoadedScopeRef.current = null
-      lastCommittedFetchSeqRef.current = 0
-      lastReceiptConfigSeqRef.current = 0
-      lastReadSentRef.current = 0
-      latestTicketSnapshotRef.current = null
-      ticketRef.current = null
-      setTicketState(null)
-      setMembersState(null)
-      setBusy(false)
+    const status = getApiErrorStatus(err)
+    if (isClaimRequiredError(err)) {
+      purgeConversationSheetCache()
+      setErrorState({
+        scope: activeScopeRef.current ?? '',
+        ticketNo: targetNo,
+        sessionKey: reqSessionKey,
+        merchantId: reqMerchantId,
+        message: getApiErrorMessage(err, '严格模式下请先认领该售后会话后再查看全文'),
+        notFound: false,
+        claimRequired: true,
+      })
+      return true
+    }
+    if (isShopRevocationError(err)) {
+      purgeConversationSheetCache()
       onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
       return true
     }
     if (status === 404) {
-      openGenRef.current += 1
-      detailRequestRef.current += 1
-      membersRequestRef.current += 1
-      membersLoadedScopeRef.current = null
-      lastCommittedFetchSeqRef.current = 0
-      lastReceiptConfigSeqRef.current = 0
-      lastReadSentRef.current = 0
-      latestTicketSnapshotRef.current = null
-      ticketRef.current = null
-      setTicketState(null)
-      setMembersState(null)
-      setBusy(false)
+      purgeConversationSheetCache()
       setErrorState({
+        scope: activeScopeRef.current ?? '',
         ticketNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
         message: getApiErrorMessage(err, '该会话不存在或无权查看'),
         notFound: true,
+        claimRequired: false,
       })
+      onChanged()
       return true
     }
     if (status === 401) {
-      openGenRef.current += 1
-      detailRequestRef.current += 1
-      membersRequestRef.current += 1
-      membersLoadedScopeRef.current = null
-      lastCommittedFetchSeqRef.current = 0
-      lastReceiptConfigSeqRef.current = 0
-      lastReadSentRef.current = 0
-      latestTicketSnapshotRef.current = null
-      ticketRef.current = null
-      setTicketState(null)
-      setMembersState(null)
-      setBusy(false)
+      purgeConversationSheetCache()
       return true
     }
     return false
-  }, [onAccessDenied])
+  }, [onAccessDenied, onChanged, purgeConversationSheetCache])
 
   const commitTicketSnapshot = useCallback((
     targetNo: string,
     reqSessionKey: string | null,
     reqMerchantId: number,
     incoming: MemberTicket,
-    opts: { seq: number; incremental?: boolean; isMutation?: boolean },
+    opts: { seq: number; strictPolicyConfirmGen: number; incremental?: boolean; isMutation?: boolean },
   ): MemberTicket => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
+    const reqScope = activeScopeRef.current ?? ''
     const syncBase =
       latestTicketSnapshotRef.current
+      && latestTicketSnapshotRef.current.scope === reqScope
       && latestTicketSnapshotRef.current.ticketNo === targetNo
       && latestTicketSnapshotRef.current.sessionKey === reqSessionKey
       && latestTicketSnapshotRef.current.merchantId === reqMerchantId
@@ -1306,6 +1534,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       lastReceiptConfigSeqRef.current = opts.seq
     }
     latestTicketSnapshotRef.current = {
+      scope: reqScope,
       ticketNo: targetNo,
       sessionKey: reqSessionKey,
       merchantId: reqMerchantId,
@@ -1315,6 +1544,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     setTicketState((prev) => {
       const samePrev =
         prev
+        && prev.scope === reqScope
         && prev.ticketNo === targetNo
         && prev.sessionKey === reqSessionKey
         && prev.merchantId === reqMerchantId
@@ -1327,9 +1557,11 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         receiptSupersededByOrder,
       })
       return {
+        scope: reqScope,
         ticketNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
+        strictPolicyConfirmGen: opts.strictPolicyConfirmGen,
         ticket: merged,
       }
     })
@@ -1395,11 +1627,37 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     [ticket?.messages, receiptEffectiveAtMs],
   )
 
+  const allowFreshServerDetail = Boolean(
+    ticketState
+    && ticketState.scope === sheetScope
+    && ticketState.strictPolicyConfirmGen === strictPolicyConfirmGen,
+  )
+  const viewerAccess = useMemo(
+    () => (ticket ? resolveAfterSalesViewerAccess(self, ticket, me?.id ?? null, { allowFreshServerDetail }) : null),
+    [allowFreshServerDetail, me?.id, self, ticket],
+  )
+  const visibleTicket = ticket && viewerAccess?.canReadFullText ? ticket : null
+  const selfRef = useRef(self)
+  selfRef.current = self
+  const meIdRef = useRef<number | null>(me?.id ?? null)
+  meIdRef.current = me?.id ?? null
+  const refreshDetailRef = useRef<(opts?: { background?: boolean }) => void>(() => {})
+
+  const forceInternalReply = Boolean(viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote)
+  useEffect(() => {
+    if (forceInternalReply) {
+      setInternal(true)
+    }
+  }, [forceInternalReply])
+
   const commitPublicReceipt = useCallback(async (publicReceiptMessageId: number) => {
     if (typeof markMemberTicketRead !== 'function') return 'ok' as const
     const currentTicket = ticketRef.current
     const targetNo = currentTicket?.ticketNo ?? activeTicketNoRef.current
     if (!targetNo || !currentTicket) return 'ok' as const
+    const currentAccess = resolveAfterSalesViewerAccess(selfRef.current, currentTicket, meIdRef.current)
+    // P1-02: require an explicit non-empty server `publicReceiptEpoch` before emitting public receipts.
+    if (!currentAccess.canEmitPublicReceipt || !currentAccess.publicReceiptEpoch) return 'ignored' as const
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
@@ -1412,7 +1670,10 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     )
     if (readCursorId <= 0) return 'ok' as const
     try {
-      await markMemberTicketRead(targetNo, readCursorId, { publicReceiptMessageId })
+      const res = await markMemberTicketRead(targetNo, readCursorId, {
+        publicReceiptMessageId,
+        ...(currentAccess.publicReceiptEpoch ? { publicReceiptEpoch: currentAccess.publicReceiptEpoch } : {}),
+      })
       if (
         mountedRef.current
         && accessGenRef.current === reqAccessGen
@@ -1422,6 +1683,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
       ) {
         lastReadSentRef.current = Math.max(lastReadSentRef.current, readCursorId)
+      }
+      if (
+        res
+        && (res.publicReceiptMessageId === null
+          || (typeof res.publicReceiptMessageId === 'number' && res.publicReceiptMessageId < publicReceiptMessageId))
+      ) {
+        return 'ignored' as const
       }
       return 'ok' as const
     } catch (err) {
@@ -1442,16 +1710,25 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     }
   }, [accessGenRef, handleTerminalAccessError])
 
+  const canRunPublicReceiptDwell = Boolean(
+    ticketNo
+    && ticket
+    && receiptEffectiveAtMs !== null
+    && viewerAccess?.canEmitPublicReceipt
+    && viewerAccess.publicReceiptEpoch,
+  )
+
   const { registerMessageElement } = useMerchantReadReceiptDwell({
     scopeKey:
-      ticket && ticketNo
-        ? `${currentSessionKey ?? 'guest'}:${self.merchantId}:support:${ticket.ticketNo}`
+      ticket && ticketNo && viewerAccess?.publicReceiptEpoch
+        ? `${sheetScope}:support:${accessEpoch}:${viewerAccess.publicReceiptEpoch}`
         : null,
-    enabled: Boolean(ticketNo && ticket && receiptEffectiveAtMs !== null),
+    enabled: canRunPublicReceiptDwell,
     blocked: occluded || takeoverPrompt !== null,
     candidates: receiptCandidates,
     scrollContainerRef: threadScrollRef,
     onCommitReceipt: commitPublicReceipt,
+    onReceiptIgnored: () => refreshDetailRef.current(),
   })
 
   useEffect(() => {
@@ -1472,6 +1749,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     const seq = ++fetchSeqRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
@@ -1504,8 +1782,21 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         ? await getMemberTicket(targetNo, { afterMessageId: currentMaxId })
         : await getMemberTicket(targetNo)
       if (!stillCurrent()) return
+      // R4-P0: reject any in-flight `shared_readonly` detail response started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+        && next.viewerAccess?.mode === 'shared_readonly'
+      ) {
+        if (reqId === detailRequestRef.current) {
+          void refreshDetailRef.current({ background: ticketRef.current !== null })
+        }
+        return
+      }
       const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, next, {
         seq,
+        strictPolicyConfirmGen: reqStrictConfirmGen,
         incremental: currentMaxId > 0,
       })
       setErrorState(null)
@@ -1544,8 +1835,9 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     } catch (err) {
       if (!stillCurrent()) return
       if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
-      if (!background) {
+      if (!background || ticketRef.current === null) {
         setErrorState({
+          scope: activeScopeRef.current ?? '',
           ticketNo: targetNo,
           sessionKey: reqSessionKey,
           merchantId: reqMerchantId,
@@ -1554,17 +1846,19 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         })
       }
     }
-  }, [ticketNo, accessGenRef, commitTicketSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
+  }, [ticketNo, accessGenRef, liveStrictConfirmGenRef, commitTicketSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
 
-  const handleDetailSync = useCallback(() => {
+  const handleDetailSync = useCallback((opts?: { background?: boolean }) => {
     if (!activeTicketNoRef.current) return
-    void loadDetail({ background: true })
+    void loadDetail({ background: opts?.background ?? true })
   }, [loadDetail])
-  useNotificationInvalidation('cs.merchant', handleDetailSync)
-  useNotificationInvalidation('all.visible', handleDetailSync)
+  refreshDetailRef.current = handleDetailSync
+  const handleDetailSyncBg = useCallback(() => handleDetailSync({ background: true }), [handleDetailSync])
+  useNotificationInvalidation('cs.merchant', handleDetailSyncBg)
+  useNotificationInvalidation('all.visible', handleDetailSyncBg)
   useCsDegradedPolling({
     enabled: Boolean(ticketNo) && Boolean(ticket),
-    onPoll: handleDetailSync,
+    onPoll: handleDetailSyncBg,
   })
 
   useEffect(() => {
@@ -1574,7 +1868,11 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestTicketSnapshotRef.current = null
+    ticketRef.current = null
+    setTicketState(null)
+    setErrorState(null)
     setMembersState(null)
+    setAccessEpoch(accessEpochRef.current)
     replyIntent.current.reset()
     setInternal(false)
     setCloseReason('')
@@ -1586,17 +1884,62 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       detailRequestRef.current += 1
       membersRequestRef.current += 1
     }
-  }, [loadDetail, currentSessionKey, self.merchantId])
+  }, [loadDetail, currentSessionKey, self.merchantId, policyRevocationGen])
 
   const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
 
-  async function act(run: () => Promise<MemberTicket>, failure: string) {
+  const applyTicketMutationResult = useCallback((
+    targetNo: string,
+    updated: MerchantTicketActionResponse,
+    reqSessionKey: string | null,
+    reqOpenGen: number,
+    reqAccessGen: number,
+    reqMerchantId: number,
+    seq: number,
+    reqStrictConfirmGen: number,
+  ): boolean => {
+    if (isRedactedTicketActionResponse(updated)) {
+      // P0-03 & P1-04: never merge redacted_after_action through mergeMemberTicket / mergeMessagesById.
+      purgeConversationSheetCache()
+      showToast(
+        updated.action === 'released'
+          ? '已释放接待，严格模式下不再保留该会话全文'
+          : updated.action === 'reassigned'
+            ? '已更新工单负责人，严格模式下不再保留该会话全文'
+            : '操作已完成，当前已无该会话全文权限',
+        'info',
+      )
+      onClose()
+      return false
+    }
+    if (
+      selfRef.current.memberRole !== 'owner'
+      && !selfRef.current.sharedReadEnabled
+      && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+      && updated.viewerAccess?.mode === 'shared_readonly'
+    ) {
+      purgeConversationSheetCache()
+      void refreshDetailRef.current({ background: false })
+      return false
+    }
+    const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, {
+      seq,
+      strictPolicyConfirmGen: reqStrictConfirmGen,
+      isMutation: true,
+    })
+    setErrorState(null)
+    reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
+    return true
+  }, [commitTicketSnapshot, liveStrictConfirmGenRef, onClose, purgeConversationSheetCache, reportReadIfVisible, showToast])
+
+  async function act(run: () => Promise<MerchantTicketActionResponse>, failure: string) {
     const targetNo = ticket?.ticketNo ?? ticketNo
     if (!targetNo) return false
     const seq = ++fetchSeqRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const ownsTarget = () =>
       mountedRef.current
@@ -1608,9 +1951,9 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     setBusy(true)
     try {
       const updated = await run()
+      let keptOpen = false
       if (ownsTarget()) {
-        const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
-        reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
+        keptOpen = applyTicketMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
       }
       if (
         mountedRef.current
@@ -1620,17 +1963,19 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       ) {
         onChanged()
       }
-      return ownsTarget()
+      return keptOpen && ownsTarget()
     } catch (err) {
       if (ownsTarget()) {
         if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return false
-        const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
-        if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
+        if (isAlreadyClaimedError(err)) {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner') {
             setTakeoverPrompt({ mode: 'claim' })
             return false
           }
+        }
+        if (isDutyNotActiveError(err)) {
+          onDutyChanged?.()
         }
         showToast(getApiErrorMessage(err, failure), 'error')
       }
@@ -1640,6 +1985,20 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     }
   }
 
+  async function activateDutyAndClaim() {
+    const targetNo = ticket?.ticketNo ?? ticketNo
+    if (!targetNo) return
+    await act(async () => {
+      await updateDutyStatus({
+        dutyStatus: 'active',
+        ...(self.dutyStatusVersion !== undefined ? { expectedVersion: self.dutyStatusVersion } : {}),
+        ...(self.dutyTenureKey ? { expectedTenureKey: self.dutyTenureKey } : {}),
+      })
+      onDutyChanged?.()
+      return claimMemberTicket(targetNo)
+    }, '开始接待并认领失败')
+  }
+
   async function replyWithOptions(body: string, files: File[], takeover = false) {
     if (!ticket) return false
     const targetNo = ticket.ticketNo
@@ -1647,7 +2006,15 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
+    // P1-03: explicit owner takeover reply MUST preserve public-reply intent (`internal: false`)
+    // even if a background detail refresh already switched viewerAccess to `owner_supervision` (`internalOnlyMode`).
+    const effectiveInternal = takeover
+      ? false
+      : (viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote
+        ? true
+        : internal)
     const ownsTarget = () =>
       mountedRef.current
       && accessGenRef.current === reqAccessGen
@@ -1660,16 +2027,24 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         openGen: reqOpenGen,
         ticketNo: targetNo,
         body,
-        internal,
+        internal: effectiveInternal,
         takeover,
         files: files.map((f) => [f.name, f.size]),
       })
-      const updated = await memberReply(targetNo, { body, internal, ...(takeover ? { takeover: true } : {}) }, files, key)
+      const updated = await memberReply(
+        targetNo,
+        { body, internal: effectiveInternal, ...(takeover ? { takeover: true } : {}) },
+        files,
+        key,
+      )
+      let keptOpen = false
       if (ownsTarget()) {
-        const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
-        reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
-        replyIntent.current.reset()
-        scrollThreadToBottom()
+        keptOpen = applyTicketMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
+        if (keptOpen) {
+          if (takeover) setInternal(false)
+          replyIntent.current.reset()
+          scrollThreadToBottom()
+        }
       }
       if (
         mountedRef.current
@@ -1679,15 +2054,17 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       ) {
         onChanged()
       }
-      return ownsTarget()
+      return keptOpen && ownsTarget()
     } catch (err) {
       if (ownsTarget()) {
         if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return false
-        const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
-        if (code === 'CONVERSATION_CLAIMED_BY_OTHER' && self.memberRole === 'owner' && !takeover) {
+        if (isAlreadyClaimedError(err) && self.memberRole === 'owner' && !takeover) {
           void loadDetail({ background: true })
           setTakeoverPrompt({ mode: 'reply', body, files })
           return false
+        }
+        if (isDutyNotActiveError(err)) {
+          onDutyChanged?.()
         }
         showToast(getApiErrorMessage(err, '发送失败'), 'error')
       }
@@ -1699,26 +2076,29 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     return replyWithOptions(body, files, false)
   }
 
-  const writable = self.canWrite && ticket && ticket.status !== 'closed'
-  const claimedByMe = Boolean(ticket?.claimedBy && me && ticket.claimedBy.id === me.id)
-  const claimedByOther = Boolean(ticket?.claimedBy && (!me || ticket.claimedBy.id !== me.id))
+  const canReplyOrNote = Boolean(viewerAccess && (viewerAccess.canReplyPublic || viewerAccess.canPostInternalNote))
+  const internalOnlyMode = Boolean(viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote)
+  const effectiveInternal = internalOnlyMode ? true : internal
+  const canShowFooterControls = Boolean(
+    canReplyOrNote || viewerAccess?.canResolve || viewerAccess?.canClose,
+  )
 
   return (
     <>
       <SideSheet
         open={Boolean(ticketNo)}
         onOpenChange={(open) => { if (!open) onClose() }}
-        title={ticket?.order?.productNameSnapshot ?? '订单会话'}
-        description={ticket ? `${ticket.ticketNo} · ${categoryLabel(ticket.category)}` : undefined}
-        meta={ticket && (
+        title={visibleTicket?.order?.productNameSnapshot ?? '订单会话'}
+        description={visibleTicket ? `${visibleTicket.ticketNo} · ${categoryLabel(visibleTicket.category)}` : undefined}
+        meta={visibleTicket && (
           <span className="inline-flex flex-wrap items-center gap-1.5">
-            {ticket.receptionStatus && (
-              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}>
-                {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
+            {visibleTicket.receptionStatus && (
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[visibleTicket.receptionStatus]}`}>
+                {RECEPTION_STATUS_LABELS[visibleTicket.receptionStatus]}
               </span>
             )}
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`}>
-              {MEMBER_STATUS[ticket.status]}
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[visibleTicket.status]}`}>
+              {MEMBER_STATUS[visibleTicket.status]}
             </span>
           </span>
         )}
@@ -1726,12 +2106,25 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         testId="merchant-support-sheet"
       >
         {error ? (
-          error.notFound ? (
+          error.claimRequired ? (
+            <StrictModeClaimRequiredCard
+              channel="after_sales"
+              self={self}
+              busy={busy}
+              message={error.message}
+              onClaim={() => {
+                if (!ticketNo) return
+                void act(() => claimMemberTicket(ticketNo), '认领失败')
+              }}
+              onActivateAndClaim={() => void activateDutyAndClaim()}
+              onBack={onClose}
+            />
+          ) : error.notFound ? (
             <EmptyState icon={Headset} spotIcon="empty-support" title="会话不存在或无权查看" description={error.message} compact />
           ) : (
             <ErrorState title="会话加载失败" description={error.message} onRetry={() => void loadDetail()} testId="merchant-support-detail-error" />
           )
-        ) : !ticket ? (
+        ) : !ticket || !viewerAccess?.canReadFullText ? (
           <div className="space-y-4 py-2" role="status" aria-label="正在加载会话" data-testid="merchant-support-detail-skeleton">
             <div className="space-y-2">
               <Skeleton className="h-4 w-3/4" />
@@ -1772,60 +2165,56 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
               )}
             </dl>
 
-            {writable && (
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <select
-                  aria-label="处理人"
-                  className="input appearance-none cursor-pointer w-auto"
-                  value={ticket.assignee?.id ?? ''}
-                  disabled={busy}
-                  onChange={(e) => {
-                    const id = e.target.value ? Number(e.target.value) : null
-                    void act(() => memberAssign(ticket.ticketNo, id), '分派失败')
-                  }}
-                >
-                  <option value="">未分派</option>
-                  {members.map((m) => <option key={m.id} value={m.id}>{m.nickname ?? m.email ?? `成员 #${m.id}`}{m.role === 'owner' ? '（店主）' : ''}</option>)}
-                </select>
-                {typeof claimMemberTicket === 'function' && !ticket.claimedBy && (
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm inline-flex items-center gap-1"
-                    disabled={busy}
-                    data-testid="merchant-ticket-claim"
-                    onClick={() => void act(() => claimMemberTicket(ticket.ticketNo), '认领失败')}
-                  >
-                    <UserCheck className="w-4 h-4" aria-hidden="true" />认领接待
-                  </button>
-                )}
-                {typeof releaseMemberTicket === 'function' && claimedByMe && (
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm inline-flex items-center gap-1"
-                    disabled={busy}
-                    data-testid="merchant-ticket-release"
-                    onClick={() => void act(() => releaseMemberTicket(ticket.ticketNo), '释放失败')}
-                  >
-                    <UserMinus className="w-4 h-4" aria-hidden="true" />释放接待
-                  </button>
-                )}
-                {typeof claimMemberTicket === 'function' && claimedByOther && self.memberRole === 'owner' && (
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm inline-flex items-center gap-1"
-                    disabled={busy}
-                    data-testid="merchant-ticket-takeover"
-                    onClick={() => setTakeoverPrompt({ mode: 'claim' })}
-                  >
-                    <UserCheck className="w-4 h-4" aria-hidden="true" />强制接管
-                  </button>
-                )}
-                {!ticket.escalatedAt && (
-                  <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void act(() => memberEscalate(ticket.ticketNo), '申请失败')}>
-                    申请平台介入
-                  </button>
-                )}
-              </div>
+            {viewerAccess && (
+              <MerchantCsReceptionBar
+                channel="after_sales"
+                self={self}
+                viewerAccess={viewerAccess}
+                claimedBy={ticket.claimedBy ?? null}
+                busy={busy}
+                onClaim={typeof claimMemberTicket === 'function'
+                  ? () => void act(() => claimMemberTicket(ticket.ticketNo), '认领失败')
+                  : undefined}
+                onActivateAndClaim={typeof claimMemberTicket === 'function'
+                  ? () => void activateDutyAndClaim()
+                  : undefined}
+                onRelease={typeof releaseMemberTicket === 'function'
+                  ? () => void act(() => releaseMemberTicket(ticket.ticketNo), '释放失败')
+                  : undefined}
+                onTakeover={typeof claimMemberTicket === 'function'
+                  ? () => setTakeoverPrompt({ mode: 'claim' })
+                  : undefined}
+                extraActions={(viewerAccess.canAssign || viewerAccess.canEscalate) ? (
+                  <>
+                    {viewerAccess.canAssign && (
+                      <select
+                        aria-label="处理人"
+                        className="input appearance-none cursor-pointer w-auto"
+                        value={ticket.assignee?.id ?? ''}
+                        disabled={busy}
+                        onChange={(e) => {
+                          const id = e.target.value ? Number(e.target.value) : null
+                          void act(() => memberAssign(ticket.ticketNo, id), '分派失败')
+                        }}
+                      >
+                        <option value="">未分派</option>
+                        {members.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.nickname ?? m.email ?? `成员 #${m.id}`}
+                            {m.role === 'owner' ? '（店主）' : ''}
+                            {m.dutyStatus ? ` · ${CS_DUTY_STATUS_LABELS[m.dutyStatus]}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {viewerAccess.canEscalate && (
+                      <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void act(() => memberEscalate(ticket.ticketNo), '申请失败')}>
+                        申请平台介入
+                      </button>
+                    )}
+                  </>
+                ) : null}
+              />
             )}
 
             <div
@@ -1845,34 +2234,46 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
               </div>
             </div>
 
-            {writable && (
+            {canShowFooterControls && (
               <div className="flex flex-col gap-4 border-t border-[var(--color-border)] pt-4">
-                <ReplyComposer
-                  onSubmit={reply}
-                  submitLabel={internal ? '保存店内备注' : '回复买家'}
-                  placeholder={internal ? '仅本店成员和平台可见' : '买家会收到通知'}
-                  extra={(
-                    <label className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
-                      <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} />店内备注
-                    </label>
-                  )}
-                />
-                {!ticket.escalatedAt && (
+                {canReplyOrNote && (
+                  <ReplyComposer
+                    onSubmit={reply}
+                    submitLabel={effectiveInternal ? '保存店内备注' : '回复买家'}
+                    placeholder={effectiveInternal ? '仅本店成员和平台可见' : '买家会收到通知'}
+                    extra={(
+                      <label className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={effectiveInternal}
+                          disabled={internalOnlyMode}
+                          onChange={(e) => setInternal(e.target.checked)}
+                        />
+                        店内备注{internalOnlyMode ? '（当前仅可记录店内备注）' : ''}
+                      </label>
+                    )}
+                  />
+                )}
+                {(viewerAccess?.canResolve || viewerAccess?.canClose) && (
                   <div className="flex flex-wrap items-center gap-2">
-                    {ticket.status !== 'resolved' && (
+                    {viewerAccess?.canResolve && (
                       <button type="button" className="btn-tonal btn-sm" disabled={busy} onClick={() => void act(() => memberResolve(ticket.ticketNo), '操作失败')}>
                         标记已解决
                       </button>
                     )}
-                    <input className="input flex-1 min-w-[200px]" placeholder="关闭原因（买家不可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
-                    <button
-                      type="button"
-                      className="btn-secondary btn-sm"
-                      disabled={busy || !closeReason.trim()}
-                      onClick={async () => { if (await act(() => memberClose(ticket.ticketNo, closeReason.trim()), '关闭失败')) setCloseReason('') }}
-                    >
-                      关闭会话
-                    </button>
+                    {viewerAccess?.canClose && (
+                      <>
+                        <input className="input flex-1 min-w-[200px]" placeholder="关闭原因（买家不可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          disabled={busy || !closeReason.trim()}
+                          onClick={async () => { if (await act(() => memberClose(ticket.ticketNo, closeReason.trim()), '关闭失败')) setCloseReason('') }}
+                        >
+                          关闭会话
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1902,7 +2303,17 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   )
 }
 
-function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function StaffSheet({
+  open,
+  canManageStaff,
+  onOpenChange,
+  onPolicyChanged,
+}: {
+  open: boolean
+  canManageStaff: boolean
+  onOpenChange: (open: boolean) => void
+  onPolicyChanged?: () => void
+}) {
   const merchantStatus = useAuthStore((s) => s.user?.merchant?.status)
   const showToast = useAppStore((s) => s.showToast)
   const [data, setData] = useState<StaffOverview | null>(null)
@@ -1913,6 +2324,7 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
   const requestRef = useRef(0)
 
   const load = useCallback(async () => {
+    if (!canManageStaff) return
     const reqId = ++requestRef.current
     setLoading(true)
     setError(null)
@@ -1930,14 +2342,16 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
     } finally {
       if (reqId === requestRef.current) setLoading(false)
     }
-  }, [showToast])
+  }, [canManageStaff, showToast])
 
   useEffect(() => {
     if (!open) return
     setLink(null)
-    void load()
+    if (canManageStaff) {
+      void load()
+    }
     return () => { requestRef.current += 1 }
-  }, [open, load])
+  }, [open, canManageStaff, load])
 
   async function run(action: () => Promise<unknown>, failure: string) {
     setBusy(true)
@@ -1955,96 +2369,104 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
     }
   }
 
-  const canInvite = merchantStatus !== 'suspended' && (data?.canInviteStaff ?? merchantStatus === 'active')
+  const canInvite = canManageStaff && merchantStatus !== 'suspended' && (data?.canInviteStaff ?? merchantStatus === 'active')
   return (
-    <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理" description="客服只能处理本店的售前咨询与订单会话，看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
-      {loading && !data ? (
-        <div className="space-y-3 py-2" role="status" aria-label="正在加载客服列表" data-testid="merchant-staff-skeleton">
-          <div className="flex items-center justify-between gap-3">
-            <Skeleton className="h-5 w-32" />
-            <Skeleton className="h-8 w-24 rounded-lg" />
+    <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理与协作设置" description="管理本店客服成员及同店会话共享查看权限；客服看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
+      <div className="flex flex-col gap-5 text-sm">
+        <MerchantCsSharedReadControl open={open} onPolicyChanged={onPolicyChanged} />
+
+        {!canManageStaff ? (
+          <p className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs text-[var(--color-text-muted)]">
+            店铺当前为只读状态，不可管理客服成员或发送邀请；你仍可在上方查看历史审计或关闭同店共享只读模式。
+          </p>
+        ) : loading && !data ? (
+          <div className="space-y-3 py-2" role="status" aria-label="正在加载客服列表" data-testid="merchant-staff-skeleton">
+            <div className="flex items-center justify-between gap-3">
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="h-8 w-24 rounded-lg" />
+            </div>
+            <Skeleton className="h-12 w-full rounded-lg" />
+            <Skeleton className="h-12 w-full rounded-lg" />
           </div>
-          <Skeleton className="h-12 w-full rounded-lg" />
-          <Skeleton className="h-12 w-full rounded-lg" />
-        </div>
-      ) : error && !data ? (
-        <ErrorState title="客服列表加载失败" description={error} onRetry={() => void load()} testId="merchant-staff-error" />
-      ) : !data ? (
-        <div className="space-y-3 py-2" role="status" aria-label="正在加载客服列表">
-          <Skeleton className="h-12 w-full rounded-lg" />
-        </div>
-      ) : (
-        <div className="flex flex-col gap-5 text-sm">
-          {error && (
-            <div
-              role="alert"
-              data-testid="merchant-staff-refresh-error"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[var(--color-danger-bg)] px-3 py-2 text-xs text-[var(--color-danger)]"
-            >
-              <span>刷新失败：{error}（当前显示上次加载结果）</span>
-              <button
-                type="button"
-                className="btn-secondary btn-sm text-xs"
-                disabled={loading}
-                onClick={() => void load()}
+        ) : error && !data ? (
+          <ErrorState title="客服列表加载失败" description={error} onRetry={() => void load()} testId="merchant-staff-error" />
+        ) : !data ? (
+          <div className="space-y-3 py-2" role="status" aria-label="正在加载客服列表">
+            <Skeleton className="h-12 w-full rounded-lg" />
+          </div>
+        ) : (
+          <>
+            {error && (
+              <div
+                role="alert"
+                data-testid="merchant-staff-refresh-error"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[var(--color-danger-bg)] px-3 py-2 text-xs text-[var(--color-danger)]"
               >
-                {loading ? '刷新中…' : '重试'}
-              </button>
-            </div>
-          )}
-          <section className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-[var(--color-text)]">在职客服（{data.staff.length}/{data.limit}）</h3>
-              <button
-                type="button"
-                className="btn-primary btn-sm"
-                disabled={!canInvite || busy || data.staff.length >= data.limit}
-                onClick={() => void run(async () => {
-                  const invite = await createStaffInvite()
-                  setLink(`${window.location.origin}/merchant-support/join?token=${invite.token}`)
-                }, '生成邀请失败')}
-              >
-                生成邀请链接
-              </button>
-            </div>
-            {!canInvite && <p className="text-xs text-[var(--color-text-muted)]">店铺当前不能发送邀请。恢复营业后需重新发送，在职客服可继续处理已有会话。</p>}
-            {link && canInvite && (
-              <div className="rounded-xl border border-[var(--color-border)] p-3 flex flex-col gap-2" data-testid="merchant-staff-invite-link">
-                <p className="text-xs text-[var(--color-text-muted)]">链接 24 小时内有效、只能使用一次，只会显示这一次。</p>
-                <code className="break-all text-xs">{link}</code>
-                <button type="button" className="btn-secondary btn-sm self-start" onClick={async () => showToast((await copyToClipboard(link)) ? '已复制' : '复制失败，请手动复制', 'info')}>
-                  复制链接
+                <span>刷新失败：{error}（当前显示上次加载结果）</span>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm text-xs"
+                  disabled={loading}
+                  onClick={() => void load()}
+                >
+                  {loading ? '刷新中…' : '重试'}
                 </button>
               </div>
             )}
-            {data.staff.length === 0 ? (
-              <p className="text-[var(--color-text-muted)]">还没有客服。</p>
-            ) : (
-              <ul className="divide-y divide-[var(--color-border)]">
-                {data.staff.map((s) => (
-                  <li key={s.id} className="flex items-center justify-between gap-3 py-2">
-                    <span className="break-all">{s.user.nickname ?? s.user.email}<span className="text-xs text-[var(--color-text-muted)]"> · {s.user.email} · {formatTime(s.createdAt)} 加入</span></span>
-                    <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void run(() => removeStaff(s.id), '移除失败')}>移除</button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-          {data.invites.length > 0 && (
             <section className="flex flex-col gap-2">
-              <h3 className="font-semibold text-[var(--color-text)]">未使用的邀请</h3>
-              <ul className="divide-y divide-[var(--color-border)]">
-                {data.invites.map((i) => (
-                  <li key={i.id} className="flex items-center justify-between gap-3 py-2">
-                    <span>{formatTime(i.createdAt)} 生成 · {formatTime(i.expiresAt)} 失效</span>
-                    <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void run(() => revokeStaffInvite(i.id), '撤销失败')}>撤销</button>
-                  </li>
-                ))}
-              </ul>
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-[var(--color-text)]">在职客服（{data.staff.length}/{data.limit}）</h3>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  disabled={!canInvite || busy || data.staff.length >= data.limit}
+                  onClick={() => void run(async () => {
+                    const invite = await createStaffInvite()
+                    setLink(`${window.location.origin}/merchant-support/join?token=${invite.token}`)
+                  }, '生成邀请失败')}
+                >
+                  生成邀请链接
+                </button>
+              </div>
+              {!canInvite && <p className="text-xs text-[var(--color-text-muted)]">店铺当前不能发送邀请。恢复营业后需重新发送，在职客服可继续处理已有会话。</p>}
+              {link && canInvite && (
+                <div className="rounded-xl border border-[var(--color-border)] p-3 flex flex-col gap-2" data-testid="merchant-staff-invite-link">
+                  <p className="text-xs text-[var(--color-text-muted)]">链接 24 小时内有效、只能使用一次，只会显示这一次。</p>
+                  <code className="break-all text-xs">{link}</code>
+                  <button type="button" className="btn-secondary btn-sm self-start" onClick={async () => showToast((await copyToClipboard(link)) ? '已复制' : '复制失败，请手动复制', 'info')}>
+                    复制链接
+                  </button>
+                </div>
+              )}
+              {data.staff.length === 0 ? (
+                <p className="text-[var(--color-text-muted)]">还没有客服。</p>
+              ) : (
+                <ul className="divide-y divide-[var(--color-border)]">
+                  {data.staff.map((s) => (
+                    <li key={s.id} className="flex items-center justify-between gap-3 py-2">
+                      <span className="break-all">{s.user.nickname ?? s.user.email}<span className="text-xs text-[var(--color-text-muted)]"> · {s.user.email} · {formatTime(s.createdAt)} 加入</span></span>
+                      <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void run(() => removeStaff(s.id), '移除失败')}>移除</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
-          )}
-        </div>
-      )}
+            {data.invites.length > 0 && (
+              <section className="flex flex-col gap-2">
+                <h3 className="font-semibold text-[var(--color-text)]">未使用的邀请</h3>
+                <ul className="divide-y divide-[var(--color-border)]">
+                  {data.invites.map((i) => (
+                    <li key={i.id} className="flex items-center justify-between gap-3 py-2">
+                      <span>{formatTime(i.createdAt)} 生成 · {formatTime(i.expiresAt)} 失效</span>
+                      <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void run(() => revokeStaffInvite(i.id), '撤销失败')}>撤销</button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
+      </div>
     </SideSheet>
   )
 }

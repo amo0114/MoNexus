@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
-import { Bot, Headset, Send, UserCheck, UserMinus, XCircle } from 'lucide-react'
+import { Bot, Headset, Send, XCircle } from 'lucide-react'
+import { updateDutyStatus } from '../../api/merchantSupport'
 import {
   claimMerchantPreSales,
   closeMerchantPreSales,
@@ -8,7 +9,7 @@ import {
   releaseMerchantPreSales,
   replyMerchantPreSales,
 } from '../../api/preSales'
-import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
+import { getApiErrorMessage } from '../../api/error'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import {
   maxMessageIdOf,
@@ -45,7 +46,22 @@ import {
   RECEPTION_STATUS_TONE,
   formatTime,
 } from '../support/supportLabels'
-import type { MerchantMemberSelf, PreSalesMerchantDetail, PreSalesMerchantMessage } from '../../types/support'
+import {
+  getApiErrorStatus,
+  isAlreadyClaimedError,
+  isClaimRequiredError,
+  isDutyNotActiveError,
+  isRedactedPreSalesActionResponse,
+  isShopRevocationError,
+  resolvePreSalesViewerAccess,
+} from './merchantCsAccess'
+import { MerchantCsReceptionBar, StrictModeClaimRequiredCard } from './MerchantCsReceptionBar'
+import type {
+  MerchantMemberSelf,
+  MerchantPreSalesActionResponse,
+  PreSalesMerchantDetail,
+  PreSalesMerchantMessage,
+} from '../../types/support'
 
 const PRE_SALES_EVENT_LABELS: Record<string, string> = {
   handoff_requested: '买家已申请转接人工客服',
@@ -145,9 +161,12 @@ export interface MerchantPreSalesSheetProps {
   self: MerchantMemberSelf
   conversationNo: string | null
   accessGenRef: MutableRefObject<number>
+  strictPolicyConfirmGen?: number
+  strictPolicyConfirmGenRef?: MutableRefObject<number>
   occluded?: boolean
   onClose: () => void
   onChanged: () => void
+  onDutyChanged?: () => void
   onAccessDenied: (message: string) => void
 }
 
@@ -155,32 +174,43 @@ export default function MerchantPreSalesSheet({
   self,
   conversationNo,
   accessGenRef,
+  strictPolicyConfirmGen = 0,
+  strictPolicyConfirmGenRef,
   occluded = false,
   onClose,
   onChanged,
+  onDutyChanged,
   onAccessDenied,
 }: MerchantPreSalesSheetProps) {
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const localStrictPolicyConfirmGenRef = useRef(strictPolicyConfirmGen)
+  localStrictPolicyConfirmGenRef.current = strictPolicyConfirmGen
+  const liveStrictConfirmGenRef = strictPolicyConfirmGenRef ?? localStrictPolicyConfirmGenRef
   const [detailState, setDetailState] = useState<{
+    scope: string
     conversationNo: string
     sessionKey: string | null
     merchantId: number
+    strictPolicyConfirmGen: number
     detail: PreSalesMerchantDetail
   } | null>(null)
   const [errorState, setErrorState] = useState<{
+    scope: string
     conversationNo: string
     sessionKey: string | null
     merchantId: number
     message: string
     notFound: boolean
+    claimRequired?: boolean
   } | null>(null)
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   const [sending, setSending] = useState(false)
   const [takeoverPrompt, setTakeoverPrompt] = useState<'claim' | 'reply' | null>(null)
   const [closeOpen, setCloseOpen] = useState(false)
+  const [accessEpoch, setAccessEpoch] = useState(0)
 
   const replyIntentRef = useRef(new IntentKey())
   const detailReqRef = useRef(0)
@@ -188,30 +218,70 @@ export default function MerchantPreSalesSheet({
   const lastCommittedFetchSeqRef = useRef(0)
   const lastReceiptConfigSeqRef = useRef(0)
   const openGenRef = useRef(0)
-  const activeScopeRef = useRef<string | null>(`${currentSessionKey ?? 'guest'}:${self.merchantId}:${conversationNo ?? ''}`)
-  const activeNoRef = useRef<string | null>(conversationNo)
-  const activeMerchantIdRef = useRef<number>(self.merchantId)
+  const accessEpochRef = useRef(0)
   const latestDetailSnapshotRef = useRef<{
+    scope: string
     conversationNo: string
     sessionKey: string | null
     merchantId: number
     detail: PreSalesMerchantDetail
   } | null>(null)
+  const prevAuthRef = useRef({
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
+  })
+  const policyRevocationGenRef = useRef(0)
+  const prevAuth = prevAuthRef.current
+  const cachedIsSharedReadonly =
+    detailState?.detail.viewerAccess?.mode === 'shared_readonly'
+    || latestDetailSnapshotRef.current?.detail.viewerAccess?.mode === 'shared_readonly'
+  const strictPolicyReconfirmedOnBystander =
+    self.memberRole !== 'owner'
+    && !self.sharedReadEnabled
+    && prevAuth.strictPolicyConfirmGen !== strictPolicyConfirmGen
+    && cachedIsSharedReadonly
+  const authTightened =
+    prevAuth.merchantId !== self.merchantId
+    || prevAuth.dutyTenureKey !== (self.dutyTenureKey ?? null)
+    || prevAuth.memberRole !== self.memberRole
+    || (self.memberRole !== 'owner' && prevAuth.sharedReadEnabled && !self.sharedReadEnabled)
+    || strictPolicyReconfirmedOnBystander
+  if (authTightened) {
+    policyRevocationGenRef.current += 1
+  }
+  prevAuthRef.current = {
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
+  }
+  const policyRevocationGen = policyRevocationGenRef.current
+
+  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${policyRevocationGen}:${conversationNo ?? ''}`
+  const activeScopeRef = useRef<string | null>(sheetScope)
+  const activeNoRef = useRef<string | null>(conversationNo)
+  const activeMerchantIdRef = useRef<number>(self.merchantId)
   const detailRef = useRef<PreSalesMerchantDetail | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
-  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${conversationNo ?? ''}`
   if (activeScopeRef.current !== sheetScope || activeNoRef.current !== conversationNo) {
     activeScopeRef.current = sheetScope
     activeNoRef.current = conversationNo
     activeMerchantIdRef.current = self.merchantId
     openGenRef.current += 1
     detailReqRef.current += 1
+    accessEpochRef.current += 1
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestDetailSnapshotRef.current = null
+    detailRef.current = null
     lastReadSentRef.current = 0
+    replyIntentRef.current.reset()
   }
 
   useEffect(() => {
@@ -225,25 +295,47 @@ export default function MerchantPreSalesSheet({
 
   const detail =
     conversationNo
-    && detailState?.conversationNo === conversationNo
+    && detailState?.scope === sheetScope
+    && detailState.conversationNo === conversationNo
     && detailState.sessionKey === currentSessionKey
     && detailState.merchantId === self.merchantId
       ? detailState.detail
       : null
   const error =
     conversationNo
-    && errorState?.conversationNo === conversationNo
+    && errorState?.scope === sheetScope
+    && errorState.conversationNo === conversationNo
     && errorState.sessionKey === currentSessionKey
     && errorState.merchantId === self.merchantId
       ? errorState
       : null
   detailRef.current =
     conversationNo
-    && latestDetailSnapshotRef.current?.conversationNo === conversationNo
+    && latestDetailSnapshotRef.current?.scope === sheetScope
+    && latestDetailSnapshotRef.current.conversationNo === conversationNo
     && latestDetailSnapshotRef.current.sessionKey === currentSessionKey
     && latestDetailSnapshotRef.current.merchantId === self.merchantId
       ? latestDetailSnapshotRef.current.detail
       : detail
+
+  const purgeConversationSheetCache = useCallback(() => {
+    openGenRef.current += 1
+    detailReqRef.current += 1
+    accessEpochRef.current += 1
+    lastCommittedFetchSeqRef.current = 0
+    lastReceiptConfigSeqRef.current = 0
+    lastReadSentRef.current = 0
+    latestDetailSnapshotRef.current = null
+    detailRef.current = null
+    replyIntentRef.current.reset()
+    setAccessEpoch(accessEpochRef.current)
+    setDetailState(null)
+    setBody('')
+    setTakeoverPrompt(null)
+    setCloseOpen(false)
+    setBusy(false)
+    setSending(false)
+  }, [])
 
   const handleTerminalAccessError = useCallback((
     err: unknown,
@@ -251,69 +343,59 @@ export default function MerchantPreSalesSheet({
     reqSessionKey: string | null,
     reqMerchantId: number,
   ): boolean => {
-    const status = (err as { response?: { status?: number } })?.response?.status
-    const code = getApiErrorCode(err)
-    if (status === 403 || code === 'FORBIDDEN') {
-      openGenRef.current += 1
-      detailReqRef.current += 1
-      lastCommittedFetchSeqRef.current = 0
-      lastReceiptConfigSeqRef.current = 0
-      lastReadSentRef.current = 0
-      latestDetailSnapshotRef.current = null
-      detailRef.current = null
-      setDetailState(null)
-      setBusy(false)
-      setSending(false)
+    const status = getApiErrorStatus(err)
+    if (isClaimRequiredError(err)) {
+      purgeConversationSheetCache()
+      setErrorState({
+        scope: activeScopeRef.current ?? '',
+        conversationNo: targetNo,
+        sessionKey: reqSessionKey,
+        merchantId: reqMerchantId,
+        message: getApiErrorMessage(err, '严格模式下请先认领该售前会话后再查看全文'),
+        notFound: false,
+        claimRequired: true,
+      })
+      return true
+    }
+    if (isShopRevocationError(err)) {
+      purgeConversationSheetCache()
       onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
       return true
     }
     if (status === 404) {
-      openGenRef.current += 1
-      detailReqRef.current += 1
-      lastCommittedFetchSeqRef.current = 0
-      lastReceiptConfigSeqRef.current = 0
-      lastReadSentRef.current = 0
-      latestDetailSnapshotRef.current = null
-      detailRef.current = null
-      setDetailState(null)
-      setBusy(false)
-      setSending(false)
+      purgeConversationSheetCache()
       setErrorState({
+        scope: activeScopeRef.current ?? '',
         conversationNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
         message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
         notFound: true,
+        claimRequired: false,
       })
+      onChanged()
       return true
     }
     if (status === 401) {
-      openGenRef.current += 1
-      detailReqRef.current += 1
-      lastCommittedFetchSeqRef.current = 0
-      lastReceiptConfigSeqRef.current = 0
-      lastReadSentRef.current = 0
-      latestDetailSnapshotRef.current = null
-      detailRef.current = null
-      setDetailState(null)
-      setBusy(false)
-      setSending(false)
+      purgeConversationSheetCache()
       return true
     }
     return false
-  }, [onAccessDenied])
+  }, [onAccessDenied, onChanged, purgeConversationSheetCache])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
     reqSessionKey: string | null,
     reqMerchantId: number,
     incoming: PreSalesMerchantDetail,
-    opts: { seq: number; incremental?: boolean; isMutation?: boolean },
+    opts: { seq: number; strictPolicyConfirmGen: number; incremental?: boolean; isMutation?: boolean },
   ): PreSalesMerchantDetail => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
+    const reqScope = activeScopeRef.current ?? ''
     const syncBase =
       latestDetailSnapshotRef.current
+      && latestDetailSnapshotRef.current.scope === reqScope
       && latestDetailSnapshotRef.current.conversationNo === targetNo
       && latestDetailSnapshotRef.current.sessionKey === reqSessionKey
       && latestDetailSnapshotRef.current.merchantId === reqMerchantId
@@ -336,6 +418,7 @@ export default function MerchantPreSalesSheet({
       lastReceiptConfigSeqRef.current = opts.seq
     }
     latestDetailSnapshotRef.current = {
+      scope: reqScope,
       conversationNo: targetNo,
       sessionKey: reqSessionKey,
       merchantId: reqMerchantId,
@@ -345,6 +428,7 @@ export default function MerchantPreSalesSheet({
     setDetailState((prev) => {
       const samePrev =
         prev
+        && prev.scope === reqScope
         && prev.conversationNo === targetNo
         && prev.sessionKey === reqSessionKey
         && prev.merchantId === reqMerchantId
@@ -357,9 +441,11 @@ export default function MerchantPreSalesSheet({
         receiptSupersededByOrder,
       })
       return {
+        scope: reqScope,
         conversationNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
+        strictPolicyConfirmGen: opts.strictPolicyConfirmGen,
         detail: merged,
       }
     })
@@ -424,10 +510,29 @@ export default function MerchantPreSalesSheet({
     [detail?.messages, receiptEffectiveAtMs],
   )
 
+  const allowFreshServerDetail = Boolean(
+    detailState
+    && detailState.scope === sheetScope
+    && detailState.strictPolicyConfirmGen === strictPolicyConfirmGen,
+  )
+  const viewerAccess = useMemo(
+    () => (detail ? resolvePreSalesViewerAccess(self, detail, me?.id ?? null, { allowFreshServerDetail }) : null),
+    [allowFreshServerDetail, detail, me?.id, self],
+  )
+  const visibleDetail = detail && viewerAccess?.canReadFullText ? detail : null
+  const selfRef = useRef(self)
+  selfRef.current = self
+  const meIdRef = useRef<number | null>(me?.id ?? null)
+  meIdRef.current = me?.id ?? null
+  const refreshDetailRef = useRef<(opts?: { background?: boolean }) => void>(() => {})
+
   const commitPublicReceipt = useCallback(async (publicReceiptMessageId: number) => {
     const currentDetail = detailRef.current
     const targetNo = currentDetail?.conversationNo ?? activeNoRef.current
     if (!targetNo || !currentDetail) return 'ok' as const
+    const currentAccess = resolvePreSalesViewerAccess(selfRef.current, currentDetail, meIdRef.current)
+    // P1-02: require an explicit non-empty server `publicReceiptEpoch` before emitting public receipts.
+    if (!currentAccess.canEmitPublicReceipt || !currentAccess.publicReceiptEpoch) return 'ignored' as const
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
@@ -440,7 +545,10 @@ export default function MerchantPreSalesSheet({
     )
     if (readCursorId <= 0) return 'ok' as const
     try {
-      await markMerchantPreSalesRead(targetNo, readCursorId, { publicReceiptMessageId })
+      const res = await markMerchantPreSalesRead(targetNo, readCursorId, {
+        publicReceiptMessageId,
+        ...(currentAccess.publicReceiptEpoch ? { publicReceiptEpoch: currentAccess.publicReceiptEpoch } : {}),
+      })
       if (
         mountedRef.current
         && accessGenRef.current === reqAccessGen
@@ -450,6 +558,13 @@ export default function MerchantPreSalesSheet({
         && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
       ) {
         lastReadSentRef.current = Math.max(lastReadSentRef.current, readCursorId)
+      }
+      if (
+        res
+        && (res.publicReceiptMessageId === null
+          || (typeof res.publicReceiptMessageId === 'number' && res.publicReceiptMessageId < publicReceiptMessageId))
+      ) {
+        return 'ignored' as const
       }
       return 'ok' as const
     } catch (err) {
@@ -470,16 +585,25 @@ export default function MerchantPreSalesSheet({
     }
   }, [accessGenRef, handleTerminalAccessError])
 
+  const canRunPublicReceiptDwell = Boolean(
+    conversationNo
+    && detail
+    && receiptEffectiveAtMs !== null
+    && viewerAccess?.canEmitPublicReceipt
+    && viewerAccess.publicReceiptEpoch,
+  )
+
   const { registerMessageElement } = useMerchantReadReceiptDwell({
     scopeKey:
-      detail && conversationNo
-        ? `${currentSessionKey ?? 'guest'}:${self.merchantId}:presales:${detail.conversationNo}`
+      detail && conversationNo && viewerAccess?.publicReceiptEpoch
+        ? `${sheetScope}:presales:${accessEpoch}:${viewerAccess.publicReceiptEpoch}`
         : null,
-    enabled: Boolean(conversationNo && detail && receiptEffectiveAtMs !== null),
+    enabled: canRunPublicReceiptDwell,
     blocked: occluded || takeoverPrompt !== null || closeOpen,
     candidates: receiptCandidates,
     scrollContainerRef: threadScrollRef,
     onCommitReceipt: commitPublicReceipt,
+    onReceiptIgnored: () => refreshDetailRef.current(),
   })
 
   useEffect(() => {
@@ -500,6 +624,7 @@ export default function MerchantPreSalesSheet({
     const seq = ++fetchSeqRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
@@ -532,8 +657,21 @@ export default function MerchantPreSalesSheet({
         currentMaxId > 0 ? { afterMessageId: currentMaxId } : undefined,
       )
       if (!stillCurrent()) return
+      // R4-P0: reject any in-flight `shared_readonly` pre-sales detail started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+        && next.viewerAccess?.mode === 'shared_readonly'
+      ) {
+        if (reqId === detailReqRef.current) {
+          void refreshDetailRef.current({ background: detailRef.current !== null })
+        }
+        return
+      }
       const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, next, {
         seq,
+        strictPolicyConfirmGen: reqStrictConfirmGen,
         incremental: currentMaxId > 0,
       })
       setErrorState(null)
@@ -541,8 +679,9 @@ export default function MerchantPreSalesSheet({
     } catch (err) {
       if (!stillCurrent()) return
       if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
-      if (!background) {
+      if (!background || detailRef.current === null) {
         setErrorState({
+          scope: activeScopeRef.current ?? '',
           conversationNo: targetNo,
           sessionKey: reqSessionKey,
           merchantId: reqMerchantId,
@@ -551,14 +690,18 @@ export default function MerchantPreSalesSheet({
         })
       }
     }
-  }, [conversationNo, accessGenRef, commitDetailSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
+  }, [conversationNo, accessGenRef, liveStrictConfirmGenRef, commitDetailSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
 
   useEffect(() => {
     openGenRef.current += 1
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestDetailSnapshotRef.current = null
+    detailRef.current = null
     replyIntentRef.current.reset()
+    setDetailState(null)
+    setErrorState(null)
+    setAccessEpoch(accessEpochRef.current)
     setBody('')
     setBusy(false)
     setSending(false)
@@ -569,40 +712,72 @@ export default function MerchantPreSalesSheet({
       openGenRef.current += 1
       detailReqRef.current += 1
     }
-  }, [loadDetail, currentSessionKey, self.merchantId])
+  }, [loadDetail, currentSessionKey, self.merchantId, policyRevocationGen])
 
-  const handleSync = useCallback(() => {
+  const handleSync = useCallback((opts?: { background?: boolean }) => {
     if (!activeNoRef.current) return
-    void loadDetail({ background: true })
+    void loadDetail({ background: opts?.background ?? true })
   }, [loadDetail])
+  refreshDetailRef.current = handleSync
+  const handleSyncBg = useCallback(() => handleSync({ background: true }), [handleSync])
 
-  useNotificationInvalidation('cs.merchant', handleSync)
-  useNotificationInvalidation('all.visible', handleSync)
+  useNotificationInvalidation('cs.merchant', handleSyncBg)
+  useNotificationInvalidation('all.visible', handleSyncBg)
   useCsDegradedPolling({
     enabled: Boolean(conversationNo) && Boolean(detail),
-    onPoll: handleSync,
+    onPoll: handleSyncBg,
   })
 
   const applyMutationResult = useCallback((
     targetNo: string,
-    updated: PreSalesMerchantDetail,
+    updated: MerchantPreSalesActionResponse,
     reqSessionKey: string | null,
     reqOpenGen: number,
     reqAccessGen: number,
     reqMerchantId: number,
     seq: number,
-  ) => {
-    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
+    reqStrictConfirmGen: number,
+  ): boolean => {
+    if (isRedactedPreSalesActionResponse(updated)) {
+      // P0-03: never pass redacted_after_action through mergeMerchantPreSalesDetail / mergeMessagesById.
+      purgeConversationSheetCache()
+      showToast(
+        updated.action === 'released'
+          ? '已释放接待，严格模式下不再保留该会话全文'
+          : '操作已完成，当前已无该会话全文权限',
+        'info',
+      )
+      onClose()
+      return false
+    }
+    if (
+      selfRef.current.memberRole !== 'owner'
+      && !selfRef.current.sharedReadEnabled
+      && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+      && updated.viewerAccess?.mode === 'shared_readonly'
+    ) {
+      purgeConversationSheetCache()
+      void refreshDetailRef.current({ background: false })
+      return false
+    }
+    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, {
+      seq,
+      strictPolicyConfirmGen: reqStrictConfirmGen,
+      isMutation: true,
+    })
+    setErrorState(null)
     reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
-  }, [commitDetailSnapshot, reportReadIfVisible])
+    return true
+  }, [commitDetailSnapshot, liveStrictConfirmGenRef, onClose, purgeConversationSheetCache, reportReadIfVisible, showToast])
 
-  async function runAction(action: () => Promise<PreSalesMerchantDetail>, failureMessage: string) {
+  async function runAction(action: () => Promise<MerchantPreSalesActionResponse>, failureMessage: string) {
     const targetNo = detail?.conversationNo ?? conversationNo
     if (!targetNo) return false
     const seq = ++fetchSeqRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const owns = () =>
       mountedRef.current
@@ -614,7 +789,10 @@ export default function MerchantPreSalesSheet({
     setBusy(true)
     try {
       const updated = await action()
-      if (owns()) applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
+      let keptOpen = false
+      if (owns()) {
+        keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
+      }
       if (
         mountedRef.current
         && accessGenRef.current === reqAccessGen
@@ -623,17 +801,19 @@ export default function MerchantPreSalesSheet({
       ) {
         onChanged()
       }
-      return owns()
+      return keptOpen && owns()
     } catch (err) {
       if (owns()) {
         if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return false
-        const code = getApiErrorCode(err)
-        if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
+        if (isAlreadyClaimedError(err)) {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner') {
             setTakeoverPrompt('claim')
             return false
           }
+        }
+        if (isDutyNotActiveError(err)) {
+          onDutyChanged?.()
         }
         showToast(getApiErrorMessage(err, failureMessage), 'error')
       }
@@ -641,6 +821,20 @@ export default function MerchantPreSalesSheet({
     } finally {
       if (owns()) setBusy(false)
     }
+  }
+
+  async function activateDutyAndClaim() {
+    const targetNo = detail?.conversationNo ?? conversationNo
+    if (!targetNo) return
+    await runAction(async () => {
+      await updateDutyStatus({
+        dutyStatus: 'active',
+        ...(self.dutyStatusVersion !== undefined ? { expectedVersion: self.dutyStatusVersion } : {}),
+        ...(self.dutyTenureKey ? { expectedTenureKey: self.dutyTenureKey } : {}),
+      })
+      onDutyChanged?.()
+      return claimMerchantPreSales(targetNo)
+    }, '开始接待并认领失败')
   }
 
   async function submitReply(takeover = false) {
@@ -651,6 +845,7 @@ export default function MerchantPreSalesSheet({
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const owns = () =>
       mountedRef.current
@@ -669,10 +864,12 @@ export default function MerchantPreSalesSheet({
       })
       const updated = await replyMerchantPreSales(targetNo, { body: trimmed, takeover }, key)
       if (owns()) {
-        applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
-        setBody('')
-        replyIntentRef.current.reset()
-        scrollThreadToBottom()
+        const keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
+        if (keptOpen) {
+          setBody('')
+          replyIntentRef.current.reset()
+          scrollThreadToBottom()
+        }
       }
       if (
         mountedRef.current
@@ -685,13 +882,15 @@ export default function MerchantPreSalesSheet({
     } catch (err) {
       if (owns()) {
         if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
-        const code = getApiErrorCode(err)
-        if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
+        if (isAlreadyClaimedError(err)) {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner' && !takeover) {
             setTakeoverPrompt('reply')
             return
           }
+        }
+        if (isDutyNotActiveError(err)) {
+          onDutyChanged?.()
         }
         showToast(getApiErrorMessage(err, '发送回复失败'), 'error')
       }
@@ -705,9 +904,7 @@ export default function MerchantPreSalesSheet({
     void submitReply(false)
   }
 
-  const writable = self.canWrite && detail && detail.status !== 'closed'
-  const claimedByMe = Boolean(detail?.claimedBy && me && detail.claimedBy.id === me.id)
-  const claimedByOther = Boolean(detail?.claimedBy && (!me || detail.claimedBy.id !== me.id))
+  const canReplyPublic = Boolean(viewerAccess?.canReplyPublic)
   const timeDividers = detail ? computeChatTimeDividers(detail.messages, (m) => m.createdAt) : []
 
   return (
@@ -715,15 +912,15 @@ export default function MerchantPreSalesSheet({
       <SideSheet
         open={Boolean(conversationNo)}
         onOpenChange={(open) => { if (!open) onClose() }}
-        title={detail?.sourceProduct?.name ?? '店铺售前咨询'}
-        description={detail ? `${detail.conversationNo} · 买家 ${detail.buyer.nickname ?? detail.buyer.email}` : undefined}
-        meta={detail && (
+        title={visibleDetail?.sourceProduct?.name ?? '店铺售前咨询'}
+        description={visibleDetail ? `${visibleDetail.conversationNo} · 买家 ${visibleDetail.buyer.nickname ?? visibleDetail.buyer.email}` : undefined}
+        meta={visibleDetail && (
           <span className="inline-flex flex-wrap items-center gap-1.5">
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${PRE_SALES_STATUS_TONE[detail.status]}`}>
-              {PRE_SALES_STATUS_LABELS[detail.status]}
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${PRE_SALES_STATUS_TONE[visibleDetail.status]}`}>
+              {PRE_SALES_STATUS_LABELS[visibleDetail.status]}
             </span>
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[detail.receptionStatus]}`}>
-              {RECEPTION_STATUS_LABELS[detail.receptionStatus]}
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[visibleDetail.receptionStatus]}`}>
+              {RECEPTION_STATUS_LABELS[visibleDetail.receptionStatus]}
             </span>
           </span>
         )}
@@ -731,12 +928,25 @@ export default function MerchantPreSalesSheet({
         testId="merchant-pre-sales-sheet"
       >
         {error ? (
-          error.notFound ? (
+          error.claimRequired ? (
+            <StrictModeClaimRequiredCard
+              channel="pre_sales"
+              self={self}
+              busy={busy}
+              message={error.message}
+              onClaim={() => {
+                if (!conversationNo) return
+                void runAction(() => claimMerchantPreSales(conversationNo), '认领失败')
+              }}
+              onActivateAndClaim={() => void activateDutyAndClaim()}
+              onBack={onClose}
+            />
+          ) : error.notFound ? (
             <EmptyState icon={Headset} spotIcon="empty-support" title="售前咨询不存在或无权查看" description={error.message} compact />
           ) : (
             <ErrorState title="售前咨询加载失败" description={error.message} onRetry={() => void loadDetail()} />
           )
-        ) : !detail ? (
+        ) : !detail || !viewerAccess?.canReadFullText ? (
           <div className="space-y-4 py-2" role="status" aria-label="正在加载售前咨询">
             <Skeleton className="h-4 w-3/4" />
             <Skeleton className="h-20 w-5/6 rounded-xl" />
@@ -768,56 +978,29 @@ export default function MerchantPreSalesSheet({
               )}
             </dl>
 
-            {writable && (
-              <div className="flex flex-wrap items-center gap-2 text-sm border-y border-[var(--color-border)] py-2.5">
-                {!detail.claimedBy && (
+            {viewerAccess && (
+              <MerchantCsReceptionBar
+                channel="pre_sales"
+                self={self}
+                viewerAccess={viewerAccess}
+                claimedBy={detail.claimedBy}
+                busy={busy}
+                onClaim={() => void runAction(() => claimMerchantPreSales(detail.conversationNo), '认领失败')}
+                onActivateAndClaim={() => void activateDutyAndClaim()}
+                onRelease={() => void runAction(() => releaseMerchantPreSales(detail.conversationNo), '释放失败')}
+                onTakeover={() => setTakeoverPrompt('claim')}
+                extraActions={viewerAccess.canClose ? (
                   <button
                     type="button"
-                    className="btn-primary btn-sm inline-flex items-center gap-1"
+                    className="btn-secondary btn-sm inline-flex items-center gap-1 ml-auto"
                     disabled={busy}
-                    data-testid="merchant-pre-sales-claim"
-                    onClick={() => void runAction(() => claimMerchantPreSales(detail.conversationNo), '认领失败')}
+                    data-testid="merchant-pre-sales-close"
+                    onClick={() => setCloseOpen(true)}
                   >
-                    <UserCheck className="w-4 h-4" aria-hidden="true" />认领接待
+                    <XCircle className="w-4 h-4" aria-hidden="true" />关闭咨询
                   </button>
-                )}
-                {claimedByMe && (
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm inline-flex items-center gap-1"
-                    disabled={busy}
-                    data-testid="merchant-pre-sales-release"
-                    onClick={() => void runAction(() => releaseMerchantPreSales(detail.conversationNo), '释放失败')}
-                  >
-                    <UserMinus className="w-4 h-4" aria-hidden="true" />释放接待
-                  </button>
-                )}
-                {claimedByOther && self.memberRole === 'owner' && (
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm inline-flex items-center gap-1"
-                    disabled={busy}
-                    data-testid="merchant-pre-sales-takeover"
-                    onClick={() => setTakeoverPrompt('claim')}
-                  >
-                    <UserCheck className="w-4 h-4" aria-hidden="true" />强制接管
-                  </button>
-                )}
-                {claimedByOther && self.memberRole !== 'owner' && (
-                  <span className="text-xs text-[var(--color-text-muted)]">
-                    当前由 {detail.claimedBy?.nickname ?? '其他客服'} 接待中
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm inline-flex items-center gap-1 ml-auto"
-                  disabled={busy}
-                  data-testid="merchant-pre-sales-close"
-                  onClick={() => setCloseOpen(true)}
-                >
-                  <XCircle className="w-4 h-4" aria-hidden="true" />关闭咨询
-                </button>
-              </div>
+                ) : null}
+              />
             )}
 
             <div
@@ -843,21 +1026,21 @@ export default function MerchantPreSalesSheet({
               </ol>
             </div>
 
-            {writable && (
+            {canReplyPublic && (
               <form
                 onSubmit={handleFormSubmit}
                 className="flex flex-col gap-2 border-t border-[var(--color-border)] pt-4"
                 data-testid="merchant-pre-sales-reply-form"
               >
                 <p className="text-xs text-[var(--color-text-muted)]">
-                  售前咨询仅支持纯文本回复（最多 2,000 字）；直接回复将自动认领当前会话。
+                  售前咨询仅支持纯文本回复（最多 2,000 字）{!detail.claimedBy ? '；直接回复将自动认领当前会话。' : '。'}
                 </p>
                 <textarea
                   className="input w-full min-h-[84px]"
                   placeholder="输入纯文本回复内容…"
                   value={body}
                   maxLength={2000}
-                  disabled={sending || (claimedByOther && self.memberRole !== 'owner')}
+                  disabled={sending}
                   onChange={(e) => setBody(e.target.value)}
                   aria-label="回复买家内容"
                 />
@@ -866,7 +1049,7 @@ export default function MerchantPreSalesSheet({
                   <button
                     type="submit"
                     className="btn-primary btn-sm inline-flex items-center gap-1"
-                    disabled={sending || !body.trim() || (claimedByOther && self.memberRole !== 'owner')}
+                    disabled={sending || !body.trim()}
                     data-testid="merchant-pre-sales-send"
                   >
                     <Send className="w-3.5 h-3.5" aria-hidden="true" />

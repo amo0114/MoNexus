@@ -1,10 +1,13 @@
 import type { NextFunction, Request, Response } from 'express'
 import { sendAttachment, validateImages } from './attachments.js'
 import { requestKey, ticketNo } from './controller.js'
+import * as csDutyState from './csDutyState.js'
+import * as csTeamPolicy from './csTeamPolicy.js'
 import * as members from './merchantMembers.js'
 import * as readState from './readState.js'
 import * as tickets from './merchantTickets.js'
-import { getMerchantStaffCsSummary } from '../merchantCustomerService/index.js'
+import { prisma } from '../../lib/prisma.js'
+import { getMerchantStaffCsSummary, readMerchantCsConfig } from '../merchantCustomerService/index.js'
 
 type Handler = (req: Request, res: Response) => Promise<unknown>
 const handle = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -19,7 +22,34 @@ export const join = handle(async (req, res) => {
 
 export const self = handle(async (_req, res) => {
   const m = member(res)
-  res.json({ merchantId: m.merchantId, merchantName: m.merchantName, memberRole: m.memberRole, canWrite: m.canWrite })
+  const [csConfig, duty] = await Promise.all([
+    readMerchantCsConfig(prisma, m.merchantId),
+    csDutyState.readMemberDutyState(prisma, m),
+  ])
+  res.json({
+    merchantId: m.merchantId,
+    merchantName: m.merchantName,
+    memberRole: m.memberRole,
+    canWrite: m.canWrite,
+    canManageTeamPolicy: m.canManageTeamPolicy,
+    sharedReadEnabled: csConfig.staffSharedReadEnabled,
+    dutyStatus: duty.dutyStatus,
+    dutyStatusVersion: duty.version,
+    dutyTenureKey: duty.dutyTenureKey,
+    dutyStatusUpdatedAt: duty.statusUpdatedAt ? duty.statusUpdatedAt.toISOString() : null,
+  })
+})
+
+export const updateDutyStatus = handle(async (req, res) => {
+  res.json(await csDutyState.updateMemberDutyStatus(member(res), req.body))
+})
+
+export const teamSettings = handle(async (_req, res) => {
+  res.json(await csTeamPolicy.getMerchantCsTeamSettings(member(res)))
+})
+
+export const updateSharedRead = handle(async (req, res) => {
+  res.json(await csTeamPolicy.updateMerchantSharedRead(member(res), req.body))
 })
 
 export const unreadSummary = handle(async (_req, res) => {
@@ -58,13 +88,14 @@ export const release = handle(async (req, res) => {
 })
 
 export const markRead = handle(async (req, res) => {
-  const body = req.body as { lastReadMessageId: number; publicReceiptMessageId?: number }
+  const body = req.body as { lastReadMessageId: number; publicReceiptMessageId?: number; publicReceiptEpoch?: string }
   res.json(
     await readState.markMerchantTicketRead(
       member(res),
       ticketNo(req),
       body.lastReadMessageId,
       body.publicReceiptMessageId,
+      body.publicReceiptEpoch,
     ),
   )
 })

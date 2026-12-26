@@ -1,5 +1,6 @@
 import api from './client'
 import type {
+  MerchantPreSalesActionResponse,
   Page,
   PreSalesBuyerDetail,
   PreSalesBuyerListItem,
@@ -148,16 +149,16 @@ export async function getMerchantPreSales(
 export async function claimMerchantPreSales(
   conversationNo: string,
   options?: { takeover?: boolean },
-): Promise<PreSalesMerchantDetail> {
-  const { data } = await api.post<PreSalesMerchantDetail>(
+): Promise<MerchantPreSalesActionResponse> {
+  const { data } = await api.post<MerchantPreSalesActionResponse>(
     `${merchantBase}/${encodeURIComponent(conversationNo)}/claim`,
     options?.takeover ? { takeover: true } : {},
   )
   return data
 }
 
-export async function releaseMerchantPreSales(conversationNo: string): Promise<PreSalesMerchantDetail> {
-  const { data } = await api.post<PreSalesMerchantDetail>(
+export async function releaseMerchantPreSales(conversationNo: string): Promise<MerchantPreSalesActionResponse> {
+  const { data } = await api.post<MerchantPreSalesActionResponse>(
     `${merchantBase}/${encodeURIComponent(conversationNo)}/release`,
   )
   return data
@@ -167,8 +168,8 @@ export async function replyMerchantPreSales(
   conversationNo: string,
   input: { body: string; takeover?: boolean },
   key: string,
-): Promise<PreSalesMerchantDetail> {
-  const { data } = await api.post<PreSalesMerchantDetail>(
+): Promise<MerchantPreSalesActionResponse> {
+  const { data } = await api.post<MerchantPreSalesActionResponse>(
     `${merchantBase}/${encodeURIComponent(conversationNo)}/messages`,
     { body: input.body, ...(input.takeover ? { takeover: true } : {}) },
     idem(key),
@@ -176,8 +177,8 @@ export async function replyMerchantPreSales(
   return data
 }
 
-export async function closeMerchantPreSales(conversationNo: string): Promise<PreSalesMerchantDetail> {
-  const { data } = await api.post<PreSalesMerchantDetail>(
+export async function closeMerchantPreSales(conversationNo: string): Promise<MerchantPreSalesActionResponse> {
+  const { data } = await api.post<MerchantPreSalesActionResponse>(
     `${merchantBase}/${encodeURIComponent(conversationNo)}/close`,
   )
   return data
@@ -186,16 +187,24 @@ export async function closeMerchantPreSales(conversationNo: string): Promise<Pre
 export async function markMerchantPreSalesRead(
   conversationNo: string,
   lastReadMessageId: number,
-  options?: { publicReceiptMessageId?: number },
+  options?: { publicReceiptMessageId?: number; publicReceiptEpoch?: string },
 ): Promise<{
   conversationNo: string
   lastReadMessageId: number
   lastReadAt: string
   publicReceiptMessageId?: number | null
 }> {
-  const payload = options?.publicReceiptMessageId !== undefined
-    ? { lastReadMessageId, publicReceiptMessageId: options.publicReceiptMessageId }
-    : { lastReadMessageId }
+  const payload: {
+    lastReadMessageId: number
+    publicReceiptMessageId?: number
+    publicReceiptEpoch?: string
+  } = { lastReadMessageId }
+  if (options?.publicReceiptMessageId !== undefined) {
+    payload.publicReceiptMessageId = options.publicReceiptMessageId
+    if (options.publicReceiptEpoch !== undefined) {
+      payload.publicReceiptEpoch = options.publicReceiptEpoch
+    }
+  }
   const { data } = await api.post<{
     conversationNo: string
     lastReadMessageId: number

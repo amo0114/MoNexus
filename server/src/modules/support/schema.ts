@@ -73,6 +73,8 @@ export const merchantMarkReadSchema = z
   .object({
     lastReadMessageId: z.number().int().min(0),
     publicReceiptMessageId: z.number().int().positive().optional(),
+    /** Raw un-trimmed public receipt epoch; empty or mismatched values still allow personal cursor update while rejecting public receipt in-tx. */
+    publicReceiptEpoch: z.string().max(128).optional(),
   })
   .strict()
   .refine(
@@ -84,10 +86,53 @@ export const merchantMarkReadSchema = z
   )
 
 export const merchantListQuerySchema = z.object({
-  view: z.enum(['active', 'waiting_human', 'mine', 'unassigned', 'escalated', 'closed', 'all']).default('active'),
+  view: z.enum(['active', 'waiting_human', 'claimed_by_me', 'mine', 'unassigned', 'escalated', 'closed', 'all']).default('active'),
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().positive().optional(),
 })
+
+export const merchantDutyStatusSchema = z
+  .object({
+    dutyStatus: z.enum(['active', 'paused', 'offline']),
+    releaseActiveClaims: z.boolean().optional().default(false),
+    expectedVersion: z.number().int().min(0).optional(),
+    expectedTenureKey: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.releaseActiveClaims) {
+      if (data.dutyStatus !== 'offline') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['releaseActiveClaims'],
+          message: '仅退出接待（offline）时允许同时释放当前认领会话',
+        })
+      }
+      if (data.expectedVersion === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expectedVersion'],
+          message: '释放当前认领会话必须提供 expectedVersion',
+        })
+      }
+      if (!data.expectedTenureKey) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expectedTenureKey'],
+          message: '释放当前认领会话必须提供 expectedTenureKey',
+        })
+      }
+    }
+  })
+
+export const merchantSharedReadSchema = z
+  .object({
+    enabled: z.boolean(),
+    reasonCode: z
+      .enum(['owner_enable_collaboration', 'owner_disable_strict_default', 'owner_policy_update'])
+      .optional(),
+  })
+  .strict()
 export const merchantClaimSchema = z.preprocess(
   (v) => (v === undefined ? {} : v),
   z.object({ takeover: z.boolean().optional().default(false) }).strict(),
@@ -99,6 +144,15 @@ export const merchantReplySchema = z
     takeover: strictMultipartBoolean(),
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.internal && data.takeover) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['takeover'],
+        message: '内部备注不支持强制接管，请使用公开回复进行接管',
+      })
+    }
+  })
 export const merchantAssignSchema = z.object({ assigneeUserId: z.number().int().positive().nullable() }).strict()
 export const staffInviteParamSchema = z.object({ inviteId: z.coerce.number().int().positive() })
 export const staffParamSchema = z.object({ staffId: z.coerce.number().int().positive() })

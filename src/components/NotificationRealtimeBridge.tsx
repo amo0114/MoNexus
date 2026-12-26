@@ -75,7 +75,12 @@ export function NotificationRealtimeBridge(): null {
       },
       onCsSync: (scope) => {
         // add-paid-customer-service-v1: zero-body control frame triggers authenticated CS REST sync / re-auth.
-        getInvalidationScheduler().publishNow(`cs.${scope}`)
+        const scheduler = getInvalidationScheduler()
+        scheduler.publishNow(`cs.${scope}`)
+        if (scope === 'merchant') {
+          // Multi-CS P1 (R2-P1-02): authority/claim/policy changes must purge stale support notification caches.
+          scheduler.publishNow('notifications.cs_access')
+        }
       },
       onAuthExpiring: (context, token) => {
         void handleAuthExpiring(streamRef, lastTokenRef, context, token)

@@ -25,6 +25,9 @@ const api = vi.hoisted(() => ({
   claimMemberTicket: vi.fn(),
   releaseMemberTicket: vi.fn(),
   markMemberTicketRead: vi.fn().mockResolvedValue({ ticketNo: '', lastReadMessageId: 0, lastReadAt: '' }),
+  updateDutyStatus: vi.fn().mockResolvedValue({ dutyStatus: 'active', statusUpdatedAt: '2026-12-26T00:00:00Z', version: 1, dutyTenureKey: 'm:1:owner', releasedPreSalesCount: 0, releasedAfterSalesCount: 0 }),
+  getMerchantTeamSettings: vi.fn().mockResolvedValue({ sharedReadEnabled: false, updatedAt: null, updatedBy: null, canEnableSharedRead: true, recentAudits: [] }),
+  updateMerchantSharedRead: vi.fn().mockResolvedValue({ sharedReadEnabled: true, updatedAt: '2026-12-26T00:00:00Z', updatedBy: { id: 1, nickname: '店主' }, canEnableSharedRead: true, recentAudits: [], changed: true }),
 }))
 vi.mock('../api/merchantSupport', () => api)
 const preSalesApi = vi.hoisted(() => ({
@@ -608,6 +611,22 @@ describe('MerchantSupportPage', () => {
         autoCloseAt: null,
         closedAt: null,
         receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        viewerAccess: {
+          mode: 'owner_handler',
+          sharedReadEnabled: false,
+          canReadFullText: true,
+          canClaim: true,
+          canRelease: false,
+          canTakeover: false,
+          canReplyPublic: true,
+          canPostInternalNote: true,
+          canAssign: true,
+          canResolve: true,
+          canClose: true,
+          canEscalate: true,
+          canEmitPublicReceipt: true,
+          publicReceiptEpoch: 'unclaimed:owner:1:0:a0',
+        },
         messages: [
           { id: 10, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: '历史截止前买家消息', eventCode: null, createdAt: '2026-12-22T15:00:00Z', attachments: [] },
           { id: 11, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: '截点后买家公开消息', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
@@ -633,7 +652,10 @@ describe('MerchantSupportPage', () => {
       // At >=800ms: commits exact eligible post-cutoff public buyer message id=11 (never internal #12, never pre-cutoff #10)
       await act(async () => { vi.advanceTimersByTime(300) })
       await waitFor(() => expect(api.markMemberTicketRead).toHaveBeenCalledTimes(2))
-      expect(api.markMemberTicketRead).toHaveBeenLastCalledWith('T-RCPT-1', 12, { publicReceiptMessageId: 11 })
+      expect(api.markMemberTicketRead).toHaveBeenLastCalledWith('T-RCPT-1', 12, {
+        publicReceiptMessageId: 11,
+        publicReceiptEpoch: 'unclaimed:owner:1:0:a0',
+      })
       view.unmount()
 
       // Pre-sales sheet: immediate personal read omits publicReceiptMessageId; after >=800ms commits eligible buyer message;
@@ -662,6 +684,22 @@ describe('MerchantSupportPage', () => {
         createdAt: '2026-12-24T02:00:00Z',
         buyerMessageEpoch: 1,
         receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        viewerAccess: {
+          mode: 'owner_handler',
+          sharedReadEnabled: false,
+          canReadFullText: true,
+          canClaim: true,
+          canRelease: false,
+          canTakeover: false,
+          canReplyPublic: true,
+          canPostInternalNote: false,
+          canAssign: false,
+          canResolve: false,
+          canClose: true,
+          canEscalate: false,
+          canEmitPublicReceipt: true,
+          publicReceiptEpoch: 'unclaimed:owner:1:0',
+        },
         messages: [
           {
             id: 21,
@@ -713,6 +751,7 @@ describe('MerchantSupportPage', () => {
       await waitFor(() => expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenCalledTimes(2))
       expect(preSalesApi.markMerchantPreSalesRead).toHaveBeenLastCalledWith('MNPS20261224-RCPT', 22, {
         publicReceiptMessageId: 21,
+        publicReceiptEpoch: 'unclaimed:owner:1:0',
       })
       await waitFor(() => expect(screen.getByTestId('merchant-support-fatal')).toBeInTheDocument())
     } finally {
@@ -787,6 +826,22 @@ describe('MerchantSupportPage', () => {
         autoCloseAt: null,
         closedAt: null,
         receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        viewerAccess: {
+          mode: 'owner_handler',
+          sharedReadEnabled: false,
+          canReadFullText: true,
+          canClaim: true,
+          canRelease: false,
+          canTakeover: false,
+          canReplyPublic: true,
+          canPostInternalNote: true,
+          canAssign: true,
+          canResolve: true,
+          canClose: true,
+          canEscalate: true,
+          canEmitPublicReceipt: true,
+          publicReceiptEpoch: 'unclaimed:owner:101:0:a0',
+        },
         messages: [
           { id: 501, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: 'SHOP-A-SECRET-MSG', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
         ],
@@ -842,6 +897,22 @@ describe('MerchantSupportPage', () => {
         autoCloseAt: null,
         closedAt: null,
         receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        viewerAccess: {
+          mode: 'owner_handler',
+          sharedReadEnabled: false,
+          canReadFullText: true,
+          canClaim: true,
+          canRelease: false,
+          canTakeover: false,
+          canReplyPublic: true,
+          canPostInternalNote: true,
+          canAssign: true,
+          canResolve: true,
+          canClose: true,
+          canEscalate: true,
+          canEmitPublicReceipt: true,
+          publicReceiptEpoch: 'unclaimed:owner:202:0:a0',
+        },
         messages: [
           { id: 601, kind: 'message', visibility: 'public', author: 'buyer', senderType: 'human', authorName: null, body: 'TICKET-404-MSG', eventCode: null, createdAt: '2026-12-24T01:00:00Z', attachments: [] },
         ],
@@ -901,8 +972,8 @@ describe('MerchantSupportPage', () => {
       status: 'open',
       buyer: { id: 91, nickname: `${merchantName}-BUYER`, email: 'buyer@test.local' },
       assignee: null,
-      claimedBy: null,
-      receptionStatus: 'unclaimed',
+      claimedBy: { id: 55, nickname: 'Staff 55' },
+      receptionStatus: 'human_active',
       order: { id: 1, orderNo: `ORD-${ticketNo}`, productNameSnapshot: `${merchantName}-PRODUCT`, offerNameSnapshot: '默认', price: 10, status: 'paid', createdAt: '2026-12-24T00:00:00Z' },
       escalatedAt: null,
       overdue: false,
@@ -1139,6 +1210,22 @@ describe('MerchantSupportPage', () => {
         createdAt: '2026-12-24T01:00:00Z',
         buyerMessageEpoch: 1,
         receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        viewerAccess: {
+          mode: 'owner_handler',
+          sharedReadEnabled: false,
+          canReadFullText: true,
+          canClaim: true,
+          canRelease: false,
+          canTakeover: false,
+          canReplyPublic: true,
+          canPostInternalNote: false,
+          canAssign: false,
+          canResolve: false,
+          canClose: true,
+          canEscalate: false,
+          canEmitPublicReceipt: true,
+          publicReceiptEpoch: 'unclaimed:owner:1:0',
+        },
         messages: [
           {
             id: 601,
@@ -1299,6 +1386,22 @@ describe('MerchantSupportPage', () => {
         createdAt: '2026-12-24T01:00:00Z',
         buyerMessageEpoch: 1,
         receiptEffectiveAt: '2026-12-23T00:00:00+08:00',
+        viewerAccess: {
+          mode: 'owner_handler',
+          sharedReadEnabled: false,
+          canReadFullText: true,
+          canClaim: true,
+          canRelease: false,
+          canTakeover: false,
+          canReplyPublic: true,
+          canPostInternalNote: false,
+          canAssign: false,
+          canResolve: false,
+          canClose: true,
+          canEscalate: false,
+          canEmitPublicReceipt: true,
+          publicReceiptEpoch: 'unclaimed:owner:1:0',
+        },
         messages: [
           {
             id: 601,
