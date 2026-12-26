@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type MutableRefObject,
 } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowUp,
   Headset,
@@ -79,38 +79,22 @@ const MAX_BURST_EXTRA_PAGES = 5
 const MAX_STALE_BG_RETRIES = 3
 /** Maximum bounded foreground stale refetches when unread summary invalidates an in-flight initial load (R6-03). */
 const MAX_STALE_FG_RETRIES = 2
-const MAX_TRACKED_SEARCH_HISTORY_ENTRIES = 64
-const inboxSearchEntryOwners = new Map<string, string>()
 
-function getTrackedSearchOwner(locationKey: string, locationState: unknown): string | null {
+function getStateSearchOwner(locationState: unknown): string | null {
   const fromState =
     locationState && typeof locationState === 'object'
       ? (locationState as { inboxSearchSessionKey?: unknown }).inboxSearchSessionKey
       : null
-  if (typeof fromState === 'string' && fromState.length > 0) return fromState
-  if (locationKey && locationKey !== 'default') {
-    return inboxSearchEntryOwners.get(locationKey) ?? null
-  }
-  return null
-}
-
-function recordSearchOwner(locationKey: string, sessionKey: string | null): void {
-  if (!sessionKey || !locationKey || locationKey === 'default') return
-  if (inboxSearchEntryOwners.size >= MAX_TRACKED_SEARCH_HISTORY_ENTRIES) {
-    const oldest = inboxSearchEntryOwners.keys().next().value
-    if (oldest !== undefined) inboxSearchEntryOwners.delete(oldest)
-  }
-  inboxSearchEntryOwners.set(locationKey, sessionKey)
+  return typeof fromState === 'string' && fromState.length > 0 ? fromState : null
 }
 
 function isForeignInboxSearchEntry(
   rawQ: string,
-  locationKey: string,
   locationState: unknown,
   currentSessionKey: string | null,
 ): boolean {
   if (!rawQ) return false
-  const owner = getTrackedSearchOwner(locationKey, locationState)
+  const owner = getStateSearchOwner(locationState)
   return owner !== null && owner !== currentSessionKey
 }
 
@@ -250,6 +234,7 @@ export default function SupportInboxPanel({
   const reportInboxAccessRevoked = onInboxAccessRevoked ?? workspaceNotifyInboxAccessRevoked
   const reportInboxRecovered = onInboxRecovered ?? workspaceNotifyInboxRecovered
   const location = useLocation()
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const ownsInboxUrlParams = !isRail || isBareSupportPath(location.pathname)
   const ownsInboxUrlParamsRef = useRef(ownsInboxUrlParams)
@@ -272,14 +257,10 @@ export default function SupportInboxPanel({
   const initialRawUrlQ = ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : ''
   const initialForeignUrlSearch = isForeignInboxSearchEntry(
     initialRawUrlQ,
-    location.key,
     location.state,
     currentSessionKey,
   )
   const initialSafeUrlQ = initialForeignUrlSearch ? '' : initialRawUrlQ
-  if (initialSafeUrlQ && currentSessionKey) {
-    recordSearchOwner(location.key, currentSessionKey)
-  }
 
   const [channel, setChannel] = useState<InboxChannelFilter>(() =>
     ownsInboxUrlParams ? parseInboxChannelParam(searchParams) : 'all',
@@ -487,9 +468,6 @@ export default function SupportInboxPanel({
     if (!ownsInboxUrlParamsRef.current) return
     const liveSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const resolvedQForState = normalizeInboxSearchQuery(next.q !== undefined ? next.q : debouncedQuery)
-    if (resolvedQForState && liveSessionKey) {
-      recordSearchOwner(location.key, liveSessionKey)
-    }
     const existingStateObj =
       location.state && typeof location.state === 'object'
         ? (location.state as Record<string, unknown>)
@@ -518,12 +496,41 @@ export default function SupportInboxPanel({
       lastSyncedUrlQRef.current = resolvedQ
       return sp.toString() === prev.toString() ? prev : sp
     }, { replace: true, state: Object.keys(nextState).length > 0 ? nextState : undefined })
-  }, [channel, status, unreadOnly, debouncedQuery, location.key, location.state, setSearchParams])
+  }, [channel, status, unreadOnly, debouncedQuery, location.state, setSearchParams])
+
+  // P0-01: Persist session ownership onto the active `/support?q=...` history entry (including the
+  // initial `location.key === 'default'` direct-entry slot) before the user can leave the page,
+  // so browser Back after an account switch or refresh always detects foreign-session `q`.
+  const searchParamsString = searchParams.toString()
+  useLayoutEffect(() => {
+    if (!ownsInboxUrlParams) return
+    const sp = new URLSearchParams(searchParamsString)
+    const rawQ = parseInboxSearchParam(sp)
+    if (!rawQ || !currentSessionKey) return
+    const stateOwner = getStateSearchOwner(location.state)
+    if (stateOwner !== null) return
+    const existingStateObj =
+      location.state && typeof location.state === 'object'
+        ? (location.state as Record<string, unknown>)
+        : {}
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: { ...existingStateObj, inboxSearchSessionKey: currentSessionKey },
+    })
+  }, [
+    ownsInboxUrlParams,
+    searchParamsString,
+    currentSessionKey,
+    location.pathname,
+    location.search,
+    location.hash,
+    location.state,
+    navigate,
+  ])
 
   // P2-07 / P0-15: Synchronize channel, status, unreadOnly, AND `q` whenever the `/support` URL changes
   // via external links or browser Back/Forward history navigation. Rejects and strips prior-session `q`
   // when browser Back lands on a different account's `/support?q=...` entry.
-  const searchParamsString = searchParams.toString()
   useEffect(() => {
     const wasOwning = prevOwnsInboxUrlParamsRef.current
     prevOwnsInboxUrlParamsRef.current = ownsInboxUrlParams
@@ -534,25 +541,26 @@ export default function SupportInboxPanel({
     const nextUnread = parseInboxUnreadOnlyParam(sp)
     const rawNextQ = parseInboxSearchParam(sp)
     const scope = getAuthSessionScopeKey(useAuthStore.getState())
-    const foreignSearch = isForeignInboxSearchEntry(rawNextQ, location.key, location.state, scope)
+    const foreignSearch = isForeignInboxSearchEntry(rawNextQ, location.state, scope)
     const nextQ = foreignSearch ? '' : rawNextQ
-    if (nextQ && scope) {
-      recordSearchOwner(location.key, scope)
-    }
     setChannel((prev) => (prev === nextChannel ? prev : nextChannel))
     setStatus((prev) => (prev === nextStatus ? prev : nextStatus))
     setUnreadOnly((prev) => (prev === nextUnread ? prev : nextUnread))
     if (foreignSearch) {
-      inboxSearchEntryOwners.delete(location.key)
       lastSyncedUrlQRef.current = ''
       setSearchInputState((prev) => (prev.sessionKey === scope && prev.value === '' ? prev : { sessionKey: scope, value: '' }))
       setDebouncedQueryState((prev) => (prev.sessionKey === scope && prev.value === '' ? prev : { sessionKey: scope, value: '' }))
+      const existingStateObj =
+        location.state && typeof location.state === 'object'
+          ? (location.state as Record<string, unknown>)
+          : {}
+      const { inboxSearchSessionKey: _discardOwner, ...restState } = existingStateObj
       setSearchParams((prev) => {
         if (!prev.has('q')) return prev
         const cleaned = new URLSearchParams(prev)
         cleaned.delete('q')
         return cleaned
-      }, { replace: true })
+      }, { replace: true, state: Object.keys(restState).length > 0 ? restState : undefined })
       return
     }
     if (!wasOwning || nextQ !== lastSyncedUrlQRef.current) {
@@ -560,7 +568,7 @@ export default function SupportInboxPanel({
       setSearchInputState((prev) => (prev.sessionKey === scope && prev.value === nextQ ? prev : { sessionKey: scope, value: nextQ }))
       setDebouncedQueryState((prev) => (prev.sessionKey === scope && prev.value === nextQ ? prev : { sessionKey: scope, value: nextQ }))
     }
-  }, [searchParamsString, ownsInboxUrlParams, location.key, location.state, currentSessionKey, setSearchParams])
+  }, [searchParamsString, ownsInboxUrlParams, location.state, currentSessionKey, setSearchParams])
 
   // Debounce search input cleanly and keep URL `q` synchronized when committed.
   useEffect(() => {

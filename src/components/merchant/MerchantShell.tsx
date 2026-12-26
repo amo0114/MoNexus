@@ -177,6 +177,11 @@ export default function MerchantShell({
     (tab: MerchantTab) => {
       if (tab.path) {
         if (isBuyerSupportEntryRoute(tab.path)) {
+          // P2-03: Re-clicking the already-active support composer tab must not push a duplicate
+          // history entry or overwrite the original merchant return target & unsent form draft.
+          if (tab.key === active && `${location.pathname}${location.search}` === tab.path) {
+            return
+          }
           const returnState = prepareSupportReturnStateForPush({
             location: { pathname: location.pathname, search: location.search },
             currentSessionKey,
@@ -193,7 +198,7 @@ export default function MerchantShell({
         navigate('/merchant', { state: { [MERCHANT_TAB_STATE]: tab.key } })
       }
     },
-    [currentSessionKey, location.pathname, location.search, navigate, onSelectLocalTab],
+    [active, currentSessionKey, location.pathname, location.search, navigate, onSelectLocalTab],
   )
 
   const willNavigateAway = useCallback(

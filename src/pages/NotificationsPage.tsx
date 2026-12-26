@@ -70,6 +70,9 @@ export default function NotificationsPage() {
       navSeqRef.current += 1
     }
   }, [])
+  useEffect(() => {
+    setWorkingId(null)
+  }, [location.key, currentSessionKey])
   filterRef.current = filter
 
   const load = useCallback(async (opts?: { append?: boolean; cursor?: number | null }) => {
@@ -216,11 +219,13 @@ export default function NotificationsPage() {
     const originPathname = location.pathname
     const originSearch = location.search
     const originIdx = readBrowserHistoryIdx()
+    const stillOwnsReadSync = () =>
+      getAuthSessionScopeKey(useAuthStore.getState()) === originSessionKey
     const stillOwnsNavigation = () =>
       mountedRef.current
       && navSeqRef.current === reqSeq
       && latestLocationKeyRef.current === originLocationKey
-      && getAuthSessionScopeKey(useAuthStore.getState()) === originSessionKey
+      && stillOwnsReadSync()
       && readBrowserHistoryIdx() === originIdx
 
     if (group.unreadIds.length === 0) {
@@ -236,11 +241,16 @@ export default function NotificationsPage() {
     try {
       // Opening the order card reads every update of that order it summarises.
       await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
-      if (!stillOwnsNavigation()) return
-      setItems((prev) => markGroupRead(prev, group.unreadIds))
+      // P1-03: Always sync unread count & cross-tab broadcast within the same auth session
+      // once the server confirms markAsRead, even if navigation was superseded or unmounted.
+      if (!stillOwnsReadSync()) return
+      if (mountedRef.current) {
+        setItems((prev) => markGroupRead(prev, group.unreadIds))
+      }
       void refreshNotificationUnread()
       // PR-5：提示同浏览器其他 Tab 刷新未读数（实时关闭时的兜底通道）。
       broadcastReadInvalidation()
+      if (!stillOwnsNavigation()) return
       navigateToNotificationDeeplink(item.deeplink, {
         pathname: originPathname,
         search: originSearch,
@@ -252,8 +262,8 @@ export default function NotificationsPage() {
         showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
       }
     } finally {
-      if (mountedRef.current && navSeqRef.current === reqSeq) {
-        setWorkingId(null)
+      if (mountedRef.current) {
+        setWorkingId((current) => (current === item.id && navSeqRef.current === reqSeq ? null : current))
       }
     }
   }

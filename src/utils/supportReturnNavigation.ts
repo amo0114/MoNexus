@@ -111,6 +111,43 @@ function stripOrdersModalFocusParams(safeOrdersUrl: string): string {
 }
 
 /**
+ * Strips `xboardAccountLinkId` from any nested `/product/:id?...` inside `/recharge?returnTo=...`
+ * while preserving an optional valid `offerId`, so account-bound params never ride into support router state.
+ */
+function sanitizeNestedProductReturnTo(rawProductUrl: string): string | null {
+  const safeProduct = parseSafeProductReturnTo(rawProductUrl)
+  if (!safeProduct) return null
+  const { pathname, search } = splitPathAndQuery(safeProduct)
+  if (!search) return pathname
+  const params = new URLSearchParams(search)
+  const offerValues = params.getAll('offerId')
+  if (offerValues.length === 1) {
+    const withOffer = parseSafeProductReturnTo(`${pathname}?offerId=${encodeURIComponent(offerValues[0])}`)
+    if (withOffer) return withOffer
+  }
+  return pathname
+}
+
+function sanitizeRechargeUrlForSupport(safeRechargeUrl: string): string {
+  const { search } = splitPathAndQuery(safeRechargeUrl)
+  if (!search) return '/recharge'
+  const params = new URLSearchParams(search)
+  const nestedReturnTo = params.get('returnTo')
+  if (nestedReturnTo !== null) {
+    const cleaned = sanitizeNestedProductReturnTo(nestedReturnTo)
+    if (cleaned) params.set('returnTo', cleaned)
+    else params.delete('returnTo')
+  }
+  const qs = params.toString()
+  return qs ? `/recharge?${qs}` : '/recharge'
+}
+
+const MERCHANT_VIEW_PARAM_ROUTES = new Set<string>([
+  '/merchant/workbench',
+  '/merchant/promotions',
+])
+
+/**
  * Strict allowlist validator for support return targets.
  * - Matches exact routes (never `startsWith('/support')`, which would treat `/support/new` or `/support/:ticketNo` as list).
  * - Always derives `returnLabel` from the canonical route rather than trusting arbitrary router state text.
@@ -159,10 +196,17 @@ export function resolveCanonicalSupportOrigin(
     return { returnTo: '/notifications', returnLabel: '返回消息中心', isSupportList: false }
   }
   if (canonicalPath === '/recharge') {
-    return { returnTo: safeProtected, returnLabel: '返回充值', isSupportList: false }
+    return {
+      returnTo: sanitizeRechargeUrlForSupport(safeProtected),
+      returnLabel: '返回充值',
+      isSupportList: false,
+    }
   }
   if (canonicalPath === '/merchant-support') {
     return { returnTo: '/merchant-support', returnLabel: '返回客服工作台', isSupportList: false }
+  }
+  if (MERCHANT_VIEW_PARAM_ROUTES.has(canonicalPath)) {
+    return { returnTo: safeProtected, returnLabel: '返回商家中心', isSupportList: false }
   }
   if (MERCHANT_WORKBENCH_PATHS.has(canonicalPath) || MERCHANT_ORDER_PATH_RE.test(canonicalPath)) {
     return { returnTo: canonicalPath, returnLabel: '返回商家中心', isSupportList: false }
@@ -246,6 +290,12 @@ export function prepareSupportReturnStateForPush(opts: {
   defaultSupportLabel?: string
   /** Optional explicit origin idx captured at click time (for async navigations after verification). */
   capturedOriginIdx?: number | null
+  /**
+   * Optional patch merged into the current browser history entry's React Router `usr` state
+   * when normalizing the origin slot before PUSH (e.g. preserving recharge explicitCancel or
+   * resumeRechargeOrderId after stripping raw provider query params).
+   */
+  originHistoryStatePatch?: Record<string, unknown>
 }): SupportReturnLocationState | undefined {
   const {
     location,
@@ -253,6 +303,7 @@ export function prepareSupportReturnStateForPush(opts: {
     allowHistoryBack = true,
     defaultSupportLabel = DEFAULT_PRESALES_RETURN.returnLabel,
     capturedOriginIdx,
+    originHistoryStatePatch,
   } = opts
   if (!currentSessionKey) return undefined
 
@@ -262,13 +313,36 @@ export function prepareSupportReturnStateForPush(opts: {
   const currentIdx = capturedOriginIdx !== undefined ? capturedOriginIdx : readBrowserHistoryIdx()
   const cleanHistoryUrl = resolveCleanOriginHistoryUrl(location, origin.returnTo)
   const currentUrl = `${location.pathname}${location.search}`
-  let historyClean = currentUrl === cleanHistoryUrl
+  const hasStatePatch = Boolean(originHistoryStatePatch && Object.keys(originHistoryStatePatch).length > 0)
+  let historyClean = currentUrl === cleanHistoryUrl && !hasStatePatch
 
   if (!historyClean && allowHistoryBack && currentIdx !== null && typeof window !== 'undefined') {
     const liveUrl = `${window.location.pathname}${window.location.search}`
     if (liveUrl === currentUrl && typeof window.history.replaceState === 'function') {
       try {
-        window.history.replaceState(window.history.state, '', cleanHistoryUrl)
+        const rawHistoryState =
+          window.history.state && typeof window.history.state === 'object'
+            ? (window.history.state as Record<string, unknown>)
+            : null
+        const nextHistoryState =
+          hasStatePatch && rawHistoryState
+            ? (() => {
+                const existingUsr =
+                  rawHistoryState.usr && typeof rawHistoryState.usr === 'object'
+                    ? (rawHistoryState.usr as Record<string, unknown>)
+                    : {}
+                const mergedUsr: Record<string, unknown> = { ...existingUsr }
+                for (const [k, v] of Object.entries(originHistoryStatePatch!)) {
+                  if (v === undefined) delete mergedUsr[k]
+                  else mergedUsr[k] = v
+                }
+                return {
+                  ...rawHistoryState,
+                  usr: Object.keys(mergedUsr).length > 0 ? mergedUsr : null,
+                }
+              })()
+            : window.history.state
+        window.history.replaceState(nextHistoryState, '', cleanHistoryUrl)
         historyClean = `${window.location.pathname}${window.location.search}` === cleanHistoryUrl
       } catch {
         historyClean = false

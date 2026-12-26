@@ -85,6 +85,26 @@ describe('supportReturnNavigation unit & security boundaries', () => {
       returnLabel: '返回商家中心',
       isSupportList: false,
     })
+    expect(resolveCanonicalSupportOrigin('/merchant/workbench?view=urgent')).toEqual({
+      returnTo: '/merchant/workbench?view=urgent',
+      returnLabel: '返回商家中心',
+      isSupportList: false,
+    })
+    expect(resolveCanonicalSupportOrigin('/merchant/promotions?view=records')).toEqual({
+      returnTo: '/merchant/promotions?view=records',
+      returnLabel: '返回商家中心',
+      isSupportList: false,
+    })
+    expect(resolveCanonicalSupportOrigin('/merchant?availabilityProductId=12&offerId=5')).toEqual({
+      returnTo: '/merchant',
+      returnLabel: '返回商家中心',
+      isSupportList: false,
+    })
+    expect(resolveCanonicalSupportOrigin('/merchant/reviews?focus=5')).toEqual({
+      returnTo: '/merchant/reviews',
+      returnLabel: '返回商家中心',
+      isSupportList: false,
+    })
     expect(resolveCanonicalSupportOrigin('/merchant/customer-service')).toEqual({
       returnTo: '/merchant/customer-service',
       returnLabel: '返回商家中心',
@@ -93,6 +113,20 @@ describe('supportReturnNavigation unit & security boundaries', () => {
     expect(resolveCanonicalSupportOrigin('/merchant-support?ticket=TK-9')).toEqual({
       returnTo: '/merchant-support',
       returnLabel: '返回客服工作台',
+      isSupportList: false,
+    })
+    // Nested recharge returnTo strips account-bound xboardAccountLinkId while keeping valid offerId.
+    const nestedDirtyProduct = encodeURIComponent(`/product/42?offerId=7&xboardAccountLinkId=${VALID_GUID}`)
+    const nestedCleanProduct = encodeURIComponent('/product/42?offerId=7')
+    expect(resolveCanonicalSupportOrigin(`/recharge?order=${VALID_GUID}&returnTo=${nestedDirtyProduct}`)).toEqual({
+      returnTo: `/recharge?order=${VALID_GUID}&returnTo=${nestedCleanProduct}`,
+      returnLabel: '返回充值',
+      isSupportList: false,
+    })
+    const nestedOnlyBound = encodeURIComponent(`/product/42?xboardAccountLinkId=${VALID_GUID}`)
+    expect(resolveCanonicalSupportOrigin(`/recharge?order=${VALID_GUID}&returnTo=${nestedOnlyBound}`)).toEqual({
+      returnTo: `/recharge?order=${VALID_GUID}&returnTo=%2Fproduct%2F42`,
+      returnLabel: '返回充值',
       isSupportList: false,
     })
   })
@@ -262,15 +296,31 @@ describe('supportReturnNavigation unit & security boundaries', () => {
       originHistoryIdx: 2,
     })
 
-    // 3. Recharge with PayPal approval params -> strips PayerID & token from both history slot and returnTo.
-    window.history.replaceState({ idx: 3, key: 'k3', usr: null }, '', `/recharge?order=${VALID_GUID}&PayerID=PAYER1&token=TOK1`)
+    // 3. Recharge with PayPal approval params + nested xboardAccountLinkId + originHistoryStatePatch.
+    const nestedDirty = encodeURIComponent(`/product/42?offerId=7&xboardAccountLinkId=${VALID_GUID}`)
+    window.history.replaceState(
+      { idx: 3, key: 'k3', usr: { existingFlag: true, staleField: 'drop-me' } },
+      '',
+      `/recharge?order=${VALID_GUID}&PayerID=PAYER1&token=TOK1&returnTo=${nestedDirty}`,
+    )
     const rechargeState = prepareSupportReturnStateForPush({
-      location: { pathname: '/recharge', search: `?order=${VALID_GUID}&PayerID=PAYER1&token=TOK1` },
+      location: { pathname: '/recharge', search: `?order=${VALID_GUID}&PayerID=PAYER1&token=TOK1&returnTo=${nestedDirty}` },
       currentSessionKey: session,
+      originHistoryStatePatch: {
+        resumeRechargeOrderId: VALID_GUID,
+        resumeRechargeSessionKey: session,
+        staleField: undefined,
+      },
     })
-    expect(`${window.location.pathname}${window.location.search}`).toBe(`/recharge?order=${VALID_GUID}`)
-    expect(rechargeState?.returnTo).toBe(`/recharge?order=${VALID_GUID}`)
+    const expectedCleanRecharge = `/recharge?order=${VALID_GUID}&returnTo=${encodeURIComponent('/product/42?offerId=7')}`
+    expect(`${window.location.pathname}${window.location.search}`).toBe(expectedCleanRecharge)
+    expect(rechargeState?.returnTo).toBe(expectedCleanRecharge)
     expect(rechargeState?.returnViaHistoryBack).toBe(true)
+    expect((window.history.state as { usr?: Record<string, unknown> } | null)?.usr).toEqual({
+      existingFlag: true,
+      resumeRechargeOrderId: VALID_GUID,
+      resumeRechargeSessionKey: session,
+    })
 
     // 4. Support inbox with search q -> keeps q in native history slot for same-session POP, NEVER copies q into returnTo!
     window.history.replaceState({ idx: 4, key: 'k4', usr: null }, '', '/support?channel=pre_sales&q=星河')

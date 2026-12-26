@@ -45,11 +45,30 @@ function RechargePageSession() {
   const orderId = orderParam ?? (switchSourceId ? null : sessionOrderId)
   const previousOrderId = orderId ?? switchSourceId
   const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (previousOrderId ? readRechargeReturnTo(previousOrderId) : null)
-  const stateResumeOrderId = typeof (location.state as { resumeRechargeOrderId?: unknown } | null)?.resumeRechargeOrderId === 'string'
-    ? (location.state as { resumeRechargeOrderId: string }).resumeRechargeOrderId
-    : null
+  const rawLocState = (location.state as {
+    resumeRechargeOrderId?: unknown
+    resumeRechargeSessionKey?: unknown
+    canceledRechargeOrderId?: unknown
+    canceledRechargeSessionKey?: unknown
+  } | null) ?? null
+  const resumeStateSessionMatches =
+    rawLocState?.resumeRechargeSessionKey === undefined
+    || rawLocState.resumeRechargeSessionKey === currentSessionKey
+  const stateResumeOrderId =
+    resumeStateSessionMatches && typeof rawLocState?.resumeRechargeOrderId === 'string'
+      ? rawLocState.resumeRechargeOrderId
+      : null
+  const cancelStateSessionMatches =
+    typeof rawLocState?.canceledRechargeSessionKey === 'string'
+    && currentSessionKey !== null
+    && rawLocState.canceledRechargeSessionKey === currentSessionKey
+  const stateCanceledOrderId =
+    cancelStateSessionMatches && typeof rawLocState?.canceledRechargeOrderId === 'string'
+      ? rawLocState.canceledRechargeOrderId
+      : null
   const explicitCancel = params.get('success') === 'false' || params.get('redirect_status') === 'canceled'
     || params.get('redirect_status') === 'cancelled' || params.get('redirect_status') === 'failed'
+    || Boolean(orderId && stateCanceledOrderId === orderId)
   const resumePayment = !explicitCancel && (
     Boolean(sessionOrderId && orderId === sessionOrderId)
     || hasApprovalReturnParams(params)
@@ -89,11 +108,37 @@ function RechargePageSession() {
       return
     }
     event.preventDefault()
+    // P1-01 / P1-02: Before stripping raw payment approval/cancel query params from the `/recharge`
+    // history entry, encode the session-bound & order-bound cancel/resume decision in router state
+    // so returning from support neither triggers an unintended capture on an explicitly canceled
+    // order nor drops same-idempotency-key completion retry after a transient failure.
+    let originHistoryStatePatch: Record<string, unknown> | undefined
+    if (orderId && currentSessionKey) {
+      if (explicitCancel) {
+        if (peekPendingOrder() === orderId) {
+          takePendingOrder()
+        }
+        originHistoryStatePatch = {
+          canceledRechargeOrderId: orderId,
+          canceledRechargeSessionKey: currentSessionKey,
+          resumeRechargeOrderId: undefined,
+          resumeRechargeSessionKey: undefined,
+        }
+      } else if (resumePayment) {
+        originHistoryStatePatch = {
+          resumeRechargeOrderId: orderId,
+          resumeRechargeSessionKey: currentSessionKey,
+          canceledRechargeOrderId: undefined,
+          canceledRechargeSessionKey: undefined,
+        }
+      }
+    }
     const returnState = prepareSupportReturnStateForPush({
       location: { pathname: location.pathname, search: location.search },
       currentSessionKey,
       allowHistoryBack: true,
       defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+      originHistoryStatePatch,
     })
     navigate('/support/new?category=recharge', returnState ? { state: returnState } : undefined)
   }

@@ -19,9 +19,11 @@ import { navigateBackFromProduct } from '../utils/supportReturnNavigation'
 import NotificationsPage from './NotificationsPage'
 import PreSalesPage from './PreSalesPage'
 import RechargePage from './RechargePage'
+import { peekPendingOrder, rememberPendingOrder } from './recharge/session'
 import SupportNewPage from './SupportNewPage'
 import SupportPage from './SupportPage'
 import SupportTicketPage from './SupportTicketPage'
+import type { RechargeOrder } from '../api/recharge'
 
 const preSalesApi = vi.hoisted(() => ({
   getPreSalesEntry: vi.fn(),
@@ -65,15 +67,54 @@ const notificationsApi = vi.hoisted(() => ({
 }))
 vi.mock('../api/notifications', () => notificationsApi)
 
-vi.mock('../realtime/readSyncBroadcast', () => ({
+const rechargeApi = vi.hoisted(() => ({
+  getRechargeConfig: vi.fn(),
+  createRechargeQuote: vi.fn(),
+  createRechargeOrder: vi.fn(),
+  getRechargeOrder: vi.fn(),
+  completeRechargeOrder: vi.fn(),
+  listRechargeOrders: vi.fn(),
+  cancelRechargeOrder: vi.fn(),
+  requestRechargeRefund: vi.fn(),
+}))
+vi.mock('../api/recharge', () => rechargeApi)
+
+const readSyncBroadcast = vi.hoisted(() => ({
   broadcastReadInvalidation: vi.fn(),
 }))
+vi.mock('../realtime/readSyncBroadcast', () => readSyncBroadcast)
 
 vi.mock('../hooks/useProductFavorite', () => ({
   useProductFavorite: () => ({ favorite: false, toggle: vi.fn() }),
 }))
 
 const VALID_GUID = '11111111-2222-4333-8444-555555555555'
+const OTHER_GUID = '22222222-3333-4444-8555-666666666666'
+
+function makeRechargeOrder(status: string, extra: Partial<RechargeOrder> = {}): RechargeOrder {
+  return {
+    orderId: VALID_GUID,
+    status,
+    currency: 'CNY',
+    amountMinor: '1000',
+    payableAmountMinor: '1000',
+    basePoints: '1000',
+    bonusPoints: '0',
+    totalPoints: '1000',
+    provider: 'paypal',
+    paymentMethod: 'redirect',
+    adminSandbox: false,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    paidAt: status === 'credited' || status === 'paid' ? new Date().toISOString() : null,
+    creditedAt: status === 'credited' ? new Date().toISOString() : null,
+    cancelledAt: null,
+    createdAt: new Date().toISOString(),
+    action: { type: 'none' },
+    paymentIntent: { id: 'pi', status: 'processing' },
+    activeAttempt: { id: 'att', status: 'requires_action', providerPaymentId: 'pp-1' },
+    ...extra,
+  }
+}
 
 function makeJwt(userId: number, sid: string): string {
   const payload = btoa(JSON.stringify({ userId, sid, exp: Math.floor(Date.now() / 1000) + 3600 }))
@@ -378,9 +419,28 @@ function resetBrowserHistoryAt(initialUrl: string) {
 describe('Support return navigation (real BrowserRouter history stack)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    sessionStorage.clear()
     viewportListeners.clear()
     resetBrowserHistoryAt('/')
     setBuyerSession(1, 'sid-a', 1)
+    rechargeApi.getRechargeOrder.mockResolvedValue(makeRechargeOrder('pending_payment'))
+    rechargeApi.completeRechargeOrder.mockResolvedValue(makeRechargeOrder('pending_payment'))
+    rechargeApi.getRechargeConfig.mockResolvedValue({
+      currency: 'CNY',
+      mode: 'sandbox',
+      pricePolicyId: 'policy-1',
+      pricePolicyCode: 'rp-cny-recharge-v1',
+      minAmountMinor: '100',
+      maxAmountMinor: '100000',
+      amountStepMinor: '100',
+      dailyLimitMinor: '200000',
+      monthlyLimitMinor: '1000000',
+      dailyRemainingMinor: '200000',
+      monthlyRemainingMinor: '1000000',
+      suggestedAmounts: [{ amountMinor: '1000', sortOrder: 1 }],
+      providers: [],
+    })
+    rechargeApi.listRechargeOrders.mockResolvedValue({ orders: [], nextCursor: null, hasMore: false })
     useAppStore.setState({
       notificationStreamState: 'healthy',
       supportUnreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
@@ -894,9 +954,14 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     expect(screen.queryByTestId('arrived-ticket')).toBeNull()
     cleanup()
 
-    // 3. AnnouncementCenter: close dialog while markAsRead is pending -> late resolve MUST NOT navigate.
+    // 3. AnnouncementCenter: close dialog while markAsRead is pending (same session) ->
+    //    late resolve MUST NOT navigate, MUST still sync unread & broadcast (P1-03),
+    //    and reopening MUST NOT leave the message card stuck disabled (P2-01).
     resetBrowserHistoryAt('/orders')
     setBuyerSession(1, 'sid-a', 1)
+    const refreshUnreadSpy = vi.fn().mockResolvedValue(undefined)
+    useAppStore.setState({ notificationUnreadCount: 1, refreshNotificationUnread: refreshUnreadSpy })
+    readSyncBroadcast.broadcastReadInvalidation.mockClear()
     let resolveCenterRead!: () => void
     notificationsApi.getNotifications.mockResolvedValue({
       notifications: [{
@@ -915,7 +980,6 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
       hasMore: false,
     })
     notificationsApi.markAsRead.mockImplementationOnce(() => new Promise<void>((r) => { resolveCenterRead = r }))
-    useAppStore.setState({ notificationUnreadCount: 1 })
     const centerView = render(
       <BrowserRouter>
         <UrlProbe />
@@ -929,7 +993,8 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
         />
       </BrowserRouter>,
     )
-    fireEvent.click(await screen.findByText('新售前回复'))
+    const msgCard = await screen.findByTestId('notification-center-message-22')
+    fireEvent.click(msgCard)
     centerView.rerender(
       <BrowserRouter>
         <UrlProbe />
@@ -945,6 +1010,66 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     )
     await act(async () => { resolveCenterRead() })
     expect(window.location.pathname).toBe('/orders')
+    expect(refreshUnreadSpy).toHaveBeenCalledTimes(1)
+    expect(readSyncBroadcast.broadcastReadInvalidation).toHaveBeenCalledTimes(1)
+    // Reopen dialog -> button must NOT remain stuck disabled (P2-01).
+    centerView.rerender(
+      <BrowserRouter>
+        <UrlProbe />
+        <AnnouncementCenter
+          open
+          onOpenChange={vi.fn()}
+          items={[]}
+          unreadCount={0}
+          onMarkRead={vi.fn().mockResolvedValue(undefined)}
+          onAcknowledge={vi.fn().mockResolvedValue(undefined)}
+        />
+      </BrowserRouter>,
+    )
+    const reopenedCard = await screen.findByTestId('notification-center-message-22')
+    expect(reopenedCard).not.toBeDisabled()
+    cleanup()
+
+    // 4. NotificationsPage: unmount while markAsRead is pending (same session) ->
+    //    late resolve MUST NOT navigate, MUST still sync unread & broadcast (P1-03).
+    resetBrowserHistoryAt('/notifications')
+    setBuyerSession(1, 'sid-a', 1)
+    const notifRefreshSpy = vi.fn().mockResolvedValue(undefined)
+    useAppStore.setState({ refreshNotificationUnread: notifRefreshSpy })
+    readSyncBroadcast.broadcastReadInvalidation.mockClear()
+    let resolveNotifRead!: () => void
+    notificationsApi.getNotifications.mockResolvedValueOnce({
+      notifications: [{
+        id: 33,
+        category: 'support',
+        eventType: 'support.reply',
+        title: '工单进度更新',
+        body: '请查看工单',
+        deeplink: '/support/MNTK-50',
+        status: 'unread',
+        createdAt: '2026-12-25T10:00:00Z',
+        readAt: null,
+        meta: {},
+      }],
+      nextCursor: null,
+      hasMore: false,
+    })
+    notificationsApi.markAsRead.mockImplementationOnce(() => new Promise<void>((r) => { resolveNotifRead = r }))
+    const notifView = render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/notifications" element={<NotificationsPage />} />
+          <Route path="/support/:ticketNo" element={<div data-testid="arrived-ticket">TICKET</div>} />
+        </Routes>
+      </BrowserRouter>,
+    )
+    fireEvent.click(await screen.findByTestId('notification-item-33'))
+    notifView.unmount()
+    await act(async () => { resolveNotifRead() })
+    expect(window.location.pathname).toBe('/notifications')
+    expect(notifRefreshSpy).toHaveBeenCalledTimes(1)
+    expect(readSyncBroadcast.broadcastReadInvalidation).toHaveBeenCalledTimes(1)
   })
 
   it('direct-open /pre-sales/MNPS-42 (idx=0) replaces with /support?tab=pre-sales AND fatal 404 explicit list link replaces to list instead of product', async () => {
@@ -1042,6 +1167,189 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     for (const [query] of supportApi.listSupportInbox.mock.calls) {
       expect((query as { q?: string } | undefined)?.q ?? '').not.toContain('buyer-a-secret')
     }
+  })
+
+  it('P0-01: direct-entry /support?q=A-private (location.key=default) + refresh & account switch leaks zero query on browser back', async () => {
+    installViewport('mobile')
+    // Simulate a real cold direct page load where window.history.state is null -> React Router location.key === 'default'.
+    window.history.replaceState(null, '', '/support?q=A-private')
+    const viewA = render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route element={<SupportWorkspaceLayout />}>
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>,
+    )
+
+    await screen.findByTestId('presales-conversation-row')
+    expect(screen.getByTestId('support-inbox-search')).toHaveValue('A-private')
+    fireEvent.click(screen.getByTestId('presales-conversation-row'))
+    await waitFor(() => expectUrl('/pre-sales/MNPS-42'))
+
+    // Simulate page reload (unmount React tree while preserving browser history state) then account switch to Buyer B.
+    viewA.unmount()
+    supportApi.listSupportInbox.mockClear()
+    setBuyerSession(2, 'sid-b', 2)
+
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route element={<SupportWorkspaceLayout />}>
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>,
+    )
+    await screen.findByTestId('presales-chat-panel')
+    act(() => { window.history.back() })
+    await waitFor(() => expect(screen.getByTestId('support-inbox-search')).toHaveValue(''))
+    await waitFor(() => expect(window.location.search).toBe(''))
+    for (const [query] of supportApi.listSupportInbox.mock.calls) {
+      expect((query as { q?: string } | undefined)?.q ?? '').not.toContain('A-private')
+    }
+  })
+
+  it('P1-01: explicit cancel on /recharge before first order lookup NEVER triggers completeRechargeOrder after support round-trip', async () => {
+    installViewport('mobile')
+    rememberPendingOrder(VALID_GUID)
+    let resolveFirstLookup!: (value: RechargeOrder) => void
+    rechargeApi.getRechargeOrder
+      .mockImplementationOnce(() => new Promise<RechargeOrder>((r) => { resolveFirstLookup = r }))
+      .mockResolvedValue(makeRechargeOrder('pending_payment', { provider: 'paypal' }))
+    rechargeApi.completeRechargeOrder.mockClear()
+
+    resetBrowserHistoryAt(`/recharge?order=${VALID_GUID}&success=false`)
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/recharge" element={<RechargePage />} />
+          <Route path="/support/new" element={<SupportNewPage />} />
+        </Routes>
+      </BrowserRouter>,
+    )
+
+    // Click "充值遇到问题" BEFORE the initial getRechargeOrder resolves.
+    fireEvent.click(await screen.findByTestId('recharge-contact-platform'))
+    await waitFor(() => expectUrl('/support/new?category=recharge'))
+    expect(peekPendingOrder()).toBeNull()
+
+    // Cancel support ticket -> POP back to cleaned /recharge?order=... (no success=false in URL).
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expectUrl(`/recharge?order=${VALID_GUID}`))
+    expect(window.location.search).not.toContain('success=false')
+
+    // Resolve the old request and wait for the fresh RechargeResult lookup to render.
+    await act(async () => { resolveFirstLookup(makeRechargeOrder('pending_payment', { provider: 'paypal' })) })
+    await screen.findByTestId('recharge-result')
+    await waitFor(() => expect(rechargeApi.getRechargeOrder).toHaveBeenCalledTimes(2))
+    expect(rechargeApi.completeRechargeOrder).toHaveBeenCalledTimes(0)
+  })
+
+  it('P1-02 & nested returnTo: PayPal transient failure preserves same-Idempotency-Key retry after support round-trip while stripping sensitive params', async () => {
+    installViewport('mobile')
+    rememberPendingOrder(VALID_GUID)
+    const transientErr = Object.assign(new Error('temporarily unknown'), {
+      response: { status: 409, data: { error: { code: 'PAYMENT_STATE_UNKNOWN', message: 'temporarily unknown' } } },
+    })
+    rechargeApi.getRechargeOrder.mockResolvedValue(makeRechargeOrder('pending_payment', { provider: 'paypal' }))
+    rechargeApi.completeRechargeOrder
+      .mockRejectedValueOnce(transientErr)
+      .mockResolvedValueOnce(makeRechargeOrder('pending_payment', { provider: 'paypal' }))
+
+    const nestedReturn = encodeURIComponent(`/product/42?offerId=7&xboardAccountLinkId=${OTHER_GUID}`)
+    resetBrowserHistoryAt(`/recharge?order=${VALID_GUID}&success=true&PayerID=PAYER1&token=TOK1&returnTo=${nestedReturn}`)
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/recharge" element={<RechargePage />} />
+          <Route path="/support/new" element={<SupportNewPage />} />
+        </Routes>
+      </BrowserRouter>,
+    )
+
+    // Wait for first lookup (consumes pending marker) + first transient completeRechargeOrder failure.
+    await waitFor(() => expect(rechargeApi.completeRechargeOrder).toHaveBeenCalledTimes(1))
+    const firstKey = rechargeApi.completeRechargeOrder.mock.calls[0][1]
+    expect(peekPendingOrder()).toBeNull()
+
+    // Enter support and cancel back -> URL must strip PayerID/token/success and nested xboardAccountLinkId, keeping offerId=7.
+    fireEvent.click(screen.getByTestId('recharge-contact-platform'))
+    await waitFor(() => expectUrl('/support/new?category=recharge'))
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/recharge'))
+    expect(window.location.search).not.toContain('PayerID')
+    expect(window.location.search).not.toContain('token')
+    expect(window.location.search).not.toContain('success')
+    expect(window.location.search).not.toContain('xboardAccountLinkId')
+    expect(decodeURIComponent(window.location.search)).toContain('returnTo=/product/42?offerId=7')
+
+    // Returning to RechargeResult MUST still retry completeRechargeOrder with the exact same Idempotency-Key.
+    await waitFor(() => expect(rechargeApi.completeRechargeOrder).toHaveBeenCalledTimes(2), { timeout: 4000 })
+    expect(rechargeApi.completeRechargeOrder.mock.calls[1][0]).toBe(VALID_GUID)
+    expect(rechargeApi.completeRechargeOrder.mock.calls[1][1]).toBe(firstKey)
+  })
+
+  it('P2-02 & P2-03: MerchantShell preserves safe view filters and ignores duplicate clicks on active 联系平台', async () => {
+    installViewport('desktop3')
+    resetBrowserHistoryAt('/')
+    setBuyerSession(1, 'sid-m', 1, 'merchant')
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/" element={<Link to="/merchant/workbench?view=urgent">进紧急待办</Link>} />
+          <Route path="/merchant/workbench" element={<MerchantShell active="workbench"><div>WORKBENCH</div></MerchantShell>} />
+          <Route path="/merchant/promotions" element={<MerchantShell active="promotions"><div>PROMOS</div></MerchantShell>} />
+          <Route path="/support/new" element={<SupportNewPage />} />
+        </Routes>
+      </BrowserRouter>,
+    )
+
+    fireEvent.click(screen.getByRole('link', { name: '进紧急待办' }))
+    await waitFor(() => expectUrl('/merchant/workbench?view=urgent'))
+    fireEvent.click(screen.getByRole('button', { name: '联系平台' }))
+    await waitFor(() => expectUrl('/support/new?as=merchant'))
+    const idxAfterFirstOpen = (window.history.state as { idx?: number } | null)?.idx
+    expect(idxAfterFirstOpen).toBe(2)
+
+    // Fill draft subject and click the already-active 联系平台 tab again -> no duplicate PUSH, draft preserved!
+    const subjectInput = screen.getByLabelText(/标题|主题/i)
+    fireEvent.change(subjectInput, { target: { value: '未提交的商家草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '联系平台' }))
+    expect((window.history.state as { idx?: number } | null)?.idx).toBe(2)
+    expect(subjectInput).toHaveValue('未提交的商家草稿')
+
+    // Cancel pops cleanly back to /merchant/workbench?view=urgent with filter intact!
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expectUrl('/merchant/workbench?view=urgent'))
+    cleanup()
+
+    // Also verify /merchant/promotions?view=records preserves view=records on Cancel.
+    resetBrowserHistoryAt('/')
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/" element={<Link to="/merchant/promotions?view=records">进推广记录</Link>} />
+          <Route path="/merchant/promotions" element={<MerchantShell active="promotions"><div>PROMOS</div></MerchantShell>} />
+          <Route path="/support/new" element={<SupportNewPage />} />
+        </Routes>
+      </BrowserRouter>,
+    )
+    fireEvent.click(screen.getByRole('link', { name: '进推广记录' }))
+    await waitFor(() => expectUrl('/merchant/promotions?view=records'))
+    fireEvent.click(screen.getByRole('button', { name: '联系平台' }))
+    await waitFor(() => expectUrl('/support/new?as=merchant'))
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expectUrl('/merchant/promotions?view=records'))
   })
 
   it('RechargePage strips PayPal approval params on support entry and MerchantShell returns to exact merchant subpage on Cancel', async () => {
