@@ -806,11 +806,13 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   }
 
   // P2-R2-01 + R2-01 (Buyer Pre-Sales outer yield + R4 outer-viewport /read gate):
-  // On 667x350 landscape (short-screen degraded) with compact messages:
+  // On 667x320 landscape (short-screen degraded) with compact messages:
   // 1) Initial open aligns outer viewport so message #2 is genuinely visible and marked read (R2-03).
   // 2) Buyer scrolls outer window UP to scrollY=0 (inner still has ZERO overflow <= 48 while sentinel
-  //    sits below 350px). When compact message #3 arrives via background sync, outer MUST stay at 0
+  //    sits below 320px). When compact message #3 arrives via background sync, outer MUST stay at 0
   //    (R2-01 outer yield) AND ONLY outer viewport intersection blocks /read for #3 (P2-R2-01)!
+  // Note: Order B slimmed the disclosure strip & inline product card (~25px saved at 667px landscape),
+  // so 350px now fits message #3 on-screen (sentinel y≈345); 320px exercises the exact same offscreen-sentinel gate.
   await mainFixture.clearReads()
   mainFixture.setHours('每日 09:00-23:00（北京时间）')
   const compactMsgs = [
@@ -818,7 +820,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     { ...messages[1], id: 2, body: '支持 macOS 与 Windows，下单后自动发货。' },
   ]
   mainFixture.setMessages(compactMsgs)
-  await page.setViewportSize({ width: 667, height: 350 })
+  await page.setViewportSize({ width: 667, height: 320 })
   await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--safe-bottom', '0px')
@@ -827,7 +829,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
   await expect.poll(() => mainFixture.readSubmissions, { message: 'P2-R2-01: initial open aligns message #2 on-screen and marks read' }).toContain(2)
 
-  // Scroll outer window UP to top (scrollY = 0) so bottom sentinel sits below 350px while inner stays at bottom!
+  // Scroll outer window UP to top (scrollY = 0) so bottom sentinel sits below 320px while inner stays at bottom!
   await page.evaluate(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
     window.dispatchEvent(new Event('scroll'))
@@ -853,8 +855,8 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   })
   expect(outerGateMetrics.windowScrollY, 'R2-01 PreSales: outer scroll-up yields when message #3 arrives').toBeLessThanOrEqual(2)
   expect(outerGateMetrics.innerOverflow, 'P2-R2-01: inner container is already at bottom (<= 48px)').toBeLessThanOrEqual(48)
-  expect(outerGateMetrics.listTop, 'P2-R2-01: compact immersive layout keeps message list on-screen').toBeLessThan(350)
-  expect(outerGateMetrics.sentinelTop, 'P2-R2-01: bottom sentinel sits below 350px outer viewport').toBeGreaterThan(350)
+  expect(outerGateMetrics.listTop, 'P2-R2-01: compact immersive layout keeps message list on-screen').toBeLessThan(320)
+  expect(outerGateMetrics.sentinelTop, 'P2-R2-01: bottom sentinel sits below 320px outer viewport').toBeGreaterThan(320)
   await page.waitForTimeout(350)
   expect(mainFixture.readSubmissions, 'P2-R2-01: MUST NOT submit /read for #3 while sentinel is offscreen even when inner scroll is at bottom').toEqual([])
   await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
@@ -2276,10 +2278,14 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
     expect(preSalesFirstPaint.lastMsgBottom, 'Pre-sales: latest message sits cleanly above composer').toBeLessThanOrEqual(preSalesFirstPaint.composerTop + 1)
 
     // 2. Late product-card / image height growth while anchored at bottom MUST NOT push latest message off-bottom
-    await page.evaluate(() => {
+    await expect(page.getByTestId('presales-product-card-message').first()).toBeAttached()
+    const cardGrowthApplied = await page.evaluate(() => {
       const card = document.querySelector('[data-testid="presales-product-card-message"]') as HTMLElement | null
-      if (card) card.style.paddingBottom = '140px'
+      if (!card) return false
+      card.style.paddingBottom = '140px'
+      return true
     })
+    expect(cardGrowthApplied, 'Pre-sales: historical product-switch event node exists before height growth').toBe(true)
     await page.waitForTimeout(80)
     const afterCardGrowth = await page.evaluate(() => {
       const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement
@@ -2390,10 +2396,13 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
       el.scrollTop = 0
       el.dispatchEvent(new Event('scroll'))
     })
-    await page.evaluate(() => {
+    const cardUpGrowthApplied = await page.evaluate(() => {
       const card = document.querySelector('[data-testid="presales-product-card-message"]') as HTMLElement | null
-      if (card) card.style.paddingBottom = '220px'
+      if (!card) return false
+      card.style.paddingBottom = '220px'
+      return true
     })
+    expect(cardUpGrowthApplied, 'Pre-sales: historical product-switch event node exists before upward growth check').toBe(true)
     await page.waitForTimeout(80)
     const scrolledUpTop = await page.evaluate(() => document.querySelector('[data-testid="presales-message-list"]')?.scrollTop ?? -1)
     expect(scrolledUpTop, 'Pre-sales: manual scroll-up stays at top when card grows').toBeLessThanOrEqual(10)
@@ -14034,6 +14043,688 @@ test('Order A: support back navigation loop-free across mobile PDP -> /new -> cr
 
     await page.goBack()
     await expect.poll(currentPathWithQuery).toBe('/')
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('Order B: customer support UI polish preserves 6-viewport zero-overflow, single product context, visual hierarchy, quick-prompt fill-only, compliance/keyboard red lines, and blank /support isolation', async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  const page = await ctx.newPage()
+
+  const shotDir = process.env.ORDER_B_SHOT_DIR?.trim() || ''
+  const maybeShot = async (filename: string) => {
+    if (!shotDir) return
+    await page.screenshot({ path: `${shotDir}/${filename}` })
+  }
+
+  const userProfile = {
+    id: 6401,
+    email: 'order-b-buyer@monexus.test',
+    nickname: 'UI精修验收买家',
+    role: 'user',
+    points: 2000,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+  const fakePayload = Buffer.from(
+    JSON.stringify({ userId: 6401, role: 'user', sid: 'sid-order-b', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${fakePayload}.sig`
+
+  const convNo = 'MNPS-ORDER-B-01'
+  const ticketNo = 'MNTK-ORDER-B-01'
+  const baseTs = Date.UTC(2026, 11, 26, 2, 0, 0)
+  const productA = { id: 101, name: '企业高速专线节点包（30天不限速）', imageUrl: null, price: 580, status: 'active' }
+  const productB = { id: 202, name: '季度企业专线旗舰套餐（90天）', imageUrl: null, price: 1500, status: 'active' }
+
+  const inboxItems = [
+    {
+      key: 'pre_sales:951',
+      sourceType: 'pre_sales',
+      sourceId: 951,
+      channel: 'pre_sales',
+      businessNo: convNo,
+      routePath: `/pre-sales/${convNo}`,
+      title: '星河数字严选官方旗舰店',
+      subtitle: productA.name,
+      merchantId: 88,
+      merchantName: '星河数字严选官方旗舰店',
+      merchantAvatarUrl: null,
+      requesterRole: null,
+      category: null,
+      subject: null,
+      order: null,
+      sourceProduct: productA,
+      status: 'open',
+      receptionStatus: 'ai_replied',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: new Date(baseTs - 3_600_000).toISOString(),
+      lastVisibleActivityAt: new Date(baseTs).toISOString(),
+      unreadCount: 1,
+      lastMessage: {
+        id: 25,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'human',
+        preview: '人工客服确认：支持全平台客户端自动配置。',
+        hasAttachments: false,
+        createdAt: new Date(baseTs).toISOString(),
+      },
+      readByCounterparty: null,
+    },
+    {
+      key: 'support:952',
+      sourceType: 'support',
+      sourceId: 952,
+      channel: 'after_sales',
+      businessNo: ticketNo,
+      routePath: `/support/${ticketNo}`,
+      title: '星河数字严选官方旗舰店',
+      subtitle: '节点配置导入异常协助',
+      merchantId: 88,
+      merchantName: '星河数字严选官方旗舰店',
+      merchantAvatarUrl: null,
+      requesterRole: 'user',
+      category: 'usage',
+      subject: '节点配置导入异常协助',
+      order: { id: 9520, orderNo: 'MN-OB-ORD-01', productName: productA.name },
+      sourceProduct: null,
+      status: 'open',
+      receptionStatus: 'ai_replied',
+      escalatedAt: null,
+      closedAt: null,
+      graceCloseAt: null,
+      createdAt: new Date(baseTs - 1_800_000).toISOString(),
+      lastVisibleActivityAt: new Date(baseTs - 60_000).toISOString(),
+      unreadCount: 1,
+      lastMessage: {
+        id: 32,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'ai',
+        preview: '请先核对客户端版本并重新同步订阅链接。',
+        hasAttachments: false,
+        createdAt: new Date(baseTs - 60_000).toISOString(),
+      },
+      readByCounterparty: null,
+    },
+  ]
+
+  const preSalesMessages = [
+    {
+      id: 20,
+      kind: 'product_card' as const,
+      author: 'buyer' as const,
+      senderType: 'human' as const,
+      authorDisplayName: null,
+      body: `商品上下文：${productA.name}`,
+      eventCode: null,
+      contextProductIdSnapshot: productA.id,
+      contextProduct: productA,
+      aiDisclosureVersion: null,
+      knowledgeVersionId: null,
+      createdAt: new Date(baseTs - 900_000).toISOString(),
+    },
+    {
+      id: 21,
+      kind: 'message' as const,
+      author: 'buyer' as const,
+      senderType: 'human' as const,
+      authorDisplayName: null,
+      body: '请问这款企业节点包支持 macOS 和 iOS 同时登录吗？',
+      eventCode: null,
+      contextProductIdSnapshot: productA.id,
+      contextProduct: null,
+      aiDisclosureVersion: '1.2',
+      knowledgeVersionId: null,
+      createdAt: new Date(baseTs - 840_000).toISOString(),
+    },
+    {
+      id: 22,
+      kind: 'message' as const,
+      author: 'merchant' as const,
+      senderType: 'ai' as const,
+      authorDisplayName: '星河数字严选官方旗舰店 · AI 客服',
+      body: '支持 macOS、iOS 与 Windows 最多 3 台设备同时在线，下单后系统自动发货并附带导入指引。',
+      eventCode: null,
+      contextProductIdSnapshot: productA.id,
+      contextProduct: null,
+      aiDisclosureVersion: null,
+      knowledgeVersionId: 12,
+      createdAt: new Date(baseTs - 780_000).toISOString(),
+    },
+    {
+      id: 23,
+      kind: 'event' as const,
+      author: 'system' as const,
+      senderType: 'system' as const,
+      authorDisplayName: null,
+      body: '已提交转人工客服申请，正在通知店铺接待',
+      eventCode: 'handoff_requested',
+      contextProductIdSnapshot: productA.id,
+      contextProduct: null,
+      aiDisclosureVersion: null,
+      knowledgeVersionId: null,
+      createdAt: new Date(baseTs - 300_000).toISOString(),
+    },
+    {
+      id: 24,
+      kind: 'message' as const,
+      author: 'buyer' as const,
+      senderType: 'human' as const,
+      authorDisplayName: null,
+      body: '好的，人工客服在吗？我想确认发票与续费规则。',
+      eventCode: null,
+      contextProductIdSnapshot: productA.id,
+      contextProduct: null,
+      aiDisclosureVersion: '1.2',
+      knowledgeVersionId: null,
+      createdAt: new Date(baseTs - 60_000).toISOString(),
+    },
+    {
+      id: 25,
+      kind: 'message' as const,
+      author: 'merchant' as const,
+      senderType: 'human' as const,
+      authorDisplayName: '星河数字严选官方旗舰店 · 客服',
+      body: '您好，人工客服确认：支持全平台客户端自动配置，到期前可原价续费叠加时长。',
+      eventCode: null,
+      contextProductIdSnapshot: productA.id,
+      contextProduct: null,
+      aiDisclosureVersion: null,
+      knowledgeVersionId: null,
+      createdAt: new Date(baseTs).toISOString(),
+    },
+  ]
+
+  const sentPayloads: Array<{ body?: string; aiDisclosureVersion?: string }> = []
+  const blankSupportReadCalls: string[] = []
+  let trackingBlankSupport = false
+
+  try {
+    await page.addInitScript(({ token, user }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({ state: { accessToken: token, user, isLoggedIn: true }, version: 0 }),
+      )
+      // Controllable visualViewport shim for mobile soft-keyboard compliance verification
+      const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>()
+      let fakeH: number | null = null
+      let fakeTop = 0
+      const fakeVv = {
+        get width() { return window.innerWidth },
+        get height() { return fakeH ?? window.innerHeight },
+        get offsetTop() { return fakeTop },
+        get offsetLeft() { return 0 },
+        get pageTop() { return fakeTop },
+        get pageLeft() { return 0 },
+        get scale() { return 1 },
+        addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+          if (!listeners.has(type)) listeners.set(type, new Set())
+          listeners.get(type)!.add(fn)
+        },
+        removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+          listeners.get(type)?.delete(fn)
+        },
+      }
+      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => fakeVv })
+      ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv = (h, top = 0) => {
+        fakeH = h
+        fakeTop = top
+        for (const t of ['resize', 'scroll']) {
+          for (const fn of listeners.get(t) ?? []) {
+            if (typeof fn === 'function') fn(new Event(t))
+            else fn.handleEvent(new Event(t))
+          }
+        }
+      }
+    }, { token: fakeToken, user: userProfile })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: userProfile })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: userProfile } })
+      if (p === '/api/announcements') return route.fulfill({ json: [] })
+      if (p === '/api/announcements/active') return route.fulfill({ json: { items: [] } })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 1, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 2 } })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            items: inboxItems,
+            nextCursor: null,
+            hasMore: false,
+            unreadSummary: { preSalesUnread: 1, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 2 },
+          },
+        })
+      }
+      if (p === '/api/pre-sales/entry' && req.method() === 'GET') {
+        const pid = Number(url.searchParams.get('productId') || '0')
+        return route.fulfill({
+          json: {
+            canStart: true,
+            requiresEmailVerification: false,
+            merchantId: 88,
+            merchantName: '星河数字严选官方旗舰店',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            serviceHoursText: '每日 09:00-23:00',
+            existingConversationNo: convNo,
+            product: pid === productB.id ? productB : productA,
+          },
+        })
+      }
+      if (p === `/api/pre-sales/${convNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 88,
+            merchantName: '星河数字严选官方旗舰店',
+            merchantStatus: 'active',
+            sourceType: 'product',
+            initialProduct: productA,
+            sourceProduct: productA,
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'ai_replied',
+            serviceHoursText: '每日 09:00-23:00',
+            unreadCount: 0,
+            lastActivityAt: preSalesMessages[preSalesMessages.length - 1].createdAt,
+            lastVisibleActivityAt: preSalesMessages[preSalesMessages.length - 1].createdAt,
+            createdAt: new Date(baseTs - 3_600_000).toISOString(),
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            buyerMessageEpoch: 2,
+            peerReadReceipt: { lastReadMessageId: 21, lastReadAt: new Date(baseTs - 700_000).toISOString() },
+            messages: preSalesMessages,
+          },
+        })
+      }
+      if (p === `/api/pre-sales/${convNo}/messages` && req.method() === 'POST') {
+        const payload = req.postDataJSON() as { body?: string; aiDisclosureVersion?: string }
+        sentPayloads.push(payload)
+        const created = {
+          id: 26 + sentPayloads.length,
+          kind: 'message' as const,
+          author: 'buyer' as const,
+          senderType: 'human' as const,
+          authorDisplayName: null,
+          body: payload.body ?? '',
+          eventCode: null,
+          contextProductIdSnapshot: productA.id,
+          contextProduct: null,
+          aiDisclosureVersion: payload.aiDisclosureVersion ?? null,
+          knowledgeVersionId: null,
+          createdAt: new Date(baseTs + 10_000 * sentPayloads.length).toISOString(),
+        }
+        preSalesMessages.push(created)
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 88,
+            merchantName: '星河数字严选官方旗舰店',
+            merchantStatus: 'active',
+            sourceType: 'product',
+            initialProduct: productA,
+            sourceProduct: productA,
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'ai_replied',
+            serviceHoursText: '每日 09:00-23:00',
+            unreadCount: 0,
+            lastActivityAt: created.createdAt,
+            lastVisibleActivityAt: created.createdAt,
+            createdAt: new Date(baseTs - 3_600_000).toISOString(),
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            buyerMessageEpoch: 3,
+            peerReadReceipt: { lastReadMessageId: 21, lastReadAt: new Date(baseTs - 700_000).toISOString() },
+            messages: preSalesMessages,
+          },
+        })
+      }
+      if (p.endsWith('/read') && req.method() === 'POST') {
+        if (trackingBlankSupport) blankSupportReadCalls.push(p)
+        return route.fulfill({ json: { lastReadMessageId: 25, lastReadAt: new Date().toISOString() } })
+      }
+      if (p === `/api/support/tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo,
+            channel: 'merchant',
+            requesterRole: 'user',
+            category: 'usage',
+            subject: '节点配置导入异常协助',
+            status: 'open',
+            order: { id: 9520, orderNo: 'MN-OB-ORD-01' },
+            merchantName: '星河数字严选官方旗舰店',
+            createdAt: new Date(baseTs - 1_800_000).toISOString(),
+            lastActivityAt: new Date(baseTs - 60_000).toISOString(),
+            lastVisibleActivityAt: new Date(baseTs - 60_000).toISOString(),
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: new Date(baseTs + 3_600_000).toISOString(),
+            firstRespondedAt: new Date(baseTs - 60_000).toISOString(),
+            receptionStatus: 'ai_replied',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            serviceHoursText: '每日 09:00-23:00',
+            peerReadReceipt: { lastReadMessageId: 31, lastReadAt: new Date(baseTs - 120_000).toISOString() },
+            messages: [
+              {
+                id: 31,
+                kind: 'message',
+                author: 'requester',
+                senderType: 'human',
+                body: '导入配置后提示校验失败，麻烦协助排查。',
+                eventCode: null,
+                createdAt: new Date(baseTs - 300_000).toISOString(),
+                attachments: [],
+              },
+              {
+                id: 32,
+                kind: 'message',
+                author: 'merchant',
+                senderType: 'ai',
+                authorDisplayName: '星河数字严选官方旗舰店 · AI 客服',
+                body: '请先核对客户端版本并重新同步订阅链接，如仍报错可随时点击下方转人工客服。',
+                eventCode: null,
+                createdAt: new Date(baseTs - 60_000).toISOString(),
+                attachments: [],
+              },
+            ],
+          },
+        })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: `Unhandled mock: ${p}` } } })
+    })
+
+    // 1. Blank /support at 1280x800: zero auto-selection and zero /read requests
+    trackingBlankSupport = true
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto('/support')
+    await expect(page.getByTestId('support-im-list')).toBeVisible()
+    await expect(page.getByTestId('support-workspace-empty')).toBeVisible()
+    await page.waitForTimeout(300)
+    expect(blankSupportReadCalls, 'Order B: blank /support MUST NOT auto-select or fire /read').toEqual([])
+    const blankOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(blankOverflow, 'Order B: blank /support 1280px zero horizontal overflow').toBeLessThanOrEqual(0)
+    trackingBlankSupport = false
+
+    // 2. All 6 required viewports (320 / 390 / 430 / 768 / 1024 / 1280) on /pre-sales/:convNo
+    const viewports = [
+      { width: 320, height: 568, mobile: true, shot: 'mobile-320-idle.png' },
+      { width: 390, height: 844, mobile: true, shot: 'mobile-390-idle.png' },
+      { width: 430, height: 932, mobile: true, shot: '' },
+      { width: 768, height: 1024, mobile: false, shot: '' },
+      { width: 1024, height: 768, mobile: false, shot: '' },
+      { width: 1280, height: 800, mobile: false, shot: 'desktop-1280-3col.png' },
+    ] as const
+
+    for (const vp of viewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.evaluate(() => {
+        ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+      })
+      await page.goto(`/pre-sales/${convNo}`)
+      await expect(page.getByTestId('presales-chat-panel')).toBeVisible()
+      await expect(
+        page.getByTestId('presales-chat-panel').getByText('人工客服确认：支持全平台客户端自动配置', { exact: false }),
+      ).toBeVisible()
+
+      const metrics = await page.evaluate(() => {
+        const overflow = document.documentElement.scrollWidth - window.innerWidth
+        const heading = document.querySelector('[data-testid="presales-chat-panel"] h1') as HTMLElement | null
+        const inlineProd = document.querySelector('[data-testid="presales-inline-product-bar"]') as HTMLElement | null
+        const inlineTitle = inlineProd?.querySelector('[title]') as HTMLElement | null
+        const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const notice = document.querySelector('[data-testid="cs-ai-disclosure-notice"]') as HTMLElement | null
+        const sensitive = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]') as HTMLElement | null
+        const bannerRect = banner?.getBoundingClientRect()
+        const noticeRect = notice?.getBoundingClientRect()
+        const sensRect = sensitive?.getBoundingClientRect()
+        const lineHeight = banner ? parseFloat(window.getComputedStyle(banner).lineHeight) || 16 : 16
+        return {
+          overflow,
+          headingW: heading?.getBoundingClientRect().width ?? 0,
+          inlineProdVisible: Boolean(inlineProd),
+          inlineTitleW: inlineTitle?.getBoundingClientRect().width ?? 0,
+          bannerH: bannerRect?.height ?? 0,
+          noticeLines: noticeRect ? Math.round(noticeRect.height / lineHeight) : 0,
+          sensLines: sensRect ? Math.round(sensRect.height / lineHeight) : 0,
+          sensW: sensRect?.width ?? 0,
+          sensH: sensRect?.height ?? 0,
+          sensBottom: sensRect?.bottom ?? 9999,
+          innerH: window.innerHeight,
+        }
+      })
+
+      expect(metrics.overflow, `Order B (${vp.width}px): zero horizontal overflow`).toBeLessThanOrEqual(0)
+      expect(metrics.headingW, `Order B (${vp.width}px): shop name stays readable (>= 80px)`).toBeGreaterThanOrEqual(80)
+      expect(metrics.bannerH, `Order B (${vp.width}px): mandatory AI disclosure visible`).toBeGreaterThan(12)
+      if (vp.width === 320) {
+        expect(metrics.noticeLines + metrics.sensLines, 'Order B (320px): idle disclosure stays <= 3 lines (no 4-line orphan wrap)').toBeLessThanOrEqual(3)
+        expect(metrics.bannerH, 'Order B (320px): idle disclosure height <= 62px').toBeLessThanOrEqual(62)
+      }
+      expect(metrics.sensW, `Order B (${vp.width}px): sensitive-info warning visibly rendered`).toBeGreaterThan(40)
+      expect(metrics.sensH, `Order B (${vp.width}px): sensitive-info warning non-zero height`).toBeGreaterThan(10)
+      expect(metrics.sensBottom, `Order B (${vp.width}px): sensitive-info warning in initial viewport`).toBeLessThanOrEqual(metrics.innerH)
+
+      // Avatar + real-only reception badge (zero fake online green dot)
+      await expect(page.getByTestId('conversation-avatar-merchant').first()).toBeVisible()
+      await expect(page.getByTestId('presales-reception-badge')).toHaveText('AI 已辅助回复')
+      expect(await page.getByTestId('presales-chat-panel').innerText()).not.toMatch(/当前在线|商家在线|离线/)
+
+      // Single product context check: 1280px renders in right rail ONLY (inline hidden); <1280px renders inline ONCE
+      if (vp.width >= 1280) {
+        expect(metrics.inlineProdVisible, '1280px: inline product bar hidden when right rail shows product').toBe(false)
+        await expect(page.getByTestId('presales-current-product-card')).toBeVisible()
+      } else {
+        expect(metrics.inlineProdVisible, `${vp.width}px: slim inline product bar visible`).toBe(true)
+        expect(metrics.inlineTitleW, `${vp.width}px: product title readable (>= 80px)`).toBeGreaterThanOrEqual(80)
+      }
+      // Historical product_card renders as lightweight timeline event (NOT duplicated bulky card)
+      await expect(page.getByTestId('presales-product-card-message')).toHaveCount(1)
+      await expect(page.getByTestId('presales-event')).toHaveCount(1)
+      await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveCount(1)
+      await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveText('商家已读')
+
+      // Enter-shop entry: inside menu on 320px; directly visible on >=390px
+      if (vp.width === 320) {
+        await page.getByTestId('presales-more-menu-trigger').click()
+        await expect(page.getByTestId('presales-menu-enter-shop')).toBeVisible()
+        await page.getByTestId('presales-more-menu-trigger').click()
+      } else {
+        await expect(page.getByTestId('presales-enter-shop-link')).toBeVisible()
+        if (vp.width === 1280) {
+          // Desktop settings trigger opens real session-actions menu (service info, enter shop, all messages, close)
+          await page.getByTestId('presales-settings-trigger').click()
+          await expect(page.getByTestId('presales-more-menu')).toBeVisible()
+          await expect(page.getByTestId('presales-menu-service-info')).toBeVisible()
+          await expect(page.getByTestId('presales-menu-close-button')).toBeVisible()
+          await page.keyboard.press('Escape')
+          await expect(page.getByTestId('presales-more-menu')).toHaveCount(0)
+        }
+      }
+
+      // Quick-prompt chips visible & zero fake unimplemented controls
+      await expect(page.getByTestId('presales-quick-prompts')).toBeVisible()
+      await expect(page.getByRole('button', { name: /上传图片|发送图片|表情|全文搜索/ })).toHaveCount(0)
+
+      if (vp.shot) await maybeShot(vp.shot)
+    }
+
+    // 3. Mobile 390x844 interactive checks: quick-prompt click fills (never auto-sends), disclosure toggle expands & auto-collapses when keyboard opens, keyboard red lines & send with v1.2!
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`/pre-sales/${convNo}`)
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible()
+
+    // Quick-prompt click fills & focuses composer without auto-sending
+    const firstChip = page.getByTestId('presales-quick-prompt-chip').first()
+    const chipText = (await firstChip.innerText()).trim()
+    await firstChip.click()
+    await expect(page.getByTestId('presales-composer-input')).toHaveValue(chipText)
+    expect(sentPayloads, 'Order B: quick-prompt chip fills composer and NEVER auto-sends').toHaveLength(0)
+
+    // Expand optional disclosure details in idle state
+    await page.getByTestId('cs-ai-disclosure-toggle').click()
+    await expect(page.getByTestId('cs-ai-disclosure-extra')).toBeVisible()
+
+    // Open mobile soft keyboard (vv=460px): extra auto-collapses, quick prompts hide, mandatory disclosure + sensitive warning stay visibly inside [0, 460]!
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(460, 0)
+    })
+    await expect(page.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'true')
+    await expect(page.getByTestId('cs-ai-disclosure-extra')).toHaveCount(0)
+    await expect(page.getByTestId('cs-ai-disclosure-toggle')).toHaveCount(0)
+    await expect(page.getByTestId('presales-quick-prompts')).toHaveCount(0)
+
+    const kb460 = await page.evaluate(() => {
+      const b = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+      const s = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]')?.getBoundingClientRect()
+      const c = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+      return {
+        bTop: b?.top ?? -1,
+        bBottom: b?.bottom ?? 9999,
+        sTop: s?.top ?? -1,
+        sBottom: s?.bottom ?? 9999,
+        cTop: c?.top ?? 0,
+        cBottom: c?.bottom ?? 9999,
+      }
+    })
+    expect(kb460.bTop).toBeGreaterThanOrEqual(0)
+    expect(kb460.bBottom).toBeLessThan(kb460.cTop)
+    expect(kb460.sTop).toBeGreaterThanOrEqual(0)
+    expect(kb460.sBottom).toBeLessThanOrEqual(460)
+    expect(kb460.cBottom).toBeLessThanOrEqual(460 + 1)
+    await maybeShot('mobile-390-keyboard.png')
+
+    // Sending while keyboard open submits aiDisclosureVersion="1.2"
+    await page.getByTestId('presales-composer-send').click()
+    await expect.poll(() => sentPayloads.length).toBe(1)
+    expect(sentPayloads[0]).toEqual({ body: chipText, aiDisclosureVersion: '1.2' })
+
+    // Extreme landscape keyboard (667x375, vv=95px, --safe-top: 20px): disclosure-only keeps sensitive warning strictly visible above composer!
+    await page.setViewportSize({ width: 667, height: 375 })
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--safe-top', '20px')
+      ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(95, 0)
+    })
+    await expect(page.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-sticky-mode', 'disclosure-only')
+    const kb95 = await page.evaluate(() => {
+      const s = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]')?.getBoundingClientRect()
+      const c = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+      return {
+        sTop: s?.top ?? -1,
+        sBottom: s?.bottom ?? 9999,
+        cTop: c?.top ?? 0,
+        cBottom: c?.bottom ?? 9999,
+      }
+    })
+    expect(kb95.sTop, '95px disclosure-only: sensitive warning visible at top').toBeGreaterThanOrEqual(0)
+    expect(kb95.sBottom, '95px disclosure-only: sensitive warning strictly above composer').toBeLessThan(kb95.cTop)
+    expect(kb95.cBottom, '95px disclosure-only: composer within 95px viewport').toBeLessThanOrEqual(95 + 1)
+    await page.evaluate(() => {
+      document.documentElement.style.removeProperty('--safe-top')
+      ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+    })
+
+    // 4. After-sales ticket page (/support/:ticketNo): 320/390/767/768/1023/1280px zero overflow, full verbatim v1.2 copy on <1024px,
+    //    plus keyboard auto-collapse & sticky visualViewport visibility (both offsetTop=0 and offsetTop=220) across mobile AND tablet!
+    const ticketViewports = [
+      { width: 320, height: 568, shot: '', checkKeyboard: false },
+      { width: 390, height: 844, shot: 'aftersales-390-idle.png', checkKeyboard: true },
+      { width: 767, height: 900, shot: '', checkKeyboard: true },
+      { width: 768, height: 900, shot: '', checkKeyboard: true },
+      { width: 1023, height: 900, shot: '', checkKeyboard: true },
+      { width: 1280, height: 800, shot: '', checkKeyboard: false },
+    ] as const
+    for (const vp of ticketViewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.evaluate(() => {
+        ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+      })
+      await page.goto(`/support/${ticketNo}`)
+      await expect(page.getByTestId('support-ticket-page')).toBeVisible()
+      await expect(page.getByTestId('conversation-avatar-merchant').first()).toBeVisible()
+      await expect(page.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
+      await expect(page.getByTestId('cs-ai-disclosure-sensitive')).toBeVisible()
+      if (vp.width < 1024) {
+        await expect(page.getByTestId('cs-ai-disclosure-notice')).toContainText('第三方 AI 模型可辅助生成客服回复')
+        await expect(page.getByTestId('cs-ai-disclosure-sensitive')).toContainText('请勿发送密码、卡密、授权令牌或个人敏感信息。')
+      }
+      const ticketMetrics = await page.evaluate(() => {
+        const heading = document.querySelector('[data-testid="support-ticket-page"] h1') as HTMLElement | null
+        return {
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          headingW: heading?.getBoundingClientRect().width ?? 0,
+        }
+      })
+      expect(ticketMetrics.overflow, `Order B after-sales (${vp.width}px): zero horizontal overflow`).toBeLessThanOrEqual(0)
+      expect(ticketMetrics.headingW, `Order B after-sales (${vp.width}px): ticket heading stays full-width readable`).toBeGreaterThanOrEqual(180)
+      if (vp.shot) {
+        await page.evaluate(() => window.scrollTo(0, 0))
+        await maybeShot(vp.shot)
+      }
+      if (vp.checkKeyboard) {
+        // Test BOTH offsetTop=0 ([0, 460]) AND non-zero offsetTop=220 ([220, 680]) while scrolled to ReplyComposer
+        for (const vvCase of [{ h: 460, top: 0 }, { h: 460, top: 220 }] as const) {
+          await page.evaluate(() => {
+            ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+            window.scrollTo(0, 0)
+          })
+          await expect(page.getByTestId('cs-ai-disclosure-toggle')).toBeVisible()
+          await page.getByTestId('cs-ai-disclosure-toggle').click()
+          await expect(page.getByTestId('cs-ai-disclosure-extra')).toBeVisible()
+          const replyInput = page.getByLabel('回复内容')
+          await replyInput.scrollIntoViewIfNeeded()
+          await replyInput.focus()
+          await page.evaluate(({ h, top }) => {
+            ;(window as unknown as { __setFakeVv: (hh: number | null, tt?: number) => void }).__setFakeVv(h, top)
+          }, vvCase)
+          await expect(page.getByTestId('cs-ai-disclosure-extra'), `${vp.width}px top=${vvCase.top}: extra auto-collapses`).toHaveCount(0)
+          await expect(page.getByTestId('cs-ai-disclosure-toggle'), `${vp.width}px top=${vvCase.top}: toggle hides`).toHaveCount(0)
+          const afterKb = await page.evaluate(() => {
+            const b = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+            const s = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]')?.getBoundingClientRect()
+            return {
+              bTop: b?.top ?? -1,
+              bBottom: b?.bottom ?? 9999,
+              sTop: s?.top ?? -1,
+              sBottom: s?.bottom ?? 9999,
+            }
+          })
+          const vvTop = vvCase.top
+          const vvBottom = vvCase.top + vvCase.h
+          expect(afterKb.bTop, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): disclosure >= vvTop`).toBeGreaterThanOrEqual(vvTop)
+          expect(afterKb.bBottom, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): disclosure <= vvBottom`).toBeLessThanOrEqual(vvBottom)
+          expect(afterKb.sTop, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): sensitive >= vvTop`).toBeGreaterThanOrEqual(vvTop)
+          expect(afterKb.sBottom, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): sensitive <= vvBottom`).toBeLessThanOrEqual(vvBottom)
+        }
+        await page.evaluate(() => {
+          ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+        })
+      }
+    }
   } finally {
     await ctx.close()
   }
