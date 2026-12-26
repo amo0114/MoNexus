@@ -47,6 +47,8 @@
   --color-chat-mine-bg: #4F46E5;
   --color-chat-mine-text: #FFFFFF;
   --color-chat-action: #4F46E5;
+  /* 聊天次级文字（时间分组、系统消息胶囊、已读水印、营业时间等）：四主题 bg/surface/胶囊均 ≥6.1:1 AA */
+  --color-chat-muted: #475569;
 
   /* Spacing */
   --space-xs: 0.25rem;
@@ -195,6 +197,7 @@
   --color-chat-mine-bg: #818CF8;       /* indigo-400 — on #0F172A 5.98:1 AA */
   --color-chat-mine-text: #0F172A;
   --color-chat-action: #818CF8;        /* on #0A0A14 6.60:1 / #161629 6.12:1 AA */
+  --color-chat-muted: #94A3B8;         /* on #0A0A14 7.68:1 / #161629 6.88:1 AA */
 
   /* Warning (amber family) — tuned for dark surfaces */
   --color-warning-bg: rgba(180, 83, 9, 0.18);  /* amber-700 @ ~18% */

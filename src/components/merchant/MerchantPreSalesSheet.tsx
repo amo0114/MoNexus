@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
-import { Bot, Headset, Package, Send, UserCheck, UserMinus, XCircle } from 'lucide-react'
+import { Bot, Headset, Send, UserCheck, UserMinus, XCircle } from 'lucide-react'
 import {
   claimMerchantPreSales,
   closeMerchantPreSales,
@@ -36,6 +36,7 @@ import {
   CHAT_TIME_DIVIDER_CLASS,
 } from '../support/chatStyles'
 import { computeChatTimeDividers } from '../support/chatTimeline'
+import { ProductSwitchTimelineEvent } from '../support/ProductContextCard'
 import { isEligibleBuyerMessageForMerchantReceipt } from '../support/readReceipt'
 import {
   PRE_SALES_STATUS_LABELS,
@@ -930,19 +931,14 @@ function PreSalesMerchantMessageItem({
     )
   }
 
-  if (m.kind === 'product_card' && m.contextProduct) {
+  if (m.kind === 'product_card') {
     return (
-      <li
-        className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-xs flex items-center gap-3"
-        title={formatTime(m.createdAt)}
-      >
-        <Package className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <div className="font-semibold text-[var(--color-text)] truncate">{m.contextProduct.name}</div>
-          <div className="text-[var(--color-text-muted)]">{m.contextProduct.price} 积分</div>
-        </div>
-        <span className="sr-only">发送于 {formatTime(m.createdAt)}</span>
-      </li>
+      <ProductSwitchTimelineEvent
+        product={m.contextProduct}
+        fallbackBody={m.body}
+        formattedTime={formatTime(m.createdAt)}
+        showProductLink={false}
+      />
     )
   }
 

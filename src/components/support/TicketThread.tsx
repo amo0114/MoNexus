@@ -9,8 +9,10 @@ import {
   CHAT_BUBBLE_MERCHANT_NOTE_CLASS,
   CHAT_BUBBLE_MINE_CLASS,
   CHAT_BUBBLE_PLATFORM_NOTE_CLASS,
+  CHAT_BUBBLE_THEIRS_AI_CLASS,
   CHAT_BUBBLE_THEIRS_CLASS,
   CHAT_EVENT_ROW_CLASS,
+  CHAT_MUTED_TEXT_CLASS,
   CHAT_TIME_DIVIDER_CLASS,
 } from './chatStyles'
 import { computeChatTimeDividers } from './chatTimeline'
@@ -161,7 +163,9 @@ export default function TicketThread({
               ? item.isAi
                 ? CHAT_BUBBLE_AI_MERCHANT_CLASS
                 : CHAT_BUBBLE_MINE_CLASS
-              : CHAT_BUBBLE_THEIRS_CLASS
+              : item.isAi
+                ? CHAT_BUBBLE_THEIRS_AI_CLASS
+                : CHAT_BUBBLE_THEIRS_CLASS
         const hideSelfAuthor = item.side === 'mine' && !item.noteLabel && !item.isAi && item.authorLabel === '我'
         return (
           <Fragment key={item.id}>
@@ -174,10 +178,10 @@ export default function TicketThread({
               {hideSelfAuthor ? (
                 <span className="sr-only">我发送于 {formatTime(item.createdAt)}</span>
               ) : (
-                <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
+                <span className={`inline-flex flex-wrap items-center gap-1.5 text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
                   {item.noteLabel && <span className="font-semibold text-[var(--color-warning-text)]">{item.noteLabel} · </span>}
                   {item.isAi && (
-                    <span className={`inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold ${CHAT_ACTION_LINK_CLASS}`} data-testid="ai-sender-badge">
+                    <span className={`inline-flex items-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] px-1.5 py-0.5 text-[10px] font-semibold ${CHAT_ACTION_LINK_CLASS}`} data-testid="ai-sender-badge">
                       <Bot className="w-3 h-3" aria-hidden="true" />AI
                     </span>
                   )}
@@ -193,7 +197,7 @@ export default function TicketThread({
                 {item.body}
               </div>
               {item.isAi && item.knowledgeVersionId != null && (
-                <div className="text-[11px] text-[var(--color-text-muted)]" data-testid="ai-knowledge-meta">
+                <div className={`text-[11px] ${CHAT_MUTED_TEXT_CLASS}`} data-testid="ai-knowledge-meta">
                   引用知识版本 #{item.knowledgeVersionId}
                   {item.citedKnowledgeItemIds && item.citedKnowledgeItemIds.length > 0
                     ? ` · 条目 ${item.citedKnowledgeItemIds.join(', ')}`
@@ -223,7 +227,7 @@ export default function TicketThread({
                 && !item.isAi
                 && !item.noteLabel && (
                   <span
-                    className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                    className={`text-[11px] leading-4 ${CHAT_MUTED_TEXT_CLASS}`}
                     data-testid="cs-read-receipt-watermark"
                   >
                     商家已读

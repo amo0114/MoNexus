@@ -33,9 +33,11 @@ import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
+import ConversationAvatar from '../components/support/ConversationAvatar'
 import ReplyComposer from '../components/support/ReplyComposer'
 import SupportBackLink from '../components/support/SupportBackLink'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
+import { CHAT_MUTED_TEXT_CLASS } from '../components/support/chatStyles'
 import { findLatestReadWatermarkMessageId } from '../components/support/readReceipt'
 import {
   SupportTicketContextDrawer,
@@ -816,25 +818,32 @@ export default function SupportTicketPage() {
               : 'card p-4 sm:p-5 flex flex-col gap-2.5'
           }
         >
-          <div className="flex items-start justify-between gap-2.5">
-            <div className="min-w-0 flex-1">
-              <h1
-                title={inDesktopWorkspace ? ticket.subject : undefined}
-                className={`font-heading font-bold text-[var(--color-text)] break-words ${
-                  inDesktopWorkspace ? 'text-[15px] leading-5 line-clamp-2' : 'text-lg'
-                }`}
-              >
-                {ticket.subject}
-              </h1>
-              <div className="mt-0.5 text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
-                <span>{ticket.ticketNo}</span>
-                <span>{categoryLabel(ticket.category)}{ticket.requesterRole === 'merchant' ? ' · 以商家身份' : ''}</span>
-                {ticket.merchantName && <span>店铺 {ticket.merchantName}</span>}
-                {!inDesktopWorkspace && ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
-                {!inDesktopWorkspace && <span>提交于 {formatTime(ticket.createdAt)}</span>}
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <ConversationAvatar
+                kind={isMerchantChannel ? 'merchant' : 'platform'}
+                name={ticket.merchantName}
+                size="sm"
+              />
+              <div className="min-w-0 flex-1">
+                <h1
+                  title={inDesktopWorkspace ? ticket.subject : undefined}
+                  className={`font-heading font-bold text-[var(--color-text)] break-words ${
+                    inDesktopWorkspace ? 'text-[15px] leading-5 line-clamp-2' : 'text-lg'
+                  }`}
+                >
+                  {ticket.subject}
+                </h1>
+                <div className={`mt-0.5 text-xs ${CHAT_MUTED_TEXT_CLASS} flex flex-wrap gap-x-3 gap-y-0.5`}>
+                  <span>{ticket.ticketNo}</span>
+                  <span>{categoryLabel(ticket.category)}{ticket.requesterRole === 'merchant' ? ' · 以商家身份' : ''}</span>
+                  {ticket.merchantName && <span>店铺 {ticket.merchantName}</span>}
+                  {!inDesktopWorkspace && ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
+                  {!inDesktopWorkspace && <span>提交于 {formatTime(ticket.createdAt)}</span>}
+                </div>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:justify-end">
               {isMerchantChannel && ticket.receptionStatus && (
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}
@@ -900,7 +909,8 @@ export default function SupportTicketPage() {
               aiDisclosureVersion={ticket.aiDisclosureVersion}
               serviceHoursText={ticket.serviceHoursText}
               hideServiceHours={false}
-              compact={false}
+              compact
+              expandable
             />
           )}
 
@@ -926,6 +936,7 @@ export default function SupportTicketPage() {
               serviceHoursText={ticket.serviceHoursText}
               hideServiceHours={isWideDesktop}
               compact
+              expandable
             />
           </div>
         )}
