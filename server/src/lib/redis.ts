@@ -90,6 +90,7 @@ function recordRedisFailure(op: string, err: unknown) {
 }
 
 export function isRedisConfigured() {
+  if (redisForTests !== undefined) return redisForTests !== null
   return config.redisEnabled
 }
 

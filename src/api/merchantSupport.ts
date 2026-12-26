@@ -1,4 +1,4 @@
-import api from './client'
+import api, { sendAuthedKeepalivePost } from './client'
 import type {
   AssignableMember,
   CsDutyStatus,
@@ -7,6 +7,9 @@ import type {
   MemberTicketSummary,
   MerchantCsTeamSettings,
   MerchantMemberSelf,
+  MerchantPresenceHeartbeatResponse,
+  MerchantPresenceReleaseResponse,
+  MerchantShopPresenceView,
   MerchantStaffCsSummary,
   MerchantTicketActionResponse,
   MerchantUnreadSummary,
@@ -31,6 +34,39 @@ export async function updateDutyStatus(input: {
   expectedTenureKey?: string
 }): Promise<DutyStatusUpdateResult> {
   const { data } = await api.put<DutyStatusUpdateResult>(`${base}/duty-status`, input)
+  return data
+}
+
+export async function heartbeatMerchantPresence(input: {
+  leaseId: string
+  visibility: 'visible' | 'hidden'
+  expectedTenureKey: string
+}): Promise<MerchantPresenceHeartbeatResponse> {
+  const { data } = await api.post<MerchantPresenceHeartbeatResponse>(`${base}/presence/heartbeat`, input)
+  return data
+}
+
+export async function releaseMerchantPresence(input: {
+  leaseId: string
+  expectedTenureKey: string
+}): Promise<MerchantPresenceReleaseResponse> {
+  const { data } = await api.post<MerchantPresenceReleaseResponse>(`${base}/presence/release`, input)
+  return data
+}
+
+export function releaseMerchantPresenceKeepalive(
+  input: {
+    leaseId: string
+    expectedTenureKey: string
+  },
+  expectedSessionKey: string | null,
+  capturedToken: string | null,
+): boolean {
+  return sendAuthedKeepalivePost(`${base}/presence/release`, input, expectedSessionKey, capturedToken)
+}
+
+export async function getMerchantPresence(): Promise<MerchantShopPresenceView> {
+  const { data } = await api.get<MerchantShopPresenceView>(`${base}/presence`)
   return data
 }
 

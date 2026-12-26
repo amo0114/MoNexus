@@ -4,6 +4,74 @@ export type AppealOutcome = 'upheld' | 'released'
 export type ReceptionStatus = 'unclaimed' | 'ai_replied' | 'waiting_human' | 'human_active'
 export type SenderType = 'human' | 'ai' | 'system'
 export type CsDutyStatus = 'active' | 'paused' | 'offline'
+export type CsPresenceMode = 'redis' | 'degraded' | 'disabled'
+export type CsPresenceState =
+  | 'online'
+  | 'away'
+  | 'paused'
+  | 'standby'
+  | 'offline'
+  | 'unknown'
+export type ShopCsStatusValue = 'human_online' | 'human_away' | 'human_offline' | 'unknown'
+
+export interface BuyerShopCsStatus {
+  status: ShopCsStatusValue
+  presenceMode: CsPresenceMode
+}
+
+export interface MerchantPresenceMember {
+  userId: number
+  nickname: string | null
+  email: string | null
+  role: 'owner' | 'staff'
+  dutyStatus: CsDutyStatus
+  dutyStatusUpdatedAt: string | null
+  isConnected: boolean | null
+  presenceState: CsPresenceState
+  activeLeaseCount: number | null
+}
+
+export interface MerchantShopPresenceView {
+  presenceMode: CsPresenceMode
+  asOf: string
+  leaseTtlMs: number
+  heartbeatIntervalMs: number
+  shopStatus: ShopCsStatusValue
+  summary: {
+    totalMembers: number
+    onlineActiveCount: number | null
+    onlinePausedCount: number | null
+    disconnectedActiveCount: number | null
+    connectedCount: number | null
+  }
+  self: {
+    userId: number
+    dutyStatus: CsDutyStatus
+    dutyTenureKey: string
+    isConnected: boolean | null
+    presenceState: CsPresenceState
+    activeLeaseCount: number | null
+  }
+  members: MerchantPresenceMember[]
+}
+
+export interface MerchantPresenceHeartbeatResponse {
+  ok: boolean
+  presenceMode: CsPresenceMode
+  leaseId: string
+  dutyTenureKey: string
+  activeLeaseCount: number | null
+  leaseExpiresAt: string | null
+  leaseTtlMs: number
+  heartbeatIntervalMs: number
+  shopPresence: MerchantShopPresenceView | null
+}
+
+export interface MerchantPresenceReleaseResponse {
+  ok: boolean
+  presenceMode: CsPresenceMode
+  released: boolean
+}
 
 export type ViewerAccessMode =
   | 'owner_handler'
@@ -109,6 +177,7 @@ export interface RequesterTicket extends TicketSummary {
   aiEnabled?: boolean
   aiDisclosureVersion?: string | null
   serviceHoursText?: string | null
+  shopCsStatus?: BuyerShopCsStatus
   peerReadReceipt?: PeerReadReceipt | null
   messages: RequesterMessage[]
 }
@@ -330,6 +399,8 @@ export interface AssignableMember {
   role: 'owner' | 'staff'
   dutyStatus?: CsDutyStatus
   dutyStatusUpdatedAt?: string | null
+  isConnected?: boolean | null
+  presenceState?: CsPresenceState
 }
 
 export interface DutyStatusUpdateResult {
@@ -399,6 +470,7 @@ export type PreSalesEntry =
       canStart: boolean
       existingConversationNo: string | null
       existingSourceProductId?: number | null
+      shopCsStatus?: BuyerShopCsStatus
     }
 
 export interface PreSalesBuyerListItem {
@@ -444,6 +516,7 @@ export interface PreSalesBuyerMessage {
 export interface PreSalesBuyerDetail extends PreSalesBuyerListItem {
   aiEnabled: boolean
   aiDisclosureVersion?: string | null
+  shopCsStatus?: BuyerShopCsStatus
   buyerMessageEpoch: number
   peerReadReceipt?: PeerReadReceipt | null
   messages: PreSalesBuyerMessage[]

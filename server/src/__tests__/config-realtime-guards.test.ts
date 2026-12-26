@@ -173,3 +173,83 @@ describe('realtime listener readiness is independent from notification bootstrap
     expect(off.status).toBe(0)
   })
 })
+
+function dumpCsPresenceConfig(overrides: Record<string, string | undefined>) {
+  const env: Record<string, string> = { PATH: process.env.PATH ?? '' }
+  for (const [key, value] of Object.entries({ ...DEV_BASE_ENV, ...overrides })) {
+    if (value !== undefined) env[key] = value
+  }
+  return spawnSync(
+    'npx',
+    [
+      'tsx',
+      '-e',
+      "import('./src/config/index.js').then((m) => { console.log('CSP=' + JSON.stringify(m.config.csPresence)); process.exit(0) })",
+    ],
+    { cwd: SERVER_ROOT, env, encoding: 'utf8', timeout: 60_000 },
+  )
+}
+
+describe('add-multi-cs-presence-p2 — CS_PRESENCE_* strict config validation', () => {
+  it('applies exact spec defaults when unset', () => {
+    const result = dumpCsPresenceConfig({})
+    expect(result.status).toBe(0)
+    const line = (result.stdout + result.stderr).split('\n').find((l) => l.startsWith('CSP='))
+    expect(line).toBeDefined()
+    expect(JSON.parse(line!.slice('CSP='.length))).toEqual({
+      leaseTtlMs: 120_000,
+      heartbeatIntervalMs: 45_000,
+      sweepIntervalMs: 15_000,
+      maxLeasesPerMember: 8,
+      merchantSyncCooldownMs: 5_000,
+    })
+  })
+
+  it('accepts valid boundary values including CS_PRESENCE_MERCHANT_SYNC_COOLDOWN_MS=0', () => {
+    const result = dumpCsPresenceConfig({
+      CS_PRESENCE_LEASE_TTL_MS: '15000',
+      CS_PRESENCE_HEARTBEAT_INTERVAL_MS: '7500',
+      CS_PRESENCE_SWEEP_INTERVAL_MS: '5000',
+      CS_PRESENCE_MAX_LEASES_PER_MEMBER: '32',
+      CS_PRESENCE_MERCHANT_SYNC_COOLDOWN_MS: '0',
+    })
+    expect(result.status).toBe(0)
+    const line = (result.stdout + result.stderr).split('\n').find((l) => l.startsWith('CSP='))
+    expect(JSON.parse(line!.slice('CSP='.length))).toEqual({
+      leaseTtlMs: 15_000,
+      heartbeatIntervalMs: 7_500,
+      sweepIntervalMs: 5_000,
+      maxLeasesPerMember: 32,
+      merchantSyncCooldownMs: 0,
+    })
+  })
+
+  it('rejects 2 * CS_PRESENCE_HEARTBEAT_INTERVAL_MS > CS_PRESENCE_LEASE_TTL_MS', () => {
+    const result = loadConfigWith({
+      CS_PRESENCE_LEASE_TTL_MS: '30000',
+      CS_PRESENCE_HEARTBEAT_INTERVAL_MS: '15001',
+    })
+    expect(result.status).toBe(1)
+    expect(result.stdout + result.stderr).toContain('CS_PRESENCE_HEARTBEAT_INTERVAL_MS * 2 must be <= CS_PRESENCE_LEASE_TTL_MS')
+  })
+
+  it('rejects out-of-range or non-integer CS_PRESENCE_* values without silent clamping', () => {
+    const cases: Array<[string, string]> = [
+      ['CS_PRESENCE_LEASE_TTL_MS', '14999'],
+      ['CS_PRESENCE_LEASE_TTL_MS', '300001'],
+      ['CS_PRESENCE_HEARTBEAT_INTERVAL_MS', '4999'],
+      ['CS_PRESENCE_HEARTBEAT_INTERVAL_MS', '120001'],
+      ['CS_PRESENCE_SWEEP_INTERVAL_MS', '4999'],
+      ['CS_PRESENCE_SWEEP_INTERVAL_MS', '120001'],
+      ['CS_PRESENCE_MAX_LEASES_PER_MEMBER', '0'],
+      ['CS_PRESENCE_MAX_LEASES_PER_MEMBER', '33'],
+      ['CS_PRESENCE_MERCHANT_SYNC_COOLDOWN_MS', '-1'],
+      ['CS_PRESENCE_MERCHANT_SYNC_COOLDOWN_MS', '60001'],
+      ['CS_PRESENCE_LEASE_TTL_MS', '120.5'],
+    ]
+    for (const [key, value] of cases) {
+      const result = loadConfigWith({ [key]: value })
+      expect(result.status, `${key}=${value} should be rejected`).toBe(1)
+    }
+  })
+})

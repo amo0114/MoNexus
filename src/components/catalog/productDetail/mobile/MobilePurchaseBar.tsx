@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNo
 import { createPortal } from 'react-dom'
 import { ChevronRight, Headphones, MessageCircle } from 'lucide-react'
 import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
+import type { BuyerShopCsStatus } from '../../../../types/support'
+import ShopCsPresenceBadge from '../../../support/ShopCsPresenceBadge'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
 import { Skeleton } from '../../../ui/Skeleton'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
@@ -41,13 +43,24 @@ type SlotMode = 'support' | 'presales'
 type DisplaySlotMode = 'loading' | SlotMode
 type SettledSlotSnapshot =
   | { mode: 'support' }
-  | { mode: 'presales'; aiEnabled: boolean; resolvedConvNo: string | null }
+  | {
+      mode: 'presales'
+      aiEnabled: boolean
+      resolvedConvNo: string | null
+      shopCsStatus: BuyerShopCsStatus | null
+    }
 
 function sameSettledSnapshot(a: SettledSlotSnapshot | null, b: SettledSlotSnapshot | null): boolean {
   if (a === b) return true
   if (!a || !b || a.mode !== b.mode) return false
   if (a.mode === 'support') return true
-  return b.mode === 'presales' && a.aiEnabled === b.aiEnabled && a.resolvedConvNo === b.resolvedConvNo
+  return (
+    b.mode === 'presales'
+    && a.aiEnabled === b.aiEnabled
+    && a.resolvedConvNo === b.resolvedConvNo
+    && a.shopCsStatus?.status === b.shopCsStatus?.status
+    && a.shopCsStatus?.presenceMode === b.shopCsStatus?.presenceMode
+  )
 }
 
 /**
@@ -90,6 +103,7 @@ export default function MobilePurchaseBar({
             mode: 'presales',
             aiEnabled: Boolean(preSalesEntry?.aiEnabled),
             resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+            shopCsStatus: preSalesEntry?.shopCsStatus ?? null,
           }
         : { mode: 'support' }
 
@@ -208,6 +222,9 @@ export default function MobilePurchaseBar({
   const renderedPresalesConvNo = preSalesEntry?.available
     ? preSalesEntry.resolvedConvNo
     : (frozenPresales?.resolvedConvNo ?? null)
+  const renderedPresalesShopCsStatus = preSalesEntry?.available
+    ? (preSalesEntry.shopCsStatus ?? null)
+    : (frozenPresales?.shopCsStatus ?? null)
 
   const captureLockForRenderedMode = (renderedMode: SlotMode) => {
     setLockedSnapshot((prev) => {
@@ -219,6 +236,7 @@ export default function MobilePurchaseBar({
         mode: 'presales',
         aiEnabled: Boolean(preSalesEntry?.aiEnabled),
         resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+        shopCsStatus: preSalesEntry?.shopCsStatus ?? null,
       }
     })
   }
@@ -283,7 +301,15 @@ export default function MobilePurchaseBar({
               <MessageCircle size={18} />
               {renderedPresalesAiEnabled && <span className="pm-bottom-cs-ai-badge">AI</span>}
             </span>
-            <span>客服</span>
+            <span className="inline-flex items-center gap-0.5">
+              <span>客服</span>
+              <ShopCsPresenceBadge
+                shopCsStatus={renderedPresalesShopCsStatus}
+                aiEnabled={renderedPresalesAiEnabled}
+                variant="compact"
+                className="pm-bottom-cs-presence-badge"
+              />
+            </span>
           </button>
         ) : (
           <button

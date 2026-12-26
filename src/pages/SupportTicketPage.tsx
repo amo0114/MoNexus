@@ -37,6 +37,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog'
 import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import ConversationAvatar from '../components/support/ConversationAvatar'
 import ReplyComposer from '../components/support/ReplyComposer'
+import ShopCsPresenceBadge from '../components/support/ShopCsPresenceBadge'
 import SupportBackLink from '../components/support/SupportBackLink'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
 import { CHAT_MUTED_TEXT_CLASS } from '../components/support/chatStyles'
@@ -119,6 +120,7 @@ function mergeRequesterTicket(
       merged: {
         ...prev,
         peerReadReceipt: nextReceipt,
+        shopCsStatus: prev.shopCsStatus !== undefined ? prev.shopCsStatus : incoming.shopCsStatus,
         ...(preserveClosed
           ? {
               status: incoming.status,
@@ -139,6 +141,7 @@ function mergeRequesterTicket(
     merged: {
       ...incoming,
       peerReadReceipt: mergeMonotonicReceipt(prev.peerReadReceipt, incoming.peerReadReceipt),
+      shopCsStatus: incoming.shopCsStatus !== undefined ? incoming.shopCsStatus : prev.shopCsStatus,
       ...(keepPrevClosed
         ? {
             status: prev.status,
@@ -858,6 +861,13 @@ export default function SupportTicketPage() {
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:justify-end">
+              {isMerchantChannel && (
+                <ShopCsPresenceBadge
+                  shopCsStatus={ticket.shopCsStatus}
+                  aiEnabled={Boolean(ticket.aiEnabled)}
+                  variant="pill"
+                />
+              )}
               {isMerchantChannel && ticket.receptionStatus && (
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}

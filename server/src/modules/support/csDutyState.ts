@@ -5,6 +5,11 @@ import {
   type CsMemberActor,
   type EffectiveCsDutyState,
 } from '../../lib/csAccessPolicy.js'
+import { COLD_PG_CONCURRENCY_WINDOW_MS } from '../../lib/csPresence.js'
+import {
+  computeShopPgStateSignature,
+  syncPresenceAfterDutyStatusChange,
+} from '../../lib/csPresenceSync.js'
 import {
   lockAccountGovernanceSharedAsc,
   lockMerchantCsDutyExclusive,
@@ -66,7 +71,7 @@ export async function updateMemberDutyStatus(
     }
   }
 
-  return prisma.$transaction(async (tx) => {
+  const txOutcome = await prisma.$transaction(async (tx) => {
     // Canonical lock order:
     // Slot 3 SH -> Slot 3.5 SH -> Slot 4 SH -> live membership/capability check ->
     // Slot 4.5 EX -> [Phase 1: PreSales id ASC EX -> Phase 2: SupportTicket id ASC EX -> Phase 3 -> Phase 4: Slot 8 EX].
@@ -87,6 +92,13 @@ export async function updateMemberDutyStatus(
       select: { staffId: true, dutyStatus: true, statusUpdatedAt: true, version: true },
     })
     const effective = readEffectiveDutyState(existingRow, actor)
+    const prevDutyStatus = effective.dutyStatus
+    const prevVersion = existingRow ? existingRow.version : 0
+    const prevStatusUpdatedAt = existingRow ? existingRow.statusUpdatedAt : null
+    const recentSelfWrite =
+      prevVersion > 0
+      && prevStatusUpdatedAt !== null
+      && (now.getTime() - prevStatusUpdatedAt.getTime()) < COLD_PG_CONCURRENCY_WINDOW_MS
 
     // Dual CAS: tenure key guards cross-tenure / absent-row / consecutive re-hire retries;
     // version guards same-tenure delayed retries (including offline -> offline release).
@@ -278,6 +290,7 @@ export async function updateMemberDutyStatus(
       }
     }
 
+    const notifiedMerchantUserIds: number[] = []
     if (mustWrite) {
       const shopMembers = await merchantMemberIds(tx, actor.merchantId)
       const eligible: number[] = []
@@ -288,16 +301,38 @@ export async function updateMemberDutyStatus(
       }
       if (eligible.length > 0) {
         await emitCsSyncInTx(tx, eligible, 'merchant', 'duty_status_changed')
+        notifiedMerchantUserIds.push(...eligible)
       }
     }
 
+    const expectedPgSignature = mustWrite
+      ? await computeShopPgStateSignature(tx, actor.merchantId)
+      : null
+
     return {
-      dutyStatus: input.dutyStatus,
-      statusUpdatedAt: finalUpdatedAt ? finalUpdatedAt.toISOString() : null,
-      version: finalVersion,
-      dutyTenureKey: effective.dutyTenureKey,
-      releasedPreSalesCount,
-      releasedAfterSalesCount,
+      response: {
+        dutyStatus: input.dutyStatus,
+        statusUpdatedAt: finalUpdatedAt ? finalUpdatedAt.toISOString() : null,
+        version: finalVersion,
+        dutyTenureKey: effective.dutyTenureKey,
+        releasedPreSalesCount,
+        releasedAfterSalesCount,
+      },
+      postCommit: mustWrite
+        ? {
+            merchantId: actor.merchantId,
+            userId: actor.userId,
+            prevDutyStatus,
+            recentSelfWrite,
+            alreadyNotifiedMerchantUserIds: notifiedMerchantUserIds,
+            expectedPgSignature,
+          }
+        : null,
     }
   })
+
+  if (txOutcome.postCommit) {
+    await syncPresenceAfterDutyStatusChange(txOutcome.postCommit)
+  }
+  return txOutcome.response
 }
