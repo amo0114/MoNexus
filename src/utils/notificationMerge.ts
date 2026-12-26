@@ -4,8 +4,10 @@ export function mergeNotificationFirstPage<T extends { id: number }>(first: T[],
 }
 
 export function appendUniqueNotifications<T extends { id: number }>(history: T[], page: T[]): T[] {
-  const seen = new Set(history.map((item) => item.id))
-  return [...history, ...page.filter((item) => !seen.has(item.id))]
+  const byId = new Map<number, T>()
+  for (const item of history) byId.set(item.id, item)
+  for (const item of page) byId.set(item.id, item)
+  return [...byId.values()].sort((a, b) => b.id - a.id)
 }
 
 /**

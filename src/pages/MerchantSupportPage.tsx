@@ -292,6 +292,8 @@ export default function MerchantSupportPage() {
   const listFilterGenRef = useRef(0)
   const foregroundListRequestRef = useRef(0)
   const committedListSeqRef = useRef(0)
+  const activeListRequestsRef = useRef<Set<number>>(new Set())
+  const dataHasSharedReadonlyRef = useRef(false)
   const activeFilterRef = useRef({ view, page })
   activeFilterRef.current = { view, page }
 
@@ -299,6 +301,8 @@ export default function MerchantSupportPage() {
   const preSalesFilterGenRef = useRef(0)
   const preSalesForegroundReqRef = useRef(0)
   const preSalesCommittedSeqRef = useRef(0)
+  const activePreSalesRequestsRef = useRef<Set<number>>(new Set())
+  const preSalesHasSharedReadonlyRef = useRef(false)
   const activePreSalesFilterRef = useRef({ view: preSalesView, page: preSalesPage })
   activePreSalesFilterRef.current = { view: preSalesView, page: preSalesPage }
 
@@ -407,10 +411,14 @@ export default function MerchantSupportPage() {
     listRequestRef.current += 1
     foregroundListRequestRef.current += 1
     committedListSeqRef.current = 0
+    activeListRequestsRef.current.clear()
+    dataHasSharedReadonlyRef.current = false
     preSalesFilterGenRef.current += 1
     preSalesReqRef.current += 1
     preSalesForegroundReqRef.current += 1
     preSalesCommittedSeqRef.current = 0
+    activePreSalesRequestsRef.current.clear()
+    preSalesHasSharedReadonlyRef.current = false
     selfRef.current = null
     setSelfState(null)
     setUnreadState(null)
@@ -481,6 +489,8 @@ export default function MerchantSupportPage() {
         prevSelf !== null
         && next.memberRole !== 'owner'
         && next.sharedReadEnabled === false
+      let purgedStaleSharedAfterList = false
+      let purgedStaleSharedPreList = false
       if (merchantChanged || tenureChanged || sharedReadRevoked) {
         // P0-01: shop switch, same-shop re-hire (tenure change), or owner disabling shared-read MUST
         // synchronously invalidate all prior list/sheet generations and clear cached lists/unread/summaries
@@ -490,10 +500,14 @@ export default function MerchantSupportPage() {
         listRequestRef.current += 1
         foregroundListRequestRef.current += 1
         committedListSeqRef.current = 0
+        activeListRequestsRef.current.clear()
+        dataHasSharedReadonlyRef.current = false
         preSalesFilterGenRef.current += 1
         preSalesReqRef.current += 1
         preSalesForegroundReqRef.current += 1
         preSalesCommittedSeqRef.current = 0
+        activePreSalesRequestsRef.current.clear()
+        preSalesHasSharedReadonlyRef.current = false
         setUnreadState(null)
         setDataState(null)
         setErrorState(null)
@@ -516,18 +530,40 @@ export default function MerchantSupportPage() {
         // Even if prior `/self` was already stale `sharedReadEnabled=false` when a bystander sheet/list
         // loaded under a briefly enabled shared-read window, a fresh strict `/self` confirmation MUST
         // purge any cached `shared_readonly` list/sheet state immediately without disturbing normal strict views.
-        setDataState((prev) => (
-          prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
-        ))
-        setPreSalesDataState((prev) => (
-          prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
-        ))
+        if (dataHasSharedReadonlyRef.current) {
+          purgedStaleSharedAfterList = true
+          committedListSeqRef.current = 0
+          dataHasSharedReadonlyRef.current = false
+          setDataState(null)
+          setErrorState(null)
+        } else {
+          setDataState((prev) => (
+            prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
+          ))
+        }
+        if (preSalesHasSharedReadonlyRef.current) {
+          purgedStaleSharedPreList = true
+          preSalesCommittedSeqRef.current = 0
+          preSalesHasSharedReadonlyRef.current = false
+          setPreSalesDataState(null)
+          setPreSalesErrorState(null)
+        } else {
+          setPreSalesDataState((prev) => (
+            prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
+          ))
+        }
       }
       if (strictPolicyConfirmed) {
         strictPolicyConfirmGenRef.current += 1
         setStrictPolicyConfirmGen(strictPolicyConfirmGenRef.current)
       }
       selfRef.current = next
+      if (purgedStaleSharedAfterList && channelRef.current === 'after_sales' && activeListRequestsRef.current.size === 0) {
+        void loadRef.current({ background: false })
+      }
+      if (purgedStaleSharedPreList && channelRef.current === 'pre_sales' && activePreSalesRequestsRef.current.size === 0) {
+        void loadPreSalesRef.current({ background: false })
+      }
       setSelfState((prev) => (
         prev
         && prev.sessionKey === reqSessionKey
@@ -581,10 +617,14 @@ export default function MerchantSupportPage() {
     listRequestRef.current += 1
     foregroundListRequestRef.current += 1
     committedListSeqRef.current = 0
+    activeListRequestsRef.current.clear()
+    dataHasSharedReadonlyRef.current = false
     preSalesFilterGenRef.current += 1
     preSalesReqRef.current += 1
     preSalesForegroundReqRef.current += 1
     preSalesCommittedSeqRef.current = 0
+    activePreSalesRequestsRef.current.clear()
+    preSalesHasSharedReadonlyRef.current = false
     selfRef.current = null
     setSelfState(null)
     setFatalState(null)
@@ -615,6 +655,7 @@ export default function MerchantSupportPage() {
     const reqStrictConfirmGen = strictPolicyConfirmGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
+    activeListRequestsRef.current.add(reqId)
     if (!background) foregroundListRequestRef.current = reqId
     const reqView = view
     const reqPage = page
@@ -623,6 +664,7 @@ export default function MerchantSupportPage() {
     }
     try {
       const next = await listMemberTickets({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
+      activeListRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -643,15 +685,17 @@ export default function MerchantSupportPage() {
         && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
         && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       ) {
-        if (reqId === listRequestRef.current) {
-          void loadRef.current({ background: true })
+        if (reqId === listRequestRef.current || (committedListSeqRef.current === 0 && activeListRequestsRef.current.size === 0)) {
+          void loadRef.current({ background: committedListSeqRef.current > 0 })
         }
         return
       }
       committedListSeqRef.current = reqId
+      dataHasSharedReadonlyRef.current = next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       setDataState({ sessionKey: reqSessionKey, merchantId: reqMerchantId, view: reqView, page: reqPage, data: next })
       setErrorState(null)
     } catch (err) {
+      activeListRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -671,10 +715,11 @@ export default function MerchantSupportPage() {
         evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
         return
       }
+      const noOtherInFlightWithoutSnapshot =
+        committedListSeqRef.current === 0 && activeListRequestsRef.current.size === 0
       if (
-        background
-        || reqId !== foregroundListRequestRef.current
-        || committedListSeqRef.current > 0
+        committedListSeqRef.current > 0
+        || (!noOtherInFlightWithoutSnapshot && (background || reqId !== foregroundListRequestRef.current))
       ) {
         return
       }
@@ -691,6 +736,7 @@ export default function MerchantSupportPage() {
     const reqStrictConfirmGen = strictPolicyConfirmGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
+    activePreSalesRequestsRef.current.add(reqId)
     if (!background) preSalesForegroundReqRef.current = reqId
     const reqView = preSalesView
     const reqPage = preSalesPage
@@ -699,6 +745,7 @@ export default function MerchantSupportPage() {
     }
     try {
       const next = await listMerchantPreSales({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
+      activePreSalesRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -719,15 +766,17 @@ export default function MerchantSupportPage() {
         && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
         && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       ) {
-        if (reqId === preSalesReqRef.current) {
-          void loadPreSalesRef.current({ background: true })
+        if (reqId === preSalesReqRef.current || (preSalesCommittedSeqRef.current === 0 && activePreSalesRequestsRef.current.size === 0)) {
+          void loadPreSalesRef.current({ background: preSalesCommittedSeqRef.current > 0 })
         }
         return
       }
       preSalesCommittedSeqRef.current = reqId
+      preSalesHasSharedReadonlyRef.current = next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       setPreSalesDataState({ sessionKey: reqSessionKey, merchantId: reqMerchantId, view: reqView, page: reqPage, data: next })
       setPreSalesErrorState(null)
     } catch (err) {
+      activePreSalesRequestsRef.current.delete(reqId)
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
@@ -747,10 +796,11 @@ export default function MerchantSupportPage() {
         evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
         return
       }
+      const noOtherInFlightWithoutSnapshot =
+        preSalesCommittedSeqRef.current === 0 && activePreSalesRequestsRef.current.size === 0
       if (
-        background
-        || reqId !== preSalesForegroundReqRef.current
-        || preSalesCommittedSeqRef.current > 0
+        preSalesCommittedSeqRef.current > 0
+        || (!noOtherInFlightWithoutSnapshot && (background || reqId !== preSalesForegroundReqRef.current))
       ) {
         return
       }
@@ -800,11 +850,14 @@ export default function MerchantSupportPage() {
     if (!self || channel !== 'after_sales') return
     listFilterGenRef.current += 1
     committedListSeqRef.current = 0
+    activeListRequestsRef.current.clear()
+    dataHasSharedReadonlyRef.current = false
     void load()
     return () => {
       listFilterGenRef.current += 1
       listRequestRef.current += 1
       foregroundListRequestRef.current += 1
+      activeListRequestsRef.current.clear()
     }
   }, [self, channel, load])
 
@@ -812,11 +865,14 @@ export default function MerchantSupportPage() {
     if (!self || channel !== 'pre_sales') return
     preSalesFilterGenRef.current += 1
     preSalesCommittedSeqRef.current = 0
+    activePreSalesRequestsRef.current.clear()
+    preSalesHasSharedReadonlyRef.current = false
     void loadPreSales()
     return () => {
       preSalesFilterGenRef.current += 1
       preSalesReqRef.current += 1
       preSalesForegroundReqRef.current += 1
+      activePreSalesRequestsRef.current.clear()
     }
   }, [self, channel, loadPreSales])
 
@@ -1583,7 +1639,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
   selfRef.current = self
   const meIdRef = useRef<number | null>(me?.id ?? null)
   meIdRef.current = me?.id ?? null
-  const refreshDetailRef = useRef<() => void>(() => {})
+  const refreshDetailRef = useRef<(opts?: { background?: boolean }) => void>(() => {})
 
   useEffect(() => {
     if (viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote) {
@@ -1731,7 +1787,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
         && next.viewerAccess?.mode === 'shared_readonly'
       ) {
         if (reqId === detailRequestRef.current) {
-          void refreshDetailRef.current()
+          void refreshDetailRef.current({ background: ticketRef.current !== null })
         }
         return
       }
@@ -1776,7 +1832,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     } catch (err) {
       if (!stillCurrent()) return
       if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
-      if (!background) {
+      if (!background || ticketRef.current === null) {
         setErrorState({
           scope: activeScopeRef.current ?? '',
           ticketNo: targetNo,
@@ -1789,16 +1845,17 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     }
   }, [ticketNo, accessGenRef, commitTicketSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
 
-  const handleDetailSync = useCallback(() => {
+  const handleDetailSync = useCallback((opts?: { background?: boolean }) => {
     if (!activeTicketNoRef.current) return
-    void loadDetail({ background: true })
+    void loadDetail({ background: opts?.background ?? true })
   }, [loadDetail])
   refreshDetailRef.current = handleDetailSync
-  useNotificationInvalidation('cs.merchant', handleDetailSync)
-  useNotificationInvalidation('all.visible', handleDetailSync)
+  const handleDetailSyncBg = useCallback(() => handleDetailSync({ background: true }), [handleDetailSync])
+  useNotificationInvalidation('cs.merchant', handleDetailSyncBg)
+  useNotificationInvalidation('all.visible', handleDetailSyncBg)
   useCsDegradedPolling({
     enabled: Boolean(ticketNo) && Boolean(ticket),
-    onPoll: handleDetailSync,
+    onPoll: handleDetailSyncBg,
   })
 
   useEffect(() => {
@@ -1859,7 +1916,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
       && updated.viewerAccess?.mode === 'shared_readonly'
     ) {
       purgeConversationSheetCache()
-      void refreshDetailRef.current()
+      void refreshDetailRef.current({ background: false })
       return false
     }
     const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, {

@@ -16,4 +16,15 @@ describe('notification pagination merge', () => {
       [{ id: 3 }, { id: 2 }], [{ id: 2 }, { id: 1 }],
     )).toEqual([{ id: 3 }, { id: 2 }, { id: 1 }])
   })
+
+  it('restores descending server id order when appending after a support-prune cursor rewind', () => {
+    expect(appendUniqueNotifications(
+      [{ id: 101, v: 'p1' }, { id: 99, v: 'old-order' }],
+      [{ id: 100, v: 'support-reply' }, { id: 99, v: 'fresh-order' }],
+    )).toEqual([
+      { id: 101, v: 'p1' },
+      { id: 100, v: 'support-reply' },
+      { id: 99, v: 'fresh-order' },
+    ])
+  })
 })

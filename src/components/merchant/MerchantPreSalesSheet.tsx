@@ -524,7 +524,7 @@ export default function MerchantPreSalesSheet({
   selfRef.current = self
   const meIdRef = useRef<number | null>(me?.id ?? null)
   meIdRef.current = me?.id ?? null
-  const refreshDetailRef = useRef<() => void>(() => {})
+  const refreshDetailRef = useRef<(opts?: { background?: boolean }) => void>(() => {})
 
   const commitPublicReceipt = useCallback(async (publicReceiptMessageId: number) => {
     const currentDetail = detailRef.current
@@ -665,7 +665,7 @@ export default function MerchantPreSalesSheet({
         && next.viewerAccess?.mode === 'shared_readonly'
       ) {
         if (reqId === detailReqRef.current) {
-          void refreshDetailRef.current()
+          void refreshDetailRef.current({ background: detailRef.current !== null })
         }
         return
       }
@@ -679,7 +679,7 @@ export default function MerchantPreSalesSheet({
     } catch (err) {
       if (!stillCurrent()) return
       if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
-      if (!background) {
+      if (!background || detailRef.current === null) {
         setErrorState({
           scope: activeScopeRef.current ?? '',
           conversationNo: targetNo,
@@ -714,17 +714,18 @@ export default function MerchantPreSalesSheet({
     }
   }, [loadDetail, currentSessionKey, self.merchantId, policyRevocationGen])
 
-  const handleSync = useCallback(() => {
+  const handleSync = useCallback((opts?: { background?: boolean }) => {
     if (!activeNoRef.current) return
-    void loadDetail({ background: true })
+    void loadDetail({ background: opts?.background ?? true })
   }, [loadDetail])
   refreshDetailRef.current = handleSync
+  const handleSyncBg = useCallback(() => handleSync({ background: true }), [handleSync])
 
-  useNotificationInvalidation('cs.merchant', handleSync)
-  useNotificationInvalidation('all.visible', handleSync)
+  useNotificationInvalidation('cs.merchant', handleSyncBg)
+  useNotificationInvalidation('all.visible', handleSyncBg)
   useCsDegradedPolling({
     enabled: Boolean(conversationNo) && Boolean(detail),
-    onPoll: handleSync,
+    onPoll: handleSyncBg,
   })
 
   const applyMutationResult = useCallback((
@@ -756,7 +757,7 @@ export default function MerchantPreSalesSheet({
       && updated.viewerAccess?.mode === 'shared_readonly'
     ) {
       purgeConversationSheetCache()
-      void refreshDetailRef.current()
+      void refreshDetailRef.current({ background: false })
       return false
     }
     const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, {

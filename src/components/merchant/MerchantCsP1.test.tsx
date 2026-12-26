@@ -813,6 +813,88 @@ describe('Multi-CS P1 frontend controls, cache purge and bystander suppression',
     expect(screen.queryByTestId(row)).toBeNull()
   })
 
+  it.each(['after', 'pre', 'after-list', 'pre-list'] as const)('R5-P2: surfaces retryable error instead of permanent skeleton when fresh retry fails after rejecting stale shared_readonly (%s)', async (channel) => {
+    const isAfter = channel.startsWith('after')
+    const isList = channel.endsWith('-list')
+    const initialUrl = isAfter
+      ? `/merchant-support${isList ? '' : '?ticket=MNTK-P1-1'}`
+      : `/merchant-support?channel=pre_sales${isList ? '' : '&preSales=MNPS-P1-1'}`
+    api.getMemberSelf.mockResolvedValue({
+      merchantId: 1,
+      merchantName: '星河小店',
+      memberRole: 'staff',
+      canWrite: true,
+      sharedReadEnabled: false,
+      dutyStatus: 'active',
+      dutyStatusVersion: 1,
+      dutyTenureKey: 'm:1:staff:19',
+      dutyStatusUpdatedAt: null,
+    })
+    const getFn = isList
+      ? (isAfter ? api.listMemberTickets : preSalesApi.listMerchantPreSales)
+      : (isAfter ? api.getMemberTicket : preSalesApi.getMerchantPreSales)
+    const pending: Array<{ resolve: (d: unknown) => void; reject: (e: Error) => void }> = []
+    getFn.mockImplementation(() => new Promise((resolve, reject) => pending.push({ resolve, reject })))
+    const shared = makePreSalesDetail()
+    const detail = isAfter ? makeTicket({ claimedBy: shared.claimedBy, viewerAccess: shared.viewerAccess }) : shared
+
+    render(<MemoryRouter initialEntries={[initialUrl]}><MerchantSupportPage /></MemoryRouter>)
+    await waitFor(() => expect(pending.length).toBe(1))
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    expect(pending.length).toBe(2)
+    expect(api.getMemberSelf).toHaveBeenCalledTimes(2)
+
+    const resp = isList ? { items: [detail], total: 1, page: 1, pageSize: 20 } : detail
+    await act(async () => {
+      pending[1].resolve(resp)
+      pending[0].resolve(resp)
+    })
+    expect(pending.length).toBe(3)
+
+    await act(async () => {
+      pending[2].reject(new Error('503'))
+    })
+    expect(
+      screen.queryByRole('status', { name: isList ? '加载中' : (isAfter ? '正在加载会话' : '正在加载售前咨询') }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+  })
+
+  it.each(['after-list', 'pre-list'] as const)('R5-P2: surfaces retryable error when a previously committed shared_readonly list is purged by strict /self reconfirmation and reload fails (%s)', async (channel) => {
+    const isAfter = channel === 'after-list'
+    const initialUrl = isAfter ? '/merchant-support' : '/merchant-support?channel=pre_sales'
+    api.getMemberSelf.mockResolvedValue({
+      merchantId: 1,
+      merchantName: '星河小店',
+      memberRole: 'staff',
+      canWrite: true,
+      sharedReadEnabled: false,
+      dutyStatus: 'active',
+      dutyStatusVersion: 1,
+      dutyTenureKey: 'm:1:staff:19',
+      dutyStatusUpdatedAt: null,
+    })
+    const shared = makePreSalesDetail()
+    const item = isAfter ? makeTicket({ claimedBy: shared.claimedBy, viewerAccess: shared.viewerAccess }) : shared
+    const getFn = isAfter ? api.listMemberTickets : preSalesApi.listMerchantPreSales
+    getFn.mockResolvedValueOnce({ items: [item], total: 1, page: 1, pageSize: 20 })
+    getFn.mockRejectedValue(new Error('503'))
+
+    render(<MemoryRouter initialEntries={[initialUrl]}><MerchantSupportPage /></MemoryRouter>)
+    expect(await screen.findByTestId(isAfter ? 'merchant-support-row' : 'merchant-pre-sales-row')).toBeInTheDocument()
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('status', { name: '加载中' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+    })
+  })
+
   it('P1-03: owner confirming takeover reply after background detail switched to owner_supervision STILL sends internal=false, takeover=true', async () => {
     api.getMemberSelf.mockResolvedValue({
       merchantId: 1,

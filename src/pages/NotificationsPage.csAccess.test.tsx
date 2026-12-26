@@ -1,24 +1,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import NotificationsPage from './NotificationsPage'
 import { getInvalidationScheduler } from '../realtime/runtime'
 import type { Notification } from '../types'
 
 const mocks = vi.hoisted(() => ({
   getNotifications: vi.fn(),
-  markNotificationRead: vi.fn(),
-  markAllNotificationsRead: vi.fn(),
-  archiveNotification: vi.fn(),
+  markAsRead: vi.fn().mockResolvedValue({ id: 1, status: 'read' }),
+  markAllAsRead: vi.fn().mockResolvedValue({ updated: 0 }),
   showToast: vi.fn(),
   refreshNotificationUnread: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('../api/notifications', () => ({
   getNotifications: (...args: unknown[]) => mocks.getNotifications(...args),
-  markNotificationRead: (...args: unknown[]) => mocks.markNotificationRead(...args),
-  markAllNotificationsRead: (...args: unknown[]) => mocks.markAllNotificationsRead(...args),
-  archiveNotification: (...args: unknown[]) => mocks.archiveNotification(...args),
+  markAsRead: (...args: unknown[]) => mocks.markAsRead(...args),
+  markAllAsRead: (...args: unknown[]) => mocks.markAllAsRead(...args),
 }))
 
 vi.mock('../stores/appStore', () => ({
@@ -217,5 +215,71 @@ describe('NotificationsPage real-InvalidationScheduler CS access races', () => {
     fireEvent.click(more)
     expect(await screen.findByTestId('notification-item-100')).toBeInTheDocument()
     expect(screen.getAllByTestId('notification-item-99')).toHaveLength(1)
+  })
+
+  it('R5-P1: preserves descending id order for same-order cross-category notifications after cursor rewind so latest support reply remains primary card and navigates to /support/T88', async () => {
+    const scheduler = getInvalidationScheduler()
+    const first = {
+      notifications: Array.from({ length: 20 }, (_, i) => makeNotification(120 - i, `first-${i}`)),
+      nextCursor: 101,
+      hasMore: true,
+    }
+    const second = {
+      notifications: [
+        {
+          ...makeNotification(100, 'support reply'),
+          category: 'support' as const,
+          eventType: 'support.merchant_replied_requester',
+          relatedOrderId: 88,
+          deeplink: '/support/T88',
+        },
+        {
+          ...makeNotification(99, 'order delivered'),
+          category: 'order' as const,
+          eventType: 'order.delivered_buyer',
+          relatedOrderId: 88,
+          deeplink: '/orders?focus=88',
+        },
+      ],
+      nextCursor: null,
+      hasMore: false,
+    }
+    mocks.getNotifications.mockImplementation(async ({ cursor }: { cursor?: number } = {}) => (
+      cursor === 101 ? second : first
+    ))
+    mocks.markAsRead.mockResolvedValue({ id: 100, status: 'read' })
+
+    function LocationProbe() {
+      const loc = useLocation()
+      return <div data-testid="route-probe">{loc.pathname}{loc.search}</div>
+    }
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+        <LocationProbe />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByTestId('notifications-load-more'))
+    expect(await screen.findByTestId('notification-item-100')).toHaveTextContent('order delivered')
+
+    await act(async () => {
+      scheduler.publishNow('all.visible')
+    })
+    expect(screen.getByTestId('notification-item-99')).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notifications-load-more'))
+    })
+    expect(await screen.findByTestId('notification-item-100')).toBeInTheDocument()
+
+    const primaryCard = screen.getByTestId('notification-earlier').closest('button')!
+    await act(async () => {
+      fireEvent.click(primaryCard)
+    })
+    expect(mocks.markAsRead).toHaveBeenCalledWith(100)
+    expect(mocks.markAsRead).toHaveBeenCalledWith(99)
+    expect(screen.getByTestId('route-probe').textContent).toBe('/support/T88')
   })
 })
