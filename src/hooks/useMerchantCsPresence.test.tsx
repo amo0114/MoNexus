@@ -807,4 +807,184 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
     expect(res3.current.rateLimited).toBe(false)
   })
+
+  it('R3-P1-01: slow superseded heartbeat NEVER swallows subsequent renewal or short-429 recovery timer', async () => {
+    const shortRes = (leaseId: string, shopStatus: 'human_online' | 'human_away' = 'human_online') => ({
+      ...makeHeartbeatRes(leaseId, { shopStatus }),
+      heartbeatIntervalMs: 5_000,
+      leaseTtlMs: 15_000,
+    })
+
+    // Case 1 & 2: steady running (5s interval / 15s TTL) -> slow timer A -> fast manual B returns 200 ->
+    // next timer at +5s MUST fire even while slow A is still in-flight (both when A later returns 200 and network error).
+    for (const slowAOutcome of ['200', 'network_error'] as const) {
+      apiMocks.heartbeatMerchantPresence.mockReset()
+      const slowA = deferred<MerchantPresenceHeartbeatResponse>()
+      const fastB = deferred<MerchantPresenceHeartbeatResponse>()
+      apiMocks.heartbeatMerchantPresence
+        .mockImplementationOnce(async (input: { leaseId: string }) => shortRes(input.leaseId))
+        .mockReturnValueOnce(slowA.promise)
+        .mockReturnValueOnce(fastB.promise)
+        .mockImplementation(async (input: { leaseId: string }) => shortRes(input.leaseId))
+
+      const { result, unmount } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+      await flushMicrotasks()
+      expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(1)
+
+      // t=5s: scheduled timer fires slow A
+      await act(async () => {
+        vi.advanceTimersByTime(5_000)
+      })
+      expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+      const leaseA = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
+
+      // t=5.1s: manual trigger fires fast B and succeeds immediately
+      await act(async () => {
+        vi.advanceTimersByTime(100)
+        result.current.triggerHeartbeat()
+      })
+      expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(3)
+      const leaseB = apiMocks.heartbeatMerchantPresence.mock.calls[2][0].leaseId
+      fastB.resolve(shortRes(leaseB, 'human_away'))
+      await flushMicrotasks()
+      expect(result.current.shopPresence?.shopStatus).toBe('human_away')
+
+      // t=10.1s: scheduled timer fires while slow A is STILL in-flight -> MUST NOT be swallowed!
+      await act(async () => {
+        vi.advanceTimersByTime(5_000)
+      })
+      await flushMicrotasks()
+      expect(apiMocks.heartbeatMerchantPresence.mock.calls.length).toBeGreaterThan(3)
+
+      // t=11.1s: slow A finally returns 200 or network error -> MUST NOT stop subsequent renewals
+      await act(async () => {
+        vi.advanceTimersByTime(1_000)
+      })
+      if (slowAOutcome === '200') {
+        slowA.resolve(shortRes(leaseA, 'human_online'))
+      } else {
+        slowA.reject(new Error('late timeout'))
+      }
+      await flushMicrotasks()
+
+      const callsAt11s = apiMocks.heartbeatMerchantPresence.mock.calls.length
+      await act(async () => {
+        vi.advanceTimersByTime(15_000)
+      })
+      await flushMicrotasks()
+      expect(apiMocks.heartbeatMerchantPresence.mock.calls.length).toBeGreaterThan(callsAt11s)
+      unmount()
+    }
+
+    // Case 3: slow timer A -> manual B returns short 429 Retry-After: 5 -> at +5s recovery heartbeat MUST fire and clear rateLimited!
+    apiMocks.heartbeatMerchantPresence.mockReset()
+    const slowA429 = deferred<MerchantPresenceHeartbeatResponse>()
+    const fastB429 = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockImplementationOnce(async (input: { leaseId: string }) => shortRes(input.leaseId))
+      .mockReturnValueOnce(slowA429.promise)
+      .mockReturnValueOnce(fastB429.promise)
+      .mockImplementation(async (input: { leaseId: string }) => shortRes(input.leaseId))
+
+    const { result: res429, unmount: unmount429 } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+    await flushMicrotasks()
+    await act(async () => {
+      vi.advanceTimersByTime(5_000)
+    })
+    const leaseA429 = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
+    await act(async () => {
+      vi.advanceTimersByTime(100)
+      res429.current.triggerHeartbeat()
+    })
+    fastB429.reject({ response: { status: 429, headers: { 'retry-after': '5' } } })
+    await flushMicrotasks()
+    expect(res429.current.rateLimited).toBe(true)
+
+    // Backoff expires at +5s while slowA429 is STILL pending -> recovery heartbeat MUST fire & clear rateLimited!
+    await act(async () => {
+      vi.advanceTimersByTime(5_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence.mock.calls.length).toBeGreaterThan(3)
+    expect(res429.current.rateLimited).toBe(false)
+
+    // Late slowA429 settles -> renewals keep running
+    slowA429.resolve(shortRes(leaseA429))
+    await flushMicrotasks()
+    const afterRecoveryCalls = apiMocks.heartbeatMerchantPresence.mock.calls.length
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence.mock.calls.length).toBeGreaterThan(afterRecoveryCalls)
+    unmount429()
+
+    // Case 4: active in-flight manual heartbeat skips scheduled timer, then GET /presence supersedes it -> timer MUST still recover!
+    apiMocks.heartbeatMerchantPresence.mockReset()
+    apiMocks.getMerchantPresence.mockReset()
+    const slowManual = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockImplementationOnce(async (input: { leaseId: string }) => shortRes(input.leaseId))
+      .mockReturnValueOnce(slowManual.promise)
+      .mockImplementation(async (input: { leaseId: string }) => shortRes(input.leaseId))
+    apiMocks.getMerchantPresence.mockResolvedValueOnce(
+      makePresenceView({ shopStatus: 'human_online', heartbeatIntervalMs: 5_000, leaseTtlMs: 15_000 }),
+    )
+
+    const { result: resGet, unmount: unmountGet } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+    await flushMicrotasks()
+    // t=4s: manual heartbeat starts (eligible, seq=2)
+    await act(async () => {
+      vi.advanceTimersByTime(4_000)
+      resGet.current.triggerHeartbeat()
+    })
+    const slowManualLease = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
+    // t=5s: scheduled timer fires and skips because seq=2 is eligible -> records pendingTimerReschedule
+    await act(async () => {
+      vi.advanceTimersByTime(1_000)
+    })
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+    // t=6s: manual GET /presence resolves (seq=3), superseding seq=2 -> immediately re-arms timer!
+    await act(async () => {
+      vi.advanceTimersByTime(1_000)
+      resGet.current.refreshPresence()
+    })
+    await flushMicrotasks()
+    slowManual.resolve(shortRes(slowManualLease))
+    await flushMicrotasks()
+    // Advancing 5s MUST fire heartbeat #3!
+    await act(async () => {
+      vi.advanceTimersByTime(5_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence.mock.calls.length).toBeGreaterThanOrEqual(3)
+    unmountGet()
+
+    // Case 5: slow mount heartbeat superseded by manual GET /presence BEFORE first timer ever armed -> timer MUST still arm!
+    apiMocks.heartbeatMerchantPresence.mockReset()
+    apiMocks.getMerchantPresence.mockReset()
+    const slowMount = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockReturnValueOnce(slowMount.promise)
+      .mockImplementation(async (input: { leaseId: string }) => shortRes(input.leaseId))
+    apiMocks.getMerchantPresence.mockResolvedValueOnce(
+      makePresenceView({ shopStatus: 'human_online', heartbeatIntervalMs: 5_000, leaseTtlMs: 15_000 }),
+    )
+    const { result: resMountGet, unmount: unmountMountGet } = renderHook(() =>
+      useMerchantCsPresence({ self: makeSelf() }),
+    )
+    const slowMountLease = apiMocks.heartbeatMerchantPresence.mock.calls[0][0].leaseId
+    act(() => {
+      resMountGet.current.refreshPresence()
+    })
+    await flushMicrotasks()
+    slowMount.resolve(shortRes(slowMountLease))
+    await flushMicrotasks()
+    await act(async () => {
+      vi.advanceTimersByTime(5_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+    unmountMountGet()
+  })
 })

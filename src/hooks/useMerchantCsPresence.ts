@@ -187,6 +187,23 @@ export function useMerchantCsPresence({
     (reason: 'mount' | 'timer' | 'visibility' | 'all_visible' | 'duty_change' | 'bfcache' | 'manual') => Promise<void>
   >(async () => undefined)
 
+  // R3-P1-01: superseded in-flight requests (`seq <= lastCommittedSeqRef`) can never commit
+  // a result and MUST NOT block fresh timer/visibility heartbeats or `cs_merchant` refreshes.
+  const hasActiveEligibleHeartbeat = useCallback((): boolean => {
+    for (const seq of inFlightHeartbeatSeqsRef.current) {
+      if (seq > lastCommittedSeqRef.current) return true
+    }
+    return false
+  }, [])
+
+  const hasActiveEligibleRequest = useCallback((): boolean => {
+    if (hasActiveEligibleHeartbeat()) return true
+    for (const seq of inFlightSnapshotSeqsRef.current) {
+      if (seq > lastCommittedSeqRef.current) return true
+    }
+    return false
+  }, [hasActiveEligibleHeartbeat])
+
   const scheduleNextTimer = useCallback((delayOverrideMs?: number) => {
     clearScheduledTimer()
     if (!mountedRef.current || !liveScopeKeyRef.current || stoppedForScopeRef.current) return
@@ -212,6 +229,20 @@ export function useMerchantCsPresence({
       void sendHeartbeatRef.current('timer')
     }, delayMs)
   }, [clearScheduledTimer])
+
+  const ensureTimerAfterRequestSettled = useCallback((captured: CapturedRequestContext) => {
+    if (
+      timerRef.current === null
+      && mountedRef.current
+      && scopeEpochRef.current === captured.scopeEpoch
+      && leaseEpochRef.current === captured.leaseEpoch
+      && liveScopeKeyRef.current === captured.scopeKey
+      && !stoppedForScopeRef.current
+      && !hasActiveEligibleHeartbeat()
+    ) {
+      scheduleNextTimer()
+    }
+  }, [hasActiveEligibleHeartbeat, scheduleNextTimer])
 
   const handleRequestFailure = useCallback((
     err: unknown,
@@ -284,7 +315,7 @@ export function useMerchantCsPresence({
       return
     }
     if (
-      inFlightHeartbeatSeqsRef.current.size > 0
+      hasActiveEligibleHeartbeat()
       && (reason === 'timer' || reason === 'visibility' || reason === 'all_visible')
     ) {
       return
@@ -392,8 +423,9 @@ export function useMerchantCsPresence({
       handleRequestFailure(err, captured, true)
     } finally {
       inFlightHeartbeatSeqsRef.current.delete(captured.reqSeq)
+      ensureTimerAfterRequestSettled(captured)
     }
-  }, [clearScheduledTimer, handleRequestFailure, isCapturedContextStillValid, scheduleNextTimer])
+  }, [clearScheduledTimer, ensureTimerAfterRequestSettled, handleRequestFailure, hasActiveEligibleHeartbeat, isCapturedContextStillValid, scheduleNextTimer])
 
   sendHeartbeatRef.current = sendHeartbeat
 
@@ -408,7 +440,7 @@ export function useMerchantCsPresence({
       return
     }
     if (reason === 'cs_merchant') {
-      if (inFlightHeartbeatSeqsRef.current.size + inFlightSnapshotSeqsRef.current.size > 0) return
+      if (hasActiveEligibleRequest()) return
       if (now - lastHeartbeatFinishedAtRef.current < MERCHANT_SYNC_COALESCE_GAP_MS) return
     }
 
@@ -469,8 +501,9 @@ export function useMerchantCsPresence({
       handleRequestFailure(err, captured, false)
     } finally {
       inFlightSnapshotSeqsRef.current.delete(captured.reqSeq)
+      ensureTimerAfterRequestSettled(captured)
     }
-  }, [clearScheduledTimer, handleRequestFailure, isCapturedContextStillValid])
+  }, [clearScheduledTimer, ensureTimerAfterRequestSettled, handleRequestFailure, hasActiveEligibleRequest, isCapturedContextStillValid])
 
   useNotificationInvalidation('cs.merchant', () => {
     void fetchPresenceSnapshot('cs_merchant')

@@ -103,7 +103,7 @@ P2 在既有模块化单体内，以 **PG `MerchantCsDutyState`（人工值班�
 | 逻辑键 | Redis Key | 数据结构与内容 | TTL 策略（均为 Lua ARGV 参数，便于短 TTL 真实 Redis 实测） |
 |---|---|---|---|
 | 成员租约集合 | `H:m:${merchantId}:u:${userId}:leases` | `ZSET`：`member = "${sidScope}:${leaseId}"`，`score = expiresAtMs` | `leaseKeyTtlMs = max(ttlMs + 300000, 420000)`（**到期后至少 300s 宽限期 >> 105s 崩溃接管窗，修复 `R4-P1-01`**） |
-| 成员租约元数据 | `H:m:${merchantId}:u:${userId}:meta` | `HASH`：`field = "${sidScope}:${leaseId}"`，`value = "${tenureKey}\|${staffIdNum}\|${sidScope}\|${visibility}"`（零 PII） | `leaseKeyTtlMs = max(ttlMs + 300000, 420000)` |
+| 成员租约元数据 | `H:m:${merchantId}:u:${userId}:meta` | `HASH`：`field = "${sidScope}:${leaseId}"`，`value = "${tenureKey}\|${staffIdNum}\|${sidScope}\|${visibility}\|${writeToken}"`（5 段，含每次心跳唯一 `writeToken`，零 PII） | `leaseKeyTtlMs = max(ttlMs + 300000, 420000)` |
 | 成员单调任职期地板 | `H:m:${merchantId}:u:${userId}:tenure_floor` | `STRING` 非负整数 `minStaffId`（店主 `0`；离任 `max(floor, revokedStaffId + 1)`；复聘 `max(floor, newStaffId)`） | `floorTtlMs = max(ttlMs * 20, 86400000)`（24h） |
 | 店铺活跃用户索引 | `H:m:${merchantId}:users` | `ZSET`：`member = String(userId)`，`score = maxExpiresAtMs` | `leaseKeyTtlMs = max(ttlMs + 300000, 420000)`（同宽限期） |
 | 店铺单调序列号 | `H:m:${merchantId}:seq` | `STRING` 正整数计数器（**始终通过 `INCR` 创建且立即 `PEXPIRE`，绝不对缺失键只调用 `PEXPIRE`**） | `seqTtlMs = max(digestTtlMs * 2, 86400000)`（默认 24h，严守 `>= 2 * digestTtlMs`） |
@@ -156,13 +156,13 @@ P2 在既有模块化单体内，以 **PG `MerchantCsDutyState`（人工值班�
    - 步骤 1：`sidScope ~= 'legacy' && EXISTS revokedSidKey == 1` → 返回 `['SESSION_REVOKED']`。
    - 步骤 2：`staffIdNum > 0 && staffIdNum < floor` → 返回 `['STALE_TENURE']`；`staffIdNum > floor` 推进 `tenureFloorKey`（TTL `floorTtlMs`）。
    - 步骤 3：清理本成员过期租约与严格更旧任职期租约（`embeddedStaffId < staffIdNum`），按时间清理 `shopUsersKey` 中已过期的其他用户（`score <= nowMs`，计 `prunedOther`）。
-   - 步骤 4：**插入前预淘汰**：若 `ZSCORE leasesKey compositeId == false`，先 `while ZCARD leasesKey >= maxLeases` 弹出 `ZPOPMIN` + `HDEL metaKey`，再写入 `ZADD leasesKey (nowMs + ttlMs) compositeId` + `HSET metaKey`。
+   - 步骤 4：**插入前预淘汰**：若 `ZSCORE leasesKey compositeId == false`，先 `while ZCARD leasesKey >= maxLeases` 弹出 `ZPOPMIN` + `HDEL metaKey`，再写入 `ZADD leasesKey (nowMs + ttlMs) compositeId` + `HSET metaKey compositeId "${tenureKey}|${staffIdNum}|${sidScope}|${visibility}|${writeToken}"`（每心跳独立 `writeToken` 供异常补偿精确 CAS 校验）。
    - 步骤 5：调用 `recomputeMemberIndex(...)` + `syncShopActiveIndex(...)`；调用 `refreshExistingDigestAndSeqTtl(digestKey, seqKey, digestTtlMs, seqTtlMs)`（**稳态续租持续刷新既有 `digestKey`/`seqKey` 有效期，绝不改写摘要或消费 `dirtyKey`**！）。
    - 步骤 6：若 `prevCount == 0 || prunedTenure > 0 || prunedOther > 0`，调用 `markDirty(..., nowMs, 1, (prevCount == 0 and prunedOther == 0) and ('LO:' .. userId) or 'MULTI')`（将 `LO:${userId}` 原子写入 `dirtyKey`，即使正常扫描器抢先收敛亦不丢失前态！）；否则仅读取现存 `seq`。返回 `['OK', nowMs, prevCount, nextCount, nowMs + ttlMs, seq, isEdge ? 1 : 0]`。
 
-3. **`RELEASE_LEASE_LUA`（修复 `R3-P1-01` & `R3-P2-02`）**：
-   - 必填 `expectedTenureKey`；复合键 `compositeId = sidScope .. ':' .. leaseId`。
-   - 若 `metaKey[compositeId]` 存在且其 `tenureKey ~= expectedTenureKey`，不删除并返回 `['MISMATCH', 0, prevCount, prevCount, seq]`（HTTP 层幂等返 `200 { ok: true, presenceMode: 'redis', released: false }`）。
+3. **`RELEASE_LEASE_LUA`（修复 `R3-P1-01` & `R3-P2-02` + 写入版本 CAS 补偿）**：
+   - 必填 `expectedTenureKey`，可选 `expectedWriteToken`（普通 `POST /presence/release` 传空串不校验写入版本；心跳复核失败/异常的精准补偿回滚传入当次心跳的 `writeToken`）；复合键 `compositeId = sidScope .. ':' .. leaseId`。
+   - 先捕获 `initialActiveScore` 与 `hadEntryBefore` 再清理 `expiredSelf`；若 `metaKey[compositeId]` 存在且 `tenureKey ~= expectedTenureKey` 返回 `['MISMATCH', ...]`，若 `expectedWriteToken ~= ''` 且第 5 段 `writeToken ~= expectedWriteToken` 返回 `['TOKEN_MISMATCH', ...]`（均不删除较新心跳已成功续期的租约；HTTP 层普通释放幂等返 `200 { ok: true, presenceMode: 'redis', released: false }`）。
    - 删除 `compositeId`（及对应 `metaKey`），按时间清理 `shopUsersKey` 已过期其他用户（计 `prunedOther`），统一调用 `recomputeMemberIndex(...)` + `syncShopActiveIndex(...)`（**部分释放后立即重算剩余租约的 `maxExpiry` 并同步回退 `active_shops`**）与 `refreshExistingDigestAndSeqTtl(...)`。
    - 若 `(prevCount > 0 && nextCount == 0) || prunedOther > 0`，调用 `markDirty(..., nowMs, 1, (prevCount > 0 and nextCount == 0 and prunedOther == 0) and ('LF:' .. userId) or 'MULTI')`（即使 `shopUsersKey` 已空，`dirtyKey` 仍将本店保留在 `active_shops` 直到摘要提交成功）。
 
