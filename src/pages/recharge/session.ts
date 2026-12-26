@@ -1,7 +1,21 @@
 import { parseSafeProductReturnTo } from '../../utils/returnTo'
 import type { RechargeResumeTarget } from '../../api/recharge'
+import {
+  RECHARGE_ORDER_ID,
+  isRechargeOrderId,
+  rememberPendingOrder,
+  takePendingOrder,
+  peekPendingOrder,
+} from '../../domain/recharge/returnState'
 
-const ORDER_KEY = 'monexus:recharge:pendingOrderId'
+export {
+  RECHARGE_ORDER_ID,
+  isRechargeOrderId,
+  rememberPendingOrder,
+  takePendingOrder,
+  peekPendingOrder,
+}
+
 const RETURN_PREFIX = 'monexus:recharge:returnTo:'
 export const RETURN_MAX_AGE = 24 * 60 * 60_000
 
@@ -40,28 +54,6 @@ export function rechargeResumeTarget(value: string | null | undefined): Recharge
   return { productId, ...(offerId > 0 ? { offerId } : {}) }
 }
 const COMPLETE_PREFIX = 'monexus:recharge:completeKey:'
-
-export const RECHARGE_ORDER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-export function isRechargeOrderId(value: string | null | undefined): value is string {
-  return typeof value === 'string' && RECHARGE_ORDER_ID.test(value)
-}
-
-export function rememberPendingOrder(orderId: string): void {
-  try { sessionStorage.setItem(ORDER_KEY, orderId) } catch { /* The provider may still return an explicit order ID. */ }
-}
-
-export function takePendingOrder(): string | null {
-  const value = peekPendingOrder()
-  if (value) {
-    try { sessionStorage.removeItem(ORDER_KEY) } catch { /* Storage may be disabled. */ }
-  }
-  return value
-}
-
-export function peekPendingOrder(): string | null {
-  try { return sessionStorage.getItem(ORDER_KEY) } catch { return null }
-}
 
 export function completeIdempotencyKey(orderId: string): string {
   const key = `${COMPLETE_PREFIX}${orderId}`

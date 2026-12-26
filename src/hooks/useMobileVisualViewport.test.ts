@@ -221,4 +221,52 @@ describe('useMobileVisualViewport', () => {
       keyboardOpen: false,
     })
   })
+
+  it('useMobileVisualViewportRaw supports optional includeTablet (<1024px) without changing default <768px callers', () => {
+    const mockByWidth = (width: number) => {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockImplementation((query: string) => {
+          const maxMatch = query.match(/max-width:\s*(\d+)px/)
+          const matches = maxMatch ? width <= Number(maxMatch[1]) : false
+          return {
+            matches,
+            media: query,
+            onchange: null,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            addListener: vi.fn(),
+            removeListener: vi.fn(),
+            dispatchEvent: vi.fn(),
+          }
+        }),
+      })
+    }
+
+    const vv = createMockVisualViewport(460, 220, 1)
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true, writable: true })
+
+    // On 768px tablet: default hook stays inactive, while includeTablet activates and reports keyboardOpen + offsetTop
+    mockByWidth(768)
+    const defaultTablet = renderHook(() => useMobileVisualViewportRaw(true))
+    expect(defaultTablet.result.current.supported).toBe(false)
+    expect(defaultTablet.result.current.keyboardOpen).toBe(false)
+
+    const tabletEnabled = renderHook(() => useMobileVisualViewportRaw(true, { includeTablet: true }))
+    expect(tabletEnabled.result.current).toMatchObject({
+      supported: true,
+      height: 460,
+      offsetTop: 220,
+      keyboardOpen: true,
+    })
+
+    // On 1024px desktop: even includeTablet stays inactive
+    mockByWidth(1024)
+    const desktopDisabled = renderHook(() => useMobileVisualViewportRaw(true, { includeTablet: true }))
+    expect(desktopDisabled.result.current.supported).toBe(false)
+    expect(desktopDisabled.result.current.keyboardOpen).toBe(false)
+  })
 })

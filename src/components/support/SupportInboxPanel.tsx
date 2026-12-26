@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type MutableRefObject,
 } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowUp,
   Headset,
@@ -26,6 +26,12 @@ import { useCsDegradedPolling } from '../../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
+import {
+  DEFAULT_TICKET_RETURN,
+  buildDesktopRailSwitchReturnState,
+  buildPassiveSupportReturnState,
+  isBareSupportInboxPath,
+} from '../../utils/supportReturnNavigation'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
@@ -74,6 +80,24 @@ const MAX_BURST_EXTRA_PAGES = 5
 const MAX_STALE_BG_RETRIES = 3
 /** Maximum bounded foreground stale refetches when unread summary invalidates an in-flight initial load (R6-03). */
 const MAX_STALE_FG_RETRIES = 2
+
+function getStateSearchOwner(locationState: unknown): string | null {
+  const fromState =
+    locationState && typeof locationState === 'object'
+      ? (locationState as { inboxSearchSessionKey?: unknown }).inboxSearchSessionKey
+      : null
+  return typeof fromState === 'string' && fromState.length > 0 ? fromState : null
+}
+
+function isForeignInboxSearchEntry(
+  rawQ: string,
+  locationState: unknown,
+  currentSessionKey: string | null,
+): boolean {
+  if (!rawQ) return false
+  const owner = getStateSearchOwner(locationState)
+  return owner !== null && owner !== currentSessionKey
+}
 
 interface ScopedInboxState {
   sessionKey: string | null
@@ -167,11 +191,6 @@ function hasChannelStrictUnreadIncrease(
   return getChannelUnreadCount(channel, latest) > getChannelUnreadCount(channel, baseline)
 }
 
-function isBareSupportPath(pathname: string): boolean {
-  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
-  return normalized === '/support'
-}
-
 function matchesActiveRoutePath(activeRoutePath: string | null, itemRoutePath: string): boolean {
   return matchesWorkspaceRoutePath(activeRoutePath, itemRoutePath)
 }
@@ -211,8 +230,9 @@ export default function SupportInboxPanel({
   const reportInboxAccessRevoked = onInboxAccessRevoked ?? workspaceNotifyInboxAccessRevoked
   const reportInboxRecovered = onInboxRecovered ?? workspaceNotifyInboxRecovered
   const location = useLocation()
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const ownsInboxUrlParams = !isRail || isBareSupportPath(location.pathname)
+  const ownsInboxUrlParams = !isRail || isBareSupportInboxPath(location.pathname)
   const ownsInboxUrlParamsRef = useRef(ownsInboxUrlParams)
   ownsInboxUrlParamsRef.current = ownsInboxUrlParams
   const prevOwnsInboxUrlParamsRef = useRef(ownsInboxUrlParams)
@@ -230,6 +250,14 @@ export default function SupportInboxPanel({
   const isSupportUnreadRefreshInFlight = useAppStore((s) => s.isSupportUnreadRefreshInFlight)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
+  const initialRawUrlQ = ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : ''
+  const initialForeignUrlSearch = isForeignInboxSearchEntry(
+    initialRawUrlQ,
+    location.state,
+    currentSessionKey,
+  )
+  const initialSafeUrlQ = initialForeignUrlSearch ? '' : initialRawUrlQ
+
   const [channel, setChannel] = useState<InboxChannelFilter>(() =>
     ownsInboxUrlParams ? parseInboxChannelParam(searchParams) : 'all',
   )
@@ -241,11 +269,11 @@ export default function SupportInboxPanel({
   )
   const [searchInputState, setSearchInputState] = useState<{ sessionKey: string | null; value: string }>(() => ({
     sessionKey: currentSessionKey,
-    value: ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '',
+    value: initialSafeUrlQ,
   }))
   const [debouncedQueryState, setDebouncedQueryState] = useState<{ sessionKey: string | null; value: string }>(() => ({
     sessionKey: currentSessionKey,
-    value: ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '',
+    value: initialSafeUrlQ,
   }))
   const [filterSheetState, setFilterSheetState] = useState<{ sessionKey: string | null; open: boolean }>({
     sessionKey: currentSessionKey,
@@ -317,7 +345,7 @@ export default function SupportInboxPanel({
   const bottomSpacerPxRef = useRef(0)
   const pendingAnchorRef = useRef<PendingScrollAnchor | null>(null)
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
-  const lastSyncedUrlQRef = useRef<string>(ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '')
+  const lastSyncedUrlQRef = useRef<string>(initialSafeUrlQ)
 
   // P0-15 / P1-01 / P2-08: render-time session gates guarantee even Commit #1 after an account
   // switch renders zero prior-account rows, previews, search text, filter drawer, or banners.
@@ -434,13 +462,25 @@ export default function SupportInboxPanel({
     // In desktop workspace rail mode on `/support/:ticketNo` or `/pre-sales/:conversationNo`,
     // never overwrite the active thread's query string (e.g. `?productId=...`).
     if (!ownsInboxUrlParamsRef.current) return
+    const liveSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const resolvedQForState = normalizeInboxSearchQuery(next.q !== undefined ? next.q : debouncedQuery)
+    const existingStateObj =
+      location.state && typeof location.state === 'object'
+        ? (location.state as Record<string, unknown>)
+        : {}
+    const nextState: Record<string, unknown> = { ...existingStateObj }
+    if (resolvedQForState && liveSessionKey) {
+      nextState.inboxSearchSessionKey = liveSessionKey
+    } else {
+      delete nextState.inboxSearchSessionKey
+    }
     setSearchParams((prev) => {
       const sp = new URLSearchParams(prev)
       sp.delete('tab')
       const resolvedChannel = next.channel ?? channel
       const resolvedStatus = next.status ?? status
       const resolvedUnread = next.unreadOnly ?? unreadOnly
-      const resolvedQ = normalizeInboxSearchQuery(next.q !== undefined ? next.q : debouncedQuery)
+      const resolvedQ = resolvedQForState
       if (resolvedChannel === 'all') sp.delete('channel')
       else sp.set('channel', resolvedChannel)
       if (resolvedStatus === 'all') sp.delete('status')
@@ -451,13 +491,42 @@ export default function SupportInboxPanel({
       else sp.delete('q')
       lastSyncedUrlQRef.current = resolvedQ
       return sp.toString() === prev.toString() ? prev : sp
-    }, { replace: true })
-  }, [channel, status, unreadOnly, debouncedQuery, setSearchParams])
+    }, { replace: true, state: Object.keys(nextState).length > 0 ? nextState : undefined })
+  }, [channel, status, unreadOnly, debouncedQuery, location.state, setSearchParams])
 
-  // P2-07: Synchronize channel, status, unreadOnly, AND `q` whenever the `/support` URL changes
-  // via external links or browser Back/Forward history navigation. In rail mode, navigating onto
-  // a thread route preserves the rail's active filters and search without reading thread query params.
+  // P0-01: Persist session ownership onto the active `/support?q=...` history entry (including the
+  // initial `location.key === 'default'` direct-entry slot) before the user can leave the page,
+  // so browser Back after an account switch or refresh always detects foreign-session `q`.
   const searchParamsString = searchParams.toString()
+  useLayoutEffect(() => {
+    if (!ownsInboxUrlParams) return
+    const sp = new URLSearchParams(searchParamsString)
+    const rawQ = parseInboxSearchParam(sp)
+    if (!rawQ || !currentSessionKey) return
+    const stateOwner = getStateSearchOwner(location.state)
+    if (stateOwner !== null) return
+    const existingStateObj =
+      location.state && typeof location.state === 'object'
+        ? (location.state as Record<string, unknown>)
+        : {}
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: { ...existingStateObj, inboxSearchSessionKey: currentSessionKey },
+    })
+  }, [
+    ownsInboxUrlParams,
+    searchParamsString,
+    currentSessionKey,
+    location.pathname,
+    location.search,
+    location.hash,
+    location.state,
+    navigate,
+  ])
+
+  // P2-07 / P0-15: Synchronize channel, status, unreadOnly, AND `q` whenever the `/support` URL changes
+  // via external links or browser Back/Forward history navigation. Rejects and strips prior-session `q`
+  // when browser Back lands on a different account's `/support?q=...` entry.
   useEffect(() => {
     const wasOwning = prevOwnsInboxUrlParamsRef.current
     prevOwnsInboxUrlParamsRef.current = ownsInboxUrlParams
@@ -466,17 +535,36 @@ export default function SupportInboxPanel({
     const nextChannel = parseInboxChannelParam(sp)
     const nextStatus = parseInboxStatusParam(sp)
     const nextUnread = parseInboxUnreadOnlyParam(sp)
-    const nextQ = parseInboxSearchParam(sp)
+    const rawNextQ = parseInboxSearchParam(sp)
+    const scope = getAuthSessionScopeKey(useAuthStore.getState())
+    const foreignSearch = isForeignInboxSearchEntry(rawNextQ, location.state, scope)
+    const nextQ = foreignSearch ? '' : rawNextQ
     setChannel((prev) => (prev === nextChannel ? prev : nextChannel))
     setStatus((prev) => (prev === nextStatus ? prev : nextStatus))
     setUnreadOnly((prev) => (prev === nextUnread ? prev : nextUnread))
+    if (foreignSearch) {
+      lastSyncedUrlQRef.current = ''
+      setSearchInputState((prev) => (prev.sessionKey === scope && prev.value === '' ? prev : { sessionKey: scope, value: '' }))
+      setDebouncedQueryState((prev) => (prev.sessionKey === scope && prev.value === '' ? prev : { sessionKey: scope, value: '' }))
+      const existingStateObj =
+        location.state && typeof location.state === 'object'
+          ? (location.state as Record<string, unknown>)
+          : {}
+      const { inboxSearchSessionKey: _discardOwner, ...restState } = existingStateObj
+      setSearchParams((prev) => {
+        if (!prev.has('q')) return prev
+        const cleaned = new URLSearchParams(prev)
+        cleaned.delete('q')
+        return cleaned
+      }, { replace: true, state: Object.keys(restState).length > 0 ? restState : undefined })
+      return
+    }
     if (!wasOwning || nextQ !== lastSyncedUrlQRef.current) {
       lastSyncedUrlQRef.current = nextQ
-      const scope = getAuthSessionScopeKey(useAuthStore.getState())
       setSearchInputState((prev) => (prev.sessionKey === scope && prev.value === nextQ ? prev : { sessionKey: scope, value: nextQ }))
       setDebouncedQueryState((prev) => (prev.sessionKey === scope && prev.value === nextQ ? prev : { sessionKey: scope, value: nextQ }))
     }
-  }, [searchParamsString, ownsInboxUrlParams])
+  }, [searchParamsString, ownsInboxUrlParams, location.state, currentSessionKey, setSearchParams])
 
   // Debounce search input cleanly and keep URL `q` synchronized when committed.
   useEffect(() => {
@@ -2218,6 +2306,18 @@ export default function SupportInboxPanel({
 
   const activeFilterCount = (status !== 'all' ? 1 : 0) + (unreadOnly ? 1 : 0)
   const hasSearchOrFilter = activeFilterCount > 0 || debouncedQuery.length > 0
+  const isOnBareSupport = isBareSupportInboxPath(location.pathname)
+  const replaceThreadInRail = isRail && !isOnBareSupport
+  const threadNavigationState = isOnBareSupport
+    ? buildPassiveSupportReturnState({
+        location: { pathname: location.pathname, search: location.search },
+        currentSessionKey,
+        allowHistoryBack: true,
+        defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+      })
+    : replaceThreadInRail
+      ? buildDesktopRailSwitchReturnState(location.state, currentSessionKey, DEFAULT_TICKET_RETURN)
+      : undefined
 
   const channelUnreadCount = (value: InboxChannelFilter): number => {
     if (value === 'all') return unreadSummary.totalUnread
@@ -2234,6 +2334,8 @@ export default function SupportInboxPanel({
         </h1>
         <Link
           to="/support/new"
+          replace={replaceThreadInRail}
+          state={threadNavigationState}
           className={`btn-primary inline-flex items-center gap-1 shrink-0 ${
             isRail ? '!px-2.5 !py-1.5 text-xs' : 'px-4 py-2 text-sm gap-1.5'
           }`}
@@ -2467,6 +2569,8 @@ export default function SupportInboxPanel({
                       unreadCount={item.unreadCount}
                       showReadCue={isMerchantChannel && item.readByCounterparty === true}
                       active={isRail && matchesActiveRoutePath(activeRoutePath, item.routePath)}
+                      replace={replaceThreadInRail}
+                      linkState={threadNavigationState}
                     />
                   </li>
                 )

@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronRight, Home } from 'lucide-react'
 import type { ProductDetail as Product } from '../../types/product'
 import type { ProductTemplateDefinition } from '../../types/catalog'
 import { useAppStore } from '../../stores/appStore'
+import { navigateBackFromProduct } from '../../utils/supportReturnNavigation'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
 import { isOfferSoldOut } from './ProductOfferSelector'
 import { readAvailabilityStatus } from '../../utils/publicAvailability'
@@ -63,20 +64,7 @@ export default function ProductDetailDesktop({
   const navigate = useNavigate()
 
   const handleBack = () => {
-    // If the user has prior in-app history, use native back to preserve scroll and filters
-    if (window.history.state && typeof window.history.state.idx === 'number' && window.history.state.idx > 0) {
-      navigate(-1)
-    } else {
-      // Direct external link / fresh tab entry fallback: navigate to category or store home
-      const categoryCode = product.category?.code || product.type
-      if (categoryCode) {
-        useAppStore.getState().setStoreCategory(categoryCode)
-        useAppStore.getState().setStoreQuery('')
-        navigate(`/?category=${encodeURIComponent(categoryCode)}`)
-      } else {
-        navigate('/')
-      }
-    }
+    navigateBackFromProduct(navigate, product)
   }
   const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, true)
   const [compareOpen, setCompareOpen] = useState(false)

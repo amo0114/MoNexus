@@ -1,5 +1,5 @@
 import { useCallback, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { matchRoutes, useLocation, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
   DollarSign,
@@ -16,7 +16,13 @@ import {
   Store,
 } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { canReadMerchantOperations, canReadMerchantReviews, isMerchantReadOnly } from '../../auth/merchantAccess'
+import {
+  DEFAULT_TICKET_RETURN,
+  isBuyerSupportEntryRoute,
+  prepareSupportReturnStateForPush,
+} from '../../utils/supportReturnNavigation'
 import PanelNav, { type PanelNavGroup } from '../navigation/PanelNav'
 import PanelShell from '../navigation/PanelShell'
 import MerchantReadOnlyBanner from './MerchantReadOnlyBanner'
@@ -153,6 +159,24 @@ export function MerchantNav({
   )
 }
 
+function isActiveMerchantSupportTab(
+  tab: MerchantTab,
+  active: MerchantTabKey | null,
+  location: { pathname: string; search: string },
+): boolean {
+  if (!tab.path || tab.key !== active || !isBuyerSupportEntryRoute(tab.path)) {
+    return false
+  }
+  const [tabPath, tabQuery = ''] = tab.path.split('?')
+  if (!matchRoutes([{ path: tabPath }], { pathname: location.pathname })) return false
+  const requiredParams = new URLSearchParams(tabQuery)
+  const currentParams = new URLSearchParams(location.search)
+  for (const [key, value] of requiredParams.entries()) {
+    if (currentParams.get(key) !== value) return false
+  }
+  return true
+}
+
 /** Gives all merchant workspace pages the unified PanelShell navigation rail & mobile drawer. */
 export default function MerchantShell({
   active,
@@ -165,9 +189,27 @@ export default function MerchantShell({
   children: ReactNode
 }) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const handleSelect = useCallback(
     (tab: MerchantTab) => {
       if (tab.path) {
+        if (isBuyerSupportEntryRoute(tab.path)) {
+          // P2-03: Re-clicking the already-active support composer tab (including parameterized
+          // `/support/new?as=merchant&orderId=...`) must not push a duplicate history entry or
+          // wipe the original merchant return target & unsent form draft.
+          if (isActiveMerchantSupportTab(tab, active, location)) {
+            return
+          }
+          const returnState = prepareSupportReturnStateForPush({
+            location: { pathname: location.pathname, search: location.search },
+            currentSessionKey,
+            allowHistoryBack: true,
+            defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+          })
+          navigate(tab.path, returnState ? { state: returnState } : undefined)
+          return
+        }
         navigate(tab.path)
       } else if (onSelectLocalTab) {
         onSelectLocalTab(tab.key)
@@ -175,12 +217,18 @@ export default function MerchantShell({
         navigate('/merchant', { state: { [MERCHANT_TAB_STATE]: tab.key } })
       }
     },
-    [navigate, onSelectLocalTab],
+    [active, currentSessionKey, location, navigate, onSelectLocalTab],
   )
 
   const willNavigateAway = useCallback(
-    (key: MerchantTabKey) => Boolean(MERCHANT_TAB_MAP.get(key)?.path) || !onSelectLocalTab,
-    [onSelectLocalTab],
+    (key: MerchantTabKey) => {
+      const tab = MERCHANT_TAB_MAP.get(key)
+      if (tab && isActiveMerchantSupportTab(tab, active, location)) {
+        return false
+      }
+      return Boolean(tab?.path) || !onSelectLocalTab
+    },
+    [active, location, onSelectLocalTab],
   )
 
   return (

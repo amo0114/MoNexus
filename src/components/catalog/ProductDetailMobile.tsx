@@ -4,7 +4,7 @@ import { ArrowLeft } from 'lucide-react'
 import type { CheckoutPointSplit } from '../../lib/pointBuckets'
 import type ProductDetailDesktop from './ProductDetailDesktop'
 import type { SharedPreSalesEntryController } from '../../hooks/usePreSalesEntry'
-import { useAppStore } from '../../stores/appStore'
+import { navigateBackFromProduct } from '../../utils/supportReturnNavigation'
 import ProductSellerByline from './productDetail/ProductSellerByline'
 import { ratingText } from './productDetail/publicSeller'
 import { isOfferSoldOut } from './ProductOfferSelector'
@@ -57,18 +57,7 @@ export default function ProductDetailMobile({
   const navigate = useNavigate()
 
   const handleBack = () => {
-    if (window.history.state && typeof window.history.state.idx === 'number' && window.history.state.idx > 0) {
-      navigate(-1)
-    } else {
-      const categoryCode = product.category?.code || product.type
-      if (categoryCode) {
-        useAppStore.getState().setStoreCategory(categoryCode)
-        useAppStore.getState().setStoreQuery('')
-        navigate(`/?category=${encodeURIComponent(categoryCode)}`)
-      } else {
-        navigate('/')
-      }
-    }
+    navigateBackFromProduct(navigate, product)
   }
 
   const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, true)

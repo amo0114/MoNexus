@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { ArrowLeft, Headset, PanelRight, UserRoundCheck } from 'lucide-react'
 import {
   confirmTicket,
@@ -20,16 +20,26 @@ import {
 } from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
+import { useIsMobileViewport } from '../hooks/useMediaQuery'
+import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
+import {
+  DEFAULT_TICKET_RETURN,
+  buildForwardedSupportReturnState,
+  resolveSupportReturnTarget,
+} from '../utils/supportReturnNavigation'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
+import ConversationAvatar from '../components/support/ConversationAvatar'
 import ReplyComposer from '../components/support/ReplyComposer'
+import SupportBackLink from '../components/support/SupportBackLink'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
+import { CHAT_MUTED_TEXT_CLASS } from '../components/support/chatStyles'
 import { findLatestReadWatermarkMessageId } from '../components/support/readReceipt'
 import {
   SupportTicketContextDrawer,
@@ -182,6 +192,7 @@ function SupportTicketSkeleton({ inDesktopWorkspace = false }: { inDesktopWorksp
 
 export default function SupportTicketPage() {
   const { ticketNo = '' } = useParams()
+  const location = useLocation()
   const {
     inDesktopWorkspace,
     isWideDesktop,
@@ -197,7 +208,29 @@ export default function SupportTicketPage() {
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const modalOpen = useAppStore((s) => s.modalDepth > 0)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const safeReturn = resolveSupportReturnTarget(
+    location.state,
+    currentSessionKey,
+    DEFAULT_TICKET_RETURN,
+  )
+  const forwardedReturnState = buildForwardedSupportReturnState(
+    location.state,
+    currentSessionKey,
+    DEFAULT_TICKET_RETURN,
+  )
   const isTwoColumnWorkspace = inDesktopWorkspace && !isWideDesktop
+  const isMobileViewport = useIsMobileViewport()
+  const mobileTicketViewport = useMobileVisualViewportRaw(!inDesktopWorkspace, { includeTablet: true })
+  const mobileTicketKeyboardOpen = !inDesktopWorkspace && mobileTicketViewport.keyboardOpen
+  const mobileTicketUltraCompact =
+    mobileTicketKeyboardOpen
+    && mobileTicketViewport.height !== null
+    && mobileTicketViewport.height < 280
+  const ticketDisclosureTopPx = (() => {
+    const navClearancePx = isMobileViewport ? 68 : 76
+    if (!mobileTicketKeyboardOpen) return navClearancePx
+    return Math.max(navClearancePx, mobileTicketViewport.offsetTop + 8)
+  })()
   const drawerScopeKey = `${currentSessionKey ?? 'guest'}:${ticketNo}`
   const [contextDrawerState, setContextDrawerState] = useState<{
     scope: string
@@ -673,6 +706,7 @@ export default function SupportTicketPage() {
   }
 
   if (activeError?.kind === 'not_found') {
+    const notFoundBackLabel = safeReturn.isSupportList ? '返回我的工单' : safeReturn.returnLabel
     return (
       <div
         className={
@@ -687,7 +721,15 @@ export default function SupportTicketPage() {
           spotIcon="empty-support"
           title="工单不存在或无权查看"
           description={activeError.message}
-          action={<Link to="/support" className="btn-secondary btn-sm">返回我的工单</Link>}
+          action={
+            <SupportBackLink
+              backTarget={safeReturn}
+              className="btn-secondary btn-sm"
+              data-testid="support-ticket-back-link"
+            >
+              {notFoundBackLabel}
+            </SupportBackLink>
+          }
         />
       </div>
     )
@@ -703,19 +745,31 @@ export default function SupportTicketPage() {
         className={
           inDesktopWorkspace
             ? 'card flex-1 min-h-0 flex flex-col items-center justify-center'
-            : 'card max-w-3xl mx-auto'
+            : 'max-w-3xl mx-auto flex flex-col gap-3'
         }
       >
-        <ErrorState
-          title="无法打开工单"
-          description={activeError.message}
-          onRetry={
-            workspaceCurrentlyRevoked
-              ? (inDesktopWorkspace ? retryWorkspaceInbox : undefined)
-              : () => void load()
-          }
-          testId="support-ticket-error"
-        />
+        {!inDesktopWorkspace && (
+          <SupportBackLink
+            backTarget={safeReturn}
+            className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)] self-start"
+            data-testid="support-ticket-back-link"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            {safeReturn.returnLabel}
+          </SupportBackLink>
+        )}
+        <div className={inDesktopWorkspace ? undefined : 'card'}>
+          <ErrorState
+            title="无法打开工单"
+            description={activeError.message}
+            onRetry={
+              workspaceCurrentlyRevoked
+                ? (inDesktopWorkspace ? retryWorkspaceInbox : undefined)
+                : () => void load()
+            }
+            testId="support-ticket-error"
+          />
+        </div>
       </div>
     )
   }
@@ -758,10 +812,17 @@ export default function SupportTicketPage() {
             : 'flex flex-col gap-4'
         }
       >
-        {!inDesktopWorkspace ? (
-          <Link to="/support" className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" />我的工单
-          </Link>
+        {!inDesktopWorkspace || !safeReturn.isSupportList ? (
+          <div className={inDesktopWorkspace ? 'shrink-0 px-4 pt-2.5 pb-1 flex items-center' : undefined}>
+            <SupportBackLink
+              backTarget={safeReturn}
+              className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+              data-testid="support-ticket-back-link"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              {safeReturn.returnLabel}
+            </SupportBackLink>
+          </div>
         ) : null}
 
         <section
@@ -771,25 +832,32 @@ export default function SupportTicketPage() {
               : 'card p-4 sm:p-5 flex flex-col gap-2.5'
           }
         >
-          <div className="flex items-start justify-between gap-2.5">
-            <div className="min-w-0 flex-1">
-              <h1
-                title={inDesktopWorkspace ? ticket.subject : undefined}
-                className={`font-heading font-bold text-[var(--color-text)] break-words ${
-                  inDesktopWorkspace ? 'text-[15px] leading-5 line-clamp-2' : 'text-lg'
-                }`}
-              >
-                {ticket.subject}
-              </h1>
-              <div className="mt-0.5 text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
-                <span>{ticket.ticketNo}</span>
-                <span>{categoryLabel(ticket.category)}{ticket.requesterRole === 'merchant' ? ' · 以商家身份' : ''}</span>
-                {ticket.merchantName && <span>店铺 {ticket.merchantName}</span>}
-                {!inDesktopWorkspace && ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
-                {!inDesktopWorkspace && <span>提交于 {formatTime(ticket.createdAt)}</span>}
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <ConversationAvatar
+                kind={isMerchantChannel ? 'merchant' : 'platform'}
+                name={ticket.merchantName}
+                size="sm"
+              />
+              <div className="min-w-0 flex-1">
+                <h1
+                  title={inDesktopWorkspace ? ticket.subject : undefined}
+                  className={`font-heading font-bold text-[var(--color-text)] break-words ${
+                    inDesktopWorkspace ? 'text-[15px] leading-5 line-clamp-2' : 'text-lg'
+                  }`}
+                >
+                  {ticket.subject}
+                </h1>
+                <div className={`mt-0.5 text-xs ${CHAT_MUTED_TEXT_CLASS} flex flex-wrap gap-x-3 gap-y-0.5`}>
+                  <span>{ticket.ticketNo}</span>
+                  <span>{categoryLabel(ticket.category)}{ticket.requesterRole === 'merchant' ? ' · 以商家身份' : ''}</span>
+                  {ticket.merchantName && <span>店铺 {ticket.merchantName}</span>}
+                  {!inDesktopWorkspace && ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
+                  {!inDesktopWorkspace && <span>提交于 {formatTime(ticket.createdAt)}</span>}
+                </div>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:justify-end">
               {isMerchantChannel && ticket.receptionStatus && (
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}
@@ -848,17 +916,6 @@ export default function SupportTicketPage() {
             </div>
           )}
 
-          {/* Standalone <1024px AI disclosure banner */}
-          {!inDesktopWorkspace && isMerchantChannel && (
-            <AiDisclosureBanner
-              aiEnabled={ticket.aiEnabled}
-              aiDisclosureVersion={ticket.aiDisclosureVersion}
-              serviceHoursText={ticket.serviceHoursText}
-              hideServiceHours={false}
-              compact={false}
-            />
-          )}
-
           {!inDesktopWorkspace && ticket.status === 'resolved' && (
             <div className="mt-1 rounded-xl bg-[var(--color-success-bg)] px-3 py-2.5 text-sm text-[var(--color-success-text)] flex flex-wrap items-center justify-between gap-2">
               <span>{ticket.channel === 'merchant' && !ticket.escalatedAt ? '店铺' : '平台'}已标记为已解决{ticket.autoCloseAt ? `，${formatTime(ticket.autoCloseAt)} 后无回复将自动关闭` : ''}。仍有问题可继续回复。</span>
@@ -872,6 +929,28 @@ export default function SupportTicketPage() {
           )}
         </section>
 
+        {/* Standalone <1024px sticky AI disclosure banner: preserves verbatim full v1.2 copy, stays visible
+            below navbar / inside visualViewport (including 768-1023px tablet & non-zero offsetTop) when
+            scrolling to ReplyComposer or opening soft keyboard, and auto-collapses optional details. */}
+        {!inDesktopWorkspace && isMerchantChannel && (
+          <div
+            className="sticky z-20 rounded-xl bg-[var(--color-background)]"
+            style={{ top: `calc(var(--safe-top) + ${ticketDisclosureTopPx}px)` }}
+            data-testid="support-ticket-disclosure-sticky"
+          >
+            <AiDisclosureBanner
+              aiEnabled={ticket.aiEnabled}
+              aiDisclosureVersion={ticket.aiDisclosureVersion}
+              serviceHoursText={ticket.serviceHoursText}
+              hideServiceHours={mobileTicketKeyboardOpen}
+              compact
+              copyVariant="full"
+              ultraCompact={mobileTicketUltraCompact}
+              expandable={!mobileTicketKeyboardOpen}
+            />
+          </div>
+        )}
+
         {/* Keep AI disclosure banner sticky & visible inside desktop workspace even when short screens scroll to the composer */}
         {inDesktopWorkspace && isMerchantChannel && (
           <div className="sticky top-0 z-10 shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 pb-2">
@@ -881,6 +960,7 @@ export default function SupportTicketPage() {
               serviceHoursText={ticket.serviceHoursText}
               hideServiceHours={isWideDesktop}
               compact
+              expandable
             />
           </div>
         )}
@@ -924,7 +1004,16 @@ export default function SupportTicketPage() {
                 : 'text-center text-sm text-[var(--color-text-muted)]'
             }
           >
-            工单已关闭。如有新问题，请<Link to="/support/new" className="text-[var(--color-primary)]">新建工单</Link>。
+            工单已关闭。如有新问题，请
+            <Link
+              to="/support/new"
+              replace
+              state={forwardedReturnState}
+              className="text-[var(--color-primary)]"
+            >
+              新建工单
+            </Link>
+            。
           </p>
         ) : (
           <section
