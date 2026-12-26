@@ -7,6 +7,7 @@
  */
 export type InvalidationTopic =
   | 'notifications'
+  | 'notifications.cs_access'
   | 'buyer.orders'
   | 'merchant.orders'
   | 'merchant.stats'
@@ -17,6 +18,7 @@ export type InvalidationTopic =
 
 export const INVALIDATION_TOPICS: readonly InvalidationTopic[] = [
   'notifications',
+  'notifications.cs_access',
   'buyer.orders',
   'merchant.orders',
   'merchant.stats',

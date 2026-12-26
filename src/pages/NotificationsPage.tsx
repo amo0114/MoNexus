@@ -16,7 +16,11 @@ import { useAuthStore } from '../stores/authStore'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { broadcastReadInvalidation } from '../realtime/readSyncBroadcast'
 import type { Notification, NotificationCategory } from '../types/notification'
-import { appendUniqueNotifications, mergeNotificationFirstPage } from '../utils/notificationMerge'
+import {
+  appendUniqueNotifications,
+  mergeNotificationFirstPage,
+  pruneSupportNotifications,
+} from '../utils/notificationMerge'
 import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
 import {
   DEFAULT_PRESALES_RETURN,
@@ -50,6 +54,7 @@ export default function NotificationsPage() {
   const [appendError, setAppendError] = useState<string | null>(null)
   const filterRef = useRef<FilterTab>(filter)
   const itemsFilterRef = useRef<FilterTab>(filter)
+  const itemsRef = useRef<Notification[]>(items)
   const loadRequestRef = useRef(0)
   const backgroundRequestRef = useRef(0)
   const backgroundLandedSeqRef = useRef(0)
@@ -58,6 +63,7 @@ export default function NotificationsPage() {
   const navSeqRef = useRef(0)
   const latestLocationKeyRef = useRef(location.key)
   const latestSessionKeyRef = useRef(currentSessionKey)
+  itemsRef.current = items
   if (latestLocationKeyRef.current !== location.key || latestSessionKeyRef.current !== currentSessionKey) {
     navSeqRef.current += 1
     latestLocationKeyRef.current = location.key
@@ -167,8 +173,59 @@ export default function NotificationsPage() {
     }
   }, [filter, refreshNotificationUnread])
 
+  // Multi-CS P1 (R2-P1-02): authority/claim/policy changes must synchronously drop cached
+  // support rows, invalidate all earlier in-flight list/append requests, and replace page 1
+  // authoritatively without union-merging revoked notifications back into state.
+  const reloadAuthoritativeSupportAccess = useCallback(async () => {
+    const requestedFilter = filterRef.current
+    void refreshNotificationUnread()
+    if (requestedFilter !== 'all' && requestedFilter !== 'support') {
+      return
+    }
+    // Invalidate both foreground (including load-more append) and earlier background requests.
+    loadRequestRef.current += 1
+    const request = ++backgroundRequestRef.current
+    backgroundLandedSeqRef.current += 1
+    setLoadingMore(false)
+    setItems((prev) => pruneSupportNotifications(prev))
+    try {
+      const category: NotificationCategory | undefined = requestedFilter === 'all' ? undefined : requestedFilter
+      const data = await getNotifications({ limit: 20, category })
+      if (
+        !mountedRef.current
+        || request !== backgroundRequestRef.current
+        || filterRef.current !== requestedFilter
+        || itemsFilterRef.current !== requestedFilter
+      ) {
+        return
+      }
+      backgroundLandedSeqRef.current += 1
+      setItems(data.notifications)
+      setNextCursor(data.nextCursor)
+      setHasMore(data.hasMore)
+      hasPaginationBoundaryRef.current = true
+      setLoadError(null)
+      setLoading(false)
+    } catch {
+      // Cached support rows stay pruned until the next successful refresh so revoked items never linger.
+    }
+  }, [refreshNotificationUnread])
+
+  const handleAllVisibleInvalidation = useCallback(() => {
+    const activeFilter = filterRef.current
+    const hasSupportRows =
+      activeFilter === 'support'
+      || (activeFilter === 'all' && itemsRef.current.some((n) => n.category === 'support'))
+    if (hasSupportRows) {
+      void reloadAuthoritativeSupportAccess()
+      return
+    }
+    void reloadFirstPageBackground()
+  }, [reloadAuthoritativeSupportAccess, reloadFirstPageBackground])
+
   useNotificationInvalidation('notifications', reloadFirstPageBackground)
-  useNotificationInvalidation('all.visible', reloadFirstPageBackground)
+  useNotificationInvalidation('notifications.cs_access', reloadAuthoritativeSupportAccess)
+  useNotificationInvalidation('all.visible', handleAllVisibleInvalidation)
 
   function changeFilter(next: FilterTab) {
     if (next === filter) return
@@ -258,6 +315,10 @@ export default function NotificationsPage() {
         idx: originIdx,
       })
     } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 404 && item.category === 'support') {
+        void reloadAuthoritativeSupportAccess()
+      }
       if (stillOwnsNavigation()) {
         showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
       }

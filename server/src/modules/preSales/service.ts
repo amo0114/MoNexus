@@ -1271,6 +1271,12 @@ export async function closePreSalesByBuyer(buyerUserId: number, conversationNo: 
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastHandledByUserId:
+          conv.receptionStatus === 'human_active' && conv.claimedByUserId !== null
+            ? conv.claimedByUserId
+            : conv.lastHandledByUserId,
+        lastHandledStaffId: conv.lastHandledStaffId,
+        claimEpoch: { increment: 1 },
         lastActivityAt: dbNow,
         version: { increment: 1 },
       },

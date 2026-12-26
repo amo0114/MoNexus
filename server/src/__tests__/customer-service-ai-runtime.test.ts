@@ -620,6 +620,11 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
     })
     expect(await prisma.customerServiceAiTask.count({ where: { conversationId: conv.id } })).toBe(0)
 
+    // Multi-CS P1: activate staff duty & enable shared-read for multi-staff conflict/replay assertions
+    await api.put('/api/merchant-support/duty-status').set(staffA.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.put('/api/merchant-support/duty-status').set(staffB.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.put('/api/merchant-support/settings/shared-read').set(shop.owner.h).send({ enabled: true }).expect(200)
+
     // Pre-sales multi-staff claim / reply / P1-02 replay / owner takeover / release:
     await api.post(`/api/merchant-support/pre-sales/${convNo}/claim`).set(staffA.h).expect(200)
     await api.post(`/api/merchant-support/pre-sales/${convNo}/claim`).set(staffB.h).expect(409)

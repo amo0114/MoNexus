@@ -1,29 +1,39 @@
 /**
- * SPEC-NOTIFY-001 notification inbox service (list / unread / mark read).
+ * SPEC-NOTIFY-001 notification inbox service (list / unread / mark read / realtime envelope).
  * NTF-09: callers may only access rows where recipientUserId = me.
+ *
+ * Multi-CS P1 (P1-02 / R2-P1-01):
+ * - Classifies `category='support'` notifications by explicit business direction
+ *   (`REQUESTER_SUPPORT_NOTIFICATION_EVENTS`, `OWNER_ONLY_CS_NOTIFICATION_EVENTS`,
+ *   `MERCHANT_AFTER_SALES_NOTIFICATION_EVENTS`, `MERCHANT_PRE_SALES_NOTIFICATION_EVENTS`).
+ * - Preserves merchant-initiated platform ticket notifications (`support.replied_requester`,
+ *   `support.resolved_requester`) as requester notifications.
+ * - Filters merchant CS workbench notifications live against `SupportTicket`/`PreSalesConversation`,
+ *   `MerchantCsConfig.staffSharedReadEnabled`, and `MerchantStaff.id` dual tenure anchors
+ *   (`assigneeStaffId` / `lastHandledStaffId`) across list, archive, unread-count, markAsRead,
+ *   markAllAsRead, and SSE `getRealtimeEnvelope`, without importing `support` or `preSales` (AG-05).
  */
 
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
+import {
+  classifySupportNotificationDirection,
+  evaluateAfterSalesAccess,
+  evaluatePreSalesAccess,
+  MERCHANT_AFTER_SALES_NOTIFICATION_EVENTS,
+  MERCHANT_PRE_SALES_NOTIFICATION_EVENTS,
+  REQUESTER_SUPPORT_NOTIFICATION_EVENTS,
+} from '../../lib/csAccessPolicy.js'
 import { prisma } from '../../lib/prisma.js'
 import { notFound } from '../../lib/httpError.js'
 import { buildNotificationEnvelope, type NotificationEnvelope } from './realtime/protocol.js'
 import { publishReadInvalidation } from './dispatcher.js'
 import { CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES } from './templates.js'
+
 export type ListNotificationsParams = {
   cursor?: number
   limit?: number
   status?: 'unread' | 'read' | 'archived'
   category?: string
-}
-
-/**
- * D-05：逻辑未过期条件（expiresAt 为空或**严格晚于** now，等于 now 视为
- * 已过期——与归档 cron 的 `lte` 判定同向）。unread-count / 列表各视图 /
- * markAllAsRead / 单条 markAsRead 都按它过滤，正确性不依赖归档 cron 的
- * 及时性；cron（expiryCron.ts）只负责把存储状态最终收敛为 archived。
- */
-function notExpired(now: Date): Prisma.NotificationWhereInput {
-  return { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }
 }
 
 /** 行级判断：该通知是否仍在逻辑有效期内。 */
@@ -57,7 +67,6 @@ function serializeNotification(row: {
     relatedOrderId: row.relatedOrderId,
     readAt: row.readAt ? row.readAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
-    // payload is optional in list responses; keep for clients that need orderId
     payload: row.payload ?? null,
   }
 }
@@ -86,7 +95,7 @@ async function productImagesByOrder(rows: Array<{ relatedOrderId: number | null 
  * Local DB-only mirrors of account ban, merchant history.read capability, and
  * admin support permission checks so `notifications` stays strictly acyclic
  * under AG-05 (`orders → notifications`, so `notifications` must not import
- * `accountGovernance` / `merchantGovernance` / `adminAuthorization`).
+ * `accountGovernance` / `merchantGovernance` / `adminAuthorization` / `support`).
  */
 async function isUserBannedLive(userId: number): Promise<boolean> {
   const user = await prisma.user.findUnique({
@@ -126,24 +135,19 @@ async function hasAdminSupportPermissionLive(userId: number): Promise<boolean> {
   return auth.tier === 'super' || Boolean(grant)
 }
 
-/**
- * Resolve current live visibility scope for `category='support'` notifications.
- * Prevents revoked staff, banned owners, or admins who lost support permissions
- * from viewing sensitive support notifications in inbox/archive or receiving
- * SSE frames after revocation (E5). Suspended shops with an unbanned owner keep
- * `history.read`, so existing manual-support notifications remain visible.
- */
 const OWNER_ONLY_CS_EVENT_SET = new Set<string>(CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES)
 
-async function resolveSupportNotificationScope(userId: number): Promise<{
+type SupportNotificationScope = {
   banned: boolean
-  allowedMerchantIds: number[]
   ownedMerchantIds: number[]
+  staffMemberships: Array<{ merchantId: number; staffId: number }>
   canAdminSupport: boolean
-}> {
+}
+
+async function resolveSupportNotificationScope(userId: number): Promise<SupportNotificationScope> {
   const banned = await isUserBannedLive(userId)
   if (banned) {
-    return { banned: true, allowedMerchantIds: [], ownedMerchantIds: [], canAdminSupport: false }
+    return { banned: true, ownedMerchantIds: [], staffMemberships: [], canAdminSupport: false }
   }
 
   const [user, ownedMerchant, activeStaffRows] = await Promise.all([
@@ -155,6 +159,7 @@ async function resolveSupportNotificationScope(userId: number): Promise<{
     prisma.merchantStaff.findMany({
       where: { userId, status: 'active' },
       select: {
+        id: true,
         merchant: {
           select: { id: true, userId: true, status: true, user: { select: { role: true } } },
         },
@@ -162,33 +167,17 @@ async function resolveSupportNotificationScope(userId: number): Promise<{
     }),
   ])
 
-  const candidateMerchants = new Map<number, { id: number; userId: number; status: string; role: string }>()
-  if (ownedMerchant) {
-    candidateMerchants.set(ownedMerchant.id, {
-      id: ownedMerchant.id,
-      userId: ownedMerchant.userId,
-      status: ownedMerchant.status,
-      role: ownedMerchant.user.role,
-    })
-  }
-  for (const row of activeStaffRows) {
-    candidateMerchants.set(row.merchant.id, {
-      id: row.merchant.id,
-      userId: row.merchant.userId,
-      status: row.merchant.status,
-      role: row.merchant.user.role,
-    })
+  const ownedMerchantIds: number[] = []
+  if (ownedMerchant && hasMerchantHistoryRead(ownedMerchant.status, false, ownedMerchant.user.role)) {
+    ownedMerchantIds.push(ownedMerchant.id)
   }
 
-  const allowedMerchantIds: number[] = []
-  const ownedMerchantIds: number[] = []
-  for (const merchant of candidateMerchants.values()) {
-    const ownerBanned = merchant.userId === userId ? false : await isUserBannedLive(merchant.userId)
-    if (hasMerchantHistoryRead(merchant.status, ownerBanned, merchant.role)) {
-      allowedMerchantIds.push(merchant.id)
-      if (merchant.userId === userId) {
-        ownedMerchantIds.push(merchant.id)
-      }
+  const staffMemberships: Array<{ merchantId: number; staffId: number }> = []
+  for (const row of activeStaffRows) {
+    if (row.merchant.userId === userId) continue
+    const ownerBanned = await isUserBannedLive(row.merchant.userId)
+    if (hasMerchantHistoryRead(row.merchant.status, ownerBanned, row.merchant.user.role)) {
+      staffMemberships.push({ merchantId: row.merchant.id, staffId: row.id })
     }
   }
 
@@ -196,42 +185,88 @@ async function resolveSupportNotificationScope(userId: number): Promise<{
     ? await hasAdminSupportPermissionLive(userId)
     : false
 
-  return { banned: false, allowedMerchantIds, ownedMerchantIds, canAdminSupport }
+  return { banned: false, ownedMerchantIds, staffMemberships, canAdminSupport }
 }
 
-function buildSupportVisibilityFilter(scope: {
-  banned: boolean
-  allowedMerchantIds: number[]
-  ownedMerchantIds: number[]
-  canAdminSupport: boolean
-}): Prisma.NotificationWhereInput {
+/**
+ * Builds parameterized SQL visibility filter matching `csAccessPolicy.ts` live rules across
+ * list, archive, unread-count, markAsRead, and markAllAsRead (single-query, exact pagination).
+ */
+function buildSupportVisibilitySql(userId: number, scope: SupportNotificationScope): Prisma.Sql {
   if (scope.banned) {
-    return { category: { not: 'support' } }
+    return Prisma.sql`n."category" <> 'support'`
   }
-  const branches: Prisma.NotificationWhereInput[] = [
-    { category: { not: 'support' } },
-    { category: 'support', recipientRole: 'user' },
+
+  const requesterEvents = [...REQUESTER_SUPPORT_NOTIFICATION_EVENTS]
+  const afterSalesEvents = [...MERCHANT_AFTER_SALES_NOTIFICATION_EVENTS]
+  const preSalesEvents = [...MERCHANT_PRE_SALES_NOTIFICATION_EVENTS]
+
+  const branches: Prisma.Sql[] = [
+    Prisma.sql`n."category" <> 'support'`,
+    // Requester-side notifications (including merchant-initiated platform tickets!)
+    Prisma.sql`(n."category" = 'support' AND (n."recipientRole" = 'user' OR n."eventType" = ANY(${requesterEvents}::text[])))`,
   ]
-  if (scope.allowedMerchantIds.length > 0) {
-    branches.push({
-      category: 'support',
-      recipientRole: 'merchant',
-      eventType: { notIn: [...CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES] },
-      relatedMerchantId: { in: scope.allowedMerchantIds },
-    })
-  }
-  if (scope.ownedMerchantIds.length > 0) {
-    branches.push({
-      category: 'support',
-      recipientRole: 'merchant',
-      eventType: { in: [...CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES] },
-      relatedMerchantId: { in: scope.ownedMerchantIds },
-    })
-  }
+
   if (scope.canAdminSupport) {
-    branches.push({ category: 'support', recipientRole: 'admin' })
+    branches.push(Prisma.sql`(n."category" = 'support' AND n."recipientRole" = 'admin')`)
   }
-  return { OR: branches }
+
+  if (scope.ownedMerchantIds.length > 0) {
+    // Live owner with history.read sees all shop merchant notifications (CS workbench, owner-only alerts, legacy notices)
+    branches.push(
+      Prisma.sql`(n."category" = 'support' AND n."recipientRole" = 'merchant' AND n."relatedMerchantId" = ANY(${scope.ownedMerchantIds}::int4[]))`,
+    )
+  }
+
+  for (const membership of scope.staffMemberships) {
+    // Active staff: after-sales workbench notifications live-checked against SupportTicket + MerchantCsConfig + staffId tenure
+    branches.push(Prisma.sql`(
+      n."category" = 'support'
+      AND n."recipientRole" = 'merchant'
+      AND n."relatedMerchantId" = ${membership.merchantId}
+      AND n."eventType" = ANY(${afterSalesEvents}::text[])
+      AND EXISTS (
+        SELECT 1
+        FROM "SupportTicket" t
+        LEFT JOIN "MerchantCsConfig" cfg ON cfg."merchantId" = t."merchantId"
+        WHERE t."channel" = 'merchant'
+          AND t."merchantId" = ${membership.merchantId}
+          AND t."ticketNo" = n."payload"->>'ticketNo'
+          AND t."requesterUserId" <> ${userId}
+          AND (
+            COALESCE(cfg."staffSharedReadEnabled", false) = true
+            OR (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${userId})
+            OR (t."assigneeUserId" = ${userId} AND t."assigneeStaffId" = ${membership.staffId})
+            OR (t."status" IN ('resolved', 'closed') AND t."lastHandledByUserId" = ${userId} AND t."lastHandledStaffId" = ${membership.staffId})
+            OR (t."status" IN ('open', 'waiting_requester') AND (t."receptionStatus" <> 'human_active' OR t."claimedByUserId" IS NULL))
+          )
+      )
+    )`)
+
+    // Active staff: pre-sales workbench notifications live-checked against PreSalesConversation + MerchantCsConfig + staffId tenure
+    branches.push(Prisma.sql`(
+      n."category" = 'support'
+      AND n."recipientRole" = 'merchant'
+      AND n."relatedMerchantId" = ${membership.merchantId}
+      AND n."eventType" = ANY(${preSalesEvents}::text[])
+      AND EXISTS (
+        SELECT 1
+        FROM "PreSalesConversation" c
+        LEFT JOIN "MerchantCsConfig" cfg ON cfg."merchantId" = c."merchantId"
+        WHERE c."merchantId" = ${membership.merchantId}
+          AND c."conversationNo" = n."payload"->>'conversationNo'
+          AND c."buyerUserId" <> ${userId}
+          AND (
+            COALESCE(cfg."staffSharedReadEnabled", false) = true
+            OR (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${userId})
+            OR (c."status" = 'closed' AND c."lastHandledByUserId" = ${userId} AND c."lastHandledStaffId" = ${membership.staffId})
+            OR (c."status" IN ('open', 'grace') AND (c."receptionStatus" <> 'human_active' OR c."claimedByUserId" IS NULL))
+          )
+      )
+    )`)
+  }
+
+  return Prisma.sql`(${Prisma.join(branches, ' OR ')})`
 }
 
 async function canReceiveSupportRealtimeNotification(
@@ -239,83 +274,157 @@ async function canReceiveSupportRealtimeNotification(
   recipientRole: string,
   relatedMerchantId: number | null,
   eventType: string,
+  ticketNo: string | null,
+  conversationNo: string | null,
 ): Promise<boolean> {
   if (await isUserBannedLive(recipientUserId)) return false
-  if (recipientRole === 'user') return true
-  if (recipientRole === 'merchant') {
-    if (relatedMerchantId == null) return false
-    const merchant = await prisma.merchant.findUnique({
-      where: { id: relatedMerchantId },
-      select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+
+  const direction = classifySupportNotificationDirection(eventType, recipientRole)
+  if (direction === 'requester') return true
+  if (direction === 'admin') return hasAdminSupportPermissionLive(recipientUserId)
+
+  if (relatedMerchantId == null) return false
+  const merchant = await prisma.merchant.findUnique({
+    where: { id: relatedMerchantId },
+    select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+  })
+  if (!merchant) return false
+
+  const isOwner = merchant.userId === recipientUserId
+  if (direction === 'owner_only_cs' || direction === 'unknown_merchant') {
+    if (!isOwner) return false
+    return hasMerchantHistoryRead(merchant.status, false, merchant.user.role)
+  }
+
+  const ownerBanned = isOwner ? false : await isUserBannedLive(merchant.userId)
+  if (!hasMerchantHistoryRead(merchant.status, ownerBanned, merchant.user.role)) return false
+  if (isOwner) return true
+
+  // Active staff live check using exact `csAccessPolicy.ts` evaluator
+  const activeStaff = await prisma.merchantStaff.findFirst({
+    where: { merchantId: merchant.id, userId: recipientUserId, status: 'active' },
+    select: { id: true },
+  })
+  if (!activeStaff) return false
+
+  const actor = {
+    userId: recipientUserId,
+    merchantId: merchant.id,
+    memberRole: 'staff' as const,
+    staffId: activeStaff.id,
+    canRead: true,
+    canWrite: false,
+  }
+  const configRow = await prisma.merchantCsConfig.findUnique({
+    where: { merchantId: merchant.id },
+    select: { staffSharedReadEnabled: true },
+  })
+  const sharedReadEnabled = configRow?.staffSharedReadEnabled ?? false
+
+  if (direction === 'merchant_after_sales') {
+    if (!ticketNo) return false
+    const ticket = await prisma.supportTicket.findUnique({
+      where: { ticketNo },
+      select: {
+        channel: true,
+        merchantId: true,
+        requesterUserId: true,
+        status: true,
+        escalatedAt: true,
+        assigneeUserId: true,
+        assigneeStaffId: true,
+        assignmentEpoch: true,
+        receptionStatus: true,
+        claimedByUserId: true,
+        lastHandledByUserId: true,
+        lastHandledStaffId: true,
+        claimEpoch: true,
+      },
     })
-    if (!merchant) return false
-    // Owner-only CS quota/burn alerts: strictly verify live `Merchant.userId === recipientUserId`
-    // (never visible to ordinary staff or after ownership transfer / demotion).
-    if (OWNER_ONLY_CS_EVENT_SET.has(eventType)) {
-      if (merchant.userId !== recipientUserId) return false
-      return hasMerchantHistoryRead(merchant.status, false, merchant.user.role)
-    }
-    const isMember = merchant.userId === recipientUserId
-      || Boolean(await prisma.merchantStaff.findFirst({
-        where: { merchantId: merchant.id, userId: recipientUserId, status: 'active' },
-        select: { id: true },
-      }))
-    if (!isMember) return false
-    const ownerBanned = merchant.userId === recipientUserId ? false : await isUserBannedLive(merchant.userId)
-    return hasMerchantHistoryRead(merchant.status, ownerBanned, merchant.user.role)
+    if (!ticket) return false
+    return evaluateAfterSalesAccess(actor, ticket, { sharedReadEnabled }).canDiscover
   }
-  if (recipientRole === 'admin') {
-    return hasAdminSupportPermissionLive(recipientUserId)
+
+  if (direction === 'merchant_pre_sales') {
+    if (!conversationNo) return false
+    const conv = await prisma.preSalesConversation.findUnique({
+      where: { conversationNo },
+      select: {
+        merchantId: true,
+        buyerUserId: true,
+        status: true,
+        receptionStatus: true,
+        claimedByUserId: true,
+        lastHandledByUserId: true,
+        lastHandledStaffId: true,
+        claimEpoch: true,
+      },
+    })
+    if (!conv) return false
+    return evaluatePreSalesAccess(actor, conv, { sharedReadEnabled }).canDiscover
   }
+
   return false
+}
+
+type NotificationQueryRow = {
+  id: number
+  eventType: string
+  category: string
+  title: string
+  body: string
+  level: string
+  status: string
+  deeplink: string
+  relatedOrderId: number | null
+  readAt: Date | null
+  createdAt: Date
+  payload: Prisma.JsonValue | null
 }
 
 export async function listNotifications(userId: number, params: ListNotificationsParams = {}) {
   const limit = params.limit ?? 20
+  const now = new Date()
   const supportScope = await resolveSupportNotificationScope(userId)
-  const filters: Prisma.NotificationWhereInput[] = [
-    { recipientUserId: userId },
-    buildSupportVisibilityFilter(supportScope),
+
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`n."recipientUserId" = ${userId}`,
+    buildSupportVisibilitySql(userId, supportScope),
   ]
+
   if (params.status) {
-    // D-05 复审：unread / read 视图同样立即排除逻辑过期行——只有显式
-    // status=archived 历史查询允许跨时间读取归档行。
-    filters.push({ status: params.status })
+    conditions.push(Prisma.sql`n."status" = ${params.status}`)
     if (params.status !== 'archived') {
-      filters.push(notExpired(new Date()))
+      conditions.push(Prisma.sql`(n."expiresAt" IS NULL OR n."expiresAt" > ${now})`)
     }
   } else {
-    // 默认视图排除 archived 与逻辑已过期行（D-05）。
-    filters.push({ status: { not: 'archived' } }, notExpired(new Date()))
+    conditions.push(Prisma.sql`n."status" <> 'archived'`)
+    conditions.push(Prisma.sql`(n."expiresAt" IS NULL OR n."expiresAt" > ${now})`)
   }
-  if (params.category) filters.push({ category: params.category })
+  if (params.category) {
+    conditions.push(Prisma.sql`n."category" = ${params.category}`)
+  }
   if (params.cursor != null) {
-    filters.push({ id: { lt: params.cursor } })
+    conditions.push(Prisma.sql`n."id" < ${params.cursor}`)
   }
-  const where: Prisma.NotificationWhereInput = { AND: filters }
 
-  const rows = await prisma.notification.findMany({
-    where,
-    orderBy: { id: 'desc' },
-    take: limit + 1,
-    select: {
-      id: true,
-      eventType: true,
-      category: true,
-      title: true,
-      body: true,
-      level: true,
-      status: true,
-      deeplink: true,
-      relatedOrderId: true,
-      readAt: true,
-      createdAt: true,
-      payload: true,
-    },
-  })
+  const rows = await prisma.$queryRaw<NotificationQueryRow[]>`
+    SELECT n."id", n."eventType", n."category", n."title", n."body", n."level", n."status",
+           n."deeplink", n."relatedOrderId", n."readAt", n."createdAt", n."payload"
+    FROM "Notification" n
+    WHERE ${Prisma.join(conditions, ' AND ')}
+    ORDER BY n."id" DESC
+    LIMIT ${limit + 1}
+  `
 
-  const hasMore = rows.length > limit
-  const page = hasMore ? rows.slice(0, limit) : rows
+  const normalized = rows.map((row) => ({
+    ...row,
+    id: Number(row.id),
+    relatedOrderId: row.relatedOrderId == null ? null : Number(row.relatedOrderId),
+  }))
+
+  const hasMore = normalized.length > limit
+  const page = hasMore ? normalized.slice(0, limit) : normalized
   const nextCursor = hasMore ? page[page.length - 1]!.id : null
   const images = await productImagesByOrder(page)
 
@@ -330,50 +439,44 @@ export async function listNotifications(userId: number, params: ListNotification
 }
 
 export async function getUnreadCount(userId: number): Promise<{ count: number }> {
+  const now = new Date()
   const supportScope = await resolveSupportNotificationScope(userId)
-  const count = await prisma.notification.count({
-    // D-05：立即排除逻辑已过期行；E5：同步过滤已失权的 support 通知。
-    where: {
-      AND: [
-        { recipientUserId: userId, status: 'unread' },
-        notExpired(new Date()),
-        buildSupportVisibilityFilter(supportScope),
-      ],
-    },
-  })
-  return { count }
+  const visibilitySql = buildSupportVisibilitySql(userId, supportScope)
+  const rows = await prisma.$queryRaw<Array<{ count: bigint }>>`
+    SELECT COUNT(*)::bigint AS "count"
+    FROM "Notification" n
+    WHERE n."recipientUserId" = ${userId}
+      AND n."status" = 'unread'
+      AND (n."expiresAt" IS NULL OR n."expiresAt" > ${now})
+      AND ${visibilitySql}
+  `
+  return { count: Number(rows[0]?.count ?? 0) }
 }
 
 export async function markAsRead(userId: number, notificationId: number) {
   const supportScope = await resolveSupportNotificationScope(userId)
-  const existing = await prisma.notification.findFirst({
-    where: {
-      AND: [
-        { id: notificationId, recipientUserId: userId },
-        buildSupportVisibilityFilter(supportScope),
-      ],
-    },
-    select: {
-      id: true,
-      status: true,
-      readAt: true,
-      expiresAt: true,
-      eventType: true,
-      category: true,
-      title: true,
-      body: true,
-      level: true,
-      deeplink: true,
-      relatedOrderId: true,
-      createdAt: true,
-      payload: true,
-    },
-  })
+  const visibilitySql = buildSupportVisibilitySql(userId, supportScope)
+  const found = await prisma.$queryRaw<
+    Array<{
+      id: number
+      status: string
+      readAt: Date | null
+      expiresAt: Date | null
+    }>
+  >`
+    SELECT n."id", n."status", n."readAt", n."expiresAt"
+    FROM "Notification" n
+    WHERE n."id" = ${notificationId}
+      AND n."recipientUserId" = ${userId}
+      AND ${visibilitySql}
+    LIMIT 1
+  `
+  const existing = found[0]
   if (!existing) throw notFound('通知不存在')
 
   if (existing.status === 'read' || existing.status === 'archived') {
     return {
-      id: existing.id,
+      id: Number(existing.id),
       status: existing.status,
       readAt: existing.readAt ? existing.readAt.toISOString() : null,
     }
@@ -381,8 +484,7 @@ export async function markAsRead(userId: number, notificationId: number) {
 
   const now = new Date()
 
-  // D-05 复审：逻辑已过期的未读行不能被改成 read——原子收敛为 archived
-  // （与归档 cron 同一朝向，绝不复活），并按实际状态返回。
+  // D-05: logically expired unread row converges atomically to archived rather than read.
   if (!isNotExpired(existing, now)) {
     await prisma.notification.updateMany({
       where: { id: notificationId, recipientUserId: userId, status: 'unread', expiresAt: { lte: now } },
@@ -401,13 +503,15 @@ export async function markAsRead(userId: number, notificationId: number) {
   }
 
   const updated = await prisma.notification.updateMany({
-    // 过期判定进入原子条件：行在本函数运行期间到期时这里落空，走下方
-    // 回读路径返回实际状态（不得把已到期行改成 read）。
-    where: { id: notificationId, recipientUserId: userId, status: 'unread', ...notExpired(now) },
+    where: {
+      id: notificationId,
+      recipientUserId: userId,
+      status: 'unread',
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
     data: { status: 'read', readAt: now },
   })
 
-  // Concurrent mark-as-read: treat as already read (idempotent 200).
   if (updated.count === 0) {
     const again = await prisma.notification.findFirst({
       where: { id: notificationId, recipientUserId: userId },
@@ -421,11 +525,10 @@ export async function markAsRead(userId: number, notificationId: number) {
     }
   }
 
-  // PR-5：提示同用户的其他连接刷新未读数（best-effort，失败不影响本操作）。
   await publishReadInvalidation(userId)
 
   return {
-    id: existing.id,
+    id: Number(existing.id),
     status: 'read' as const,
     readAt: now.toISOString(),
   }
@@ -434,36 +537,27 @@ export async function markAsRead(userId: number, notificationId: number) {
 export async function markAllAsRead(userId: number): Promise<{ updated: number }> {
   const now = new Date()
   const supportScope = await resolveSupportNotificationScope(userId)
-  const result = await prisma.notification.updateMany({
-    // D-05 + P2-02：过期未读行与无权查看的 support/店主专属告警行均不参与批量已读，
-    // 防止原店主换主或降级 staff 后篡改已不可见告警或通过 updated 数量推断存在性。
-    where: {
-      AND: [
-        { recipientUserId: userId, status: 'unread' },
-        notExpired(now),
-        buildSupportVisibilityFilter(supportScope),
-      ],
-    },
-    data: { status: 'read', readAt: now },
-  })
-  if (result.count > 0) {
-    // PR-5：提示同用户的其他连接刷新未读数（best-effort）。
+  const visibilitySql = buildSupportVisibilitySql(userId, supportScope)
+  const updatedCount = await prisma.$executeRaw`
+    UPDATE "Notification" n
+    SET "status" = 'read', "readAt" = ${now}
+    WHERE n."recipientUserId" = ${userId}
+      AND n."status" = 'unread'
+      AND (n."expiresAt" IS NULL OR n."expiresAt" > ${now})
+      AND ${visibilitySql}
+  `
+  if (updatedCount > 0) {
     await publishReadInvalidation(userId)
   }
-  return { updated: result.count }
+  return { updated: Number(updatedCount) }
 }
 
 /**
- * SPEC-NOTIFY-RT-001 (T-BE-003): safe realtime envelope projection.
- *
- * Explicit column allowlist only — the full Json `payload` (and dedupeKey /
- * recipientUserId) is never returned. deliveryMode / deliveryKind are pulled
- * out as JSON sub-values and re-validated by buildNotificationEnvelope (second
- * sanitization pass). Invalid rows return null (wait for REST convergence).
+ * SPEC-NOTIFY-RT-001 (T-BE-003): safe realtime envelope projection with live conversation-level auth.
  */
 export async function getRealtimeEnvelope(
   notificationId: number,
-  recipientUserId: number
+  recipientUserId: number,
 ): Promise<NotificationEnvelope | null> {
   type ProjectionRow = {
     id: number
@@ -479,11 +573,15 @@ export async function getRealtimeEnvelope(
     createdAt: Date
     deliveryMode: string | null
     deliveryKind: string | null
+    ticketNo: string | null
+    conversationNo: string | null
   }
   const rows = await prisma.$queryRaw<ProjectionRow[]>`
     SELECT id, "recipientRole", "relatedMerchantId", "eventType", category, title, body, level, deeplink, "relatedOrderId", "createdAt",
            payload->>'deliveryMode' AS "deliveryMode",
-           payload->>'deliveryKind' AS "deliveryKind"
+           payload->>'deliveryKind' AS "deliveryKind",
+           payload->>'ticketNo' AS "ticketNo",
+           payload->>'conversationNo' AS "conversationNo"
     FROM "Notification"
     WHERE id = ${notificationId} AND "recipientUserId" = ${recipientUserId}
     LIMIT 1
@@ -491,13 +589,14 @@ export async function getRealtimeEnvelope(
   const row = rows[0]
   if (!row) return null
 
-  // E5 + M3b owner-only CS alert live re-authorization & minimal redacted SSE projection.
   if (row.category === 'support') {
     const allowed = await canReceiveSupportRealtimeNotification(
       recipientUserId,
       row.recipientRole,
       row.relatedMerchantId == null ? null : Number(row.relatedMerchantId),
       row.eventType,
+      row.ticketNo,
+      row.conversationNo,
     )
     if (!allowed) return null
 

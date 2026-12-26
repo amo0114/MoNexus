@@ -241,4 +241,70 @@ describe('NotificationsPage loading, error and append recovery', () => {
       category: 'order',
     })
   })
+
+  it('Multi-CS P1 (R2-P1-02): purges cached support notifications immediately on notifications.cs_access, discards late append/background responses, and preserves merge for ordinary notifications', async () => {
+    const makeSupportNotif = (id: number, title: string): Notification => ({
+      ...makeNotification(id, title),
+      category: 'support',
+      eventType: 'support.conversation_created_merchant',
+      deeplink: '/merchant-support?ticket=T-REVOKED-1',
+    })
+    let resolveLateAppend!: (v: unknown) => void
+    mocks.getNotifications
+      .mockResolvedValueOnce({
+        notifications: [makeSupportNotif(1, '待认领售后通知'), makeNotification(2, '普通系统通知')],
+        nextCursor: 2,
+        hasMore: true,
+      })
+      .mockReturnValueOnce(new Promise((resolve) => { resolveLateAppend = resolve }))
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(2, '普通系统通知')],
+        nextCursor: null,
+        hasMore: false,
+      })
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(3, '新订单通知')],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('notification-item-1')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-2')).toBeInTheDocument()
+
+    // Start a load-more request that will arrive AFTER CS access revocation
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+
+    // Colleague claims conversation / owner disables shared-read -> notifications.cs_access fires
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications.cs_access')?.()
+    })
+
+    // Revoked support notification #1 MUST NOT survive via mergeNotificationFirstPage
+    expect(screen.queryByTestId('notification-item-1')).not.toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-2')).toBeInTheDocument()
+    expect(mocks.refreshNotificationUnread).toHaveBeenCalled()
+
+    // Late page-2 append resolving with another revoked support notification MUST be discarded
+    await act(async () => {
+      resolveLateAppend({
+        notifications: [makeSupportNotif(99, '迟到第二页失权通知')],
+        nextCursor: null,
+        hasMore: false,
+      })
+    })
+    expect(screen.queryByTestId('notification-item-99')).not.toBeInTheDocument()
+
+    // Ordinary `notifications` event still uses mergeNotificationFirstPage preserving existing item #2
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications')?.()
+    })
+    expect(await screen.findByTestId('notification-item-3')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-2')).toBeInTheDocument()
+  })
 })

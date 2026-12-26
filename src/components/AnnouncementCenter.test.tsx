@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRouter } from 'react-router-dom'
 import AnnouncementCenter from './AnnouncementCenter'
 import type { PublicAnnouncement } from '../types/admin'
 import { useAppStore } from '../stores/appStore'
+import { getInvalidationScheduler } from '../realtime/runtime'
 
 const { getNotifications, markNotificationRead } = vi.hoisted(() => ({
   getNotifications: vi.fn(),
@@ -155,5 +156,111 @@ describe('AnnouncementCenter Tab Prioritization (NTF-11)', () => {
     const emptyMessages = await screen.findByTestId('notification-center-messages-empty')
     expect(within(emptyMessages).getByText('暂无消息')).toBeInTheDocument()
     expect(within(emptyMessages).getByTestId('ui-spot-icon-empty-notifications')).toBeInTheDocument()
+  })
+
+  it('Multi-CS P1 (R2-P1-02): purges cached support rows on notifications.cs_access and ignores out-of-order stale preview responses', async () => {
+    useAppStore.setState({ notificationUnreadCount: 2 })
+    let resolveStalePreview!: (v: unknown) => void
+    getNotifications
+      .mockResolvedValueOnce({
+        notifications: [
+          {
+            id: 601,
+            category: 'support',
+            eventType: 'support.conversation_created_merchant',
+            title: '失权客服工单通知',
+            body: '工单 #T-REVOKED',
+            deeplink: '/merchant-support?ticket=T-REVOKED',
+            status: 'unread',
+            createdAt: new Date().toISOString(),
+            readAt: null,
+          },
+          {
+            id: 602,
+            category: 'order',
+            eventType: 'order.delivered_buyer',
+            title: '普通订单通知',
+            body: '订单已交付',
+            deeplink: '/orders',
+            status: 'unread',
+            createdAt: new Date().toISOString(),
+            readAt: null,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      })
+      // Ordinary notifications fetch starts, hangs
+      .mockReturnValueOnce(new Promise((resolve) => { resolveStalePreview = resolve }))
+      // Authoritative CS access reload resolves cleanly without #601
+      .mockResolvedValueOnce({
+        notifications: [
+          {
+            id: 602,
+            category: 'order',
+            eventType: 'order.delivered_buyer',
+            title: '普通订单通知',
+            body: '订单已交付',
+            deeplink: '/orders',
+            status: 'unread',
+            createdAt: new Date().toISOString(),
+            readAt: null,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <BrowserRouter>
+        <AnnouncementCenter
+          open={true}
+          onOpenChange={vi.fn()}
+          items={[sampleAnnouncement]}
+          unreadCount={0}
+          onMarkRead={vi.fn().mockResolvedValue(undefined)}
+          onAcknowledge={vi.fn().mockResolvedValue(undefined)}
+        />
+      </BrowserRouter>,
+    )
+
+    expect(await screen.findByText('失权客服工单通知')).toBeInTheDocument()
+    expect(screen.getByText('普通订单通知')).toBeInTheDocument()
+
+    // Start an ordinary reload that stalls
+    await act(async () => {
+      getInvalidationScheduler().publishNow('notifications')
+    })
+    // Now CS access revocation fires and resolves authoritatively
+    await act(async () => {
+      getInvalidationScheduler().publishNow('notifications.cs_access')
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByText('失权客服工单通知')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('普通订单通知')).toBeInTheDocument()
+
+    // Late stale preview resolving with the old revoked support item MUST be ignored
+    await act(async () => {
+      resolveStalePreview({
+        notifications: [
+          {
+            id: 601,
+            category: 'support',
+            eventType: 'support.conversation_created_merchant',
+            title: '失权客服工单通知',
+            body: '工单 #T-REVOKED',
+            deeplink: '/merchant-support?ticket=T-REVOKED',
+            status: 'unread',
+            createdAt: new Date().toISOString(),
+            readAt: null,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      })
+    })
+    expect(screen.queryByText('失权客服工单通知')).not.toBeInTheDocument()
   })
 })

@@ -3,6 +3,34 @@ export type RequesterRole = 'user' | 'merchant'
 export type AppealOutcome = 'upheld' | 'released'
 export type ReceptionStatus = 'unclaimed' | 'ai_replied' | 'waiting_human' | 'human_active'
 export type SenderType = 'human' | 'ai' | 'system'
+export type CsDutyStatus = 'active' | 'paused' | 'offline'
+
+export type ViewerAccessMode =
+  | 'owner_handler'
+  | 'owner_supervision'
+  | 'handler'
+  | 'assignee'
+  | 'terminal_handler'
+  | 'shared_readonly'
+  | 'claimable'
+  | 'hidden'
+
+export interface ViewerAccess {
+  mode: ViewerAccessMode
+  sharedReadEnabled: boolean
+  canReadFullText: boolean
+  canReplyPublic: boolean
+  canPostInternalNote: boolean
+  canClaim: boolean
+  canTakeover: boolean
+  canRelease: boolean
+  canAssign: boolean
+  canResolve: boolean
+  canClose: boolean
+  canEscalate: boolean
+  canEmitPublicReceipt: boolean
+  publicReceiptEpoch: string | null
+}
 
 export interface TicketAttachment {
   id: number
@@ -247,6 +275,7 @@ export interface MemberTicketSummary {
   claimedAt?: string | null
   claimExpiresAt?: string | null
   unreadCount?: number
+  viewerAccess?: ViewerAccess
 }
 
 export interface MemberMessage {
@@ -265,15 +294,33 @@ export interface MemberMessage {
 }
 
 export interface MemberTicket extends MemberTicketSummary {
+  accessState?: 'full'
   receiptEffectiveAt?: string | null
   messages: MemberMessage[]
 }
+
+export interface RedactedAfterActionTicket {
+  accessState: 'redacted_after_action'
+  action: 'released' | 'reassigned' | 'resolved' | 'closed' | 'escalated'
+  ticketNo: string
+  status: TicketStatus
+  receptionStatus: ReceptionStatus
+  viewerAccess: ViewerAccess
+}
+
+export type MerchantTicketActionResponse = MemberTicket | RedactedAfterActionTicket
 
 export interface MerchantMemberSelf {
   merchantId: number
   merchantName: string
   memberRole: 'owner' | 'staff'
   canWrite: boolean
+  canManageTeamPolicy?: boolean
+  sharedReadEnabled?: boolean
+  dutyStatus?: CsDutyStatus
+  dutyStatusVersion?: number
+  dutyTenureKey?: string
+  dutyStatusUpdatedAt?: string | null
 }
 
 export interface AssignableMember {
@@ -281,6 +328,39 @@ export interface AssignableMember {
   nickname: string | null
   email: string | null
   role: 'owner' | 'staff'
+  dutyStatus?: CsDutyStatus
+  dutyStatusUpdatedAt?: string | null
+}
+
+export interface DutyStatusUpdateResult {
+  dutyStatus: CsDutyStatus
+  statusUpdatedAt: string | null
+  version: number
+  dutyTenureKey: string
+  releasedPreSalesCount: number
+  releasedAfterSalesCount: number
+}
+
+export interface MerchantCsPolicyAuditItem {
+  id: number
+  action: 'shared_read_toggled' | 'owner_takeover_pre_sales' | 'owner_takeover_after_sales' | string
+  previousMode: string | null
+  nextMode: string | null
+  targetRef: string | null
+  previousClaimant: { id: number; nickname: string | null } | null
+  nextClaimant: { id: number; nickname: string | null } | null
+  reasonCode: string
+  actor: { id: number; nickname: string | null }
+  createdAt: string
+}
+
+export interface MerchantCsTeamSettings {
+  sharedReadEnabled: boolean
+  updatedAt: string | null
+  updatedBy: { id: number; nickname: string | null } | null
+  canEnableSharedRead: boolean
+  recentAudits: MerchantCsPolicyAuditItem[]
+  changed?: boolean
 }
 
 export interface StaffOverview {
@@ -343,6 +423,7 @@ export interface PreSalesBuyerListItem {
   createdAt: string
   lastMessage?: PreSalesLastMessagePreview | null
   readByCounterparty?: boolean | null
+  viewerAccess?: ViewerAccess
 }
 
 export interface PreSalesBuyerMessage {
@@ -392,6 +473,7 @@ export interface PreSalesMerchantListItem {
   createdAt: string
   lastMessage?: PreSalesLastMessagePreview | null
   readByCounterparty?: boolean | null
+  viewerAccess?: ViewerAccess
 }
 
 export interface PreSalesMerchantMessage {
@@ -411,10 +493,22 @@ export interface PreSalesMerchantMessage {
 }
 
 export interface PreSalesMerchantDetail extends PreSalesMerchantListItem {
+  accessState?: 'full'
   buyerMessageEpoch: number
   receiptEffectiveAt?: string | null
   messages: PreSalesMerchantMessage[]
 }
+
+export interface RedactedAfterActionPreSales {
+  accessState: 'redacted_after_action'
+  action: 'released' | 'closed'
+  conversationNo: string
+  status: PreSalesStatus
+  receptionStatus: ReceptionStatus
+  viewerAccess: ViewerAccess
+}
+
+export type MerchantPreSalesActionResponse = PreSalesMerchantDetail | RedactedAfterActionPreSales
 
 export interface MerchantStaffCsSummary {
   merchantId: number

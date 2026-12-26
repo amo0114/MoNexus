@@ -364,6 +364,9 @@ export async function replyAsRequester(
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
+            lastHandledByUserId: null,
+            lastHandledStaffId: null,
+            claimEpoch: { increment: 1 },
             latestBuyerMessageId: message.id,
             buyerMessageEpoch: nextEpoch,
           }
@@ -470,6 +473,12 @@ async function closeByRequester(userId: number, ticketNo: string, mode: 'confirm
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastHandledByUserId:
+          locked.receptionStatus === 'human_active' && locked.claimedByUserId !== null
+            ? locked.claimedByUserId
+            : locked.lastHandledByUserId,
+        lastHandledStaffId: locked.lastHandledStaffId,
+        claimEpoch: { increment: 1 },
         clarifyConsecutive: 0,
       },
     })

@@ -291,6 +291,13 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
     const eventMsg = handoff.body.messages.find((m: { kind: string }) => m.kind === 'event')
     expect(eventMsg).toBeDefined()
 
+    // Multi-CS P1: activate staffA duty and claim convNo before replying / advancing public receipts.
+    await api.put('/api/merchant-support/duty-status').set(staffA.h).send({ dutyStatus: 'active' }).expect(200)
+    const claimPs = await api.post(`/api/merchant-support/pre-sales/${convNo}/claim`).set(staffA.h).expect(200)
+    const psEpoch = claimPs.body.viewerAccess.publicReceiptEpoch as string
+    expect(psEpoch).toBeTruthy()
+    await api.put('/api/merchant-support/settings/shared-read').set(shop.h).send({ enabled: true }).expect(200)
+
     const mReply = await api
       .post(`/api/merchant-support/pre-sales/${convNo}/messages`)
       .set(staffA.h)
@@ -400,7 +407,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
         const res = await api
           .post(`/api/merchant-support/pre-sales/${convNo}/read`)
           .set(staffA.h)
-          .send({ lastReadMessageId: Math.max(aiMsg.id, badId), publicReceiptMessageId: badId })
+          .send({ lastReadMessageId: Math.max(aiMsg.id, badId), publicReceiptMessageId: badId, publicReceiptEpoch: psEpoch })
           .expect(200)
         expect(res.body.publicReceiptMessageId).toBeNull()
       }
@@ -413,7 +420,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const r2 = await api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staffA.h)
-        .send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg1Id })
+        .send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg1Id, publicReceiptEpoch: psEpoch })
         .expect(200)
       expect(r2.body.publicReceiptMessageId).toBe(msg1Id)
       events = await listener.flush()
@@ -430,14 +437,14 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       expect(buyerDelta.body.peerReadReceipt).toEqual({ lastReadMessageId: msg1Id })
       expect(Object.keys(buyerDelta.body.peerReadReceipt)).toEqual(['lastReadMessageId'])
 
-      // 5) Concurrent 5-way multi-staff advance to msg2 -> settles at msg2 with strictly 1 buyer cs.sync.
+      // 5) Concurrent 5-way advance to msg2 by authorized claimant (plus bystander staffB/owner suppressed) -> strictly 1 buyer cs.sync.
       listener.clear()
       const concurrentResponses = await Promise.all([
-        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(shop.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id }),
-        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffA.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id }),
-        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffB.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id }),
-        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffA.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id }),
-        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(shop.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id }),
+        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffA.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id, publicReceiptEpoch: psEpoch }),
+        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffA.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id, publicReceiptEpoch: psEpoch }),
+        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffA.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id, publicReceiptEpoch: psEpoch }),
+        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffA.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id, publicReceiptEpoch: psEpoch }),
+        api.post(`/api/merchant-support/pre-sales/${convNo}/read`).set(staffA.h).send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id, publicReceiptEpoch: psEpoch }),
       ])
       for (const res of concurrentResponses) {
         expect(res.status).toBe(200)
@@ -446,14 +453,20 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       events = await listener.flush()
       expect(events.filter((p) => p === buyerSignal)).toHaveLength(1)
 
-      // 6) Regressive replay (msg1 < msg2) -> stays at msg2, 0 buyer sync.
+      // 6) Regressive replay (msg1 < msg2) -> stays at msg2, 0 buyer sync; bystander staffB returns null.
       listener.clear()
       const regressive = await api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
-        .set(staffB.h)
-        .send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg1Id })
+        .set(staffA.h)
+        .send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg1Id, publicReceiptEpoch: psEpoch })
         .expect(200)
       expect(regressive.body.publicReceiptMessageId).toBe(msg2Id)
+      const bystanderRead = await api
+        .post(`/api/merchant-support/pre-sales/${convNo}/read`)
+        .set(staffB.h)
+        .send({ lastReadMessageId: aiMsg.id, publicReceiptMessageId: msg2Id, publicReceiptEpoch: psEpoch })
+        .expect(200)
+      expect(bystanderRead.body.publicReceiptMessageId).toBeNull()
       events = await listener.flush()
       expect(events.filter((p) => p === buyerSignal)).toHaveLength(0)
 
@@ -496,7 +509,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const preRes = await api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staffA.h)
-        .send({ lastReadMessageId: exactCutoffMsg.id, publicReceiptMessageId: preCutoffMsg.id })
+        .send({ lastReadMessageId: exactCutoffMsg.id, publicReceiptMessageId: preCutoffMsg.id, publicReceiptEpoch: psEpoch })
         .expect(200)
       expect(preRes.body.publicReceiptMessageId).toBeNull()
       events = await listener.flush()
@@ -520,7 +533,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const exactRes = await api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staffA.h)
-        .send({ lastReadMessageId: exactCutoffMsg.id, publicReceiptMessageId: exactCutoffMsg.id })
+        .send({ lastReadMessageId: exactCutoffMsg.id, publicReceiptMessageId: exactCutoffMsg.id, publicReceiptEpoch: psEpoch })
         .expect(200)
       expect(exactRes.body.publicReceiptMessageId).toBe(exactCutoffMsg.id)
       events = await listener.flush()
@@ -568,6 +581,13 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
     )
     expect(imgMsg).toBeDefined()
     const imgMsgId = imgMsg.id as number
+
+    // Multi-CS P1: activate staffA duty and claim ticketNo before internal notes / public replies / receipts.
+    await api.put('/api/merchant-support/duty-status').set(staffA.h).send({ dutyStatus: 'active' }).expect(200)
+    const claimAs = await api.post(`/api/merchant-support/tickets/${ticketNo}/claim`).set(staffA.h).expect(200)
+    const asEpoch = claimAs.body.viewerAccess.publicReceiptEpoch as string
+    expect(asEpoch).toBeTruthy()
+    expect(staffB.user.id).toBeGreaterThan(0)
 
     // Merchant internal note + merchant public reply.
     const noteRes = await api
@@ -676,7 +696,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
         const res = await api
           .post(`/api/merchant-support/tickets/${ticketNo}/read`)
           .set(staffA.h)
-          .send({ lastReadMessageId: Math.max(adminPublicId, badId), publicReceiptMessageId: badId })
+          .send({ lastReadMessageId: Math.max(adminPublicId, badId), publicReceiptMessageId: badId, publicReceiptEpoch: asEpoch })
           .expect(200)
         expect(res.body.publicReceiptMessageId).toBeNull()
       }
@@ -688,7 +708,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const r1 = await api
         .post(`/api/merchant-support/tickets/${ticketNo}/read`)
         .set(staffA.h)
-        .send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: msg1Id })
+        .send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: msg1Id, publicReceiptEpoch: asEpoch })
         .expect(200)
       expect(r1.body.publicReceiptMessageId).toBe(msg1Id)
       events = await listener.flush()
@@ -699,12 +719,12 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       expect(buyerDelta.body.peerReadReceipt).toEqual({ lastReadMessageId: msg1Id })
       expect(Object.keys(buyerDelta.body.peerReadReceipt)).toEqual(['lastReadMessageId'])
 
-      // Concurrent multi-staff advance to image-only buyer message imgMsgId -> strictly 1 buyer sync.
+      // Concurrent 3-way advance to image-only buyer message imgMsgId by authorized claimant -> strictly 1 buyer sync.
       listener.clear()
       const concurrent = await Promise.all([
-        api.post(`/api/merchant-support/tickets/${ticketNo}/read`).set(shop.h).send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: imgMsgId }),
-        api.post(`/api/merchant-support/tickets/${ticketNo}/read`).set(staffA.h).send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: imgMsgId }),
-        api.post(`/api/merchant-support/tickets/${ticketNo}/read`).set(staffB.h).send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: imgMsgId }),
+        api.post(`/api/merchant-support/tickets/${ticketNo}/read`).set(staffA.h).send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: imgMsgId, publicReceiptEpoch: asEpoch }),
+        api.post(`/api/merchant-support/tickets/${ticketNo}/read`).set(staffA.h).send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: imgMsgId, publicReceiptEpoch: asEpoch }),
+        api.post(`/api/merchant-support/tickets/${ticketNo}/read`).set(staffA.h).send({ lastReadMessageId: adminPublicId, publicReceiptMessageId: imgMsgId, publicReceiptEpoch: asEpoch }),
       ])
       for (const res of concurrent) {
         expect(res.status).toBe(200)
@@ -820,11 +840,13 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
           where: { conversationType: 'support', conversationId: aiTicketRow.id },
         }),
       ).toBeNull()
+      const aiClaim = await api.post(`/api/merchant-support/tickets/${aiTicketNo}/claim`).set(staffA.h).expect(200)
+      const aiEpoch = aiClaim.body.viewerAccess.publicReceiptEpoch as string
       listener.clear()
       const aiTargetRead = await api
         .post(`/api/merchant-support/tickets/${aiTicketNo}/read`)
         .set(staffA.h)
-        .send({ lastReadMessageId: publishedAiMsg.id, publicReceiptMessageId: publishedAiMsg.id })
+        .send({ lastReadMessageId: publishedAiMsg.id, publicReceiptMessageId: publishedAiMsg.id, publicReceiptEpoch: aiEpoch })
         .expect(200)
       expect(aiTargetRead.body.publicReceiptMessageId).toBeNull()
       events = await listener.flush()
@@ -902,16 +924,21 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       .expect(404)
     expect(await prisma.conversationReceiptState.count()).toBe(0)
 
-    // Staff advances receipt on psMsg1Id and asMsg1Id BEFORE removal.
+    // Staff activates duty, claims convNo & ticketNo, and advances receipt on psMsg1Id and asMsg1Id BEFORE removal.
+    await api.put('/api/merchant-support/duty-status').set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+    const psClaim = await api.post(`/api/merchant-support/pre-sales/${convNo}/claim`).set(staff.h).expect(200)
+    const asClaim = await api.post(`/api/merchant-support/tickets/${ticketNo}/claim`).set(staff.h).expect(200)
+    const psEpoch = psClaim.body.viewerAccess.publicReceiptEpoch as string
+    const asEpoch = asClaim.body.viewerAccess.publicReceiptEpoch as string
     await api
       .post(`/api/merchant-support/pre-sales/${convNo}/read`)
       .set(staff.h)
-      .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id })
+      .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id, publicReceiptEpoch: psEpoch })
       .expect(200)
     await api
       .post(`/api/merchant-support/tickets/${ticketNo}/read`)
       .set(staff.h)
-      .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+      .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id, publicReceiptEpoch: asEpoch })
       .expect(200)
 
     // Remove staff from Shop A -> staff gets 403 on subsequent /read, while already-committed receipts STAY intact.
@@ -1034,11 +1061,17 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
     const ticketNo = asRes.body.ticketNo as string
     const asMsg1Id = asRes.body.messages[0].id as number
 
-    // Seed an existing pre-sales receipt row at psMsg1Id so Direction 1 can hold a real FOR UPDATE lock on it.
+    // Activate staff duty and claim both conversations, then seed receipt row at psMsg1Id.
+    await api.put('/api/merchant-support/duty-status').set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+    const racePsClaim = await api.post(`/api/merchant-support/pre-sales/${convNo}/claim`).set(staff.h).expect(200)
+    const raceAsClaim = await api.post(`/api/merchant-support/tickets/${ticketNo}/claim`).set(staff.h).expect(200)
+    const racePsEpoch = racePsClaim.body.viewerAccess.publicReceiptEpoch as string
+    const raceAsEpoch = raceAsClaim.body.viewerAccess.publicReceiptEpoch as string
+
     await api
       .post(`/api/merchant-support/pre-sales/${convNo}/read`)
       .set(staff.h)
-      .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id })
+      .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id, publicReceiptEpoch: racePsEpoch })
       .expect(200)
     const convRow = await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: convNo } })
 
@@ -1068,7 +1101,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const merchantReadPromise = api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staff.h)
-        .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id })
+        .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id, publicReceiptEpoch: racePsEpoch })
         .then((res) => {
           merchantDone = true
           return res
@@ -1157,7 +1190,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const postDisableAs = await api
         .post(`/api/merchant-support/tickets/${ticketNo}/read`)
         .set(staff.h)
-        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id, publicReceiptEpoch: raceAsEpoch })
         .expect(200)
       expect(postDisableAs.body.publicReceiptMessageId).toBeNull()
       expect((await listener.flush(80)).filter((p) => p === buyerSignal)).toHaveLength(0)
@@ -1189,7 +1222,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const psConcurrent = api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staff.h)
-        .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id })
+        .send({ lastReadMessageId: psMsg2Id, publicReceiptMessageId: psMsg2Id, publicReceiptEpoch: racePsEpoch })
         .then((res) => {
           psDone = true
           return res
@@ -1197,7 +1230,7 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const asConcurrent = api
         .post(`/api/merchant-support/tickets/${ticketNo}/read`)
         .set(staff.h)
-        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id, publicReceiptEpoch: raceAsEpoch })
         .then((res) => {
           asDone = true
           return res
@@ -1276,6 +1309,13 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
     const ticketNo = asRes.body.ticketNo as string
     const asMsg1Id = asRes.body.messages[0].id as number
 
+    // Multi-CS P1: activate staff duty & claim both conversations before testing commit rollback
+    await api.put('/api/merchant-support/duty-status').set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+    const rbPsClaim = await api.post(`/api/merchant-support/pre-sales/${convNo}/claim`).set(staff.h).expect(200)
+    const rbAsClaim = await api.post(`/api/merchant-support/tickets/${ticketNo}/claim`).set(staff.h).expect(200)
+    const rbPsEpoch = rbPsClaim.body.viewerAccess.publicReceiptEpoch as string
+    const rbAsEpoch = rbAsClaim.body.viewerAccess.publicReceiptEpoch as string
+
     const readCounter = async (scope: string, trigger: string) => {
       const metric = await csSyncSignalsTotal.get()
       return metric.values.find((v) => v.labels.scope === scope && v.labels.trigger === trigger)?.value ?? 0
@@ -1304,13 +1344,13 @@ describe('Customer Service Read Receipts Foundation (PR 1)', () => {
       const psFail = await api
         .post(`/api/merchant-support/pre-sales/${convNo}/read`)
         .set(staff.h)
-        .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id })
+        .send({ lastReadMessageId: psMsg1Id, publicReceiptMessageId: psMsg1Id, publicReceiptEpoch: rbPsEpoch })
       expect(psFail.status).toBe(500)
 
       const asFail = await api
         .post(`/api/merchant-support/tickets/${ticketNo}/read`)
         .set(staff.h)
-        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id })
+        .send({ lastReadMessageId: asMsg1Id, publicReceiptMessageId: asMsg1Id, publicReceiptEpoch: rbAsEpoch })
       expect(asFail.status).toBe(500)
 
       expect(await prisma.conversationReceiptState.count()).toBe(0)

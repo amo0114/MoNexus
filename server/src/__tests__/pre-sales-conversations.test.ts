@@ -634,6 +634,7 @@ describe('Task 3.2 independent preSales module (#3, #6, #8, #10, E1-E5)', () => 
       withPublishedKnowledge: true,
     })
 
+    const { accessToken: ownerToken } = await loginAs('ps-life-owner@test.local', 'pass1234')
     const { accessToken: buyerToken } = await loginAs('ps-life-buyer@test.local', 'pass1234')
     const { accessToken: staffAToken } = await loginAs('ps-life-staffa@test.local', 'pass1234')
     const { accessToken: staffBToken } = await loginAs('ps-life-staffb@test.local', 'pass1234')
@@ -665,6 +666,10 @@ describe('Task 3.2 independent preSales module (#3, #6, #8, #10, E1-E5)', () => 
       .send({ body: '在吗？', aiDisclosureVersion: '1.2' })
       .expect(200)
     expect(await prisma.customerServiceAiTask.count({ where: { status: { in: ['pending', 'leased'] } } })).toBe(0)
+
+    // Activate staffA duty before claiming under Multi-CS P1, and enable shared-read for colleague B unread isolation check.
+    await api.put('/api/merchant-support/duty-status').set(authHeader(staffAToken)).send({ dutyStatus: 'active' }).expect(200)
+    await api.put('/api/merchant-support/settings/shared-read').set(authHeader(ownerToken)).send({ enabled: true }).expect(200)
 
     // E1: claim emits cs.sync(buyer) even without a bell notification; sets claimExpiresAt because buyer message is unanswered!
     const pgClient = new Client({ connectionString: process.env.DATABASE_URL })

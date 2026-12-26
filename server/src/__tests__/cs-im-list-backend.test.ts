@@ -308,6 +308,10 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
     await new Promise((r) => setTimeout(r, 30))
 
     // Perform EVERY internal / triage mutation on Ticket A & platform ticket:
+    // 0) Activate staff duty and claim Ticket A under Multi-CS P1
+    await api.put('/api/merchant-support/duty-status').set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.post(`/api/merchant-support/tickets/${ticketNoA}/claim`).set(staff.h).send({}).expect(200)
+
     // 1) Merchant internal text note + image attachment
     await api
       .post(`/api/merchant-support/tickets/${ticketNoA}/messages`)
@@ -318,8 +322,7 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       .attach('files', ONE_PX_PNG, { filename: 'secret.png', contentType: 'image/png' })
       .expect(200)
 
-    // 2) Merchant claim, release, re-claim, and assign
-    await api.post(`/api/merchant-support/tickets/${ticketNoA}/claim`).set(staff.h).send({}).expect(200)
+    // 2) Merchant release, re-claim, and assign
     await api.post(`/api/merchant-support/tickets/${ticketNoA}/release`).set(staff.h).expect(200)
     await api.post(`/api/merchant-support/tickets/${ticketNoA}/claim`).set(staff.h).send({}).expect(200)
     await api
@@ -492,10 +495,11 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       .expect(201)
     const ps1No = ps1.body.conversationNo as string
     const ps1MsgId = ps1.body.messages[0].id as number
+    const ps1Detail = await api.get(`/api/merchant-support/pre-sales/${ps1No}`).set(shop1.h).expect(200)
     await api
       .post(`/api/merchant-support/pre-sales/${ps1No}/read`)
       .set(shop1.h)
-      .send({ lastReadMessageId: ps1MsgId, publicReceiptMessageId: ps1MsgId })
+      .send({ lastReadMessageId: ps1MsgId, publicReceiptMessageId: ps1MsgId, publicReceiptEpoch: ps1Detail.body.viewerAccess.publicReceiptEpoch })
       .expect(200)
 
     // PS2: Buyer message #1 read, then buyer switches context product -> latest is product_card -> preview "[商品] ..." & readByCounterparty: null
@@ -507,10 +511,11 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       .expect(201)
     const ps2No = ps2.body.conversationNo as string
     const ps2Msg1Id = ps2.body.messages[0].id as number
+    const ps2Detail = await api.get(`/api/merchant-support/pre-sales/${ps2No}`).set(shop2.h).expect(200)
     await api
       .post(`/api/merchant-support/pre-sales/${ps2No}/read`)
       .set(shop2.h)
-      .send({ lastReadMessageId: ps2Msg1Id, publicReceiptMessageId: ps2Msg1Id })
+      .send({ lastReadMessageId: ps2Msg1Id, publicReceiptMessageId: ps2Msg1Id, publicReceiptEpoch: ps2Detail.body.viewerAccess.publicReceiptEpoch })
       .expect(200)
     await api
       .post(`/api/pre-sales/${ps2No}/context-product`)
@@ -528,10 +533,11 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       .expect(201)
     const ps3No = ps3.body.conversationNo as string
     const ps3Msg1Id = ps3.body.messages[0].id as number
+    const ps3Detail = await api.get(`/api/merchant-support/pre-sales/${ps3No}`).set(shop3.h).expect(200)
     await api
       .post(`/api/merchant-support/pre-sales/${ps3No}/read`)
       .set(shop3.h)
-      .send({ lastReadMessageId: ps3Msg1Id, publicReceiptMessageId: ps3Msg1Id })
+      .send({ lastReadMessageId: ps3Msg1Id, publicReceiptMessageId: ps3Msg1Id, publicReceiptEpoch: ps3Detail.body.viewerAccess.publicReceiptEpoch })
       .expect(200)
     await api
       .post(`/api/pre-sales/${ps3No}/messages`)
@@ -647,10 +653,11 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
       .attach('files', ONE_PX_PNG, { filename: 'only2.png', contentType: 'image/png' })
       .expect(200)
     const t1MsgId = t1FollowUp.body.messages[t1FollowUp.body.messages.length - 1].id as number
+    const t1Detail = await api.get(`/api/merchant-support/tickets/${t1No}`).set(shop1.h).expect(200)
     await api
       .post(`/api/merchant-support/tickets/${t1No}/read`)
       .set(shop1.h)
-      .send({ lastReadMessageId: t1MsgId, publicReceiptMessageId: t1MsgId })
+      .send({ lastReadMessageId: t1MsgId, publicReceiptMessageId: t1MsgId, publicReceiptEpoch: t1Detail.body.viewerAccess.publicReceiptEpoch })
       .expect(200)
 
     // T2: Text + image buyer message with rogue DB receipt pointing to internal note -> preview "[图片] 请看截图", readByCounterparty: null
@@ -842,10 +849,11 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
         .expect(201)
       const psNo = ps.body.conversationNo as string
       const psMsgId = ps.body.messages[0].id as number
+      const psDetail = await api.get(`/api/merchant-support/pre-sales/${psNo}`).set(shop.h).expect(200)
       await api
         .post(`/api/merchant-support/pre-sales/${psNo}/read`)
         .set(shop.h)
-        .send({ lastReadMessageId: psMsgId, publicReceiptMessageId: psMsgId })
+        .send({ lastReadMessageId: psMsgId, publicReceiptMessageId: psMsgId, publicReceiptEpoch: psDetail.body.viewerAccess.publicReceiptEpoch })
         .expect(200)
       const psRow = await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: psNo } })
       createdPreSalesIds.push(psRow.id)
@@ -861,10 +869,11 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
         .expect(201)
       const tkNo = tk.body.ticketNo as string
       const tkMsgId = tk.body.messages[0].id as number
+      const tkDetail = await api.get(`/api/merchant-support/tickets/${tkNo}`).set(shop.h).expect(200)
       await api
         .post(`/api/merchant-support/tickets/${tkNo}/read`)
         .set(shop.h)
-        .send({ lastReadMessageId: tkMsgId, publicReceiptMessageId: tkMsgId })
+        .send({ lastReadMessageId: tkMsgId, publicReceiptMessageId: tkMsgId, publicReceiptEpoch: tkDetail.body.viewerAccess.publicReceiptEpoch })
         .expect(200)
       const tkRow = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: tkNo } })
       createdTicketIds.push(tkRow.id)
@@ -1467,6 +1476,9 @@ describe('Customer Service IM List Backend (Phase 1 PR 2)', () => {
     const psNewerNo = psNewer.body.conversationNo as string
 
     await new Promise((r) => setTimeout(r, 40))
+
+    // Multi-CS P1: activate staffA duty before claiming psOlderNo
+    await api.put('/api/merchant-support/duty-status').set(staffA.h).send({ dutyStatus: 'active' }).expect(200)
 
     // Ordinary staff claim on psOlder writes NO PreSalesMessage -> buyer list order & timestamp MUST NOT change.
     const claimed = await api

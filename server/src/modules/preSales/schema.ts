@@ -88,6 +88,7 @@ export const merchantMarkReadSchema = z
   .object({
     lastReadMessageId: z.number().int().min(0),
     publicReceiptMessageId: z.number().int().positive().optional(),
+    publicReceiptEpoch: z.string().trim().min(1).max(64).optional(),
   })
   .strict()
   .refine(

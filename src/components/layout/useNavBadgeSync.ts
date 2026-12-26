@@ -30,6 +30,9 @@ export function useNavBadgeSync(announcements: AnnouncementsState) {
   useNotificationInvalidation('notifications', () => {
     if (user) void refreshNotificationUnread()
   })
+  useNotificationInvalidation('notifications.cs_access', () => {
+    if (user) void refreshNotificationUnread()
+  })
   // PR-3：订单红点接入实时失效总线——buyer.orders 覆盖全部状态迁移
   // （交付/拒单/仲裁/自动开通），角标不再离开 /orders 页后冻结。
   useNotificationInvalidation('buyer.orders', () => {

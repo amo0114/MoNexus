@@ -65,12 +65,21 @@ export async function lockAccountGovernanceSharedAsc(
 }
 
 /**
- * Slot 3.5 (shared): serialize merchant member writes against `revokeStaff` / `acceptInvite`
- * (`merchant-staff:${merchantId}` exclusive lock). Must be acquired AFTER Slot 3 (`20260727`)
- * and BEFORE Slot 4 (`Merchant`) / Slot 5 (`PreSalesConversation` / `SupportTicket`).
+ * Slot 3.5 (shared): serialize merchant member reads/writes against `revokeStaff` / `acceptInvite` /
+ * `toggleSharedRead` (`merchant-staff:${merchantId}` exclusive lock). Must be acquired AFTER Slot 3
+ * (`20260727`) and BEFORE Slot 4 (`Merchant`) / Slot 4.5 / Slot 5 (`PreSalesConversation` / `SupportTicket`).
  */
 export async function lockMerchantStaffShared(tx: LockClient, merchantId: number): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`merchant-staff:${merchantId}`}, 0))`
+}
+
+/**
+ * Slot 3.5 (exclusive): serialize shop staffing mutations (`revokeStaff`, `acceptInvite`) and
+ * D1 shared-read switch toggles (`PUT /settings/shared-read`) against all in-flight merchant
+ * detail/incremental/attachment/read/write transactions.
+ */
+export async function lockMerchantStaffExclusive(tx: LockClient, merchantId: number): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`merchant-staff:${merchantId}`}, 0))`
 }
 
 /** Slot 4 (shared): serialize against Merchant lifecycle FOR UPDATE mutations. */
@@ -78,9 +87,44 @@ export async function lockMerchantRowShared(tx: LockClient, merchantId: number):
   await tx.$queryRaw`SELECT "id" FROM "Merchant" WHERE "id" = ${merchantId} FOR SHARE`
 }
 
+/**
+ * Slot 4.5 (shared): serialize all claim / auto-claim paths against `PUT /duty-status` and
+ * `revokeStaff` even when no `MerchantCsDutyState` row exists yet.
+ * Must be acquired AFTER Slot 4 (`Merchant`) and BEFORE Slot 5 (`PreSalesConversation` / `SupportTicket`).
+ */
+export async function lockMerchantCsDutyShared(
+  tx: LockClient,
+  merchantId: number,
+  userId: number,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`merchant-cs-duty:${merchantId}:${userId}`}, 0))`
+}
+
+/**
+ * Slot 4.5 (exclusive): held by `PUT /duty-status`, `revokeStaff`, and `acceptInvite` when
+ * mutating `MerchantCsDutyState` (and before Slot 5 batch claim release).
+ */
+export async function lockMerchantCsDutyExclusive(
+  tx: LockClient,
+  merchantId: number,
+  userId: number,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`merchant-cs-duty:${merchantId}:${userId}`}, 0))`
+}
+
+/** Slot 5 (shared): lock one PreSalesConversation row FOR SHARE (linearizes GET /read against Slot 5 EX). */
+export async function lockPreSalesConversationShared(tx: LockClient, conversationId: number): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "PreSalesConversation" WHERE "id" = ${conversationId} FOR SHARE`
+}
+
 /** Slot 5 (exclusive): lock one PreSalesConversation row FOR UPDATE. */
 export async function lockPreSalesConversationForUpdate(tx: LockClient, conversationId: number): Promise<void> {
   await tx.$queryRaw`SELECT "id" FROM "PreSalesConversation" WHERE "id" = ${conversationId} FOR UPDATE`
+}
+
+/** Slot 5 (shared): lock one SupportTicket row FOR SHARE (linearizes GET /attachment /read against Slot 5 EX). */
+export async function lockSupportTicketShared(tx: LockClient, ticketId: number): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "SupportTicket" WHERE "id" = ${ticketId} FOR SHARE`
 }
 
 /** Slot 6 (exclusive): serialize all customer-service billing mutations for one shop. */

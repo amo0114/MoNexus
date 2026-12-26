@@ -25,6 +25,9 @@ const api = vi.hoisted(() => ({
   claimMemberTicket: vi.fn(),
   releaseMemberTicket: vi.fn(),
   markMemberTicketRead: vi.fn().mockResolvedValue({ ticketNo: '', lastReadMessageId: 0, lastReadAt: '' }),
+  updateDutyStatus: vi.fn().mockResolvedValue({ dutyStatus: 'active', statusUpdatedAt: '2026-12-26T00:00:00Z', version: 1, dutyTenureKey: 'm:1:owner', releasedPreSalesCount: 0, releasedAfterSalesCount: 0 }),
+  getMerchantTeamSettings: vi.fn().mockResolvedValue({ sharedReadEnabled: false, updatedAt: null, updatedBy: null, canEnableSharedRead: true, recentAudits: [] }),
+  updateMerchantSharedRead: vi.fn().mockResolvedValue({ sharedReadEnabled: true, updatedAt: '2026-12-26T00:00:00Z', updatedBy: { id: 1, nickname: '店主' }, canEnableSharedRead: true, recentAudits: [], changed: true }),
 }))
 vi.mock('../api/merchantSupport', () => api)
 const preSalesApi = vi.hoisted(() => ({
@@ -901,8 +904,8 @@ describe('MerchantSupportPage', () => {
       status: 'open',
       buyer: { id: 91, nickname: `${merchantName}-BUYER`, email: 'buyer@test.local' },
       assignee: null,
-      claimedBy: null,
-      receptionStatus: 'unclaimed',
+      claimedBy: { id: 55, nickname: 'Staff 55' },
+      receptionStatus: 'human_active',
       order: { id: 1, orderNo: `ORD-${ticketNo}`, productNameSnapshot: `${merchantName}-PRODUCT`, offerNameSnapshot: '默认', price: 10, status: 'paid', createdAt: '2026-12-24T00:00:00Z' },
       escalatedAt: null,
       overdue: false,
