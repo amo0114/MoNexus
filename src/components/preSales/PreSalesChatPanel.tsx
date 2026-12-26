@@ -60,6 +60,8 @@ import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
 import { hasPositive2DViewportIntersection, isElementCssVisible } from '../../utils/viewportVisibility'
 import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiDisclosureBanner'
+import SupportBackLink from '../support/SupportBackLink'
+import type { SupportReturnTarget } from '../../utils/supportReturnNavigation'
 import {
   CHAT_ACTION_LINK_CLASS,
   CHAT_BUBBLE_BASE_CLASS,
@@ -323,6 +325,8 @@ export interface PreSalesChatPanelProps {
   /** Safe internal return path used by mobile immersive AppBar back button. */
   returnTo?: string
   returnLabel?: string
+  /** Structured return navigation target resolved by PreSalesPage (pop vs replace). */
+  backTarget?: SupportReturnTarget
   /** Optional same-session draft carried across `/pre-sales/new -> /pre-sales/:convNo` creation (R2-01). */
   initialDraft?: string
   /** Hide inline product/switch bar on desktop `≥1024px` where `PreSalesRightRail` hosts the sole product cards. */
@@ -373,6 +377,7 @@ export default function PreSalesChatPanel({
   mobileImmersive = false,
   returnTo = '/support?tab=pre-sales',
   returnLabel = '返回客服消息',
+  backTarget,
   initialDraft = '',
   hideInlineProductContext = false,
   onConversationCreated,
@@ -387,6 +392,12 @@ export default function PreSalesChatPanel({
   externalRecoverySeq = 0,
 }: PreSalesChatPanelProps) {
   const showToast = useAppStore((s) => s.showToast)
+  const resolvedBackTarget: Pick<SupportReturnTarget, 'returnTo' | 'returnLabel' | 'canPopBack'> =
+    backTarget ?? {
+      returnTo,
+      returnLabel,
+      canPopBack: false,
+    }
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const modalOpen = useAppStore((s) => s.modalDepth > 0)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
@@ -2635,15 +2646,15 @@ export default function PreSalesChatPanel({
             className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
             style={{ paddingTop: 'calc(0.625rem + var(--safe-top))' }}
           >
-            <Link
-              to={returnTo}
-              aria-label={returnLabel}
+            <SupportBackLink
+              backTarget={resolvedBackTarget}
+              aria-label={resolvedBackTarget.returnLabel}
               className="inline-flex items-center gap-1.5 min-h-[40px] px-2 rounded-lg text-sm font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]"
               data-testid="presales-back-link"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{returnLabel}</span>
-            </Link>
+              <span>{resolvedBackTarget.returnLabel}</span>
+            </SupportBackLink>
           </header>
         )}
         <div className="p-5 flex-1 flex flex-col items-center justify-center gap-3">
@@ -2653,9 +2664,13 @@ export default function PreSalesChatPanel({
             onRetry={activeError.fatal ? undefined : () => void loadDetail()}
           />
           {activeError.fatal && mobileImmersive && (
-            <Link to="/support?tab=pre-sales" className="btn-secondary btn-sm">
+            <SupportBackLink
+              backTarget={{ returnTo: '/support?tab=pre-sales', canPopBack: false }}
+              forceReplace
+              className="btn-secondary btn-sm"
+            >
               返回客服消息
-            </Link>
+            </SupportBackLink>
           )}
         </div>
       </div>
@@ -2670,15 +2685,15 @@ export default function PreSalesChatPanel({
             className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
             style={{ paddingTop: 'calc(0.625rem + var(--safe-top))' }}
           >
-            <Link
-              to={returnTo}
-              aria-label={returnLabel}
+            <SupportBackLink
+              backTarget={resolvedBackTarget}
+              aria-label={resolvedBackTarget.returnLabel}
               className="inline-flex items-center gap-1.5 min-h-[40px] px-2 rounded-lg text-sm font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]"
               data-testid="presales-back-link"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{returnLabel}</span>
-            </Link>
+              <span>{resolvedBackTarget.returnLabel}</span>
+            </SupportBackLink>
           </header>
         )}
         <div className="space-y-3 p-5 flex-1">
@@ -2877,16 +2892,16 @@ export default function PreSalesChatPanel({
             data-keyboard-compact={keyboardOpen ? 'true' : 'false'}
           >
           <div className="flex items-center gap-1 min-w-0 flex-1">
-            <Link
-              to={returnTo}
-              aria-label={returnLabel}
+            <SupportBackLink
+              backTarget={resolvedBackTarget}
+              aria-label={resolvedBackTarget.returnLabel}
               className={`${
                 isUltraCompactKeyboard ? 'w-7 h-7' : keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
               } shrink-0 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]`}
               data-testid="presales-back-link"
             >
               <ArrowLeft className="w-5 h-5" aria-hidden="true" />
-            </Link>
+            </SupportBackLink>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 <h1 className={`${keyboardOpen ? 'text-sm' : 'text-[15px]'} font-bold leading-snug text-[var(--color-text)] truncate`}>

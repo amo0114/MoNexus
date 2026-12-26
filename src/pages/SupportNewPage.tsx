@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
 import { createConversation, createTicket, getOpenConversationContext } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
@@ -9,6 +9,12 @@ import { hasMerchantCapability } from '../auth/merchantAccess'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { resolveSubmittedAiDisclosureVersion } from '../hooks/useCsConversationSync'
 import { IntentKey } from '../utils/governance'
+import {
+  DEFAULT_TICKET_RETURN,
+  buildForwardedSupportReturnState,
+  executeSupportBackNavigation,
+  resolveSupportReturnTarget,
+} from '../utils/supportReturnNavigation'
 import MerchantShell from '../components/merchant/MerchantShell'
 import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import { BODY_MAX, ImagePicker } from '../components/support/ReplyComposer'
@@ -19,6 +25,7 @@ const SUBJECT_MAX = 80
 
 export default function SupportNewPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const [params] = useSearchParams()
   const user = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
@@ -27,6 +34,17 @@ export default function SupportNewPage() {
   const toMerchant = params.get('to') === 'merchant'
   const isMerchant = Boolean(user?.merchant) && !toMerchant
   const showMerchantShell = !toMerchant && params.get('as') === 'merchant' && hasMerchantCapability(user, 'history.read')
+  const defaultReturn = showMerchantShell
+    ? { returnTo: '/merchant', returnLabel: '返回商家中心', isSupportList: false }
+    : DEFAULT_TICKET_RETURN
+  const safeReturn = resolveSupportReturnTarget(location.state, currentSessionKey, defaultReturn)
+  const forwardedReturnState = buildForwardedSupportReturnState(
+    location.state,
+    currentSessionKey,
+    defaultReturn,
+  )
+  const forwardedReturnStateRef = useRef(forwardedReturnState)
+  forwardedReturnStateRef.current = forwardedReturnState
   const [role, setRole] = useState<RequesterRole>(isMerchant && params.get('as') === 'merchant' ? 'merchant' : 'user')
   const categories = toMerchant ? CONVERSATION_CATEGORIES : CATEGORIES_BY_ROLE[role]
   const presetCategory = params.get('category')
@@ -83,7 +101,10 @@ export default function SupportNewPage() {
       .then((ctx) => {
         if (!mountedRef.current || reqId !== ctxReqRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
         if (ctx.ticketNo) {
-          navigate(`/support/${ctx.ticketNo}`, { replace: true })
+          navigate(`/support/${ctx.ticketNo}`, {
+            replace: true,
+            state: forwardedReturnStateRef.current,
+          })
           return
         }
         setOrderContext({ sessionKey: reqSessionKey, orderId, ctx })
@@ -146,12 +167,18 @@ export default function SupportNewPage() {
       if (!ownsSubmit()) return
       intent.current.reset()
       showToast(reqToMerchant ? '已发送给店铺，店铺会尽快回复' : '工单已提交，平台客服会尽快处理', 'success')
-      navigate(`/support/${ticket.ticketNo}`, { replace: true })
+      navigate(`/support/${ticket.ticketNo}`, {
+        replace: true,
+        state: forwardedReturnStateRef.current,
+      })
     } catch (err) {
       if (!ownsSubmit()) return
       const existing = existingConversation(err)
       if (existing) {
-        navigate(`/support/${existing}`, { replace: true })
+        navigate(`/support/${existing}`, {
+          replace: true,
+          state: forwardedReturnStateRef.current,
+        })
         return
       }
       showToast(getApiErrorMessage(err, '提交失败，请稍后重试'), 'error')
@@ -218,7 +245,14 @@ export default function SupportNewPage() {
       </label>
       <ImagePicker files={files} onChange={setFiles} disabled={submitting} />
       <div className="flex justify-end gap-3">
-        <button type="button" className="btn-secondary px-4 py-2 text-sm" onClick={() => navigate(-1)} disabled={submitting}>取消</button>
+        <button
+          type="button"
+          className="btn-secondary px-4 py-2 text-sm"
+          onClick={() => executeSupportBackNavigation(navigate, safeReturn)}
+          disabled={submitting}
+        >
+          取消
+        </button>
         <button type="submit" className="btn-primary px-4 py-2 text-sm inline-flex items-center gap-1.5" disabled={!valid || submitting}>
           {submitting && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}{toMerchant ? '发送给店铺' : '提交工单'}
         </button>

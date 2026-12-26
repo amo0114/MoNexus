@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { ArrowLeft, Headset, PanelRight, UserRoundCheck } from 'lucide-react'
 import {
   confirmTicket,
@@ -23,12 +23,18 @@ import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
+import {
+  DEFAULT_TICKET_RETURN,
+  buildForwardedSupportReturnState,
+  resolveSupportReturnTarget,
+} from '../utils/supportReturnNavigation'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import ReplyComposer from '../components/support/ReplyComposer'
+import SupportBackLink from '../components/support/SupportBackLink'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
 import { findLatestReadWatermarkMessageId } from '../components/support/readReceipt'
 import {
@@ -182,6 +188,7 @@ function SupportTicketSkeleton({ inDesktopWorkspace = false }: { inDesktopWorksp
 
 export default function SupportTicketPage() {
   const { ticketNo = '' } = useParams()
+  const location = useLocation()
   const {
     inDesktopWorkspace,
     isWideDesktop,
@@ -197,6 +204,16 @@ export default function SupportTicketPage() {
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const modalOpen = useAppStore((s) => s.modalDepth > 0)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const safeReturn = resolveSupportReturnTarget(
+    location.state,
+    currentSessionKey,
+    DEFAULT_TICKET_RETURN,
+  )
+  const forwardedReturnState = buildForwardedSupportReturnState(
+    location.state,
+    currentSessionKey,
+    DEFAULT_TICKET_RETURN,
+  )
   const isTwoColumnWorkspace = inDesktopWorkspace && !isWideDesktop
   const drawerScopeKey = `${currentSessionKey ?? 'guest'}:${ticketNo}`
   const [contextDrawerState, setContextDrawerState] = useState<{
@@ -673,6 +690,7 @@ export default function SupportTicketPage() {
   }
 
   if (activeError?.kind === 'not_found') {
+    const notFoundBackLabel = safeReturn.isSupportList ? '返回我的工单' : safeReturn.returnLabel
     return (
       <div
         className={
@@ -687,7 +705,15 @@ export default function SupportTicketPage() {
           spotIcon="empty-support"
           title="工单不存在或无权查看"
           description={activeError.message}
-          action={<Link to="/support" className="btn-secondary btn-sm">返回我的工单</Link>}
+          action={
+            <SupportBackLink
+              backTarget={safeReturn}
+              className="btn-secondary btn-sm"
+              data-testid="support-ticket-back-link"
+            >
+              {notFoundBackLabel}
+            </SupportBackLink>
+          }
         />
       </div>
     )
@@ -703,19 +729,31 @@ export default function SupportTicketPage() {
         className={
           inDesktopWorkspace
             ? 'card flex-1 min-h-0 flex flex-col items-center justify-center'
-            : 'card max-w-3xl mx-auto'
+            : 'max-w-3xl mx-auto flex flex-col gap-3'
         }
       >
-        <ErrorState
-          title="无法打开工单"
-          description={activeError.message}
-          onRetry={
-            workspaceCurrentlyRevoked
-              ? (inDesktopWorkspace ? retryWorkspaceInbox : undefined)
-              : () => void load()
-          }
-          testId="support-ticket-error"
-        />
+        {!inDesktopWorkspace && (
+          <SupportBackLink
+            backTarget={safeReturn}
+            className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)] self-start"
+            data-testid="support-ticket-back-link"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            {safeReturn.returnLabel}
+          </SupportBackLink>
+        )}
+        <div className={inDesktopWorkspace ? undefined : 'card'}>
+          <ErrorState
+            title="无法打开工单"
+            description={activeError.message}
+            onRetry={
+              workspaceCurrentlyRevoked
+                ? (inDesktopWorkspace ? retryWorkspaceInbox : undefined)
+                : () => void load()
+            }
+            testId="support-ticket-error"
+          />
+        </div>
       </div>
     )
   }
@@ -758,10 +796,17 @@ export default function SupportTicketPage() {
             : 'flex flex-col gap-4'
         }
       >
-        {!inDesktopWorkspace ? (
-          <Link to="/support" className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" />我的工单
-          </Link>
+        {!inDesktopWorkspace || !safeReturn.isSupportList ? (
+          <div className={inDesktopWorkspace ? 'shrink-0 px-4 pt-2.5 pb-1 flex items-center' : undefined}>
+            <SupportBackLink
+              backTarget={safeReturn}
+              className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+              data-testid="support-ticket-back-link"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              {safeReturn.returnLabel}
+            </SupportBackLink>
+          </div>
         ) : null}
 
         <section
@@ -924,7 +969,16 @@ export default function SupportTicketPage() {
                 : 'text-center text-sm text-[var(--color-text-muted)]'
             }
           >
-            工单已关闭。如有新问题，请<Link to="/support/new" className="text-[var(--color-primary)]">新建工单</Link>。
+            工单已关闭。如有新问题，请
+            <Link
+              to="/support/new"
+              replace
+              state={forwardedReturnState}
+              className="text-[var(--color-primary)]"
+            >
+              新建工单
+            </Link>
+            。
           </p>
         ) : (
           <section

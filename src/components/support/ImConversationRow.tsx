@@ -25,6 +25,10 @@ export interface ImConversationRowProps {
   showReadCue?: boolean
   /** Highlight row as the currently selected thread inside the desktop workspace left rail. */
   active?: boolean
+  /** Replace current history entry instead of pushing (desktop rail thread-to-thread switch, P1-03). */
+  replace?: boolean
+  /** Session-bound return navigation state passed into the destination conversation route. */
+  linkState?: unknown
 }
 
 /**
@@ -47,6 +51,8 @@ export default function ImConversationRow({
   unreadCount,
   showReadCue = false,
   active = false,
+  replace = false,
+  linkState,
 }: ImConversationRowProps) {
   const unreadBadge = formatUnreadBadge(unreadCount)
   const relativeTime = formatImRelativeTime(activityAt)
@@ -56,6 +62,8 @@ export default function ImConversationRow({
   return (
     <Link
       to={to}
+      replace={replace}
+      state={linkState}
       onClick={(e) => {
         // P2-02: Re-clicking the already-active conversation in the desktop workspace rail
         // keeps the current URL query (e.g. `?productId=...`), router state, and unsent draft intact.
