@@ -1128,18 +1128,77 @@ describe('Multi-CS P1 access control, D1 switch, dual tenure anchors & duty CAS'
       }
       expect((await api.get(`/api/merchant-support/pre-sales/${ps1No}`).set(authHeader(staffAToken))).status).toBe(404)
 
-      // Legacy revokeStaff simulation (only flips MerchantStaff.status='revoked', leaving assigneeStaffId & lastHandledStaffId
-      // pointing at tenure #3 on closed ticket T4!) -> re-hire tenure #4 -> MUST still get 404!
-      const t4 = await createMerchantOrderAndTicket({ merchantId: merchant.id, ownerUserId: owner.id, buyerId: buyer.id, buyerToken, subject: 'T4-legacy-revoke-closed' })
-      expect((await api.post(`/api/merchant-support/tickets/${t4.ticketNo}/assign`).set(authHeader(ownerToken)).send({ assigneeUserId: staffA.id })).status).toBe(200)
-      expect((await api.post(`/api/support/tickets/${t4.ticketNo}/withdraw`).set(authHeader(buyerToken))).status).toBe(200)
+      // R4-P1: Legacy revokeStaff simulation covering BOTH `lastHandledStaffId` (claimed+closed across BOTH channels,
+      // unassigned!) AND `assigneeStaffId` (assigned+withdrawn), plus detail, attachment, and notification isolation!
+      await prisma.systemConfig.upsert({ where: { key: 'notificationEnabled' }, create: { key: 'notificationEnabled', value: 1 }, update: { value: 1 } })
+      await setDutyActive(staffAToken)
+
+      // 1) After-sales claimed+closed (unassigned) with buyer attachment & merchant notification
+      const t4Claim = await createMerchantOrderAndTicket({ merchantId: merchant.id, ownerUserId: owner.id, buyerId: buyer.id, buyerToken, subject: 'T4-claim-closed' })
+      const t4BuyerAttRes = await api
+        .post(`/api/support/tickets/${t4Claim.ticketNo}/messages`)
+        .set(authHeader(buyerToken))
+        .set('Idempotency-Key', `t4-att-${randomUUID()}`)
+        .field('body', '买家凭证图')
+        .attach('files', ONE_PX_PNG, { filename: 't4-proof.png', contentType: 'image/png' })
+      expect(t4BuyerAttRes.status).toBe(200)
+      const t4AttRow = await prisma.supportTicketAttachment.findFirstOrThrow({ where: { ticketId: t4Claim.ticket.id } })
+      expect((await api.post(`/api/merchant-support/tickets/${t4Claim.ticketNo}/claim`).set(authHeader(staffAToken))).status).toBe(200)
+      expect((await api.post(`/api/merchant-support/tickets/${t4Claim.ticketNo}/close`).set(authHeader(staffAToken)).send({ reason: 'closed-in-tenure-3' })).status).toBe(200)
+      const t4ClaimBefore = await prisma.supportTicket.findUniqueOrThrow({ where: { id: t4Claim.ticket.id } })
+      expect(t4ClaimBefore.assigneeUserId).toBeNull()
+      expect(t4ClaimBefore.lastHandledByUserId).toBe(staffA.id)
+      expect(t4ClaimBefore.lastHandledStaffId).toBe(staffTenure3.id)
+
+      // 2) Pre-sales claimed+closed with merchant notification
+      const ps4Create = await api
+        .post('/api/pre-sales')
+        .set(authHeader(buyerToken))
+        .set('Idempotency-Key', `ps4-legacy-${randomUUID()}`)
+        .send({ sourceType: 'shop', merchantId: merchant.id, body: '旧版离任售前终态锚点' })
+      expect(ps4Create.status).toBe(201)
+      const ps4No = ps4Create.body.conversationNo as string
+      expect((await api.post(`/api/merchant-support/pre-sales/${ps4No}/claim`).set(authHeader(staffAToken))).status).toBe(200)
+      expect((await api.post(`/api/merchant-support/pre-sales/${ps4No}/close`).set(authHeader(staffAToken))).status).toBe(200)
+      const ps4Before = await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: ps4No } })
+      expect(ps4Before.lastHandledByUserId).toBe(staffA.id)
+      expect(ps4Before.lastHandledStaffId).toBe(staffTenure3.id)
+
+      // 3) After-sales assigned-only + buyer withdrawn (`assigneeStaffId` anchor)
+      const t4Assign = await createMerchantOrderAndTicket({ merchantId: merchant.id, ownerUserId: owner.id, buyerId: buyer.id, buyerToken, subject: 'T4-assign-closed' })
+      expect((await api.post(`/api/merchant-support/tickets/${t4Assign.ticketNo}/assign`).set(authHeader(ownerToken)).send({ assigneeUserId: staffA.id })).status).toBe(200)
+      expect((await api.post(`/api/support/tickets/${t4Assign.ticketNo}/withdraw`).set(authHeader(buyerToken))).status).toBe(200)
+      const t4AssignBefore = await prisma.supportTicket.findUniqueOrThrow({ where: { id: t4Assign.ticket.id } })
+      expect(t4AssignBefore.assigneeStaffId).toBe(staffTenure3.id)
+
+      // Prove pre-revoke access works on detail, attachment, and merchant notifications for tenure #3
+      expect((await api.get(`/api/merchant-support/tickets/${t4Claim.ticketNo}`).set(authHeader(staffAToken))).status).toBe(200)
+      expect((await api.get(`/api/merchant-support/tickets/${t4Claim.ticketNo}/attachments/${t4AttRow.id}`).set(authHeader(staffAToken))).status).toBe(200)
+      expect((await api.get(`/api/merchant-support/pre-sales/${ps4No}`).set(authHeader(staffAToken))).status).toBe(200)
+      const notifsBeforeLegacyRevoke = await listNotifications(staffA.id, { category: 'support', limit: 50 })
+      expect(notifsBeforeLegacyRevoke.notifications.some((n) => n.deeplink.includes(t4Claim.ticketNo))).toBe(true)
+      expect(notifsBeforeLegacyRevoke.notifications.some((n) => n.deeplink.includes(ps4No))).toBe(true)
+
+      // Legacy revokeStaff ONLY marks MerchantStaff revoked (leaving stale tenure #3 `lastHandledStaffId` & `assigneeStaffId` in DB!)
       await prisma.merchantStaff.update({ where: { id: staffTenure3.id }, data: { status: 'revoked', revokedAt: new Date() } })
       await addStaffMember(ownerToken, staffAToken)
       const staffTenure4 = await prisma.merchantStaff.findFirstOrThrow({
         where: { merchantId: merchant.id, userId: staffA.id, status: 'active' },
       })
       expect(staffTenure4.id).not.toBe(staffTenure3.id)
-      expect((await api.get(`/api/merchant-support/tickets/${t4.ticketNo}`).set(authHeader(staffAToken))).status).toBe(404)
+      // Confirm DB rows still hold non-null tenure #3 anchors (proving isolation comes from tenure-anchor matching, not cleanup)
+      expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: t4Claim.ticket.id } })).lastHandledStaffId).toBe(staffTenure3.id)
+      expect((await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: ps4No } })).lastHandledStaffId).toBe(staffTenure3.id)
+      expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: t4Assign.ticket.id } })).assigneeStaffId).toBe(staffTenure3.id)
+
+      // Re-hired Staff A (tenure #4, strict mode) MUST be denied across details, attachment, and notifications!
+      expect((await api.get(`/api/merchant-support/tickets/${t4Claim.ticketNo}`).set(authHeader(staffAToken))).status).toBe(404)
+      expect((await api.get(`/api/merchant-support/tickets/${t4Claim.ticketNo}/attachments/${t4AttRow.id}`).set(authHeader(staffAToken))).status).toBe(404)
+      expect((await api.get(`/api/merchant-support/tickets/${t4Assign.ticketNo}`).set(authHeader(staffAToken))).status).toBe(404)
+      expect((await api.get(`/api/merchant-support/pre-sales/${ps4No}`).set(authHeader(staffAToken))).status).toBe(404)
+      const notifsAfterRehire = await listNotifications(staffA.id, { category: 'support', limit: 50 })
+      expect(notifsAfterRehire.notifications.some((n) => n.deeplink.includes(t4Claim.ticketNo))).toBe(false)
+      expect(notifsAfterRehire.notifications.some((n) => n.deeplink.includes(ps4No))).toBe(false)
 
       // P1 removeStaff directly clears `lastHandledByUserId` & `lastHandledStaffId` on closed ticket T5 as well
       const t5 = await createMerchantOrderAndTicket({ merchantId: merchant.id, ownerUserId: owner.id, buyerId: buyer.id, buyerToken, subject: 'T5-p1-revoke-closed' })

@@ -304,6 +304,7 @@ export default function MerchantSupportPage() {
 
   const channelRef = useRef<WorkbenchChannel>(channel)
   channelRef.current = channel
+  const strictPolicyConfirmGenRef = useRef(0)
   const [strictPolicyConfirmGen, setStrictPolicyConfirmGen] = useState(0)
   const selfRef = useRef<MerchantMemberSelf | null>(self)
   selfRef.current = self
@@ -523,7 +524,8 @@ export default function MerchantSupportPage() {
         ))
       }
       if (strictPolicyConfirmed) {
-        setStrictPolicyConfirmGen((g) => g + 1)
+        strictPolicyConfirmGenRef.current += 1
+        setStrictPolicyConfirmGen(strictPolicyConfirmGenRef.current)
       }
       selfRef.current = next
       setSelfState((prev) => (
@@ -610,6 +612,7 @@ export default function MerchantSupportPage() {
     const reqId = ++listRequestRef.current
     const reqFilterGen = listFilterGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = strictPolicyConfirmGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
     if (!background) foregroundListRequestRef.current = reqId
@@ -630,6 +633,19 @@ export default function MerchantSupportPage() {
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
         || reqId <= committedListSeqRef.current
       ) {
+        return
+      }
+      // R4-P0: reject any in-flight `shared_readonly` list response started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current
+        && selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
+        && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
+      ) {
+        if (reqId === listRequestRef.current) {
+          void loadRef.current({ background: true })
+        }
         return
       }
       committedListSeqRef.current = reqId
@@ -672,6 +688,7 @@ export default function MerchantSupportPage() {
     const reqId = ++preSalesReqRef.current
     const reqFilterGen = preSalesFilterGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = strictPolicyConfirmGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
     if (!background) preSalesForegroundReqRef.current = reqId
@@ -692,6 +709,19 @@ export default function MerchantSupportPage() {
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
         || reqId <= preSalesCommittedSeqRef.current
       ) {
+        return
+      }
+      // R4-P0: reject any in-flight `shared_readonly` pre-sales list response started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current
+        && selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
+        && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
+      ) {
+        if (reqId === preSalesReqRef.current) {
+          void loadPreSalesRef.current({ background: true })
+        }
         return
       }
       preSalesCommittedSeqRef.current = reqId
@@ -1143,6 +1173,7 @@ export default function MerchantSupportPage() {
         ticketNo={effectiveOpenNo}
         accessGenRef={accessGenRef}
         strictPolicyConfirmGen={strictPolicyConfirmGen}
+        strictPolicyConfirmGenRef={strictPolicyConfirmGenRef}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenNo(null)}
         onChanged={refreshCurrentList}
@@ -1155,6 +1186,7 @@ export default function MerchantSupportPage() {
         conversationNo={effectiveOpenPreSalesNo}
         accessGenRef={accessGenRef}
         strictPolicyConfirmGen={strictPolicyConfirmGen}
+        strictPolicyConfirmGenRef={strictPolicyConfirmGenRef}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenPreSalesNo(null)}
         onChanged={refreshCurrentList}
@@ -1178,11 +1210,12 @@ export default function MerchantSupportPage() {
   )
 }
 
-function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGen = 0, occluded = false, onClose, onChanged, onDutyChanged, onAccessDenied }: {
+function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGen = 0, strictPolicyConfirmGenRef, occluded = false, onClose, onChanged, onDutyChanged, onAccessDenied }: {
   self: MerchantMemberSelf
   ticketNo: string | null
   accessGenRef: MutableRefObject<number>
   strictPolicyConfirmGen?: number
+  strictPolicyConfirmGenRef?: MutableRefObject<number>
   occluded?: boolean
   onClose: () => void
   onChanged: () => void
@@ -1192,11 +1225,15 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const localStrictPolicyConfirmGenRef = useRef(strictPolicyConfirmGen)
+  localStrictPolicyConfirmGenRef.current = strictPolicyConfirmGen
+  const liveStrictConfirmGenRef = strictPolicyConfirmGenRef ?? localStrictPolicyConfirmGenRef
   const [ticketState, setTicketState] = useState<{
     scope: string
     ticketNo: string
     sessionKey: string | null
     merchantId: number
+    strictPolicyConfirmGen: number
     ticket: MemberTicket
   } | null>(null)
   const [errorState, setErrorState] = useState<{
@@ -1409,7 +1446,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     reqSessionKey: string | null,
     reqMerchantId: number,
     incoming: MemberTicket,
-    opts: { seq: number; incremental?: boolean; isMutation?: boolean },
+    opts: { seq: number; strictPolicyConfirmGen: number; incremental?: boolean; isMutation?: boolean },
   ): MemberTicket => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
@@ -1466,6 +1503,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
         ticketNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
+        strictPolicyConfirmGen: opts.strictPolicyConfirmGen,
         ticket: merged,
       }
     })
@@ -1531,9 +1569,14 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     [ticket?.messages, receiptEffectiveAtMs],
   )
 
+  const allowFreshServerDetail = Boolean(
+    ticketState
+    && ticketState.scope === sheetScope
+    && ticketState.strictPolicyConfirmGen === strictPolicyConfirmGen,
+  )
   const viewerAccess = useMemo(
-    () => (ticket ? resolveAfterSalesViewerAccess(self, ticket, me?.id ?? null, { allowFreshServerDetail: true }) : null),
-    [me?.id, self, ticket],
+    () => (ticket ? resolveAfterSalesViewerAccess(self, ticket, me?.id ?? null, { allowFreshServerDetail }) : null),
+    [allowFreshServerDetail, me?.id, self, ticket],
   )
   const visibleTicket = ticket && viewerAccess?.canReadFullText ? ticket : null
   const selfRef = useRef(self)
@@ -1647,6 +1690,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     const seq = ++fetchSeqRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
@@ -1679,8 +1723,21 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
         ? await getMemberTicket(targetNo, { afterMessageId: currentMaxId })
         : await getMemberTicket(targetNo)
       if (!stillCurrent()) return
+      // R4-P0: reject any in-flight `shared_readonly` detail response started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+        && next.viewerAccess?.mode === 'shared_readonly'
+      ) {
+        if (reqId === detailRequestRef.current) {
+          void refreshDetailRef.current()
+        }
+        return
+      }
       const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, next, {
         seq,
+        strictPolicyConfirmGen: reqStrictConfirmGen,
         incremental: currentMaxId > 0,
       })
       setErrorState(null)
@@ -1779,6 +1836,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     reqAccessGen: number,
     reqMerchantId: number,
     seq: number,
+    reqStrictConfirmGen: number,
   ): boolean => {
     if (isRedactedTicketActionResponse(updated)) {
       // P0-03 & P1-04: never merge redacted_after_action through mergeMemberTicket / mergeMessagesById.
@@ -1794,11 +1852,25 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
       onClose()
       return false
     }
-    const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
+    if (
+      selfRef.current.memberRole !== 'owner'
+      && !selfRef.current.sharedReadEnabled
+      && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+      && updated.viewerAccess?.mode === 'shared_readonly'
+    ) {
+      purgeConversationSheetCache()
+      void refreshDetailRef.current()
+      return false
+    }
+    const merged = commitTicketSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, {
+      seq,
+      strictPolicyConfirmGen: reqStrictConfirmGen,
+      isMutation: true,
+    })
     setErrorState(null)
     reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
     return true
-  }, [commitTicketSnapshot, onClose, purgeConversationSheetCache, reportReadIfVisible, showToast])
+  }, [commitTicketSnapshot, liveStrictConfirmGenRef, onClose, purgeConversationSheetCache, reportReadIfVisible, showToast])
 
   async function act(run: () => Promise<MerchantTicketActionResponse>, failure: string) {
     const targetNo = ticket?.ticketNo ?? ticketNo
@@ -1807,6 +1879,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const ownsTarget = () =>
       mountedRef.current
@@ -1820,7 +1893,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
       const updated = await run()
       let keptOpen = false
       if (ownsTarget()) {
-        keptOpen = applyTicketMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
+        keptOpen = applyTicketMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
       }
       if (
         mountedRef.current
@@ -1873,6 +1946,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     // P1-03: explicit owner takeover reply MUST preserve public-reply intent (`internal: false`)
     // even if a background detail refresh already switched viewerAccess to `owner_supervision` (`internalOnlyMode`).
@@ -1905,7 +1979,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
       )
       let keptOpen = false
       if (ownsTarget()) {
-        keptOpen = applyTicketMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
+        keptOpen = applyTicketMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
         if (keptOpen) {
           if (takeover) setInternal(false)
           replyIntent.current.reset()

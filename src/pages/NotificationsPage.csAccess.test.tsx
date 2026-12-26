@@ -178,4 +178,44 @@ describe('NotificationsPage real-InvalidationScheduler CS access races', () => {
       category: undefined,
     })
   })
+
+  it('R4: keeps still-authorized page-2 support notification reachable via 加载更多 after all.visible resume while preserving non-support history and deduplicating by id', async () => {
+    const scheduler = getInvalidationScheduler()
+    const first = {
+      notifications: Array.from({ length: 20 }, (_, i) => makeNotification(120 - i, `first-${i}`)),
+      nextCursor: 101,
+      hasMore: true,
+    }
+    const second = {
+      notifications: [
+        {
+          ...makeNotification(100, 'still-authorized-requester-reply'),
+          category: 'support' as const,
+          eventType: 'support.replied_requester',
+        },
+        makeNotification(99, 'other-system'),
+      ],
+      nextCursor: null,
+      hasMore: false,
+    }
+    mocks.getNotifications.mockImplementation(async ({ cursor }: { cursor?: number } = {}) => (
+      cursor === 101 ? second : first
+    ))
+
+    render(<MemoryRouter><NotificationsPage /></MemoryRouter>)
+    fireEvent.click(await screen.findByTestId('notifications-load-more'))
+    expect(await screen.findByTestId('notification-item-100')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-99')).toBeInTheDocument()
+
+    await act(async () => {
+      scheduler.publishNow('all.visible')
+    })
+
+    // Non-support page-2 item 99 stays visible AND 加载更多 is restored to fresh page-1 cursor 101
+    expect(screen.getByTestId('notification-item-99')).toBeInTheDocument()
+    const more = screen.getByTestId('notifications-load-more')
+    fireEvent.click(more)
+    expect(await screen.findByTestId('notification-item-100')).toBeInTheDocument()
+    expect(screen.getAllByTestId('notification-item-99')).toHaveLength(1)
+  })
 })

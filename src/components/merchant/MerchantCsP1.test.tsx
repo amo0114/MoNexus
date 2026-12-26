@@ -713,6 +713,106 @@ describe('Multi-CS P1 frontend controls, cache purge and bystander suppression',
     }
   })
 
+  it.each(['after', 'pre'] as const)('R4-P0: rejects late in-flight shared_readonly detail after /self strict confirmation (%s) while preserving own handler detail', async (channel) => {
+    const isAfter = channel === 'after'
+    const initialUrl = isAfter
+      ? '/merchant-support?ticket=MNTK-P1-1'
+      : '/merchant-support?channel=pre_sales&preSales=MNPS-P1-1'
+    const body = isAfter ? '敏感历史正文-PRIVATE-101' : '售前敏感消息-201'
+    api.getMemberSelf.mockResolvedValue({
+      merchantId: 1,
+      merchantName: '星河小店',
+      memberRole: 'staff',
+      canWrite: true,
+      sharedReadEnabled: false,
+      dutyStatus: 'active',
+      dutyStatusVersion: 1,
+      dutyTenureKey: 'm:1:staff:19',
+      dutyStatusUpdatedAt: null,
+    })
+    const getDetail = isAfter ? api.getMemberTicket : preSalesApi.getMerchantPreSales
+    const pending: Array<(d: unknown) => void> = []
+    getDetail.mockImplementation(() => new Promise((resolve) => pending.push(resolve)))
+    const shared = makePreSalesDetail()
+    const detail = isAfter ? makeTicket({ claimedBy: shared.claimedBy, viewerAccess: shared.viewerAccess }) : shared
+
+    render(<MemoryRouter initialEntries={[initialUrl]}><MerchantSupportPage /></MemoryRouter>)
+    await waitFor(() => expect(pending.length).toBe(1))
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    expect(pending.length).toBe(2)
+    expect(api.getMemberSelf).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(body)).not.toBeInTheDocument()
+
+    // Late in-flight shared_readonly response started before 2nd /self=false MUST be rejected!
+    await act(async () => {
+      pending[1](detail)
+    })
+    expect(screen.queryByText(body)).not.toBeInTheDocument()
+    await act(async () => {
+      pending[0](detail)
+    })
+    expect(screen.queryByText(body)).not.toBeInTheDocument()
+
+    // Re-fetched own handler detail at current strict generation MUST still render normally!
+    expect(pending.length).toBe(3)
+    const ownHandlerAccess = makeViewerAccess({
+      mode: 'handler',
+      sharedReadEnabled: false,
+      canReplyPublic: true,
+      canPostInternalNote: true,
+      canRelease: true,
+      canEmitPublicReceipt: true,
+      publicReceiptEpoch: 'claim:7:1',
+    })
+    const ownDetail = isAfter
+      ? makeTicket({ claimedBy: { id: 7, nickname: '自己' }, viewerAccess: ownHandlerAccess })
+      : makePreSalesDetail({ claimedBy: { id: 7, nickname: '自己' }, viewerAccess: ownHandlerAccess })
+    await act(async () => {
+      pending[2](ownDetail)
+    })
+    expect(screen.getByText(body)).toBeInTheDocument()
+  })
+
+  it.each(['after', 'pre'] as const)('R4-P0: rejects late in-flight shared_readonly list after /self strict confirmation (%s)', async (channel) => {
+    const isAfter = channel === 'after'
+    const initialUrl = isAfter ? '/merchant-support' : '/merchant-support?channel=pre_sales'
+    const row = isAfter ? 'merchant-support-row' : 'merchant-pre-sales-row'
+    api.getMemberSelf.mockResolvedValue({
+      merchantId: 1,
+      merchantName: '星河小店',
+      memberRole: 'staff',
+      canWrite: true,
+      sharedReadEnabled: false,
+      dutyStatus: 'active',
+      dutyStatusVersion: 1,
+      dutyTenureKey: 'm:1:staff:19',
+      dutyStatusUpdatedAt: null,
+    })
+    const getList = isAfter ? api.listMemberTickets : preSalesApi.listMerchantPreSales
+    const pending: Array<(d: unknown) => void> = []
+    getList.mockImplementation(() => new Promise((resolve) => pending.push(resolve)))
+    const shared = makePreSalesDetail()
+    const item = isAfter ? makeTicket({ claimedBy: shared.claimedBy, viewerAccess: shared.viewerAccess }) : shared
+
+    render(<MemoryRouter initialEntries={[initialUrl]}><MerchantSupportPage /></MemoryRouter>)
+    await waitFor(() => expect(pending.length).toBe(1))
+
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    expect(pending.length).toBe(2)
+    expect(api.getMemberSelf).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId(row)).not.toBeInTheDocument()
+
+    await act(async () => {
+      pending[1]({ items: [item], total: 1, page: 1, pageSize: 20 })
+    })
+    expect(screen.queryByTestId(row)).toBeNull()
+  })
+
   it('P1-03: owner confirming takeover reply after background detail switched to owner_supervision STILL sends internal=false, takeover=true', async () => {
     api.getMemberSelf.mockResolvedValue({
       merchantId: 1,

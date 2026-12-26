@@ -59,6 +59,7 @@ export default function NotificationsPage() {
   const activeForegroundLoadRef = useRef(0)
   const authoritativeRefreshPendingRef = useRef(false)
   const authoritativePreserveHistoryRef = useRef(false)
+  const prunedSupportIdsRef = useRef<Set<number>>(new Set())
   const backgroundRequestRef = useRef(0)
   const backgroundLandedSeqRef = useRef(0)
   const hasPaginationBoundaryRef = useRef(false)
@@ -171,6 +172,11 @@ export default function NotificationsPage() {
     const request = ++backgroundRequestRef.current
     backgroundLandedSeqRef.current += 1
     setLoadingMore(false)
+    for (const item of itemsRef.current) {
+      if (item.category === 'support') {
+        prunedSupportIdsRef.current.add(item.id)
+      }
+    }
     setItems((prev) => pruneSupportNotifications(prev))
     try {
       const category: NotificationCategory | undefined = requestedFilter === 'all' ? undefined : requestedFilter
@@ -185,10 +191,20 @@ export default function NotificationsPage() {
       }
       authoritativeRefreshPendingRef.current = false
       authoritativePreserveHistoryRef.current = false
+      const minFirstPageId = data.notifications.reduce(
+        (min, n) => (n.id < min ? n.id : min),
+        Number.POSITIVE_INFINITY,
+      )
+      const firstPageCutoff = data.nextCursor ?? minFirstPageId
+      const prunedSupportBeyondFirstPage = [...prunedSupportIdsRef.current].some((id) => id < firstPageCutoff)
+      prunedSupportIdsRef.current.clear()
       backgroundLandedSeqRef.current += 1
       if (preserveNonSupportHistory) {
         setItems((prev) => mergeNotificationFirstPage(data.notifications, pruneSupportNotifications(prev)))
-        if (!hasPaginationBoundaryRef.current) {
+        // Preserve non-support pagination boundary when no support rows were pruned beyond page 1;
+        // if a page-2+ support notification was pruned, rewind cursor to fresh page 1's boundary so
+        // still-authorized historical support notifications remain reachable via "加载更多" (deduped by id).
+        if (!hasPaginationBoundaryRef.current || prunedSupportBeyondFirstPage) {
           setNextCursor(data.nextCursor)
           setHasMore(data.hasMore)
           hasPaginationBoundaryRef.current = true
@@ -302,6 +318,7 @@ export default function NotificationsPage() {
     activeForegroundLoadRef.current = 0
     authoritativeRefreshPendingRef.current = false
     authoritativePreserveHistoryRef.current = false
+    prunedSupportIdsRef.current.clear()
     backgroundRequestRef.current += 1
     backgroundLandedSeqRef.current += 1
     hasPaginationBoundaryRef.current = false

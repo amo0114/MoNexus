@@ -2,7 +2,7 @@
 
 - Spec / 契约: `openspec/changes/add-multi-cs-access-p1/`（`proposal.md`、`design.md`、`specs/*`、`tasks.md` — R6 获批版）
 - 方案评审线: `[多客服 P1+P2 方案线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3A20a654ed-945d-43b5-8176-0c4dd832df3a)`（R6 `APPROVE`）
-- 代码审查线: `[多客服 P1+P2 审查线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3Amulti-cs-p1-code-review-r1)`（R1 全部 15 项与 R2 中断前实测发现全部已闭环，待 R3 终审）
+- 代码审查线: `[多客服 P1+P2 审查线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3Amulti-cs-p1-code-review-r1)`（R4 全部 1 P0 + 2 P1 已闭环，按 Owner 2026-12-26 授权进入 R5 终审至 `APPROVE`）
 - 写入负责人: gemini-4-neon (xhigh)（更新时间 2026-12-26）
 - 分支 / worktree: `feat/multi-cs-p1` / `/root/projects/worktrees/feat-multi-cs-p1`
 - Base: `origin/develop@49e4f931bd2c2712ffbb4de9e3db89e60a32fdae`
@@ -36,6 +36,10 @@
   - `MerchantSupportPage.tsx`、`MerchantPreSalesSheet.tsx`、`merchantCsAccess.ts` 引入 `strictPolicyConfirmGen` 与 `viewerAccess?.canReadFullText` 渲染门禁，覆盖初始 `/self` 曾为过期 `false` 时打开短暂放开的 `shared_readonly` 会话后 `/self` 再次确认 `false` 的同步清空与附件 Blob 回收（不干扰本人 `handler` 会话）。
   - `NotificationsPage.tsx` 在 `all.visible` + `filter === 'all'` 下通过 `preserveNonSupportHistory: true` 保留已翻页的非客服历史与分页游标（满足 `SPEC-NOTIFY-RT-001 T-FE-003`），同时仍裁剪所有缓存 `support` 行并作废在途首次/追加加载。
   - 在 `MerchantCsP1.test.tsx` 与 `NotificationsPage.csAccess.test.tsx` 补充两条对应回归测试。
+- **R4 复审闭环（1 P0 + 2 P1）**：
+  - **[P0]** `MerchantSupportPage.tsx` 与 `MerchantPreSalesSheet.tsx` 在请求发起时捕获 `strictPolicyConfirmGenRef.current`，对售后/售前列表、详情与 mutation 响应在提交前拒绝跨严格确认代次的 `shared_readonly` 快照（保留合法本人 `handler` 会话），且 `allowFreshServerDetail` 仅当 `strictPolicyConfirmGen` 精确匹配时才放行；补齐 4 条双通道在途列表/详情回归用例。
+  - **[P1]** `NotificationsPage.tsx` 引入 `prunedSupportIdsRef`，当 `all.visible` 在 `filter === 'all'` 裁剪了页 2+ 的 `support` 通知（`id < firstPageCutoff`）时，在保留非客服历史的同时将 `nextCursor` / `hasMore` 重置至新首页游标边界，确保合法历史客服通知仍可通过「加载更多」按 ID 去重恢复；补齐对应回归测试。
+  - **[P1]** `multi-cs-p1-access-and-duty.test.ts` 在旧版 `revokeStaff` 模拟前补齐双通道（售后带附件 `t4Claim` 与售前 `ps4Claim`）实际认领+关闭（未分派）与分派+撤回（`t4Assign`），验证离任前 200 可访问、旧锚点非空留库，以及复聘后详情/附件 404 与通知隔离。
 
 ## 待完成
 - 提交 R1 修复 commit，送固定 Astra 审查线 R2 复审至 `APPROVE`
@@ -54,7 +58,7 @@
 | `npm run build` | 0 | 前端 `tsc -b && vite build` 通过 |
 | `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构测试、架构与 OpenAPI 检查、2/2 迁移安全测试与静态检查全通过 |
 | `openspec validate add-multi-cs-access-p1 --strict && git diff --check origin/develop` | 0 | OpenSpec 严格校验与空白检查通过 |
-| `npm test` | 0 | 329/329 前端测试文件、2,995/2,995 用例全通过（含真实调度器 `NotificationsPage.csAccess.test.tsx` 3/3 与 `MerchantCsP1.test.tsx` 11/11） |
+| `npm test` | 0 | 329/329 前端测试文件、3,000/3,000 用例全通过（含 `NotificationsPage.csAccess.test.tsx` 4/4 与 `MerchantCsP1.test.tsx` 15/15） |
 | `cs-m1-migrations-and-backup.test.ts` | 0 | 4/4 通过（PG 16.15 4 档归档直恢/v3、3 函数/3 触发器/9 约束/4 索引、迁移前复聘 1b 回填与原子回滚） |
 | 12 套后端客服/工单/通知集成测试（`multi-cs-p1-access-and-duty`、`cs-read-receipts`、`pre-sales-conversations`、`support-merchant-conversations`、`cs-im-list-backend`、`cs-m1-review-fixes`、`cs-realtime-and-auth`、`cs-unified-inbox`、`support-after-sales-ai`、`support-tickets`、`notification-expiry`、`notification-remediation-concurrency`） | 0 | 12/12 文件、79/79 用例全通过 |
 

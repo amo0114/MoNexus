@@ -162,6 +162,7 @@ export interface MerchantPreSalesSheetProps {
   conversationNo: string | null
   accessGenRef: MutableRefObject<number>
   strictPolicyConfirmGen?: number
+  strictPolicyConfirmGenRef?: MutableRefObject<number>
   occluded?: boolean
   onClose: () => void
   onChanged: () => void
@@ -174,6 +175,7 @@ export default function MerchantPreSalesSheet({
   conversationNo,
   accessGenRef,
   strictPolicyConfirmGen = 0,
+  strictPolicyConfirmGenRef,
   occluded = false,
   onClose,
   onChanged,
@@ -183,11 +185,15 @@ export default function MerchantPreSalesSheet({
   const showToast = useAppStore((s) => s.showToast)
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const localStrictPolicyConfirmGenRef = useRef(strictPolicyConfirmGen)
+  localStrictPolicyConfirmGenRef.current = strictPolicyConfirmGen
+  const liveStrictConfirmGenRef = strictPolicyConfirmGenRef ?? localStrictPolicyConfirmGenRef
   const [detailState, setDetailState] = useState<{
     scope: string
     conversationNo: string
     sessionKey: string | null
     merchantId: number
+    strictPolicyConfirmGen: number
     detail: PreSalesMerchantDetail
   } | null>(null)
   const [errorState, setErrorState] = useState<{
@@ -382,7 +388,7 @@ export default function MerchantPreSalesSheet({
     reqSessionKey: string | null,
     reqMerchantId: number,
     incoming: PreSalesMerchantDetail,
-    opts: { seq: number; incremental?: boolean; isMutation?: boolean },
+    opts: { seq: number; strictPolicyConfirmGen: number; incremental?: boolean; isMutation?: boolean },
   ): PreSalesMerchantDetail => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
@@ -439,6 +445,7 @@ export default function MerchantPreSalesSheet({
         conversationNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
+        strictPolicyConfirmGen: opts.strictPolicyConfirmGen,
         detail: merged,
       }
     })
@@ -503,9 +510,14 @@ export default function MerchantPreSalesSheet({
     [detail?.messages, receiptEffectiveAtMs],
   )
 
+  const allowFreshServerDetail = Boolean(
+    detailState
+    && detailState.scope === sheetScope
+    && detailState.strictPolicyConfirmGen === strictPolicyConfirmGen,
+  )
   const viewerAccess = useMemo(
-    () => (detail ? resolvePreSalesViewerAccess(self, detail, me?.id ?? null, { allowFreshServerDetail: true }) : null),
-    [detail, me?.id, self],
+    () => (detail ? resolvePreSalesViewerAccess(self, detail, me?.id ?? null, { allowFreshServerDetail }) : null),
+    [allowFreshServerDetail, detail, me?.id, self],
   )
   const visibleDetail = detail && viewerAccess?.canReadFullText ? detail : null
   const selfRef = useRef(self)
@@ -612,6 +624,7 @@ export default function MerchantPreSalesSheet({
     const seq = ++fetchSeqRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
@@ -644,8 +657,21 @@ export default function MerchantPreSalesSheet({
         currentMaxId > 0 ? { afterMessageId: currentMaxId } : undefined,
       )
       if (!stillCurrent()) return
+      // R4-P0: reject any in-flight `shared_readonly` pre-sales detail started before a newer `/self` strict confirmation.
+      if (
+        selfRef.current.memberRole !== 'owner'
+        && !selfRef.current.sharedReadEnabled
+        && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+        && next.viewerAccess?.mode === 'shared_readonly'
+      ) {
+        if (reqId === detailReqRef.current) {
+          void refreshDetailRef.current()
+        }
+        return
+      }
       const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, next, {
         seq,
+        strictPolicyConfirmGen: reqStrictConfirmGen,
         incremental: currentMaxId > 0,
       })
       setErrorState(null)
@@ -709,6 +735,7 @@ export default function MerchantPreSalesSheet({
     reqAccessGen: number,
     reqMerchantId: number,
     seq: number,
+    reqStrictConfirmGen: number,
   ): boolean => {
     if (isRedactedPreSalesActionResponse(updated)) {
       // P0-03: never pass redacted_after_action through mergeMerchantPreSalesDetail / mergeMessagesById.
@@ -722,11 +749,25 @@ export default function MerchantPreSalesSheet({
       onClose()
       return false
     }
-    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, { seq, isMutation: true })
+    if (
+      selfRef.current.memberRole !== 'owner'
+      && !selfRef.current.sharedReadEnabled
+      && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+      && updated.viewerAccess?.mode === 'shared_readonly'
+    ) {
+      purgeConversationSheetCache()
+      void refreshDetailRef.current()
+      return false
+    }
+    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, {
+      seq,
+      strictPolicyConfirmGen: reqStrictConfirmGen,
+      isMutation: true,
+    })
     setErrorState(null)
     reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
     return true
-  }, [commitDetailSnapshot, onClose, purgeConversationSheetCache, reportReadIfVisible, showToast])
+  }, [commitDetailSnapshot, liveStrictConfirmGenRef, onClose, purgeConversationSheetCache, reportReadIfVisible, showToast])
 
   async function runAction(action: () => Promise<MerchantPreSalesActionResponse>, failureMessage: string) {
     const targetNo = detail?.conversationNo ?? conversationNo
@@ -735,6 +776,7 @@ export default function MerchantPreSalesSheet({
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const owns = () =>
       mountedRef.current
@@ -748,7 +790,7 @@ export default function MerchantPreSalesSheet({
       const updated = await action()
       let keptOpen = false
       if (owns()) {
-        keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
+        keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
       }
       if (
         mountedRef.current
@@ -802,6 +844,7 @@ export default function MerchantPreSalesSheet({
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
     const reqMerchantId = self.merchantId
     const owns = () =>
       mountedRef.current
@@ -820,7 +863,7 @@ export default function MerchantPreSalesSheet({
       })
       const updated = await replyMerchantPreSales(targetNo, { body: trimmed, takeover }, key)
       if (owns()) {
-        const keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
+        const keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
         if (keptOpen) {
           setBody('')
           replyIntentRef.current.reset()
