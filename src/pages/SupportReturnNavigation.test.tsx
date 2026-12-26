@@ -1735,4 +1735,45 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await waitFor(() => expect(screen.getByTestId('url-probe')).toHaveTextContent('/merchant/workbench'))
   })
+
+  it.each([
+    '/%73upport?channel=pre_sales&q=%E6%98%9F%E6%B2%B3',
+    '/SUPPORT?channel=pre_sales&q=%E6%98%9F%E6%B2%B3',
+  ])('R5 P2: desktop first open from encoded/uppercase inbox (%s) uses PUSH so browser Back preserves list & search before returning home', async (inboxUrl) => {
+    installViewport('desktop3')
+    resetBrowserHistoryAt('/')
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/" element={<Link to={inboxUrl}>去收件箱</Link>} />
+          <Route element={<SupportWorkspaceLayout />}>
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>,
+    )
+
+    fireEvent.click(screen.getByRole('link', { name: '去收件箱' }))
+    await screen.findByTestId('presales-conversation-row')
+    expect((window.history.state as { idx?: number } | null)?.idx).toBe(1)
+    expect(screen.getByTestId('support-inbox-search')).toHaveValue('星河')
+
+    // First thread open from bare inbox (even encoded/uppercase) MUST PUSH (idx=2), NOT REPLACE!
+    fireEvent.click(screen.getByTestId('presales-conversation-row'))
+    await screen.findByTestId('presales-chat-panel')
+    expectUrl('/pre-sales/MNPS-42')
+    expect((window.history.state as { idx?: number } | null)?.idx).toBe(2)
+
+    // Browser Back returns to the inbox list with search preserved (NOT directly to /).
+    act(() => { window.history.back() })
+    await waitFor(() => expect((window.history.state as { idx?: number } | null)?.idx).toBe(1))
+    expect(decodeURIComponent(window.location.search)).toBe('?channel=pre_sales&q=星河')
+    expect(screen.getByTestId('support-inbox-search')).toHaveValue('星河')
+
+    // Second browser Back returns to homepage /.
+    act(() => { window.history.back() })
+    await waitFor(() => expectUrl('/'))
+  })
 })

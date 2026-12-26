@@ -30,6 +30,7 @@ import {
   DEFAULT_TICKET_RETURN,
   buildDesktopRailSwitchReturnState,
   buildPassiveSupportReturnState,
+  isBareSupportInboxPath,
 } from '../../utils/supportReturnNavigation'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
@@ -190,11 +191,6 @@ function hasChannelStrictUnreadIncrease(
   return getChannelUnreadCount(channel, latest) > getChannelUnreadCount(channel, baseline)
 }
 
-function isBareSupportPath(pathname: string): boolean {
-  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
-  return normalized === '/support'
-}
-
 function matchesActiveRoutePath(activeRoutePath: string | null, itemRoutePath: string): boolean {
   return matchesWorkspaceRoutePath(activeRoutePath, itemRoutePath)
 }
@@ -236,7 +232,7 @@ export default function SupportInboxPanel({
   const location = useLocation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const ownsInboxUrlParams = !isRail || isBareSupportPath(location.pathname)
+  const ownsInboxUrlParams = !isRail || isBareSupportInboxPath(location.pathname)
   const ownsInboxUrlParamsRef = useRef(ownsInboxUrlParams)
   ownsInboxUrlParamsRef.current = ownsInboxUrlParams
   const prevOwnsInboxUrlParamsRef = useRef(ownsInboxUrlParams)
@@ -2310,7 +2306,7 @@ export default function SupportInboxPanel({
 
   const activeFilterCount = (status !== 'all' ? 1 : 0) + (unreadOnly ? 1 : 0)
   const hasSearchOrFilter = activeFilterCount > 0 || debouncedQuery.length > 0
-  const isOnBareSupport = isBareSupportPath(location.pathname)
+  const isOnBareSupport = isBareSupportInboxPath(location.pathname)
   const replaceThreadInRail = isRail && !isOnBareSupport
   const threadNavigationState = isOnBareSupport
     ? buildPassiveSupportReturnState({

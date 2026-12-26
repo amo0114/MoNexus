@@ -11,6 +11,7 @@ import {
   buildDesktopRailSwitchReturnState,
   buildForwardedSupportReturnState,
   executeSupportBackNavigation,
+  isBareSupportInboxPath,
   isBuyerSupportEntryRoute,
   navigateBackFromProduct,
   prepareSupportReturnStateForPush,
@@ -423,15 +424,26 @@ describe('supportReturnNavigation unit & security boundaries', () => {
     })
   })
 
-  it('recognizes buyer support entry routes strictly', () => {
+  it('recognizes buyer support entry routes and bare support inbox paths across case/encoding/trailing-slash variants', () => {
     expect(isBuyerSupportEntryRoute('/pre-sales/new?merchantId=1')).toBe(true)
     expect(isBuyerSupportEntryRoute('/pre-sales/MNPS-123?productId=42')).toBe(true)
+    expect(isBuyerSupportEntryRoute('/PRE-SALES/MNPS-123/')).toBe(true)
     expect(isBuyerSupportEntryRoute('/support/new?category=order')).toBe(true)
+    expect(isBuyerSupportEntryRoute('/%73upport/new/?as=merchant')).toBe(true)
     expect(isBuyerSupportEntryRoute('/support/MNTK-123')).toBe(true)
     expect(isBuyerSupportEntryRoute('/support')).toBe(false)
     expect(isBuyerSupportEntryRoute('/orders?focus=1')).toBe(false)
     expect(isBuyerSupportEntryRoute('/merchant-support?ticket=TK-1')).toBe(false)
     expect(isBuyerSupportEntryRoute('/admin?tab=support&ticket=TK-1')).toBe(false)
+
+    expect(isBareSupportInboxPath('/support')).toBe(true)
+    expect(isBareSupportInboxPath('/support/')).toBe(true)
+    expect(isBareSupportInboxPath('/SUPPORT')).toBe(true)
+    expect(isBareSupportInboxPath('/%73upport')).toBe(true)
+    expect(isBareSupportInboxPath('/%73upport/')).toBe(true)
+    expect(isBareSupportInboxPath('/support/new')).toBe(false)
+    expect(isBareSupportInboxPath('/support/MNTK-123')).toBe(false)
+    expect(isBareSupportInboxPath('/pre-sales/MNPS-123')).toBe(false)
   })
 
   it('executeSupportBackNavigation and navigateBackFromProduct honor pop vs replace and store category sync', () => {

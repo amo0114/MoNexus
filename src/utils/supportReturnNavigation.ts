@@ -1,4 +1,4 @@
-import type { NavigateFunction } from 'react-router-dom'
+import { matchRoutes, type NavigateFunction } from 'react-router-dom'
 import {
   deriveRechargeSupportOriginTransition,
   peekPendingOrder,
@@ -74,22 +74,37 @@ function splitPathAndQuery(raw: string): { pathname: string; search: string } {
   return { pathname: raw.slice(0, qIdx), search: raw.slice(qIdx) }
 }
 
+const SAFE_SUPPORT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+const BARE_SUPPORT_ROUTES = [{ path: '/support' }]
+const BUYER_SUPPORT_ENTRY_ROUTES = [
+  { path: '/pre-sales/new', paramKey: null },
+  { path: '/pre-sales/:conversationNo', paramKey: 'conversationNo' },
+  { path: '/support/new', paramKey: null },
+  { path: '/support/:ticketNo', paramKey: 'ticketNo' },
+] as const
+
 /**
  * Exact check for whether a navigation deeplink enters a buyer support conversation or composer route.
+ * Uses React Router `matchRoutes` so case, trailing-slash, and percent-encoded route variants match
+ * the exact same semantics as `<Route>`.
  */
 export function isBuyerSupportEntryRoute(deeplink: string | null | undefined): boolean {
   if (typeof deeplink !== 'string' || !deeplink.startsWith('/')) return false
   const { pathname } = splitPathAndQuery(deeplink)
-  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
-  if (normalized === '/pre-sales/new' || normalized === '/support/new') return true
-  if (/^\/pre-sales\/[A-Za-z0-9_-]{1,64}$/.test(normalized)) return true
-  if (/^\/support\/[A-Za-z0-9_-]{1,64}$/.test(normalized)) return true
-  return false
+  const matches = matchRoutes(
+    BUYER_SUPPORT_ENTRY_ROUTES.map((r) => ({ path: r.path, paramKey: r.paramKey })),
+    { pathname },
+  )
+  const leaf = matches?.[matches.length - 1]
+  if (!leaf) return false
+  const paramKey = (leaf.route as { paramKey: string | null }).paramKey
+  if (!paramKey) return true
+  const rawParam = (leaf.params as Record<string, string | undefined>)[paramKey]
+  return typeof rawParam === 'string' && SAFE_SUPPORT_ID_RE.test(rawParam)
 }
 
 export function isBareSupportInboxPath(pathname: string): boolean {
-  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
-  return normalized === '/support'
+  return Boolean(matchRoutes(BARE_SUPPORT_ROUTES, { pathname }))
 }
 
 const SHOP_PATH_RE = /^\/shops\/[1-9]\d{0,9}$/
