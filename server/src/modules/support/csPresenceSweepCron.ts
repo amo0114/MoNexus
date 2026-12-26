@@ -32,6 +32,7 @@ export type PresenceSweepBatchResult = {
  */
 export async function runCsPresenceExpirySweepBatch(options?: {
   batchLimit?: number
+  deferMs?: number
   timings?: Partial<PresenceTimings>
 }): Promise<PresenceSweepBatchResult> {
   if (!isPresenceRedisEnabled()) {
@@ -46,6 +47,7 @@ export async function runCsPresenceExpirySweepBatch(options?: {
   }
 
   const batchLimit = options?.batchLimit ?? SWEEP_BATCH_LIMIT
+  const deferMs = options?.deferMs ?? DEFER_FAILED_SHOP_MS
   const swept = await sweepDueShopsInRedis(batchLimit)
   const oldestOverdueSeconds = Math.max(0, swept.oldestOverdueMs / 1000)
 
@@ -66,7 +68,7 @@ export async function runCsPresenceExpirySweepBatch(options?: {
       } else {
         failedCount += 1
         if (res.presenceMode !== 'disabled') {
-          await deferFailedShopInRedis(merchantId, DEFER_FAILED_SHOP_MS, options?.timings).catch(
+          await deferFailedShopInRedis(merchantId, deferMs, options?.timings).catch(
             (deferErr) => {
               logger.warn({ err: deferErr, merchantId }, 'cs presence defer failed for shop')
             },
@@ -77,7 +79,7 @@ export async function runCsPresenceExpirySweepBatch(options?: {
       failedCount += 1
       csPresenceEventsTotal.inc({ event: 'sweep_shop', outcome: 'error' })
       logger.warn({ err, merchantId }, 'cs presence sweep failed for shop; deferring retry')
-      await deferFailedShopInRedis(merchantId, DEFER_FAILED_SHOP_MS, options?.timings).catch(
+      await deferFailedShopInRedis(merchantId, deferMs, options?.timings).catch(
         (deferErr) => {
           logger.warn({ err: deferErr, merchantId }, 'cs presence defer failed for shop')
         },

@@ -148,7 +148,7 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
       .mockRejectedValueOnce({
         response: { status: 429, headers: { 'retry-after': '600' } },
       })
-      .mockResolvedValueOnce(makeHeartbeatRes('lease_recovered'))
+      .mockImplementationOnce(async (input: { leaseId: string }) => makeHeartbeatRes(input.leaseId))
 
     const { result } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
     await flushMicrotasks()
@@ -184,7 +184,9 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     expect(result.current.shopPresence?.shopStatus).toBe('human_online')
 
     // Normal 45s cadence resumes after 200 recovery.
-    apiMocks.heartbeatMerchantPresence.mockResolvedValueOnce(makeHeartbeatRes('lease_next'))
+    apiMocks.heartbeatMerchantPresence.mockImplementationOnce(async (input: { leaseId: string }) =>
+      makeHeartbeatRes(input.leaseId),
+    )
     await act(async () => {
       vi.advanceTimersByTime(45_000)
     })
@@ -196,7 +198,7 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     apiMocks.heartbeatMerchantPresence
       .mockRejectedValueOnce({ response: { status: 429, headers: {} } })
       .mockRejectedValueOnce({ response: { status: 429, headers: {} } })
-      .mockResolvedValueOnce(makeHeartbeatRes('lease_ok'))
+      .mockImplementationOnce(async (input: { leaseId: string }) => makeHeartbeatRes(input.leaseId))
 
     renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
     await flushMicrotasks()
@@ -254,8 +256,9 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     })
 
     // Shop B settles first with human_away
+    const shopBLeaseId = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
     shopBDeferred.resolve(
-      makeHeartbeatRes('lease_b', {
+      makeHeartbeatRes(shopBLeaseId, {
         shopStatus: 'human_away',
         self: {
           userId: 10,
@@ -271,7 +274,8 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     expect(result.current.shopPresence?.shopStatus).toBe('human_away')
 
     // Late Shop A response arrives -> MUST be silently dropped
-    shopADeferred.resolve(makeHeartbeatRes('lease_a', { shopStatus: 'human_online' }))
+    const shopALeaseId = apiMocks.heartbeatMerchantPresence.mock.calls[0][0].leaseId
+    shopADeferred.resolve(makeHeartbeatRes(shopALeaseId, { shopStatus: 'human_online' }))
     await flushMicrotasks()
     expect(result.current.shopPresence?.shopStatus).toBe('human_away')
     expect(result.current.shopPresence?.self.dutyTenureKey).toBe('m:2:staff:30')
@@ -284,8 +288,9 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
       self: makeSelf({ merchantId: 2, dutyTenureKey: 'm:2:staff:32', memberRole: 'staff' }),
     })
 
+    const rehireNewLeaseId = apiMocks.heartbeatMerchantPresence.mock.calls[3][0].leaseId
     rehireNewDeferred.resolve(
-      makeHeartbeatRes('lease_new', {
+      makeHeartbeatRes(rehireNewLeaseId, {
         shopStatus: 'human_online',
         self: {
           userId: 10,
@@ -307,8 +312,8 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
   })
 
   it('R3-P1-04: concurrent older GET /presence resolving after newer heartbeat never rolls back newer state', async () => {
-    apiMocks.heartbeatMerchantPresence.mockResolvedValueOnce(
-      makeHeartbeatRes('lease_1', { shopStatus: 'human_online' }),
+    apiMocks.heartbeatMerchantPresence.mockImplementationOnce(async (input: { leaseId: string }) =>
+      makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
     )
     const { result } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
     await flushMicrotasks()
@@ -332,7 +337,8 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     act(() => {
       result.current.triggerHeartbeat()
     })
-    newerHb.resolve(makeHeartbeatRes('lease_1', { shopStatus: 'human_away' }))
+    const newerLeaseId = apiMocks.heartbeatMerchantPresence.mock.calls[1][0].leaseId
+    newerHb.resolve(makeHeartbeatRes(newerLeaseId, { shopStatus: 'human_away' }))
     await flushMicrotasks()
     expect(result.current.shopPresence?.shopStatus).toBe('human_away')
 
@@ -426,18 +432,24 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     }
   })
 
-  it('caps hidden-tab heartbeat cadence at floor(leaseTtlMs / 2) when server leaseTtlMs < 120s', async () => {
+  it('caps hidden-tab heartbeat cadence at min(60000, floor(leaseTtlMs / 2)) for both short and large TTLs (P2-01)', async () => {
     apiMocks.heartbeatMerchantPresence
-      .mockResolvedValueOnce(
-        makeHeartbeatRes('lease_short_ttl', {
+      .mockImplementationOnce(async (input: { leaseId: string }) =>
+        makeHeartbeatRes(input.leaseId, {
           leaseTtlMs: 30_000,
           heartbeatIntervalMs: 15_000,
         }),
       )
-      .mockResolvedValueOnce(
-        makeHeartbeatRes('lease_short_ttl', {
-          leaseTtlMs: 30_000,
-          heartbeatIntervalMs: 15_000,
+      .mockImplementationOnce(async (input: { leaseId: string }) =>
+        makeHeartbeatRes(input.leaseId, {
+          leaseTtlMs: 240_000,
+          heartbeatIntervalMs: 90_000,
+        }),
+      )
+      .mockImplementationOnce(async (input: { leaseId: string }) =>
+        makeHeartbeatRes(input.leaseId, {
+          leaseTtlMs: 240_000,
+          heartbeatIntervalMs: 90_000,
         }),
       )
 
@@ -446,11 +458,183 @@ describe('useMerchantCsPresence (Multi-CS P2)', () => {
     await flushMicrotasks()
     expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(1)
 
-    // With TTL=30s and interval=15s, hidden cadence MUST be 15s (floor(30s / 2)), NOT 60s!
+    // Short TTL=30s, interval=15s -> hidden cadence = min(60s, floor(30s/2)) = 15s
     await act(async () => {
       vi.advanceTimersByTime(15_000)
     })
     await flushMicrotasks()
     expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+
+    // Large TTL=240s, interval=90s -> hidden cadence MUST be 60s (NOT 90s!)
+    await act(async () => {
+      vi.advanceTimersByTime(59_000)
+    })
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      vi.advanceTimersByTime(1_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(3)
+  })
+
+  it('P1-03: drops same-scope stale 403/401/409 errors older than a newer committed heartbeat', async () => {
+    const onAccessDenied = vi.fn()
+    const onTenureConflict = vi.fn()
+    apiMocks.heartbeatMerchantPresence.mockImplementationOnce(async (input: { leaseId: string }) =>
+      makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
+    )
+    const { result } = renderHook(() =>
+      useMerchantCsPresence({ self: makeSelf(), onAccessDenied, onTenureConflict }),
+    )
+    await flushMicrotasks()
+    expect(result.current.shopPresence?.shopStatus).toBe('human_online')
+
+    for (const staleErr of [
+      { response: { status: 403, data: { error: { code: 'FORBIDDEN' } } } },
+      { response: { status: 401, data: { error: { code: 'UNAUTHORIZED' } } } },
+      { response: { status: 409, data: { error: { code: 'STATE_CONFLICT' } } } },
+    ]) {
+      await act(async () => {
+        vi.advanceTimersByTime(3_000)
+      })
+      const slowGet = deferred<MerchantShopPresenceView>()
+      const newerHb = deferred<MerchantPresenceHeartbeatResponse>()
+      apiMocks.getMerchantPresence.mockReturnValueOnce(slowGet.promise)
+      apiMocks.heartbeatMerchantPresence.mockReturnValueOnce(newerHb.promise)
+
+      act(() => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      act(() => {
+        result.current.triggerHeartbeat()
+      })
+      const callIdx = apiMocks.heartbeatMerchantPresence.mock.calls.length - 1
+      const latestLeaseId = apiMocks.heartbeatMerchantPresence.mock.calls[callIdx][0].leaseId
+      newerHb.resolve(makeHeartbeatRes(latestLeaseId, { shopStatus: 'human_away' }))
+      await flushMicrotasks()
+
+      slowGet.reject(staleErr)
+      await flushMicrotasks()
+    }
+
+    expect(onAccessDenied).not.toHaveBeenCalled()
+    expect(onTenureConflict).not.toHaveBeenCalled()
+
+    // Heartbeat timer MUST remain active (not stopped by stale 401/403)!
+    apiMocks.heartbeatMerchantPresence.mockImplementationOnce(async (input: { leaseId: string }) =>
+      makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
+    )
+    const callsBefore = apiMocks.heartbeatMerchantPresence.mock.calls.length
+    await act(async () => {
+      vi.advanceTimersByTime(45_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(callsBefore + 1)
+  })
+
+  it('P1-04: older 200 resolving after newer 429 Retry-After: 600 NEVER cancels backoff or timer', async () => {
+    const olderHb = deferred<MerchantPresenceHeartbeatResponse>()
+    const newer429Hb = deferred<MerchantPresenceHeartbeatResponse>()
+    apiMocks.heartbeatMerchantPresence
+      .mockReturnValueOnce(olderHb.promise)
+      .mockReturnValueOnce(newer429Hb.promise)
+
+    const { result } = renderHook(() => useMerchantCsPresence({ self: makeSelf() }))
+    const olderLeaseId = apiMocks.heartbeatMerchantPresence.mock.calls[0][0].leaseId
+
+    // Fire a concurrent manual heartbeat that gets 429 Retry-After: 600 FIRST
+    act(() => {
+      result.current.triggerHeartbeat()
+    })
+    newer429Hb.reject({ response: { status: 429, headers: { 'retry-after': '600' } } })
+    await flushMicrotasks()
+    expect(result.current.rateLimited).toBe(true)
+
+    // Now the older heartbeat resolves 200 -> MUST be dropped without cancelling the 600s backoff!
+    olderHb.resolve(makeHeartbeatRes(olderLeaseId, { shopStatus: 'human_online' }))
+    await flushMicrotasks()
+    expect(result.current.rateLimited).toBe(true)
+    expect(result.current.shopPresence).toBeNull()
+
+    // Visibility return & 60s advance inside backoff window -> ZERO premature requests!
+    await act(async () => {
+      vi.advanceTimersByTime(60_000)
+      setVisibility('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      setVisibility('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+
+    // After full 600s expires -> recovery heartbeat fires!
+    apiMocks.heartbeatMerchantPresence.mockImplementationOnce(async (input: { leaseId: string }) =>
+      makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(540_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(3)
+    expect(result.current.rateLimited).toBe(false)
+  })
+
+  it('P2-02 & P2-04: null shopPresence keeps timer alive and mismatched GET dutyTenureKey is dropped + triggers /self refresh', async () => {
+    const onTenureConflict = vi.fn()
+    apiMocks.heartbeatMerchantPresence
+      .mockImplementationOnce(async (input: { leaseId: string }) => ({
+        ok: true,
+        presenceMode: 'redis' as const,
+        leaseId: input.leaseId,
+        dutyTenureKey: 'm:1:owner',
+        activeLeaseCount: 1,
+        leaseExpiresAt: '2026-12-26T12:02:00.000Z',
+        leaseTtlMs: 120_000,
+        heartbeatIntervalMs: 45_000,
+        shopPresence: null,
+      }))
+      .mockImplementationOnce(async (input: { leaseId: string }) =>
+        makeHeartbeatRes(input.leaseId, { shopStatus: 'human_online' }),
+      )
+
+    const { result } = renderHook(() =>
+      useMerchantCsPresence({ self: makeSelf(), onTenureConflict }),
+    )
+    await flushMicrotasks()
+    expect(result.current.networkError).toBe(true)
+    expect(onTenureConflict).toHaveBeenCalledTimes(1)
+
+    // Next scheduled timer MUST still fire after 45s (never permanently stalled)!
+    await act(async () => {
+      vi.advanceTimersByTime(45_000)
+    })
+    await flushMicrotasks()
+    expect(apiMocks.heartbeatMerchantPresence).toHaveBeenCalledTimes(2)
+    expect(result.current.shopPresence?.shopStatus).toBe('human_online')
+    expect(result.current.networkError).toBe(false)
+
+    // P2-04: server switched shop/tenure before /self updated -> GET /presence returns mismatched dutyTenureKey
+    apiMocks.getMerchantPresence.mockResolvedValueOnce(
+      makePresenceView({
+        shopStatus: 'human_offline',
+        self: {
+          userId: 10,
+          dutyStatus: 'offline',
+          dutyTenureKey: 'm:99:staff:77',
+          isConnected: false,
+          activeLeaseCount: 0,
+          presenceState: 'offline',
+        },
+      }),
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(3_000)
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    await flushMicrotasks()
+    // Mismatched payload MUST be dropped and /self refresh requested
+    expect(result.current.shopPresence?.shopStatus).toBe('human_online')
+    expect(result.current.shopPresence?.self.dutyTenureKey).toBe('m:1:owner')
+    expect(onTenureConflict).toHaveBeenCalledTimes(2)
   })
 })

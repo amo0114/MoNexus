@@ -209,17 +209,17 @@ describe('MerchantSupportPage P2 presence integration', () => {
       limit: 5,
       canInviteStaff: true,
     })
-    api.heartbeatMerchantPresence.mockResolvedValue({
+    api.heartbeatMerchantPresence.mockImplementation(async (input: { leaseId: string }) => ({
       ok: true,
       presenceMode: 'redis',
-      leaseId: 'lease_initial_000000001',
+      leaseId: input.leaseId,
       dutyTenureKey: 'm:1:owner',
       activeLeaseCount: 2,
       leaseExpiresAt: '2026-12-26T12:02:00.000Z',
       leaseTtlMs: 120_000,
       heartbeatIntervalMs: 45_000,
       shopPresence: initialView,
-    } satisfies MerchantPresenceHeartbeatResponse)
+    } satisfies MerchantPresenceHeartbeatResponse))
     api.getMerchantPresence.mockResolvedValue(makePresenceView('paused'))
   })
 
@@ -260,11 +260,51 @@ describe('MerchantSupportPage P2 presence integration', () => {
       await waitFor(() => {
         expect(within(select).getByRole('option', { name: /客服小李.*暂离挂起（在线）/ })).toBeInTheDocument()
       })
+
+      // P2-05: Staff #2 revoked and new Staff #3 joined while ConversationSheet stays open -> roster updates live!
+      const updatedRosterView: MerchantShopPresenceView = {
+        ...makePresenceView('online'),
+        members: [
+          makePresenceView('online').members[0],
+          {
+            userId: 3,
+            nickname: '新客服小王',
+            email: 'newstaff@test.local',
+            role: 'staff',
+            dutyStatus: 'active',
+            dutyStatusUpdatedAt: '2026-12-26T12:05:00.000Z',
+            isConnected: true,
+            activeLeaseCount: null,
+            presenceState: 'online',
+          },
+        ],
+      }
+      api.getMerchantPresence.mockResolvedValueOnce(updatedRosterView)
+      act(() => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => {
+        expect(within(select).queryByRole('option', { name: /客服小李/ })).toBeNull()
+        expect(within(select).getByRole('option', { name: /新客服小王.*在线接待/ })).toBeInTheDocument()
+      })
     } finally {
       nowSpy.mockRestore()
     }
 
-    // Open StaffSheet and verify live presence badge next to staff member #2
+    // Open StaffSheet and verify live presence badge when staff #2 is back in roster
+    api.getMerchantPresence.mockResolvedValueOnce(makePresenceView('paused'))
+    const realNow2 = Date.now()
+    const nowSpy2 = vi.spyOn(Date, 'now').mockReturnValue(realNow2 + 10_000)
+    try {
+      act(() => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => {
+        expect(api.getMerchantPresence).toHaveBeenCalledTimes(3)
+      })
+    } finally {
+      nowSpy2.mockRestore()
+    }
     fireEvent.click(screen.getByTestId('merchant-support-staff'))
     await waitFor(() => {
       expect(screen.getByTestId('staff-presence-badge-2')).toHaveTextContent('暂离挂起（在线）')
@@ -307,17 +347,17 @@ describe('MerchantSupportPage P2 presence integration', () => {
         },
       ],
     }
-    api.heartbeatMerchantPresence.mockResolvedValue({
+    api.heartbeatMerchantPresence.mockImplementation(async (input: { leaseId: string }) => ({
       ok: false,
       presenceMode: 'degraded',
-      leaseId: 'lease_degraded_0000001',
+      leaseId: input.leaseId,
       dutyTenureKey: 'm:1:owner',
       activeLeaseCount: null,
       leaseExpiresAt: null,
       leaseTtlMs: 120_000,
       heartbeatIntervalMs: 45_000,
       shopPresence: degradedView,
-    })
+    }))
 
     render(
       <MemoryRouter>

@@ -562,8 +562,15 @@ local hashBase = ARGV[10]
 
 local nowMs = redisNowMs()
 
+-- Capture shop/member index presence BEFORE pruning expired entries so late
+-- releases after natural TTL expiry never drop the active_shops scan entry (P1-01).
+local initialActiveScore = redis.call('ZSCORE', activeShopsKey, merchantId)
+local hadEntryBefore = (redis.call('ZSCORE', shopUsersKey, userId) ~= false)
+  or ((tonumber(redis.call('ZCARD', leasesKey)) or 0) > 0)
+
 -- Expire stale leases first so prevCount reflects live leases before release.
 local expiredSelf = redis.call('ZRANGEBYSCORE', leasesKey, '-inf', nowMs)
+local prunedSelfExpired = #expiredSelf
 for i = 1, #expiredSelf do
   redis.call('ZREM', leasesKey, expiredSelf[i])
   redis.call('HDEL', metaKey, expiredSelf[i])
@@ -589,9 +596,18 @@ local nextCount = recomputeMemberIndex(
 )
 refreshExistingDigestAndSeqTtl(digestKey, seqKey, digestTtlMs, seqTtlMs)
 
-local wentOffline = (prevCount > 0 and nextCount == 0)
-if wentOffline or prunedOther > 0 then
-  local coldHint = (wentOffline and prunedOther == 0) and ('LF:' .. userId) or 'MULTI'
+local wentOffline = (hadEntryBefore and nextCount == 0)
+local overdueOrphan = (
+  initialActiveScore ~= false
+  and tonumber(initialActiveScore) <= nowMs
+  and (tonumber(redis.call('ZCARD', shopUsersKey)) or 0) == 0
+  and redis.call('EXISTS', dirtyKey) == 0
+)
+local needsReconcile = (wentOffline or prunedOther > 0 or overdueOrphan)
+if needsReconcile then
+  local coldHint = (wentOffline and prunedOther == 0 and not overdueOrphan)
+    and ((prunedSelfExpired > 0 and prevCount == 0) and ('LP:' .. userId) or ('LF:' .. userId))
+    or 'MULTI'
   liveSeq = markDirty(
     seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
     merchantId, nowMs, nowMs, 1, coldHint,
@@ -601,7 +617,7 @@ else
   syncShopActiveIndex(shopUsersKey, dirtyKey, activeShopsKey, merchantId)
 end
 
-return {'OK', removed > 0 and 1 or 0, prevCount, nextCount, liveSeq, (wentOffline or prunedOther > 0) and 1 or 0}
+return {'OK', removed > 0 and 1 or 0, prevCount, nextCount, liveSeq, needsReconcile and 1 or 0}
 `
 
 // 4. REVOKE_SESSIONS_AND_LIST_SHOPS_LUA
@@ -641,7 +657,12 @@ local newForceFull = tonumber(ARGV[12]) or 1
 
 local nowMs = redisNowMs()
 
+local initialActiveScore = redis.call('ZSCORE', activeShopsKey, merchantId)
+local hadEntryBefore = (redis.call('ZSCORE', shopUsersKey, userId) ~= false)
+  or ((tonumber(redis.call('ZCARD', leasesKey)) or 0) > 0)
+
 local expiredSelf = redis.call('ZRANGEBYSCORE', leasesKey, '-inf', nowMs)
+local prunedSelfExpired = #expiredSelf
 for i = 1, #expiredSelf do
   redis.call('ZREM', leasesKey, expiredSelf[i])
   redis.call('HDEL', metaKey, expiredSelf[i])
@@ -679,12 +700,21 @@ if mode == 'revoke_tenure' then
     leasesKey, metaKey, shopUsersKey, userShopsKey,
     merchantId, userId, nowMs, leaseKeyTtlMs, userShopsTtlMs
   )
-  local coldHint = (prunedOther == 0 and nextCount == 0)
+  -- P1-02: if any other colleague expired concurrently (prunedOther > 0) or an overdue orphan
+  -- was detected, forbid merchant recipient deduction.
+  local overdueOrphan = (
+    initialActiveScore ~= false
+    and tonumber(initialActiveScore) <= nowMs
+    and (tonumber(redis.call('ZCARD', shopUsersKey)) or 0) == 0
+    and redis.call('EXISTS', dirtyKey) == 0
+  )
+  local effectiveForceFull = (newForceFull == 1 or prunedOther > 0 or overdueOrphan) and 1 or 0
+  local coldHint = (prunedOther == 0 and not overdueOrphan and nextCount == 0 and prunedSelfExpired == 0)
     and ('MR:' .. tostring(revokedStaffIdNum) .. ':' .. prevDutyStatus .. ':' .. (removedMatching > 0 and '1' or '0'))
     or 'MULTI'
   liveSeq = markDirty(
     seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
-    merchantId, nowMs, nowMs, newForceFull, coldHint,
+    merchantId, nowMs, nowMs, effectiveForceFull, coldHint,
     seqTtlMs, dirtyTtlMs, digestTtlMs
   )
   return {'OK', prevCount, nextCount, liveSeq, 1}
@@ -746,12 +776,22 @@ elseif mode == 'sessions' then
     leasesKey, metaKey, shopUsersKey, userShopsKey,
     merchantId, userId, nowMs, leaseKeyTtlMs, userShopsTtlMs
   )
-  local wentOffline = (prevCount > 0 and nextCount == 0)
-  if wentOffline or prunedOther > 0 then
-    local coldHint = (newForceFull == 1 and wentOffline and prunedOther == 0) and ('LF:' .. userId) or 'MULTI'
+  local wentOffline = (hadEntryBefore and nextCount == 0)
+  local overdueOrphan = (
+    initialActiveScore ~= false
+    and tonumber(initialActiveScore) <= nowMs
+    and (tonumber(redis.call('ZCARD', shopUsersKey)) or 0) == 0
+    and redis.call('EXISTS', dirtyKey) == 0
+  )
+  if wentOffline or prunedOther > 0 or overdueOrphan then
+    -- P1-02: if any colleague expired concurrently or an overdue orphan was detected, force full merchant sync.
+    local effectiveForceFull = (newForceFull == 1 or prunedOther > 0 or overdueOrphan) and 1 or 0
+    local coldHint = (effectiveForceFull == 1 and wentOffline and prunedOther == 0 and not overdueOrphan)
+      and ((prunedSelfExpired > 0 and prevCount == 0) and ('LP:' .. userId) or ('LF:' .. userId))
+      or 'MULTI'
     liveSeq = markDirty(
       seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
-      merchantId, nowMs, nowMs, newForceFull, coldHint,
+      merchantId, nowMs, nowMs, effectiveForceFull, coldHint,
       seqTtlMs, dirtyTtlMs, digestTtlMs
     )
     transitioned = 1
@@ -875,7 +915,28 @@ for i = 1, memberCount do
       anyOfflinePruned = anyOfflinePruned + 1
       table.insert(prunedOfflineUids, uid)
     end
-    counts[i] = nextCount
+    if mode == 'passive_read' then
+      -- P1-05: passive_read MUST NEVER destructively delete other tenures' leases,
+      -- yet MUST project ONLY leases matching the member's live expected tenure.
+      local matchedCount = 0
+      if nextCount > 0 then
+        local allMeta = redis.call('HGETALL', metaKey)
+        for j = 1, #allMeta, 2 do
+          local field = allMeta[j]
+          local val = allMeta[j + 1]
+          if redis.call('ZSCORE', leasesKey, field) ~= false then
+            local mTenure, mStaff = string.match(val, '^([^|]+)|([^|]+)|')
+            local embStaff = tonumber(mStaff or '0') or 0
+            if mTenure == expectedTenureKey and embStaff == expectedStaffId then
+              matchedCount = matchedCount + 1
+            end
+          end
+        end
+      end
+      counts[i] = matchedCount
+    else
+      counts[i] = nextCount
+    end
   end
 end
 

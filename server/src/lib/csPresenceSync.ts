@@ -866,6 +866,21 @@ function buildMerchantViewFromSnapshot(
 }
 
 /**
+ * Pure-PG degraded projection for heartbeat write failures (`R1 P2-03`):
+ * NEVER calls Redis again so outer `presenceMode: 'degraded'` and inner
+ * `shopPresence.presenceMode: 'degraded'` are strictly consistent.
+ */
+export async function readDegradedMerchantShopPresence(
+  viewer: { merchantId: number; userId: number; isOwner: boolean },
+  overrides?: Partial<PresenceTimings>,
+): Promise<MerchantShopPresenceView | null> {
+  const timings = resolvePresenceTimings(overrides)
+  const pg = await loadShopPresencePgSnapshot(prisma, viewer.merchantId)
+  if (!pg) return null
+  return buildMerchantViewFromSnapshot(pg, 'degraded', null, viewer, timings, pg.dbNow)
+}
+
+/**
  * Pure passive read for merchant workbench (`GET /presence`, steady-state heartbeat,
  * and `GET /members` enrichment). NEVER writes `digestKey` or consumes `dirtyKey`
  * and NEVER deletes unexpired users absent from the PG snapshot.

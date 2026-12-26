@@ -2227,24 +2227,50 @@ function ConversationSheet({ self, shopPresence = null, ticketNo, accessGenRef, 
                         }}
                       >
                         <option value="">未分派</option>
-                        {members.map((m) => {
-                          const liveMember = shopPresence?.members.find((pm) => pm.userId === m.id)
-                          const effectivePresenceState = liveMember?.presenceState ?? m.presenceState
-                          const effectiveDutyStatus = liveMember?.dutyStatus ?? m.dutyStatus
-                          const statusSuffix =
-                            effectivePresenceState && effectivePresenceState !== 'unknown'
-                              ? ` · ${CS_PRESENCE_STATE_LABELS[effectivePresenceState]}`
-                              : effectiveDutyStatus
-                                ? ` · ${CS_DUTY_STATUS_LABELS[effectiveDutyStatus]}`
-                                : ''
-                          return (
-                            <option key={m.id} value={m.id}>
-                              {m.nickname ?? m.email ?? `成员 #${m.id}`}
-                              {m.role === 'owner' ? '（店主）' : ''}
-                              {statusSuffix}
-                            </option>
-                          )
-                        })}
+                        {(() => {
+                          const liveRoster =
+                            shopPresence
+                            && shopPresence.self.dutyTenureKey === self.dutyTenureKey
+                            && shopPresence.members.length > 0
+                              ? shopPresence.members
+                              : null
+                          if (liveRoster) {
+                            const initialById = new Map(members.map((m) => [m.id, m]))
+                            return liveRoster.map((pm) => {
+                              const initial = initialById.get(pm.userId)
+                              const displayName =
+                                pm.nickname ?? initial?.nickname ?? pm.email ?? initial?.email ?? `成员 #${pm.userId}`
+                              const statusSuffix =
+                                pm.presenceState && pm.presenceState !== 'unknown'
+                                  ? ` · ${CS_PRESENCE_STATE_LABELS[pm.presenceState]}`
+                                  : pm.dutyStatus
+                                    ? ` · ${CS_DUTY_STATUS_LABELS[pm.dutyStatus]}`
+                                    : ''
+                              return (
+                                <option key={pm.userId} value={pm.userId}>
+                                  {displayName}
+                                  {pm.role === 'owner' ? '（店主）' : ''}
+                                  {statusSuffix}
+                                </option>
+                              )
+                            })
+                          }
+                          return members.map((m) => {
+                            const statusSuffix =
+                              m.presenceState && m.presenceState !== 'unknown'
+                                ? ` · ${CS_PRESENCE_STATE_LABELS[m.presenceState]}`
+                                : m.dutyStatus
+                                  ? ` · ${CS_DUTY_STATUS_LABELS[m.dutyStatus]}`
+                                  : ''
+                            return (
+                              <option key={m.id} value={m.id}>
+                                {m.nickname ?? m.email ?? `成员 #${m.id}`}
+                                {m.role === 'owner' ? '（店主）' : ''}
+                                {statusSuffix}
+                              </option>
+                            )
+                          })
+                        })()}
                       </select>
                     )}
                     {viewerAccess.canEscalate && (

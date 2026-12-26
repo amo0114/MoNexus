@@ -80,6 +80,8 @@ interface CapturedRequestContext {
   scopeEpoch: number
   scopeKey: string
   sessionKey: string
+  expectedTenureKey: string
+  expectedUserId: number | null
   authContext: AuthSessionContext | null
 }
 
@@ -190,9 +192,8 @@ export function useMerchantCsPresence({
       delayMs = backoffUntilMsRef.current - now
     } else {
       const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-      const hiddenCapMs = Math.min(HIDDEN_HEARTBEAT_FLOOR_MS, Math.floor(leaseTtlMsRef.current / 2))
       delayMs = hidden
-        ? Math.max(heartbeatIntervalMsRef.current, hiddenCapMs)
+        ? Math.min(HIDDEN_HEARTBEAT_FLOOR_MS, Math.floor(leaseTtlMsRef.current / 2))
         : heartbeatIntervalMsRef.current
     }
     timerRef.current = window.setTimeout(() => {
@@ -212,6 +213,10 @@ export function useMerchantCsPresence({
     rescheduleOnTransient: boolean,
   ) => {
     if (!isCapturedContextStillValid(captured)) return
+    // P1-03: uniformly drop ALL out-of-order failures (401/403/409/429/network) older than a committed response/error.
+    if (captured.reqSeq < lastCommittedSeqRef.current) return
+    lastCommittedSeqRef.current = captured.reqSeq
+
     const status = getApiErrorStatus(err)
     const code = getApiErrorCode(err)
 
@@ -232,9 +237,6 @@ export function useMerchantCsPresence({
       return
     }
     if (status === 429) {
-      if (captured.reqSeq < lastCommittedSeqRef.current) {
-        return
-      }
       const parsedRetryAfterMs = parseRetryAfterMs(readRetryAfterHeader(err))
       let delayMs: number
       if (parsedRetryAfterMs !== null && parsedRetryAfterMs > 0) {
@@ -252,9 +254,7 @@ export function useMerchantCsPresence({
       scheduleNextTimer(delayMs)
       return
     }
-    if (captured.reqSeq >= lastCommittedSeqRef.current) {
-      setNetworkErrorScope(captured.scopeKey)
-    }
+    setNetworkErrorScope(captured.scopeKey)
     if (rescheduleOnTransient) {
       scheduleNextTimer()
     }
@@ -294,6 +294,8 @@ export function useMerchantCsPresence({
       scopeEpoch: scopeEpochRef.current,
       scopeKey: currentScopeKey,
       sessionKey: currentSessionKey,
+      expectedTenureKey: currentTenureKey,
+      expectedUserId: authState.user?.id ?? null,
       authContext: getAuthSessionContext(authState),
     }
     const activeLeaseId = leaseIdRef.current
@@ -315,25 +317,58 @@ export function useMerchantCsPresence({
         expectedTenureKey: currentTenureKey,
       })
       if (!isCapturedContextStillValid(captured)) return
-      if (!res || !res.shopPresence) return
+      // P1-04: older 200 MUST NOT cancel a newer 429 backoff, timer, or presence state.
+      if (captured.reqSeq < lastCommittedSeqRef.current) return
+      if (!res) {
+        lastCommittedSeqRef.current = captured.reqSeq
+        setNetworkErrorScope(captured.scopeKey)
+        scheduleNextTimer()
+        return
+      }
+      // P2-04: verify returned tenure/lease/self identity matches the active scope before committing.
+      const tenureMismatch =
+        res.dutyTenureKey !== captured.expectedTenureKey
+        || res.leaseId !== activeLeaseId
+        || (res.shopPresence != null && (
+          res.shopPresence.self.dutyTenureKey !== captured.expectedTenureKey
+          || (captured.expectedUserId !== null && res.shopPresence.self.userId !== captured.expectedUserId)
+        ))
+      if (tenureMismatch) {
+        lastCommittedSeqRef.current = captured.reqSeq
+        onTenureConflictRef.current?.()
+        scheduleNextTimer()
+        return
+      }
+
+      lastCommittedSeqRef.current = captured.reqSeq
       lastHeartbeatFinishedAtRef.current = Date.now()
       heartbeatIntervalMsRef.current = res.heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS
       leaseTtlMsRef.current = res.leaseTtlMs || DEFAULT_LEASE_TTL_MS
       backoffUntilMsRef.current = 0
       consecutive429Ref.current = 0
       setRateLimitedScope(null)
-      setNetworkErrorScope(null)
 
-      if (captured.reqSeq >= lastCommittedSeqRef.current) {
-        lastCommittedSeqRef.current = captured.reqSeq
-        setPresenceState({ scopeKey: captured.scopeKey, data: res.shopPresence })
-      }
       if (res.presenceMode === 'disabled') {
+        if (res.shopPresence) {
+          setPresenceState({ scopeKey: captured.scopeKey, data: res.shopPresence })
+        }
+        setNetworkErrorScope(null)
         stoppedForScopeRef.current = true
         clearScheduledTimer()
-      } else {
-        scheduleNextTimer()
+        return
       }
+
+      // P2-02: null shopPresence on an otherwise valid heartbeat is recoverable — never stop the timer!
+      if (!res.shopPresence) {
+        setNetworkErrorScope(captured.scopeKey)
+        onTenureConflictRef.current?.()
+        scheduleNextTimer()
+        return
+      }
+
+      setNetworkErrorScope(null)
+      setPresenceState({ scopeKey: captured.scopeKey, data: res.shopPresence })
+      scheduleNextTimer()
     } catch (err) {
       handleRequestFailure(err, captured, true)
     } finally {
@@ -347,7 +382,8 @@ export function useMerchantCsPresence({
   const fetchPresenceSnapshot = useCallback(async (reason: 'cs_merchant' | 'manual') => {
     if (!mountedRef.current) return
     const currentScopeKey = liveScopeKeyRef.current
-    if (!currentScopeKey || stoppedForScopeRef.current) return
+    const currentTenureKey = liveTenureKeyRef.current
+    if (!currentScopeKey || !currentTenureKey || stoppedForScopeRef.current) return
 
     const now = Date.now()
     if (now < backoffUntilMsRef.current) {
@@ -367,6 +403,8 @@ export function useMerchantCsPresence({
       scopeEpoch: scopeEpochRef.current,
       scopeKey: currentScopeKey,
       sessionKey: currentSessionKey,
+      expectedTenureKey: currentTenureKey,
+      expectedUserId: authState.user?.id ?? null,
       authContext: getAuthSessionContext(authState),
     }
 
@@ -376,18 +414,27 @@ export function useMerchantCsPresence({
     try {
       const res = await getMerchantPresence()
       if (!isCapturedContextStillValid(captured)) return
-      if (!res || !res.presenceMode) return
+      // P1-04: older GET 200 MUST NOT cancel a newer 429 backoff or roll back state.
+      if (captured.reqSeq < lastCommittedSeqRef.current) return
+      if (!res || !res.presenceMode || !res.self) return
+      // P2-04: drop responses belonging to a different shop/tenure/user and refresh /self.
+      if (
+        res.self.dutyTenureKey !== captured.expectedTenureKey
+        || (captured.expectedUserId !== null && res.self.userId !== captured.expectedUserId)
+      ) {
+        lastCommittedSeqRef.current = captured.reqSeq
+        onTenureConflictRef.current?.()
+        return
+      }
+
+      lastCommittedSeqRef.current = captured.reqSeq
       heartbeatIntervalMsRef.current = res.heartbeatIntervalMs || heartbeatIntervalMsRef.current
       leaseTtlMsRef.current = res.leaseTtlMs || leaseTtlMsRef.current
       backoffUntilMsRef.current = 0
       consecutive429Ref.current = 0
       setRateLimitedScope(null)
       setNetworkErrorScope(null)
-
-      if (captured.reqSeq >= lastCommittedSeqRef.current) {
-        lastCommittedSeqRef.current = captured.reqSeq
-        setPresenceState({ scopeKey: captured.scopeKey, data: res })
-      }
+      setPresenceState({ scopeKey: captured.scopeKey, data: res })
       if (res.presenceMode === 'disabled') {
         stoppedForScopeRef.current = true
         clearScheduledTimer()

@@ -9,6 +9,7 @@ import {
   type PresenceVisibility,
 } from '../../lib/csPresence.js'
 import {
+  readDegradedMerchantShopPresence,
   readMerchantShopPresence,
   reconcileAndPublishShopPresence,
   type MerchantShopPresenceView,
@@ -63,6 +64,35 @@ async function verifyLiveSessionAndMember(input: {
     return { ok: false, code: 'FORBIDDEN' }
   }
   return { ok: true }
+}
+
+async function rollbackHeartbeatLease(input: {
+  merchantId: number
+  userId: number
+  sidScope: string
+  leaseId: string
+  dutyTenureKey: string
+}): Promise<void> {
+  try {
+    const rollback = await releaseMemberLease({
+      merchantId: input.merchantId,
+      userId: input.userId,
+      sidScope: input.sidScope,
+      leaseId: input.leaseId,
+      expectedTenureKey: input.dutyTenureKey,
+    })
+    if (rollback.needsReconcile) {
+      void reconcileAndPublishShopPresence(input.merchantId, {
+        trigger: 'presence_rollback',
+      }).catch(() => {})
+    }
+  } catch (rollbackErr) {
+    csPresenceEventsTotal.inc({ event: 'heartbeat_rollback', outcome: 'error' })
+    logger.warn(
+      { err: rollbackErr, merchantId: input.merchantId, userId: input.userId },
+      'presence rollback failed',
+    )
+  }
 }
 
 export async function heartbeatMerchantPresence(
@@ -127,7 +157,7 @@ export async function heartbeatMerchantPresence(
   } catch (err) {
     logger.warn({ err, merchantId: member.merchantId, userId: member.userId }, 'presence heartbeat degraded')
     csPresenceEventsTotal.inc({ event: 'heartbeat', outcome: 'degraded' })
-    const shopPresence = await readMerchantShopPresence(viewer)
+    const shopPresence = await readDegradedMerchantShopPresence(viewer).catch(() => null)
     return {
       ok: false,
       presenceMode: 'degraded',
@@ -151,29 +181,35 @@ export async function heartbeatMerchantPresence(
   }
 
   // Post-write lock-free live session, ban, and membership re-verification.
-  const verified = await verifyLiveSessionAndMember({
-    userId: member.userId,
-    sid,
-    merchantId: member.merchantId,
-    expectedTenureKey: dutyTenureKey,
-  })
+  // Both explicit rejections AND unexpected PG verification failures MUST roll back the lease.
+  let verified: { ok: true } | { ok: false; code: 'SESSION_REVOKED' | 'FORBIDDEN' }
+  try {
+    verified = await verifyLiveSessionAndMember({
+      userId: member.userId,
+      sid,
+      merchantId: member.merchantId,
+      expectedTenureKey: dutyTenureKey,
+    })
+  } catch (verifyErr) {
+    csPresenceEventsTotal.inc({ event: 'heartbeat_verify', outcome: 'error' })
+    await rollbackHeartbeatLease({
+      merchantId: member.merchantId,
+      userId: member.userId,
+      sidScope,
+      leaseId: input.leaseId,
+      dutyTenureKey,
+    })
+    throw verifyErr
+  }
+
   if (!verified.ok) {
-    try {
-      const rollback = await releaseMemberLease({
-        merchantId: member.merchantId,
-        userId: member.userId,
-        sidScope,
-        leaseId: input.leaseId,
-        expectedTenureKey: dutyTenureKey,
-      })
-      if (rollback.needsReconcile) {
-        void reconcileAndPublishShopPresence(member.merchantId, {
-          trigger: 'presence_rollback',
-        }).catch(() => {})
-      }
-    } catch (rollbackErr) {
-      logger.warn({ err: rollbackErr, merchantId: member.merchantId, userId: member.userId }, 'presence rollback failed')
-    }
+    await rollbackHeartbeatLease({
+      merchantId: member.merchantId,
+      userId: member.userId,
+      sidScope,
+      leaseId: input.leaseId,
+      dutyTenureKey,
+    })
     if (verified.code === 'SESSION_REVOKED') {
       csPresenceEventsTotal.inc({ event: 'heartbeat', outcome: 'session_revoked' })
       throw new HttpError(401, 'SESSION_REVOKED', '登录会话已失效，请重新登录')
@@ -195,13 +231,20 @@ export async function heartbeatMerchantPresence(
     shopPresence = await readMerchantShopPresence(viewer)
   }
 
+  const effectivePresenceMode: CsPresenceMode =
+    shopPresence?.presenceMode === 'degraded'
+      ? 'degraded'
+      : shopPresence?.presenceMode === 'disabled'
+        ? 'disabled'
+        : 'redis'
+
   return {
-    ok: true,
-    presenceMode: 'redis',
+    ok: effectivePresenceMode === 'redis',
+    presenceMode: effectivePresenceMode,
     leaseId: input.leaseId,
     dutyTenureKey,
-    activeLeaseCount: hbResult.nextCount,
-    leaseExpiresAt: new Date(hbResult.expiresAtMs).toISOString(),
+    activeLeaseCount: effectivePresenceMode === 'redis' ? hbResult.nextCount : null,
+    leaseExpiresAt: effectivePresenceMode === 'redis' ? new Date(hbResult.expiresAtMs).toISOString() : null,
     leaseTtlMs: config.csPresence.leaseTtlMs,
     heartbeatIntervalMs: config.csPresence.heartbeatIntervalMs,
     shopPresence,

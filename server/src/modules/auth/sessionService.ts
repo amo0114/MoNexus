@@ -526,7 +526,8 @@ export async function revokeRefreshSessionByTokenHash(input: {
     return {
       revokedCount: revokedRows > 0 ? 1 : 0,
       userId: token.userId,
-      sessionId: token.sessionId,
+      // Only trigger Redis session cleanup when this logout actually revoked active rows (P2-06).
+      sessionId: revokedRows > 0 ? token.sessionId : null,
     }
   })
   if (outcome.sessionId) {

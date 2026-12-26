@@ -42,12 +42,14 @@ import * as realtimeCsSync from '../lib/realtimeCsSync.js'
 import {
   __resetRedisForTests,
   __setRedisForTests,
+  getRedis,
   isRedisConfigured,
   quitRedis,
   runRedisCommandWithTimeout,
   type RedisLike,
 } from '../lib/redis.js'
 import { createBan, releaseBan } from '../modules/accountGovernance/service.js'
+import { hashAuthToken } from '../modules/auth/credentialPrimitives.js'
 import { changePassword, resetPasswordWithToken } from '../modules/auth/passwordService.js'
 import { refreshAccessToken, revokeRefreshToken } from '../modules/auth/service.js'
 import {
@@ -56,6 +58,7 @@ import {
 } from '../modules/auth/sessionService.js'
 import { merchantCapabilities } from '../modules/merchantGovernance/accessPolicy.js'
 import { decideMerchant } from '../modules/merchantGovernance/lifecycle.js'
+import { heartbeatMerchantPresence } from '../modules/support/csPresenceService.js'
 import {
   runCsPresenceExpirySweepBatch,
   startCsPresenceSweepCron,
@@ -534,7 +537,12 @@ class FakePresenceRedis implements RedisLike {
       const dirtyTtlMs = Number(dirtyTtlStr)
       const digestTtlMs = Number(digestTtlStr)
 
-      for (const [m] of this.zrangeByScoreMax(leasesKey, nowMs)) {
+      const initialActiveScore = this.zscore(activeShopsKey, merchantId)
+      const hadEntryBefore = this.zscore(shopUsersKey, userId) !== null || this.zcard(leasesKey) > 0
+
+      const expiredSelf = this.zrangeByScoreMax(leasesKey, nowMs)
+      const prunedSelfExpired = expiredSelf.length
+      for (const [m] of expiredSelf) {
         this.zrem(leasesKey, m)
         this.hdel(metaKey, m)
       }
@@ -554,9 +562,20 @@ class FakePresenceRedis implements RedisLike {
         merchantId, userId, nowMs, leaseKeyTtlMs, userShopsTtlMs,
       )
       this.refreshExistingDigestAndSeqTtl(digestKey, seqKey, digestTtlMs, seqTtlMs)
-      const wentOffline = prevCount > 0 && nextCount === 0
-      if (wentOffline || prunedOther > 0) {
-        const coldHint = wentOffline && prunedOther === 0 ? `LF:${userId}` : 'MULTI'
+      const wentOffline = hadEntryBefore && nextCount === 0
+      const overdueOrphan =
+        initialActiveScore !== null
+        && initialActiveScore <= nowMs
+        && this.zcard(shopUsersKey) === 0
+        && !this.existsKey(dirtyKey)
+      const needsReconcile = wentOffline || prunedOther > 0 || overdueOrphan
+      if (needsReconcile) {
+        const coldHint =
+          wentOffline && prunedOther === 0 && !overdueOrphan
+            ? prunedSelfExpired > 0 && prevCount === 0
+              ? `LP:${userId}`
+              : `LF:${userId}`
+            : 'MULTI'
         liveSeq = this.markDirty(
           seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
           merchantId, nowMs, nowMs, 1, coldHint, seqTtlMs, dirtyTtlMs, digestTtlMs,
@@ -564,7 +583,7 @@ class FakePresenceRedis implements RedisLike {
       } else {
         this.syncShopActiveIndex(shopUsersKey, dirtyKey, activeShopsKey, merchantId)
       }
-      return ['OK', removed > 0 ? 1 : 0, prevCount, nextCount, liveSeq, wentOffline || prunedOther > 0 ? 1 : 0]
+      return ['OK', removed > 0 ? 1 : 0, prevCount, nextCount, liveSeq, needsReconcile ? 1 : 0]
     }
 
     if (script === REVOKE_SESSIONS_AND_LIST_SHOPS_LUA) {
@@ -590,7 +609,11 @@ class FakePresenceRedis implements RedisLike {
       const revokedSidTtlMs = Number(ARGV[9])
       const hashBase = ARGV[10]
       const newForceFull = Number(ARGV[11])
-      for (const [m] of this.zrangeByScoreMax(leasesKey, nowMs)) {
+      const initialActiveScore = this.zscore(activeShopsKey, merchantId)
+      const hadEntryBefore = this.zscore(shopUsersKey, userId) !== null || this.zcard(leasesKey) > 0
+      const expiredSelf = this.zrangeByScoreMax(leasesKey, nowMs)
+      const prunedSelfExpired = expiredSelf.length
+      for (const [m] of expiredSelf) {
         this.zrem(leasesKey, m)
         this.hdel(metaKey, m)
       }
@@ -618,13 +641,19 @@ class FakePresenceRedis implements RedisLike {
           leasesKey, metaKey, shopUsersKey, userShopsKey,
           merchantId, userId, nowMs, leaseKeyTtlMs, userShopsTtlMs,
         )
+        const overdueOrphan =
+          initialActiveScore !== null
+          && initialActiveScore <= nowMs
+          && this.zcard(shopUsersKey) === 0
+          && !this.existsKey(dirtyKey)
+        const effectiveForceFull = newForceFull === 1 || prunedOther > 0 || overdueOrphan ? 1 : 0
         const coldHint =
-          prunedOther === 0 && nextCount === 0
+          prunedOther === 0 && !overdueOrphan && nextCount === 0 && prunedSelfExpired === 0
             ? `MR:${revokedStaffIdNum}:${prevDutyStatus}:${removedMatching > 0 ? '1' : '0'}`
             : 'MULTI'
         liveSeq = this.markDirty(
           seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
-          merchantId, nowMs, nowMs, newForceFull, coldHint, seqTtlMs, dirtyTtlMs, digestTtlMs,
+          merchantId, nowMs, nowMs, effectiveForceFull, coldHint, seqTtlMs, dirtyTtlMs, digestTtlMs,
         )
         return ['OK', prevCount, nextCount, liveSeq, 1]
       }
@@ -672,13 +701,24 @@ class FakePresenceRedis implements RedisLike {
           leasesKey, metaKey, shopUsersKey, userShopsKey,
           merchantId, userId, nowMs, leaseKeyTtlMs, userShopsTtlMs,
         )
-        const wentOffline = prevCount > 0 && nextCount === 0
+        const wentOffline = hadEntryBefore && nextCount === 0
+        const overdueOrphan =
+          initialActiveScore !== null
+          && initialActiveScore <= nowMs
+          && this.zcard(shopUsersKey) === 0
+          && !this.existsKey(dirtyKey)
         let transitioned = 0
-        if (wentOffline || prunedOther > 0) {
-          const coldHint = newForceFull === 1 && wentOffline && prunedOther === 0 ? `LF:${userId}` : 'MULTI'
+        if (wentOffline || prunedOther > 0 || overdueOrphan) {
+          const effectiveForceFull = newForceFull === 1 || prunedOther > 0 || overdueOrphan ? 1 : 0
+          const coldHint =
+            effectiveForceFull === 1 && wentOffline && prunedOther === 0 && !overdueOrphan
+              ? prunedSelfExpired > 0 && prevCount === 0
+                ? `LP:${userId}`
+                : `LF:${userId}`
+              : 'MULTI'
           liveSeq = this.markDirty(
             seqKey, dirtyKey, digestKey, activeShopsKey, shopUsersKey,
-            merchantId, nowMs, nowMs, newForceFull, coldHint, seqTtlMs, dirtyTtlMs, digestTtlMs,
+            merchantId, nowMs, nowMs, effectiveForceFull, coldHint, seqTtlMs, dirtyTtlMs, digestTtlMs,
           )
           transitioned = 1
         } else {
@@ -763,7 +803,23 @@ class FakePresenceRedis implements RedisLike {
           anyOfflinePruned += 1
           prunedOfflineUids.push(uid)
         }
-        counts.push(nextCount)
+        if (mode === 'passive_read') {
+          let matchedCount = 0
+          if (nextCount > 0) {
+            for (const [field, val] of this.hgetallEntries(metaKey)) {
+              if (this.zscore(leasesKey, field) !== null) {
+                const [mTenure, mStaff] = val.split('|')
+                const embStaff = Number(mStaff || '0') || 0
+                if (mTenure === expectedTenureKey && embStaff === expectedStaffId) {
+                  matchedCount += 1
+                }
+              }
+            }
+          }
+          counts.push(matchedCount)
+        } else {
+          counts.push(nextCount)
+        }
       }
 
       if (mode === 'reconcile') {
@@ -1408,39 +1464,36 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
       .expect(200)
     expect(buyerCalls().length).toBe(1)
 
-    // ---- Case B: proof age > coldProofMaxAgeMs (simulating 90s/105s failover > 30s) revokes proof & preserves originCreatedAtMs across DEFER ----
+    // ---- Case B1 (P1-07 #1): PURE age expiry (> coldProofMaxAgeMs) while coldOriginHint stays single-event LO:<uid> (NO DEFER before waiting!) ----
     await redisInspect('DEL', keys.digest)
     await redisInspect('DEL', keys.dirty)
     await prisma.merchantCsDutyState.update({
       where: { merchantId_userId: { merchantId: fx.merchant.id, userId: fx.staffA.id } },
       data: { dutyStatus: 'offline', statusUpdatedAt: new Date(Date.now() - 180_000), version: 15 },
     })
-    // First heartbeat by offline staff creates dirtyKey with LO:staffA and immutable originCreatedAtMs
     const shortProofTimings = resolvePresenceTimings({ coldProofMaxAgeMs: 120, merchantSyncCooldownMs: 0 })
+    const b1Lease = makeLeaseId('r6b1')
     await heartbeatMemberLease(
       {
         merchantId: fx.merchant.id,
         userId: fx.staffA.id,
         sidScope: 'sid-r6-b1',
-        leaseId: makeLeaseId('r6b1'),
+        leaseId: b1Lease,
         tenureKey: `m:${fx.merchant.id}:staff:${fx.staffARow.id}`,
         staffIdNum: fx.staffARow.id,
         visibility: 'visible',
       },
       shortProofTimings,
     )
-    const dirtyBeforeDefer = String(await redisInspect('GET', keys.dirty))
-    const createdAtBefore = Number(dirtyBeforeDefer.split('|')[4])
-    expect(createdAtBefore).toBeGreaterThan(0)
+    const dirtySingle = String(await redisInspect('GET', keys.dirty))
+    // Hint MUST STILL be single-event LO:<uid> (NOT MULTI!) before sleeping past coldProofMaxAgeMs
+    expect(dirtySingle.split('|')[3]).toBe(`LO:${fx.staffA.id}`)
+    const createdAtSingle = Number(dirtySingle.split('|')[4])
+    expect(createdAtSingle).toBeGreaterThan(0)
 
-    // Deferring keeps original originCreatedAtMs intact
-    await sleep(30)
-    await deferFailedShopInRedis(fx.merchant.id, 10, shortProofTimings)
-    const dirtyAfterDefer = String(await redisInspect('GET', keys.dirty))
-    expect(Number(dirtyAfterDefer.split('|')[4])).toBe(createdAtBefore)
-
-    // Sleep past 120ms proof window (simulating 90s/105s failover > 30s) -> conservative emitBuyer=true (1 notification)
-    await sleep(140)
+    // Sleep past 120ms proof window while hint is still LO:<uid> -> age guard ALONE revokes proof and emits conservative buyer sync!
+    await sleep(150)
+    expect(String(await redisInspect('GET', keys.dirty)).split('|')[3]).toBe(`LO:${fx.staffA.id}`)
     publishSpy.mockClear()
     const failoverRes = await reconcileAndPublishShopPresence(fx.merchant.id, {
       trigger: 'presence_expiry_sweep',
@@ -1458,6 +1511,34 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
     })
     expect(nextRes.emitBuyer).toBe(false)
     expect(buyerCalls().length).toBe(0)
+
+    // ---- Case B2: DEFER_FAILED_SHOP_LUA preserves original immutable originCreatedAtMs ----
+    await releaseMemberLease({
+      merchantId: fx.merchant.id,
+      userId: fx.staffA.id,
+      sidScope: 'sid-r6-b1',
+      leaseId: b1Lease,
+      expectedTenureKey: `m:${fx.merchant.id}:staff:${fx.staffARow.id}`,
+    })
+    await redisInspect('DEL', keys.digest)
+    await redisInspect('DEL', keys.dirty)
+    await heartbeatMemberLease(
+      {
+        merchantId: fx.merchant.id,
+        userId: fx.staffA.id,
+        sidScope: 'sid-r6-b2',
+        leaseId: makeLeaseId('r6b2'),
+        tenureKey: `m:${fx.merchant.id}:staff:${fx.staffARow.id}`,
+        staffIdNum: fx.staffARow.id,
+        visibility: 'visible',
+      },
+      shortProofTimings,
+    )
+    const createdAtBeforeDefer = Number(String(await redisInspect('GET', keys.dirty)).split('|')[4])
+    await sleep(30)
+    await deferFailedShopInRedis(fx.merchant.id, 10, shortProofTimings)
+    const dirtyAfterDefer = String(await redisInspect('GET', keys.dirty))
+    expect(Number(dirtyAfterDefer.split('|')[4])).toBe(createdAtBeforeDefer)
   })
 
   it('R5-P1-01 & R5-P2-01: cold-shop dual-member concurrent PG duty writes (both orders) + normal sweeper preempting offline vs paused first heartbeat', async () => {
@@ -1522,15 +1603,21 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
     expect(sweepPaused.emitBuyer).toBe(true)
     expect(buyerCalls().length).toBe(1)
 
-    // Cold-shop concurrent PG duty writes by staffA & staffB (`offline -> active`):
-    // Both committed in PG within 60s before A reconciles -> hasRecentOtherPgMutation catches B -> buyer notified!
+    // P1-07 #2: Cold-shop concurrent PG duty writes by staffA & staffB (`offline -> active`):
+    // Explicitly test BOTH callback orders (A-then-B AND B-then-A) plus cross-operation PG + offline heartbeat!
+    // Order 1 (A commits -> sigA -> B commits -> sigB -> A callback runs first, then B callback)
     await redisInspect('DEL', keys.digest)
     await redisInspect('DEL', keys.dirty)
-    await prisma.merchantCsDutyState.updateMany({
-      where: { merchantId: fx.merchant.id },
+    await prisma.merchantCsDutyState.update({
+      where: { merchantId_userId: { merchantId: fx.merchant.id, userId: fx.staffA.id } },
       data: { dutyStatus: 'active', statusUpdatedAt: new Date(), version: 5 },
     })
-    const sigNow = (await loadShopPresencePgSnapshot(prisma, fx.merchant.id))!.pgStateSignature
+    const sigAfterA = (await loadShopPresencePgSnapshot(prisma, fx.merchant.id))!.pgStateSignature
+    await prisma.merchantCsDutyState.update({
+      where: { merchantId_userId: { merchantId: fx.merchant.id, userId: fx.staffB.id } },
+      data: { dutyStatus: 'active', statusUpdatedAt: new Date(), version: 5 },
+    })
+    const sigAfterAB = (await loadShopPresencePgSnapshot(prisma, fx.merchant.id))!.pgStateSignature
     publishSpy.mockClear()
     await syncPresenceAfterDutyStatusChange({
       merchantId: fx.merchant.id,
@@ -1538,8 +1625,63 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
       prevDutyStatus: 'offline',
       recentSelfWrite: false,
       alreadyNotifiedMerchantUserIds: [],
-      expectedPgSignature: sigNow,
+      expectedPgSignature: sigAfterA,
     })
+    await syncPresenceAfterDutyStatusChange({
+      merchantId: fx.merchant.id,
+      userId: fx.staffB.id,
+      prevDutyStatus: 'offline',
+      recentSelfWrite: false,
+      alreadyNotifiedMerchantUserIds: [],
+      expectedPgSignature: sigAfterAB,
+    })
+    expect(buyerCalls().length).toBe(1)
+
+    // Order 2 (B callback arrives FIRST with matching sigAfterAB, then A callback arrives second -> hasRecentOtherPgMutation catches A!)
+    await redisInspect('DEL', keys.digest)
+    await redisInspect('DEL', keys.dirty)
+    publishSpy.mockClear()
+    await syncPresenceAfterDutyStatusChange({
+      merchantId: fx.merchant.id,
+      userId: fx.staffB.id,
+      prevDutyStatus: 'offline',
+      recentSelfWrite: false,
+      alreadyNotifiedMerchantUserIds: [],
+      expectedPgSignature: sigAfterAB,
+    })
+    await syncPresenceAfterDutyStatusChange({
+      merchantId: fx.merchant.id,
+      userId: fx.staffA.id,
+      prevDutyStatus: 'offline',
+      recentSelfWrite: false,
+      alreadyNotifiedMerchantUserIds: [],
+      expectedPgSignature: sigAfterA,
+    })
+    expect(buyerCalls().length).toBe(1)
+
+    // Order 3 (Cross-operation interleaving: staffA PG duty offline->active + owner offline heartbeat racing on cold shop)
+    await redisInspect('DEL', keys.digest)
+    await redisInspect('DEL', keys.dirty)
+    await prisma.merchantCsDutyState.updateMany({
+      where: { merchantId: fx.merchant.id },
+      data: { dutyStatus: 'offline', statusUpdatedAt: new Date(Date.now() - 180_000), version: 6 },
+    })
+    await prisma.merchantCsDutyState.update({
+      where: { merchantId_userId: { merchantId: fx.merchant.id, userId: fx.staffA.id } },
+      data: { dutyStatus: 'active', statusUpdatedAt: new Date(), version: 7 },
+    })
+    await heartbeatMemberLease({
+      merchantId: fx.merchant.id,
+      userId: fx.owner.id,
+      sidScope: 'sid-r5-cross',
+      leaseId: makeLeaseId('r5cross'),
+      tenureKey: `m:${fx.merchant.id}:owner`,
+      staffIdNum: 0,
+      visibility: 'visible',
+    })
+    publishSpy.mockClear()
+    const crossRes = await reconcileAndPublishShopPresence(fx.merchant.id, { trigger: 'presence_online' })
+    expect(crossRes.emitBuyer).toBe(true)
     expect(buyerCalls().length).toBe(1)
   })
 
@@ -1976,9 +2118,11 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
     })
     expect(revHb.status).toBe('SESSION_REVOKED')
 
-    // Real auth paths: logout, revokeOtherSessions, changePassword, and governance idempotent replay zero cleanup
+    // Real auth paths (P1-07 #3 & P2-06): verify exact key-level lease removal & preservation across ALL auth paths
     const sbLogin1 = await loginAs(fx.staffB.email, 'pass1234')
     const sbLogin2 = await loginAs(fx.staffB.email, 'pass1234')
+    const sb1Sid = decodeJwtSid(sbLogin1.accessToken)
+    const sb2Sid = decodeJwtSid(sbLogin2.accessToken)
     const sbSelf = (await api.get('/api/merchant-support/self').set(authHeader(sbLogin1.accessToken)).expect(200)).body
     const lLogin1 = makeLeaseId('lg1')
     const lLogin2 = makeLeaseId('lg2')
@@ -1993,49 +2137,112 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
       .send({ leaseId: lLogin2, expectedTenureKey: sbSelf.dutyTenureKey, visibility: 'visible' })
       .expect(200)
 
-    // Revoking session 1 via HTTP logout clears ONLY session 1's lease, keeping session 2 online
+    // 1. HTTP logout of session 1: exact key deleted for sb1Sid, sb2Sid untouched!
     await api
       .post('/api/auth/logout')
       .set('Cookie', sbLogin1.cookies)
-      .send({ expectedSessionId: decodeJwtSid(sbLogin1.accessToken) })
+      .send({ expectedSessionId: sb1Sid })
       .expect(200)
     expect(typeof revokeRefreshToken).toBe('function')
-    const afterLogoutView = await readMerchantShopPresence({
-      merchantId: fx.merchant.id,
-      userId: fx.staffB.id,
-      isOwner: false,
-    })
-    expect(afterLogoutView?.self.isConnected).toBe(true)
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb1Sid}:${lLogin1}`)).toBeNull()
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb2Sid}:${lLogin2}`)).not.toBeNull()
 
-    // revokeOwnedNonCurrentSession & revokeOtherSessions & changePassword & resetPasswordWithToken
+    // P2-06: Duplicate logout of already-revoked session 1 produces ZERO Redis eval calls!
+    const evalSpyDup = vi.spyOn(getRedis()!, 'eval')
+    await api
+      .post('/api/auth/logout')
+      .set('Cookie', sbLogin1.cookies)
+      .send({ expectedSessionId: sb1Sid })
+      .expect(200)
+    expect(evalSpyDup).not.toHaveBeenCalled()
+    evalSpyDup.mockRestore()
+
+    // 2. revokeOwnedNonCurrentSession: deletes target session lease while keeping current session online
     const sbLogin3 = await loginAs(fx.staffB.email, 'pass1234')
-    const sessions = await prisma.refreshToken.findMany({
-      where: { userId: fx.staffB.id, revoked: false },
-      distinct: ['sessionId'],
-      select: { sessionId: true },
+    const sbLogin4 = await loginAs(fx.staffB.email, 'pass1234')
+    const sb3Sid = decodeJwtSid(sbLogin3.accessToken)
+    const sb4Sid = decodeJwtSid(sbLogin4.accessToken)
+    const lLogin3 = makeLeaseId('lg3')
+    const lLogin4 = makeLeaseId('lg4')
+    await api
+      .post('/api/merchant-support/presence/heartbeat')
+      .set(authHeader(sbLogin3.accessToken))
+      .send({ leaseId: lLogin3, expectedTenureKey: sbSelf.dutyTenureKey, visibility: 'visible' })
+      .expect(200)
+    await api
+      .post('/api/merchant-support/presence/heartbeat')
+      .set(authHeader(sbLogin4.accessToken))
+      .send({ leaseId: lLogin4, expectedTenureKey: sbSelf.dutyTenureKey, visibility: 'visible' })
+      .expect(200)
+
+    await revokeOwnedNonCurrentSession({
+      userId: fx.staffB.id,
+      currentSessionId: sb2Sid,
+      targetSessionId: sb3Sid,
     })
-    if (sessions.length >= 2) {
-      await revokeOwnedNonCurrentSession({
-        userId: fx.staffB.id,
-        currentSessionId: sessions[0].sessionId,
-        targetSessionId: sessions[1].sessionId,
-      })
-    }
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb3Sid}:${lLogin3}`)).toBeNull()
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb2Sid}:${lLogin2}`)).not.toBeNull()
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb4Sid}:${lLogin4}`)).not.toBeNull()
+
+    // 3. revokeOtherSessions: deletes sb4Sid while keeping sb2Sid online
     await revokeOtherSessions({
       userId: fx.staffB.id,
-      currentSessionId: sessions[0].sessionId,
+      currentSessionId: sb2Sid,
     })
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb4Sid}:${lLogin4}`)).toBeNull()
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb2Sid}:${lLogin2}`)).not.toBeNull()
+
+    // 4. changePassword: deletes sb2Sid lease and sets revoked_sid tombstone
     await changePassword(fx.staffB.id, 'pass1234', 'NewPass1234!', {
       clearCookie: true,
-      currentSessionId: sessions[0].sessionId,
-      expectedSessionId: sessions[0].sessionId,
+      currentSessionId: sb2Sid,
+      expectedSessionId: sb2Sid,
     })
-    // Verify refresh replay & resetPasswordWithToken compile and wire cleanly
-    expect(typeof refreshAccessToken).toBe('function')
-    expect(typeof resetPasswordWithToken).toBe('function')
-    expect(typeof sbLogin3.accessToken).toBe('string')
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sb2Sid}:${lLogin2}`)).toBeNull()
+    expect(Number(await redisInspect('EXISTS', keys.revokedSid(sb2Sid)))).toBe(1)
 
-    // Governance idempotent replay produces ZERO Redis cleanup side effects
+    // 5. Real resetPasswordWithToken: revokes active session & deletes its Redis lease!
+    const sbAfterPw = await loginAs(fx.staffB.email, 'NewPass1234!')
+    const sbResetSid = decodeJwtSid(sbAfterPw.accessToken)
+    const lReset = makeLeaseId('rst')
+    await api
+      .post('/api/merchant-support/presence/heartbeat')
+      .set(authHeader(sbAfterPw.accessToken))
+      .send({ leaseId: lReset, expectedTenureKey: sbSelf.dutyTenureKey, visibility: 'visible' })
+      .expect(200)
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sbResetSid}:${lReset}`)).not.toBeNull()
+    const rawResetToken = `reset_${randomUUID().replace(/-/g, '')}`
+    await prisma.passwordResetToken.create({
+      data: {
+        userId: fx.staffB.id,
+        tokenHash: hashAuthToken(rawResetToken),
+        expiresAt: new Date(Date.now() + 600_000),
+      },
+    })
+    await resetPasswordWithToken(rawResetToken, 'ResetPass5678!')
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sbResetSid}:${lReset}`)).toBeNull()
+    expect(Number(await redisInspect('EXISTS', keys.revokedSid(sbResetSid)))).toBe(1)
+
+    // 6. Real refreshAccessToken replay: rotating then replaying old refresh token revokes active session & deletes Redis lease!
+    const sbReplayLogin = await loginAs(fx.staffB.email, 'ResetPass5678!')
+    const sbReplaySid = decodeJwtSid(sbReplayLogin.accessToken)
+    const rawRefreshCookie = sbReplayLogin.cookies
+      .map((c) => /^refreshToken=([^;]+)/.exec(c)?.[1])
+      .find((v): v is string => Boolean(v))
+    expect(rawRefreshCookie).toBeTruthy()
+    const rotated = await refreshAccessToken(decodeURIComponent(rawRefreshCookie!))
+    const lReplay = makeLeaseId('rpl')
+    await api
+      .post('/api/merchant-support/presence/heartbeat')
+      .set(authHeader(rotated.accessToken))
+      .send({ leaseId: lReplay, expectedTenureKey: sbSelf.dutyTenureKey, visibility: 'visible' })
+      .expect(200)
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sbReplaySid}:${lReplay}`)).not.toBeNull()
+    await expect(refreshAccessToken(decodeURIComponent(rawRefreshCookie!))).rejects.toThrow()
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `${sbReplaySid}:${lReplay}`)).toBeNull()
+    expect(Number(await redisInspect('EXISTS', keys.revokedSid(sbReplaySid)))).toBe(1)
+
+    // P1-07 #4: Governance idempotent replay produces ZERO Redis eval calls and ZERO seq/dirty changes!
     const { user: admin } = await createTestUser('gov-idem-admin@test.local', 'pass1234', 'admin')
     const banKey = `idem-ban-${randomUUID()}`
     const ban = await createBan(admin.id, fx.staffB.id, banKey, {
@@ -2043,34 +2250,41 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
       reason: '首次封禁',
       expiresAt: null,
     })
-    // Replaying the exact same ban idempotency key MUST NOT call Redis cleanup/sync
-    const markSpy = vi.spyOn(realtimeCsSync, 'publishCsSyncBestEffortWithOutcome')
+    const seqBeforeBanReplay = await redisInspect('GET', keys.seq)
+    const evalSpyBan = vi.spyOn(getRedis()!, 'eval')
     const banReplay = await createBan(admin.id, fx.staffB.id, banKey, {
       reasonCode: 'admin_banned',
       reason: '首次封禁',
       expiresAt: null,
     })
     expect(banReplay.id).toBe(ban.id)
-    expect(markSpy).not.toHaveBeenCalled()
+    expect(evalSpyBan).not.toHaveBeenCalled()
+    evalSpyBan.mockRestore()
+    expect(await redisInspect('GET', keys.seq)).toBe(seqBeforeBanReplay)
 
     const relKey = `idem-unban-${randomUUID()}`
     await releaseBan(admin.id, fx.staffB.id, ban.id, relKey, {
       expectedVersion: ban.version,
       reason: '测试解封',
     })
-    markSpy.mockClear()
+    const seqBeforeUnbanReplay = await redisInspect('GET', keys.seq)
+    const evalSpyUnban = vi.spyOn(getRedis()!, 'eval')
     await releaseBan(admin.id, fx.staffB.id, ban.id, relKey, {
       expectedVersion: ban.version,
       reason: '测试解封',
     })
-    expect(markSpy).not.toHaveBeenCalled()
+    expect(evalSpyUnban).not.toHaveBeenCalled()
+    evalSpyUnban.mockRestore()
+    expect(await redisInspect('GET', keys.seq)).toBe(seqBeforeUnbanReplay)
 
-    // Merchant governance decideMerchant suspend & idempotent replay zero side effects
     const suspKey = `idem-susp-${randomUUID()}`
     await decideMerchant(admin.id, fx.merchant.id, 'suspend', { reasonCode: 'suspended', note: '停用测试' }, suspKey)
-    markSpy.mockClear()
+    const seqBeforeSuspReplay = await redisInspect('GET', keys.seq)
+    const evalSpySusp = vi.spyOn(getRedis()!, 'eval')
     await decideMerchant(admin.id, fx.merchant.id, 'suspend', { reasonCode: 'suspended', note: '停用测试' }, suspKey)
-    expect(markSpy).not.toHaveBeenCalled()
+    expect(evalSpySusp).not.toHaveBeenCalled()
+    evalSpySusp.mockRestore()
+    expect(await redisInspect('GET', keys.seq)).toBe(seqBeforeSuspReplay)
   })
 
   it('bounded cross-channel buyer fan-out (waiting_requester, internal note ignored, batch ban check) and sweeper anti-starvation DEFER', async () => {
@@ -2180,34 +2394,302 @@ describe(`Multi-CS P2 Redis Presence & Shop Status Sync (${REAL_REDIS_MODE ? 'RE
 
     await sleep(420)
     const pubSpy = vi.spyOn(realtimeCsSync, 'publishCsSyncBestEffortWithOutcome').mockResolvedValue('sent')
-    // Inject a one-shot failure on shop1's merchant lookup during sweep -> S1 deferred, S2 still converges!
-    const origFindUnique = prisma.merchant.findUnique.bind(prisma.merchant)
-    let failedShop1Once = false
-    const findUniqueSpy = vi.spyOn(prisma.merchant, 'findUnique').mockImplementation(((args: { where?: { id?: number } }) => {
-      if (!failedShop1Once && args?.where?.id === fx.merchant.id) {
-        failedShop1Once = true
-        return Promise.reject(new Error('transient pg glitch for shop1'))
+    // P1-07 #5: Inject transient failure AFTER READ_AND_PRUNE empties shopUsersKey for S1, BEFORE COMMIT_SHOP_DIGEST_LUA!
+    const liveClient = getRedis()!
+    const origEval = liveClient.eval.bind(liveClient)
+    let failedCommitShop1 = false
+    const evalFaultSpy = vi.spyOn(liveClient, 'eval').mockImplementation(async (script, numKeys, ...args) => {
+      if (
+        !failedCommitShop1
+        && script === COMMIT_SHOP_DIGEST_LUA
+        && args[numKeys] === String(fx.merchant.id)
+      ) {
+        failedCommitShop1 = true
+        throw new Error('transient commit failure after users pruned')
       }
-      return origFindUnique(args as never)
-    }) as never)
+      return origEval(script, numKeys, ...args)
+    })
 
-    const batch1 = await runCsPresenceExpirySweepBatch({ timings: shortSweepTimings })
-    findUniqueSpy.mockRestore()
+    const batch1 = await runCsPresenceExpirySweepBatch({ deferMs: 120, timings: shortSweepTimings })
+    evalFaultSpy.mockRestore()
+    expect(failedCommitShop1).toBe(true)
     expect(batch1.dueCount).toBeGreaterThanOrEqual(2)
     expect(batch1.processedCount).toBeGreaterThanOrEqual(1) // S2 converged without being starved by S1!
-    expect(batch1.failedCount).toBe(1) // S1 deferred with dirtyKey intact
+    expect(batch1.failedCount).toBe(1) // S1 deferred after users emptied!
     const keys1 = presenceKeys(fx.merchant.id)
-    expect(Number(await redisInspect('EXISTS', keys1.dirty))).toBe(1)
+    expect(Number(await redisInspect('ZCARD', keys1.shopUsers))).toBe(0) // users already empty!
+    expect(Number(await redisInspect('EXISTS', keys1.dirty))).toBe(1) // dirtyKey retained!
+    expect(Number(await redisInspect('EXISTS', keys1.digest))).toBe(1) // digestKey kept alive!
     expect(await redisInspectMember('ZSCORE', keys1.activeShops, String(fx.merchant.id))).not.toBeNull()
 
-    // S1 converges on subsequent reconcile/sweep
+    // Wait past deferMs (120ms) and run a REAL second sweeper batch -> S1 is re-claimed & emits buyer sync!
+    await sleep(160)
     pubSpy.mockClear()
-    const retryShop1 = await reconcileAndPublishShopPresence(fx.merchant.id, {
-      trigger: 'presence_expiry_sweep',
-      timings: shortSweepTimings,
-    })
-    expect(retryShop1.ok).toBe(true)
-    expect(retryShop1.emitBuyer).toBe(true)
+    const batch2 = await runCsPresenceExpirySweepBatch({ deferMs: 120, timings: shortSweepTimings })
+    expect(batch2.dueCount).toBeGreaterThanOrEqual(1)
+    expect(batch2.processedCount).toBeGreaterThanOrEqual(1)
+    expect(batch2.failedCount).toBe(0)
+    expect(pubSpy.mock.calls.some(([uid, scope]) => uid === fx.buyer.id && scope === 'buyer')).toBe(true)
     expect(Number(await redisInspect('EXISTS', keys1.dirty))).toBe(0)
+  })
+
+  it('R1 adversarial regressions: P1-01 late release/sessions after expiry, P1-02 prunedOther forces full sync, P1-05 passive_read tenure filter, P1-06 verify rollback, P2-03 consistent degraded mode, and P3-01 digest contract', async () => {
+    const fx = await setupShopWithStaffAndBuyer('r1adv')
+    const keys = presenceKeys(fx.merchant.id, fx.staffA.id)
+    const tenureA = `m:${fx.merchant.id}:staff:${fx.staffARow.id}`
+    const tenureB = `m:${fx.merchant.id}:staff:${fx.staffBRow.id}`
+    const shortT = resolvePresenceTimings({
+      leaseTtlMs: 120,
+      leaseKeyTtlMs: 5_000,
+      digestTtlMs: 5_000,
+      dirtyTtlMs: 5_000,
+      seqTtlMs: 10_000,
+      merchantSyncCooldownMs: 0,
+    })
+
+    await prisma.merchantCsDutyState.upsert({
+      where: { merchantId_userId: { merchantId: fx.merchant.id, userId: fx.staffA.id } },
+      create: {
+        merchantId: fx.merchant.id,
+        userId: fx.staffA.id,
+        staffId: fx.staffARow.id,
+        dutyStatus: 'active',
+        statusUpdatedAt: new Date(Date.now() - 180_000),
+        version: 1,
+      },
+      update: { dutyStatus: 'active', statusUpdatedAt: new Date(Date.now() - 180_000), version: 1 },
+    })
+
+    // ---- P1-01 (a): last lease naturally expires -> late /release keeps dirtyKey + active_shops & returns released: false ----
+    const lExp1 = makeLeaseId('exp1')
+    await heartbeatMemberLease(
+      { merchantId: fx.merchant.id, userId: fx.staffA.id, sidScope: 'sid-p101a', leaseId: lExp1, tenureKey: tenureA, staffIdNum: fx.staffARow.id, visibility: 'visible' },
+      shortT,
+    )
+    await reconcileAndPublishShopPresence(fx.merchant.id, { trigger: 'presence_online', timings: shortT })
+    await sleep(160)
+    const lateRel = await releaseMemberLease(
+      { merchantId: fx.merchant.id, userId: fx.staffA.id, sidScope: 'sid-p101a', leaseId: lExp1, expectedTenureKey: tenureA },
+      shortT,
+    )
+    expect(lateRel.released).toBe(false)
+    expect(lateRel.needsReconcile).toBe(true)
+    expect(Number(await redisInspect('EXISTS', keys.dirty))).toBe(1)
+    expect(await redisInspectMember('ZSCORE', keys.activeShops, String(fx.merchant.id))).not.toBeNull()
+    const pubSpy = vi.spyOn(realtimeCsSync, 'publishCsSyncBestEffortWithOutcome').mockResolvedValue('sent')
+    const sw1 = await runCsPresenceExpirySweepBatch({ timings: shortT })
+    expect(sw1.processedCount).toBeGreaterThanOrEqual(1)
+    expect(pubSpy.mock.calls.some(([uid, scope]) => uid === fx.buyer.id && scope === 'buyer')).toBe(true)
+
+    // ---- P1-01 (b): last lease naturally expires -> late sessions cleanup keeps dirtyKey + active_shops ----
+    const lExp2 = makeLeaseId('exp2')
+    await heartbeatMemberLease(
+      { merchantId: fx.merchant.id, userId: fx.staffA.id, sidScope: 'sid-p101b', leaseId: lExp2, tenureKey: tenureA, staffIdNum: fx.staffARow.id, visibility: 'visible' },
+      shortT,
+    )
+    await reconcileAndPublishShopPresence(fx.merchant.id, { trigger: 'presence_online', timings: shortT })
+    await sleep(160)
+    const lateClear = await clearMemberPresenceInShop(
+      { mode: 'sessions', merchantId: fx.merchant.id, userId: fx.staffA.id, revokedSessionIds: ['sid-p101b'] },
+      shortT,
+    )
+    expect(lateClear.transitioned).toBe(true)
+    expect(Number(await redisInspect('EXISTS', keys.dirty))).toBe(1)
+    expect(await redisInspectMember('ZSCORE', keys.activeShops, String(fx.merchant.id))).not.toBeNull()
+    pubSpy.mockClear()
+    const sw2 = await runCsPresenceExpirySweepBatch({ timings: shortT })
+    expect(sw2.processedCount).toBeGreaterThanOrEqual(1)
+    expect(pubSpy.mock.calls.some(([uid, scope]) => uid === fx.buyer.id && scope === 'buyer')).toBe(true)
+
+    // ---- P1-02: governance sessions & revoke_tenure with forceFull=false MUST force forceFull=1 when prunedOther > 0 ----
+    await heartbeatMemberLease(
+      { merchantId: fx.merchant.id, userId: fx.staffB.id, sidScope: 'sid-p102b', leaseId: makeLeaseId('p102b'), tenureKey: tenureB, staffIdNum: fx.staffBRow.id, visibility: 'visible' },
+      shortT,
+    )
+    await reconcileAndPublishShopPresence(fx.merchant.id, { trigger: 'presence_online', timings: shortT })
+    await sleep(160) // staffB's lease expired, owner's session cleanup runs with forceFullMerchantNotify: false
+    const govClear = await clearMemberPresenceInShop(
+      { mode: 'sessions', merchantId: fx.merchant.id, userId: fx.owner.id, revokedSessionIds: ['sid-own-noop'], forceFullMerchantNotify: false },
+      shortT,
+    )
+    expect(govClear.transitioned).toBe(true)
+    const dirtyP102 = String(await redisInspect('GET', keys.dirty))
+    expect(dirtyP102.split('|')[2]).toBe('1') // forceFull MUST be 1 so colleague expiry cannot be deducted!
+    const commitP102 = await commitShopDigest(
+      {
+        merchantId: fx.merchant.id,
+        commitSeq: govClear.originSeq,
+        merchantDigest: '1:human_away;1:m:1:owner:owner:offline:offline',
+        buyerShopStatus: 'human_away',
+        fallbackPrevBuyerStatus: '',
+        hasOriginSeq: true,
+        originSeq: govClear.originSeq,
+        hasMerchantDeduction: true,
+        remainingRecipientCount: 0,
+        totalMerchantRecipientCount: 3,
+      },
+      shortT,
+    )
+    expect(commitP102).toEqual({ status: 'OK', emitMerchant: true, emitBuyer: false, emitAllMerchant: true })
+
+    // Same P1-02 check for revoke_tenure with forceFullMerchantNotify=false when prunedOther > 0
+    await heartbeatMemberLease(
+      { merchantId: fx.merchant.id, userId: fx.staffB.id, sidScope: 'sid-p102r', leaseId: makeLeaseId('p102r'), tenureKey: tenureB, staffIdNum: fx.staffBRow.id, visibility: 'visible' },
+      shortT,
+    )
+    await reconcileAndPublishShopPresence(fx.merchant.id, { trigger: 'presence_online', timings: shortT })
+    await sleep(160)
+    const revClear = await clearMemberPresenceInShop(
+      { mode: 'revoke_tenure', merchantId: fx.merchant.id, userId: fx.staffA.id, revokedTenureKey: tenureA, revokedStaffIdNum: fx.staffARow.id, prevDutyStatus: 'active', forceFullMerchantNotify: false },
+      shortT,
+    )
+    expect(String(await redisInspect('GET', keys.dirty)).split('|')[2]).toBe('1')
+    await reconcileAndPublishShopPresence(fx.merchant.id, { trigger: 'cleanup', timings: shortT })
+    expect(revClear.originSeq).toBeGreaterThan(0)
+
+    // ---- P1-05: passive_read MUST NOT count stale prior-tenure leases for a rehired member, and MUST NOT delete them ----
+    const staleTenure = `m:${fx.merchant.id}:staff:${fx.staffBRow.id}`
+    const newerStaffId = fx.staffBRow.id + 50
+    const newerTenure = `m:${fx.merchant.id}:staff:${newerStaffId}`
+    const staleLease = makeLeaseId('p105')
+    await heartbeatMemberLease({
+      merchantId: fx.merchant.id,
+      userId: fx.staffB.id,
+      sidScope: 'sid-p105',
+      leaseId: staleLease,
+      tenureKey: staleTenure,
+      staffIdNum: fx.staffBRow.id,
+      visibility: 'visible',
+    })
+    const passiveNewTenure = await readAndPruneShopLeases({
+      merchantId: fx.merchant.id,
+      mode: 'passive_read',
+      expectedSeq: -1,
+      members: [{ userId: fx.staffB.id, dutyTenureKey: newerTenure, staffIdNum: newerStaffId }],
+    })
+    expect(passiveNewTenure.status).toBe('OK')
+    if (passiveNewTenure.status === 'OK') {
+      expect(passiveNewTenure.counts).toEqual([0]) // NEVER projects old tenure as live for rehired tenure!
+    }
+    // Lease MUST remain untouched (passive_read is non-destructive across tenures)
+    expect(await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffB.id), `sid-p105:${staleLease}`)).not.toBeNull()
+
+    // ---- P1-06: post-write verifyLiveSessionAndMember throwing on ANY of the 3 PG queries MUST roll back the Redis lease ----
+    const staffAMember = {
+      userId: fx.staffA.id,
+      merchantId: fx.merchant.id,
+      merchantName: fx.merchant.name,
+      ownerUserId: fx.owner.id,
+      memberRole: 'staff' as const,
+      staffId: fx.staffARow.id,
+      canRead: true,
+      canWrite: true,
+      canInviteStaff: false,
+      canManageTeamPolicy: false,
+    }
+    // Reset tenureFloor from earlier revoke_tenure simulation before P1-06
+    await redisInspect('DEL', keys.memberFloor(fx.staffA.id))
+    const staffASid = decodeJwtSid(fx.staffAAuth.accessToken)
+    for (const faultTarget of ['refreshToken', 'user', 'merchantStaff'] as const) {
+      const lFault = makeLeaseId(`f_${faultTarget}`)
+      const spy =
+        faultTarget === 'refreshToken'
+          ? vi.spyOn(prisma.refreshToken, 'findFirst').mockRejectedValue(new Error('pg refresh fail'))
+          : faultTarget === 'user'
+            ? vi.spyOn(prisma.user, 'findUnique').mockRejectedValue(new Error('pg ban fail'))
+            : vi.spyOn(prisma.merchantStaff, 'findFirst').mockRejectedValue(new Error('pg staff fail'))
+      try {
+        await expect(
+          heartbeatMerchantPresence(staffAMember, staffASid, {
+            leaseId: lFault,
+            expectedTenureKey: tenureA,
+            visibility: 'visible',
+          }),
+        ).rejects.toThrow()
+      } finally {
+        spy.mockRestore()
+      }
+      // Drain sibling Promise.all PG queries started before the mocked branch rejected.
+      await sleep(30)
+      expect(
+        await redisInspectMember('ZSCORE', keys.memberLeases(fx.staffA.id), `${staffASid}:${lFault}`),
+        `lease must be rolled back when ${faultTarget} throws`,
+      ).toBeNull()
+    }
+
+    // ---- P2-03: consistent outer & inner presenceMode on both write-fail and reconcile-fail ----
+    const liveClient2 = getRedis()!
+    const origEval2 = liveClient2.eval.bind(liveClient2)
+    // (a) Write fails -> outer AND inner MUST both be degraded (never calling Redis again on read!)
+    const failWriteSpy = vi.spyOn(liveClient2, 'eval').mockImplementationOnce(async () => {
+      throw new Error('redis write fail')
+    })
+    const writeFailRes = await heartbeatMerchantPresence(staffAMember, staffASid, {
+      leaseId: makeLeaseId('p203w'),
+      expectedTenureKey: tenureA,
+      visibility: 'visible',
+    })
+    failWriteSpy.mockRestore()
+    expect(writeFailRes.ok).toBe(false)
+    expect(writeFailRes.presenceMode).toBe('degraded')
+    expect(writeFailRes.shopPresence?.presenceMode).toBe('degraded')
+
+    // (b) Write succeeds, subsequent reconcile/read fails -> outer AND inner MUST both be degraded!
+    const failAfterWriteSpy = vi.spyOn(liveClient2, 'eval').mockImplementation(async (script, numKeys, ...args) => {
+      if (script === READ_SHOP_SEQ_LUA || script === READ_AND_PRUNE_SHOP_LEASES_LUA) {
+        throw new Error('redis read fail after write')
+      }
+      return origEval2(script, numKeys, ...args)
+    })
+    const readFailRes = await heartbeatMerchantPresence(staffAMember, staffASid, {
+      leaseId: makeLeaseId('p203r'),
+      expectedTenureKey: tenureA,
+      visibility: 'visible',
+    })
+    failAfterWriteSpy.mockRestore()
+    expect(readFailRes.ok).toBe(false)
+    expect(readFailRes.presenceMode).toBe('degraded')
+    expect(readFailRes.shopPresence?.presenceMode).toBe('degraded')
+
+    // ---- P3-01: canonical digest `;` encoding & Lua COMMIT_SHOP_DIGEST_LUA round-trip contract ----
+    const digest = buildCanonicalMerchantDigest(true, 'human_online', [
+      { userId: fx.owner.id, dutyTenureKey: `m:${fx.merchant.id}:owner`, role: 'owner', dutyStatus: 'active', presenceState: 'online' },
+    ])
+    expect(digest).toContain(';')
+    expect(digest).not.toContain('|')
+    const seqP3 = await readOrInitShopSeq(fx.merchant.id)
+    const c1 = await commitShopDigest(
+      {
+        merchantId: fx.merchant.id,
+        commitSeq: seqP3,
+        merchantDigest: digest,
+        buyerShopStatus: 'human_online',
+        fallbackPrevBuyerStatus: '',
+        hasOriginSeq: false,
+        originSeq: 0,
+        hasMerchantDeduction: false,
+        remainingRecipientCount: 1,
+        totalMerchantRecipientCount: 1,
+      },
+      shortT,
+    )
+    expect(c1.status).toBe('OK')
+    // Re-committing identical `;`-delimited digest parses cleanly in Lua and detects zero change!
+    const c2 = await commitShopDigest(
+      {
+        merchantId: fx.merchant.id,
+        commitSeq: seqP3,
+        merchantDigest: digest,
+        buyerShopStatus: 'human_online',
+        fallbackPrevBuyerStatus: '',
+        hasOriginSeq: false,
+        originSeq: 0,
+        hasMerchantDeduction: false,
+        remainingRecipientCount: 1,
+        totalMerchantRecipientCount: 1,
+      },
+      shortT,
+    )
+    expect(c2).toEqual({ status: 'OK', emitMerchant: false, emitBuyer: false, emitAllMerchant: false })
   })
 })

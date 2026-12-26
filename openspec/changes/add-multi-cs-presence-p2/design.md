@@ -56,7 +56,7 @@ P2 在既有模块化单体内，以 **PG `MerchantCsDutyState`（人工值班�
   - `onlineActiveCount === 0 && (onlinePausedCount >= 1 || disconnectedActiveCount >= 1)` → **`human_away`**
   - 其余 → **`human_offline`**
 - **规范化商家摘要定义（`buildCanonicalMerchantDigest`，恢复并固化）**：
-  - 组成字段：`${canHandleManualCs ? 1 : 0}:${shopStatus}|` + 将全店有效成员严格按 **`userId ASC`** 排序后以 `,` 连接，每名成员序列化为 `${userId}:${dutyTenureKey}:${role}:${dutyStatus}:${presenceState}`。
+  - 组成字段：`${canHandleManualCs ? 1 : 0}:${shopStatus};` + 将全店有效成员严格按 **`userId ASC`** 排序后以 `,` 连接，每名成员序列化为 `${userId}:${dutyTenureKey}:${role}:${dutyStatus}:${presenceState}`（使用 `;` 分隔确保 `merchantDigest` 内部永不含 `|`，与外层 `digestKey = "${seq}|${merchantDigest}|${buyerShopStatus}"` 的 Lua 解析契约严格隔离）。
   - **显式排除非边沿字段**：`activeLeaseCount`（单人 `1 <-> 2` 端切换不改变 `presenceState`，不产生多余推送）、`asOf`、`leaseExpiresAt`、`visibility`（`visible <-> hidden`）、`email`、`nickname`、`username`。
   - 保证：成员增删、离任复聘（`dutyTenureKey` 变化）、角色变更、PG 值班变更、成员 `0 <-> >=1` 联网边沿、店铺可服务能力/粗粒度状态变化均精确体现，而无意义高频抖动 100% 过滤。
 - 红线核对：买家端仅在 `presenceMode === 'redis' && status !== 'unknown'` 时渲染人工状态徽章；仅在 `status === 'human_away' || status === 'human_offline'`（明确排除 `unknown`）且 `aiEnabled === true` 时附加「AI 助手可先协助」，AI 永不假装真人。
