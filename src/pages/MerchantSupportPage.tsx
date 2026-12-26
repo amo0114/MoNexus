@@ -304,6 +304,7 @@ export default function MerchantSupportPage() {
 
   const channelRef = useRef<WorkbenchChannel>(channel)
   channelRef.current = channel
+  const [strictPolicyConfirmGen, setStrictPolicyConfirmGen] = useState(0)
   const selfRef = useRef<MerchantMemberSelf | null>(self)
   selfRef.current = self
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
@@ -475,6 +476,10 @@ export default function MerchantSupportPage() {
         && prevSelf.memberRole !== 'owner'
         && prevSelf.sharedReadEnabled === true
         && next.sharedReadEnabled === false
+      const strictPolicyConfirmed =
+        prevSelf !== null
+        && next.memberRole !== 'owner'
+        && next.sharedReadEnabled === false
       if (merchantChanged || tenureChanged || sharedReadRevoked) {
         // P0-01: shop switch, same-shop re-hire (tenure change), or owner disabling shared-read MUST
         // synchronously invalidate all prior list/sheet generations and clear cached lists/unread/summaries
@@ -506,6 +511,19 @@ export default function MerchantSupportPage() {
           }
           clearOpenSheetsRef.current()
         }
+      } else if (strictPolicyConfirmed) {
+        // Even if prior `/self` was already stale `sharedReadEnabled=false` when a bystander sheet/list
+        // loaded under a briefly enabled shared-read window, a fresh strict `/self` confirmation MUST
+        // purge any cached `shared_readonly` list/sheet state immediately without disturbing normal strict views.
+        setDataState((prev) => (
+          prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
+        ))
+        setPreSalesDataState((prev) => (
+          prev?.data.items.some((item) => item.viewerAccess?.mode === 'shared_readonly') ? null : prev
+        ))
+      }
+      if (strictPolicyConfirmed) {
+        setStrictPolicyConfirmGen((g) => g + 1)
       }
       selfRef.current = next
       setSelfState((prev) => (
@@ -1124,6 +1142,7 @@ export default function MerchantSupportPage() {
         self={self}
         ticketNo={effectiveOpenNo}
         accessGenRef={accessGenRef}
+        strictPolicyConfirmGen={strictPolicyConfirmGen}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenNo(null)}
         onChanged={refreshCurrentList}
@@ -1135,6 +1154,7 @@ export default function MerchantSupportPage() {
         self={self}
         conversationNo={effectiveOpenPreSalesNo}
         accessGenRef={accessGenRef}
+        strictPolicyConfirmGen={strictPolicyConfirmGen}
         occluded={staffOpen || leaveOpen}
         onClose={() => setOpenPreSalesNo(null)}
         onChanged={refreshCurrentList}
@@ -1158,10 +1178,11 @@ export default function MerchantSupportPage() {
   )
 }
 
-function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onClose, onChanged, onDutyChanged, onAccessDenied }: {
+function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGen = 0, occluded = false, onClose, onChanged, onDutyChanged, onAccessDenied }: {
   self: MerchantMemberSelf
   ticketNo: string | null
   accessGenRef: MutableRefObject<number>
+  strictPolicyConfirmGen?: number
   occluded?: boolean
   onClose: () => void
   onChanged: () => void
@@ -1210,19 +1231,36 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const lastReceiptConfigSeqRef = useRef(0)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
+  const latestTicketSnapshotRef = useRef<{
+    scope: string
+    ticketNo: string
+    sessionKey: string | null
+    merchantId: number
+    ticket: MemberTicket
+  } | null>(null)
   const prevAuthRef = useRef({
     merchantId: self.merchantId,
     dutyTenureKey: self.dutyTenureKey ?? null,
     memberRole: self.memberRole,
     sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
   })
   const policyRevocationGenRef = useRef(0)
   const prevAuth = prevAuthRef.current
+  const cachedIsSharedReadonly =
+    ticketState?.ticket.viewerAccess?.mode === 'shared_readonly'
+    || latestTicketSnapshotRef.current?.ticket.viewerAccess?.mode === 'shared_readonly'
+  const strictPolicyReconfirmedOnBystander =
+    self.memberRole !== 'owner'
+    && !self.sharedReadEnabled
+    && prevAuth.strictPolicyConfirmGen !== strictPolicyConfirmGen
+    && cachedIsSharedReadonly
   const authTightened =
     prevAuth.merchantId !== self.merchantId
     || prevAuth.dutyTenureKey !== (self.dutyTenureKey ?? null)
     || prevAuth.memberRole !== self.memberRole
     || (self.memberRole !== 'owner' && prevAuth.sharedReadEnabled && !self.sharedReadEnabled)
+    || strictPolicyReconfirmedOnBystander
   if (authTightened) {
     policyRevocationGenRef.current += 1
   }
@@ -1231,6 +1269,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     dutyTenureKey: self.dutyTenureKey ?? null,
     memberRole: self.memberRole,
     sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
   }
   const policyRevocationGen = policyRevocationGenRef.current
 
@@ -1238,13 +1277,6 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const activeScopeRef = useRef<string | null>(sheetScope)
   const activeTicketNoRef = useRef<string | null>(ticketNo)
   const activeMerchantIdRef = useRef<number>(self.merchantId)
-  const latestTicketSnapshotRef = useRef<{
-    scope: string
-    ticketNo: string
-    sessionKey: string | null
-    merchantId: number
-    ticket: MemberTicket
-  } | null>(null)
   const ticketRef = useRef<MemberTicket | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
@@ -1500,9 +1532,10 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   )
 
   const viewerAccess = useMemo(
-    () => (ticket ? resolveAfterSalesViewerAccess(self, ticket, me?.id ?? null) : null),
+    () => (ticket ? resolveAfterSalesViewerAccess(self, ticket, me?.id ?? null, { allowFreshServerDetail: true }) : null),
     [me?.id, self, ticket],
   )
+  const visibleTicket = ticket && viewerAccess?.canReadFullText ? ticket : null
   const selfRef = useRef(self)
   selfRef.current = self
   const meIdRef = useRef<number | null>(me?.id ?? null)
@@ -1921,17 +1954,17 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       <SideSheet
         open={Boolean(ticketNo)}
         onOpenChange={(open) => { if (!open) onClose() }}
-        title={ticket?.order?.productNameSnapshot ?? '订单会话'}
-        description={ticket ? `${ticket.ticketNo} · ${categoryLabel(ticket.category)}` : undefined}
-        meta={ticket && (
+        title={visibleTicket?.order?.productNameSnapshot ?? '订单会话'}
+        description={visibleTicket ? `${visibleTicket.ticketNo} · ${categoryLabel(visibleTicket.category)}` : undefined}
+        meta={visibleTicket && (
           <span className="inline-flex flex-wrap items-center gap-1.5">
-            {ticket.receptionStatus && (
-              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}>
-                {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
+            {visibleTicket.receptionStatus && (
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[visibleTicket.receptionStatus]}`}>
+                {RECEPTION_STATUS_LABELS[visibleTicket.receptionStatus]}
               </span>
             )}
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`}>
-              {MEMBER_STATUS[ticket.status]}
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[visibleTicket.status]}`}>
+              {MEMBER_STATUS[visibleTicket.status]}
             </span>
           </span>
         )}
@@ -1957,7 +1990,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
           ) : (
             <ErrorState title="会话加载失败" description={error.message} onRetry={() => void loadDetail()} testId="merchant-support-detail-error" />
           )
-        ) : !ticket ? (
+        ) : !ticket || !viewerAccess?.canReadFullText ? (
           <div className="space-y-4 py-2" role="status" aria-label="正在加载会话" data-testid="merchant-support-detail-skeleton">
             <div className="space-y-2">
               <Skeleton className="h-4 w-3/4" />

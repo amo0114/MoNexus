@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import NotificationsPage from './NotificationsPage'
 import { getInvalidationScheduler } from '../realtime/runtime'
@@ -119,5 +119,63 @@ describe('NotificationsPage real-InvalidationScheduler CS access races', () => {
 
     expect(screen.queryByTestId('notification-item-555')).not.toBeInTheDocument()
     expect(mocks.refreshNotificationUnread).toHaveBeenCalledWith({ force: true })
+  })
+
+  it('preserves non-support page-2 history and cursor on all.visible foreground resume while still pruning revoked support rows', async () => {
+    const scheduler = getInvalidationScheduler()
+    const firstPage = {
+      notifications: [
+        {
+          ...makeNotification(301, '已失权客服消息'),
+          category: 'support' as const,
+          eventType: 'support.conversation_created_merchant',
+        },
+        makeNotification(201, 'first'),
+      ],
+      nextCursor: 201,
+      hasMore: true,
+    }
+    const secondPage = {
+      notifications: [makeNotification(200, 'older-system')],
+      nextCursor: 200,
+      hasMore: true,
+    }
+    const resumedFirstPage = {
+      notifications: [makeNotification(201, 'first')],
+      nextCursor: 201,
+      hasMore: true,
+    }
+    const thirdPage = {
+      notifications: [makeNotification(199, 'page-3-system')],
+      nextCursor: null,
+      hasMore: false,
+    }
+    mocks.getNotifications
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(secondPage)
+      .mockResolvedValueOnce(resumedFirstPage)
+      .mockResolvedValueOnce(thirdPage)
+
+    render(<MemoryRouter><NotificationsPage /></MemoryRouter>)
+    expect(await screen.findByTestId('notification-item-301')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+    expect(await screen.findByTestId('notification-item-200')).toBeInTheDocument()
+
+    await act(async () => {
+      scheduler.publishNow('all.visible')
+    })
+
+    // Revoked support row 301 is pruned, while non-support page-2 item 200 and cursor=200 stay intact!
+    expect(screen.queryByTestId('notification-item-301')).not.toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-201')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-200')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+    expect(await screen.findByTestId('notification-item-199')).toBeInTheDocument()
+    expect(mocks.getNotifications).toHaveBeenLastCalledWith({
+      limit: 20,
+      cursor: 200,
+      category: undefined,
+    })
   })
 })

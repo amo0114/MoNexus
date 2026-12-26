@@ -659,6 +659,60 @@ describe('Multi-CS P1 frontend controls, cache purge and bystander suppression',
     }
   })
 
+  it('P0-01 (false->false stale /self): purges open shared_readonly sheet & revokes Blob URLs when /self reconfirms strict mode after stale initial /self=false even if detail refresh fails', async () => {
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stale-self-bystander-att')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    try {
+      const staleStrictSelf: MerchantMemberSelf = {
+        merchantId: 1,
+        merchantName: '星河小店',
+        memberRole: 'staff',
+        canWrite: true,
+        sharedReadEnabled: false,
+        dutyStatus: 'active',
+        dutyStatusVersion: 1,
+        dutyTenureKey: 'm:1:staff:19',
+        dutyStatusUpdatedAt: '2026-12-26T01:00:00.000Z',
+      }
+      api.getMemberSelf
+        .mockResolvedValueOnce(staleStrictSelf)
+        .mockResolvedValueOnce({ ...staleStrictSelf, sharedReadEnabled: false })
+      api.getMemberTicket
+        .mockResolvedValueOnce(
+          makeTicket({
+            claimedBy: { id: 9, nickname: '客服乙' },
+            viewerAccess: makeViewerAccess({
+              mode: 'shared_readonly',
+              sharedReadEnabled: true,
+              canReplyPublic: false,
+              canPostInternalNote: false,
+              canRelease: false,
+              canEmitPublicReceipt: false,
+              publicReceiptEpoch: null,
+            }),
+          }),
+        )
+        .mockRejectedValue(new Error('temporary 503 after disable'))
+
+      render(<MemoryRouter initialEntries={['/merchant-support?ticket=MNTK-P1-1']}><MerchantSupportPage /></MemoryRouter>)
+
+      expect(await screen.findByText('敏感历史正文-PRIVATE-101')).toBeInTheDocument()
+      await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+
+      await waitFor(() => {
+        expect(screen.queryByText('敏感历史正文-PRIVATE-101')).not.toBeInTheDocument()
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:stale-self-bystander-att')
+      })
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    }
+  })
+
   it('P1-03: owner confirming takeover reply after background detail switched to owner_supervision STILL sends internal=false, takeover=true', async () => {
     api.getMemberSelf.mockResolvedValue({
       merchantId: 1,

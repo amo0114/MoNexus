@@ -96,11 +96,14 @@ export function resolvePreSalesViewerAccess(
   self: MerchantMemberSelf,
   detail: PreSalesMerchantDetail,
   currentUserId: number | null,
+  options?: { allowFreshServerDetail?: boolean },
 ): ViewerAccess {
   if (detail.viewerAccess) {
-    // Defense-in-depth (P0-01): never trust a cached `shared_readonly` snapshot after `self.sharedReadEnabled` flipped off.
+    // Defense-in-depth (P0-01): never trust a cached `shared_readonly` snapshot after `self.sharedReadEnabled` flipped off,
+    // unless the caller proves this server detail was fetched strictly after the latest `/self` strict confirmation.
     if (
-      self.memberRole !== 'owner'
+      !options?.allowFreshServerDetail
+      && self.memberRole !== 'owner'
       && self.sharedReadEnabled === false
       && detail.viewerAccess.mode === 'shared_readonly'
     ) {
@@ -158,11 +161,14 @@ export function resolveAfterSalesViewerAccess(
   self: MerchantMemberSelf,
   ticket: MemberTicket,
   currentUserId: number | null,
+  options?: { allowFreshServerDetail?: boolean },
 ): ViewerAccess {
   if (ticket.viewerAccess) {
-    // Defense-in-depth (P0-01): never trust a cached `shared_readonly` snapshot after `self.sharedReadEnabled` flipped off.
+    // Defense-in-depth (P0-01): never trust a cached `shared_readonly` snapshot after `self.sharedReadEnabled` flipped off,
+    // unless the caller proves this server detail was fetched strictly after the latest `/self` strict confirmation.
     if (
-      self.memberRole !== 'owner'
+      !options?.allowFreshServerDetail
+      && self.memberRole !== 'owner'
       && self.sharedReadEnabled === false
       && ticket.viewerAccess.mode === 'shared_readonly'
     ) {

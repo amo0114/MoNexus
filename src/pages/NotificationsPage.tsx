@@ -58,6 +58,7 @@ export default function NotificationsPage() {
   const loadRequestRef = useRef(0)
   const activeForegroundLoadRef = useRef(0)
   const authoritativeRefreshPendingRef = useRef(false)
+  const authoritativePreserveHistoryRef = useRef(false)
   const backgroundRequestRef = useRef(0)
   const backgroundLandedSeqRef = useRef(0)
   const hasPaginationBoundaryRef = useRef(false)
@@ -151,10 +152,13 @@ export default function NotificationsPage() {
   }, [load])
 
   // Multi-CS P1 (R2-P1-02): authority/claim/policy changes must synchronously drop cached
-  // support rows, invalidate all earlier in-flight list/append requests, and replace page 1
-  // authoritatively without union-merging revoked notifications back into state.
-  const reloadAuthoritativeSupportAccess = useCallback(async () => {
+  // support rows, invalidate all earlier in-flight list/append requests, and never union-merge
+  // revoked support rows back into state. On `all.visible` with `filter === 'all'`, preserve
+  // already-paginated non-support history & cursor (SPEC-NOTIFY-RT-001 T-FE-003) while still
+  // pruning all cached support rows and discarding stale in-flight initial/append loads.
+  const reloadAuthoritativeSupportAccess = useCallback(async (opts?: { preserveNonSupportHistory?: boolean }) => {
     const requestedFilter = filterRef.current
+    const preserveNonSupportHistory = opts?.preserveNonSupportHistory === true && requestedFilter === 'all'
     void refreshNotificationUnread({ force: true })
     if (requestedFilter !== 'all' && requestedFilter !== 'support') {
       return
@@ -163,6 +167,7 @@ export default function NotificationsPage() {
     loadRequestRef.current += 1
     activeForegroundLoadRef.current = 0
     authoritativeRefreshPendingRef.current = true
+    authoritativePreserveHistoryRef.current = preserveNonSupportHistory
     const request = ++backgroundRequestRef.current
     backgroundLandedSeqRef.current += 1
     setLoadingMore(false)
@@ -179,11 +184,21 @@ export default function NotificationsPage() {
         return
       }
       authoritativeRefreshPendingRef.current = false
+      authoritativePreserveHistoryRef.current = false
       backgroundLandedSeqRef.current += 1
-      setItems(data.notifications)
-      setNextCursor(data.nextCursor)
-      setHasMore(data.hasMore)
-      hasPaginationBoundaryRef.current = true
+      if (preserveNonSupportHistory) {
+        setItems((prev) => mergeNotificationFirstPage(data.notifications, pruneSupportNotifications(prev)))
+        if (!hasPaginationBoundaryRef.current) {
+          setNextCursor(data.nextCursor)
+          setHasMore(data.hasMore)
+          hasPaginationBoundaryRef.current = true
+        }
+      } else {
+        setItems(data.notifications)
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+        hasPaginationBoundaryRef.current = true
+      }
       setLoadError(null)
       setLoading(false)
     } catch (err) {
@@ -217,7 +232,9 @@ export default function NotificationsPage() {
       authoritativeRefreshPendingRef.current
       && (requestedFilter === 'all' || requestedFilter === 'support')
     ) {
-      await reloadAuthoritativeSupportAccess()
+      await reloadAuthoritativeSupportAccess({
+        preserveNonSupportHistory: authoritativePreserveHistoryRef.current,
+      })
       return
     }
     const request = ++backgroundRequestRef.current
@@ -261,10 +278,11 @@ export default function NotificationsPage() {
 
   const handleAllVisibleInvalidation = useCallback(() => {
     const activeFilter = filterRef.current
-    // Always run authoritative replacement on 'all'/'support' even when initial load is still in flight
-    // with empty items, so a late pre-revocation initial load can never merge revoked support rows back in.
+    // Always run authoritative support pruning on 'all'/'support' even when initial load is still in flight
+    // with empty items (so a late pre-revocation initial load can never merge revoked support rows back in),
+    // while preserving non-support paginated history & cursor on 'all' (SPEC-NOTIFY-RT-001 T-FE-003).
     if (activeFilter === 'all' || activeFilter === 'support') {
-      void reloadAuthoritativeSupportAccess()
+      void reloadAuthoritativeSupportAccess({ preserveNonSupportHistory: activeFilter === 'all' })
       return
     }
     void reloadFirstPageBackground()
@@ -283,6 +301,7 @@ export default function NotificationsPage() {
     loadRequestRef.current += 1
     activeForegroundLoadRef.current = 0
     authoritativeRefreshPendingRef.current = false
+    authoritativePreserveHistoryRef.current = false
     backgroundRequestRef.current += 1
     backgroundLandedSeqRef.current += 1
     hasPaginationBoundaryRef.current = false

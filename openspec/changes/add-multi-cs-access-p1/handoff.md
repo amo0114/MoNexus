@@ -32,6 +32,10 @@
   - 新增真实 `InvalidationScheduler` 回归测试 `src/pages/NotificationsPage.csAccess.test.tsx`，并修正 `NotificationsPage.test.tsx` 第 331 行构造参数。
   - 修正 `e2e/paid-customer-service.spec.ts` 售后店主 `publicReceiptEpoch` 为 `unclaimed:owner:<id>:0`（与 `csAccessPolicy.ts:380` 一致）。
   - 在 `multi-cs-p1-access-and-duty.test.ts` 恢复 R1 中旧版 `revokeStaff` 关闭工单复聘隔离、`removeStaff` 直接清空已关闭工单 `lastHandled*`，以及双通道同时批量释放（`releasedPreSalesCount: 1` + `releasedAfterSalesCount: 2`）断言。
+- **R3 复审边缘收口**：
+  - `MerchantSupportPage.tsx`、`MerchantPreSalesSheet.tsx`、`merchantCsAccess.ts` 引入 `strictPolicyConfirmGen` 与 `viewerAccess?.canReadFullText` 渲染门禁，覆盖初始 `/self` 曾为过期 `false` 时打开短暂放开的 `shared_readonly` 会话后 `/self` 再次确认 `false` 的同步清空与附件 Blob 回收（不干扰本人 `handler` 会话）。
+  - `NotificationsPage.tsx` 在 `all.visible` + `filter === 'all'` 下通过 `preserveNonSupportHistory: true` 保留已翻页的非客服历史与分页游标（满足 `SPEC-NOTIFY-RT-001 T-FE-003`），同时仍裁剪所有缓存 `support` 行并作废在途首次/追加加载。
+  - 在 `MerchantCsP1.test.tsx` 与 `NotificationsPage.csAccess.test.tsx` 补充两条对应回归测试。
 
 ## 待完成
 - 提交 R1 修复 commit，送固定 Astra 审查线 R2 复审至 `APPROVE`
@@ -50,7 +54,7 @@
 | `npm run build` | 0 | 前端 `tsc -b && vite build` 通过 |
 | `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构测试、架构与 OpenAPI 检查、2/2 迁移安全测试与静态检查全通过 |
 | `openspec validate add-multi-cs-access-p1 --strict && git diff --check origin/develop` | 0 | OpenSpec 严格校验与空白检查通过 |
-| `npm test` | 0 | 329/329 前端测试文件、2,993/2,993 用例全通过（含新增真实调度器 `NotificationsPage.csAccess.test.tsx`） |
+| `npm test` | 0 | 329/329 前端测试文件、2,995/2,995 用例全通过（含真实调度器 `NotificationsPage.csAccess.test.tsx` 3/3 与 `MerchantCsP1.test.tsx` 11/11） |
 | `cs-m1-migrations-and-backup.test.ts` | 0 | 4/4 通过（PG 16.15 4 档归档直恢/v3、3 函数/3 触发器/9 约束/4 索引、迁移前复聘 1b 回填与原子回滚） |
 | 12 套后端客服/工单/通知集成测试（`multi-cs-p1-access-and-duty`、`cs-read-receipts`、`pre-sales-conversations`、`support-merchant-conversations`、`cs-im-list-backend`、`cs-m1-review-fixes`、`cs-realtime-and-auth`、`cs-unified-inbox`、`support-after-sales-ai`、`support-tickets`、`notification-expiry`、`notification-remediation-concurrency`） | 0 | 12/12 文件、79/79 用例全通过 |
 

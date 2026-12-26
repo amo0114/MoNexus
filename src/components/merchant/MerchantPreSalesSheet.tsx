@@ -161,6 +161,7 @@ export interface MerchantPreSalesSheetProps {
   self: MerchantMemberSelf
   conversationNo: string | null
   accessGenRef: MutableRefObject<number>
+  strictPolicyConfirmGen?: number
   occluded?: boolean
   onClose: () => void
   onChanged: () => void
@@ -172,6 +173,7 @@ export default function MerchantPreSalesSheet({
   self,
   conversationNo,
   accessGenRef,
+  strictPolicyConfirmGen = 0,
   occluded = false,
   onClose,
   onChanged,
@@ -211,19 +213,36 @@ export default function MerchantPreSalesSheet({
   const lastReceiptConfigSeqRef = useRef(0)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
+  const latestDetailSnapshotRef = useRef<{
+    scope: string
+    conversationNo: string
+    sessionKey: string | null
+    merchantId: number
+    detail: PreSalesMerchantDetail
+  } | null>(null)
   const prevAuthRef = useRef({
     merchantId: self.merchantId,
     dutyTenureKey: self.dutyTenureKey ?? null,
     memberRole: self.memberRole,
     sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
   })
   const policyRevocationGenRef = useRef(0)
   const prevAuth = prevAuthRef.current
+  const cachedIsSharedReadonly =
+    detailState?.detail.viewerAccess?.mode === 'shared_readonly'
+    || latestDetailSnapshotRef.current?.detail.viewerAccess?.mode === 'shared_readonly'
+  const strictPolicyReconfirmedOnBystander =
+    self.memberRole !== 'owner'
+    && !self.sharedReadEnabled
+    && prevAuth.strictPolicyConfirmGen !== strictPolicyConfirmGen
+    && cachedIsSharedReadonly
   const authTightened =
     prevAuth.merchantId !== self.merchantId
     || prevAuth.dutyTenureKey !== (self.dutyTenureKey ?? null)
     || prevAuth.memberRole !== self.memberRole
     || (self.memberRole !== 'owner' && prevAuth.sharedReadEnabled && !self.sharedReadEnabled)
+    || strictPolicyReconfirmedOnBystander
   if (authTightened) {
     policyRevocationGenRef.current += 1
   }
@@ -232,6 +251,7 @@ export default function MerchantPreSalesSheet({
     dutyTenureKey: self.dutyTenureKey ?? null,
     memberRole: self.memberRole,
     sharedReadEnabled: Boolean(self.sharedReadEnabled),
+    strictPolicyConfirmGen,
   }
   const policyRevocationGen = policyRevocationGenRef.current
 
@@ -239,13 +259,6 @@ export default function MerchantPreSalesSheet({
   const activeScopeRef = useRef<string | null>(sheetScope)
   const activeNoRef = useRef<string | null>(conversationNo)
   const activeMerchantIdRef = useRef<number>(self.merchantId)
-  const latestDetailSnapshotRef = useRef<{
-    scope: string
-    conversationNo: string
-    sessionKey: string | null
-    merchantId: number
-    detail: PreSalesMerchantDetail
-  } | null>(null)
   const detailRef = useRef<PreSalesMerchantDetail | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
@@ -491,9 +504,10 @@ export default function MerchantPreSalesSheet({
   )
 
   const viewerAccess = useMemo(
-    () => (detail ? resolvePreSalesViewerAccess(self, detail, me?.id ?? null) : null),
+    () => (detail ? resolvePreSalesViewerAccess(self, detail, me?.id ?? null, { allowFreshServerDetail: true }) : null),
     [detail, me?.id, self],
   )
+  const visibleDetail = detail && viewerAccess?.canReadFullText ? detail : null
   const selfRef = useRef(self)
   selfRef.current = self
   const meIdRef = useRef<number | null>(me?.id ?? null)
@@ -854,15 +868,15 @@ export default function MerchantPreSalesSheet({
       <SideSheet
         open={Boolean(conversationNo)}
         onOpenChange={(open) => { if (!open) onClose() }}
-        title={detail?.sourceProduct?.name ?? '店铺售前咨询'}
-        description={detail ? `${detail.conversationNo} · 买家 ${detail.buyer.nickname ?? detail.buyer.email}` : undefined}
-        meta={detail && (
+        title={visibleDetail?.sourceProduct?.name ?? '店铺售前咨询'}
+        description={visibleDetail ? `${visibleDetail.conversationNo} · 买家 ${visibleDetail.buyer.nickname ?? visibleDetail.buyer.email}` : undefined}
+        meta={visibleDetail && (
           <span className="inline-flex flex-wrap items-center gap-1.5">
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${PRE_SALES_STATUS_TONE[detail.status]}`}>
-              {PRE_SALES_STATUS_LABELS[detail.status]}
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${PRE_SALES_STATUS_TONE[visibleDetail.status]}`}>
+              {PRE_SALES_STATUS_LABELS[visibleDetail.status]}
             </span>
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[detail.receptionStatus]}`}>
-              {RECEPTION_STATUS_LABELS[detail.receptionStatus]}
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[visibleDetail.receptionStatus]}`}>
+              {RECEPTION_STATUS_LABELS[visibleDetail.receptionStatus]}
             </span>
           </span>
         )}
@@ -888,7 +902,7 @@ export default function MerchantPreSalesSheet({
           ) : (
             <ErrorState title="售前咨询加载失败" description={error.message} onRetry={() => void loadDetail()} />
           )
-        ) : !detail ? (
+        ) : !detail || !viewerAccess?.canReadFullText ? (
           <div className="space-y-4 py-2" role="status" aria-label="正在加载售前咨询">
             <Skeleton className="h-4 w-3/4" />
             <Skeleton className="h-20 w-5/6 rounded-xl" />
