@@ -37,6 +37,7 @@ import { startRecommendationEventsCron, stopRecommendationEventsCron } from './m
 import { startTrafficCron, stopTrafficCron } from './modules/traffic/cron.js'
 import { startSupportAutoCloseCron, stopSupportAutoCloseCron } from './modules/support/autoCloseCron.js'
 import { startReceptionClaimTimeoutCron, stopReceptionClaimTimeoutCron } from './modules/support/claimTimeoutCron.js'
+import { startCsPresenceSweepCron, stopCsPresenceSweepCron } from './modules/support/csPresenceSweepCron.js'
 import { startPreSalesGraceCloseCron, stopPreSalesGraceCloseCron } from './modules/preSales/graceCloseCron.js'
 import {
   startCsEntitlementLifecycleCron,
@@ -97,6 +98,7 @@ const server = app.listen(config.port, () => {
     startTrafficCron()
     startSupportAutoCloseCron()
     startReceptionClaimTimeoutCron()
+    startCsPresenceSweepCron()
     startPreSalesGraceCloseCron()
     startCsEntitlementLifecycleCron()
     startCsAiTaskReaperCron()
@@ -170,6 +172,7 @@ async function shutdown(signal: NodeJS.Signals) {
   stopTrafficCron()
   stopSupportAutoCloseCron()
   stopReceptionClaimTimeoutCron()
+  stopCsPresenceSweepCron()
   stopPreSalesGraceCloseCron()
   stopCsEntitlementLifecycleCron()
   stopCsAiTaskReaperCron()

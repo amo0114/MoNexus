@@ -28,6 +28,7 @@ import { useProductRecommendations } from '../hooks/useProductRecommendations'
 import ProductSupportButton, { type OpenSupport } from '../components/catalog/productDetail/ProductSupportButton'
 import { publicSeller } from '../components/catalog/productDetail/publicSeller'
 import MerchantSupportModal from '../components/catalog/MerchantSupportModal'
+import ShopCsPresenceBadge from '../components/support/ShopCsPresenceBadge'
 import PurchaseModal from '../components/PurchaseModal'
 import SuccessModal from '../components/SuccessModal'
 import ProductImageLightbox from '../components/ProductImageLightbox'
@@ -821,7 +822,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                   onClick={preSalesEntry.openPreSales}
                   data-testid="presales-entry-button"
                   aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
-                  className="btn-secondary w-[96px] min-h-[44px] px-2.5 py-2 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+                  className="btn-secondary min-w-[96px] w-auto min-h-[44px] px-2.5 py-2 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <MessageCircle className="w-4 h-4 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
                   <span>客服</span>
@@ -830,6 +831,11 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                       AI
                     </span>
                   )}
+                  <ShopCsPresenceBadge
+                    shopCsStatus={preSalesEntry.shopCsStatus}
+                    aiEnabled={preSalesEntry.aiEnabled}
+                    variant="compact"
+                  />
                 </button>
               ) : null}
               <ProductSupportButton onClick={openSupport} compact />

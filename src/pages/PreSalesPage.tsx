@@ -494,6 +494,7 @@ export default function PreSalesPage() {
               initialAiEnabled={entryOk?.aiEnabled ?? false}
               initialAiDisclosureVersion={entryOk?.aiDisclosureVersion ?? null}
               initialServiceHoursText={entryOk?.serviceHoursText ?? null}
+              initialShopCsStatus={entryOk?.shopCsStatus ?? null}
               requiresEmailVerification={entryOk?.requiresEmailVerification ?? false}
               canStart={entryOk?.canStart ?? false}
               mobileImmersive={isMobileViewport}

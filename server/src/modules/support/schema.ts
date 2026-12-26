@@ -133,6 +133,26 @@ export const merchantSharedReadSchema = z
       .optional(),
   })
   .strict()
+
+const presenceLeaseIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{16,64}$/, '无效的在线租约标识')
+const presenceTenureKeySchema = z.string().trim().min(3).max(64)
+
+export const merchantPresenceHeartbeatSchema = z
+  .object({
+    leaseId: presenceLeaseIdSchema,
+    expectedTenureKey: presenceTenureKeySchema,
+    visibility: z.enum(['visible', 'hidden']).optional().default('visible'),
+  })
+  .strict()
+
+export const merchantPresenceReleaseSchema = z
+  .object({
+    leaseId: presenceLeaseIdSchema,
+    expectedTenureKey: presenceTenureKeySchema,
+  })
+  .strict()
 export const merchantClaimSchema = z.preprocess(
   (v) => (v === undefined ? {} : v),
   z.object({ takeover: z.boolean().optional().default(false) }).strict(),

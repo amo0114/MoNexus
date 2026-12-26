@@ -1,0 +1,549 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
+import {
+  getMerchantPresence,
+  heartbeatMerchantPresence,
+  releaseMerchantPresenceKeepalive,
+} from '../api/merchantSupport'
+import {
+  getAuthSessionContext,
+  getAuthSessionScopeKey,
+  matchesAuthSessionContext,
+  type AuthSessionContext,
+} from '../auth/sessionContext'
+import { isShopRevocationError, getApiErrorStatus } from '../components/merchant/merchantCsAccess'
+import { useAuthStore } from '../stores/authStore'
+import type { MerchantMemberSelf, MerchantShopPresenceView } from '../types/support'
+import { useNotificationInvalidation } from './useNotificationInvalidation'
+
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 45_000
+const DEFAULT_LEASE_TTL_MS = 120_000
+const HIDDEN_HEARTBEAT_FLOOR_MS = 60_000
+const MERCHANT_SYNC_COALESCE_GAP_MS = 2_000
+const VISIBLE_HEARTBEAT_COALESCE_MS = 1_000
+
+const LEASE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'
+
+export function generatePresenceLeaseId(): string {
+  const bytes = new Uint8Array(24)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += LEASE_ALPHABET[bytes[i] % LEASE_ALPHABET.length]
+  }
+  return out
+}
+
+/**
+ * Parses an HTTP `Retry-After` header value (delta-seconds or HTTP-date) into milliseconds.
+ * Returns `null` when missing or unparseable. Never clamps large positive values downward.
+ */
+export function parseRetryAfterMs(headerValue: unknown, nowMs = Date.now()): number | null {
+  const rawValue = Array.isArray(headerValue) ? headerValue[0] : headerValue
+  if (typeof rawValue === 'number') {
+    return Number.isFinite(rawValue) && rawValue >= 0 ? Math.ceil(rawValue * 1000) : null
+  }
+  if (typeof rawValue !== 'string') return null
+  const trimmed = rawValue.trim()
+  if (!trimmed) return null
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : null
+  }
+  const dateMs = Date.parse(trimmed)
+  if (!Number.isFinite(dateMs)) return null
+  return Math.max(0, dateMs - nowMs)
+}
+
+function readRetryAfterHeader(err: unknown): unknown {
+  const headers = (err as {
+    response?: {
+      headers?: Record<string, unknown> & { get?: (name: string) => unknown }
+    }
+  })?.response?.headers
+  if (!headers || typeof headers !== 'object') return undefined
+  if (typeof headers.get === 'function') {
+    const viaGet = headers.get('retry-after') ?? headers.get('Retry-After')
+    if (viaGet !== undefined && viaGet !== null) return viaGet
+  }
+  return headers['retry-after'] ?? headers['Retry-After']
+}
+
+interface CapturedRequestContext {
+  reqSeq: number
+  scopeEpoch: number
+  scopeKey: string
+  sessionKey: string
+  authContext: AuthSessionContext | null
+}
+
+export interface UseMerchantCsPresenceOptions {
+  self: MerchantMemberSelf | null
+  enabled?: boolean
+  onAccessDenied?: (message: string) => void
+  onTenureConflict?: () => void
+}
+
+export interface UseMerchantCsPresenceResult {
+  shopPresence: MerchantShopPresenceView | null
+  leaseId: string
+  rateLimited: boolean
+  networkError: boolean
+  triggerHeartbeat: () => void
+  refreshPresence: () => void
+}
+
+export function useMerchantCsPresence({
+  self,
+  enabled = true,
+  onAccessDenied,
+  onTenureConflict,
+}: UseMerchantCsPresenceOptions): UseMerchantCsPresenceResult {
+  const sessionOwnerKey = useAuthStore(getAuthSessionScopeKey)
+  const authEpoch = useAuthStore((s) => s.authEpoch)
+
+  const merchantId = self?.merchantId ?? null
+  const dutyTenureKey = self?.dutyTenureKey ?? null
+  const dutyStatus = self?.dutyStatus ?? null
+
+  const scopeKey =
+    enabled && sessionOwnerKey && merchantId !== null && dutyTenureKey
+      ? `${sessionOwnerKey}|${authEpoch}|${merchantId}|${dutyTenureKey}`
+      : null
+
+  const [presenceState, setPresenceState] = useState<{
+    scopeKey: string
+    data: MerchantShopPresenceView
+  } | null>(null)
+  const [rateLimitedScope, setRateLimitedScope] = useState<string | null>(null)
+  const [networkErrorScope, setNetworkErrorScope] = useState<string | null>(null)
+  const [leaseIdState, setLeaseIdState] = useState<string>(() => generatePresenceLeaseId())
+
+  const mountedRef = useRef(true)
+  const scopeEpochRef = useRef(0)
+  const liveScopeKeyRef = useRef<string | null>(scopeKey)
+  liveScopeKeyRef.current = scopeKey
+  const liveTenureKeyRef = useRef<string | null>(dutyTenureKey)
+  liveTenureKeyRef.current = dutyTenureKey
+  const leaseIdRef = useRef<string>(leaseIdState)
+  const hasHeartbeatedLeaseIdRef = useRef<string | null>(null)
+  const releasedLeaseIdRef = useRef<string | null>(null)
+
+  const requestSeqRef = useRef(0)
+  const lastCommittedSeqRef = useRef(0)
+  const inFlightCountRef = useRef(0)
+  const heartbeatInFlightRef = useRef(false)
+  const lastHeartbeatFinishedAtRef = useRef(0)
+
+  const heartbeatIntervalMsRef = useRef(DEFAULT_HEARTBEAT_INTERVAL_MS)
+  const leaseTtlMsRef = useRef(DEFAULT_LEASE_TTL_MS)
+  const backoffUntilMsRef = useRef(0)
+  const consecutive429Ref = useRef(0)
+  const stoppedForScopeRef = useRef(false)
+  const timerRef = useRef<number | null>(null)
+
+  const onAccessDeniedRef = useRef(onAccessDenied)
+  onAccessDeniedRef.current = onAccessDenied
+  const onTenureConflictRef = useRef(onTenureConflict)
+  onTenureConflictRef.current = onTenureConflict
+
+  const clearScheduledTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+
+  const isCapturedContextStillValid = useCallback((captured: CapturedRequestContext): boolean => {
+    if (!mountedRef.current) return false
+    if (scopeEpochRef.current !== captured.scopeEpoch) return false
+    if (liveScopeKeyRef.current !== captured.scopeKey) return false
+    const liveAuthState = useAuthStore.getState()
+    if (getAuthSessionScopeKey(liveAuthState) !== captured.sessionKey) return false
+    if (
+      captured.authContext !== null
+      && !matchesAuthSessionContext(captured.authContext, getAuthSessionContext(liveAuthState))
+    ) {
+      return false
+    }
+    return true
+  }, [])
+
+  const sendHeartbeatRef = useRef<
+    (reason: 'mount' | 'timer' | 'visibility' | 'all_visible' | 'duty_change' | 'bfcache' | 'manual') => Promise<void>
+  >(async () => undefined)
+
+  const scheduleNextTimer = useCallback((delayOverrideMs?: number) => {
+    clearScheduledTimer()
+    if (!mountedRef.current || !liveScopeKeyRef.current || stoppedForScopeRef.current) return
+    const now = Date.now()
+    let delayMs: number
+    if (delayOverrideMs !== undefined) {
+      delayMs = Math.max(0, delayOverrideMs)
+    } else if (backoffUntilMsRef.current > now) {
+      delayMs = backoffUntilMsRef.current - now
+    } else {
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      const hiddenCapMs = Math.min(HIDDEN_HEARTBEAT_FLOOR_MS, Math.floor(leaseTtlMsRef.current / 2))
+      delayMs = hidden
+        ? Math.max(heartbeatIntervalMsRef.current, hiddenCapMs)
+        : heartbeatIntervalMsRef.current
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      if (!mountedRef.current || !liveScopeKeyRef.current || stoppedForScopeRef.current) return
+      if (Date.now() < backoffUntilMsRef.current) {
+        scheduleNextTimer()
+        return
+      }
+      void sendHeartbeatRef.current('timer')
+    }, delayMs)
+  }, [clearScheduledTimer])
+
+  const handleRequestFailure = useCallback((
+    err: unknown,
+    captured: CapturedRequestContext,
+    rescheduleOnTransient: boolean,
+  ) => {
+    if (!isCapturedContextStillValid(captured)) return
+    const status = getApiErrorStatus(err)
+    const code = getApiErrorCode(err)
+
+    if (status === 401) {
+      stoppedForScopeRef.current = true
+      clearScheduledTimer()
+      return
+    }
+    if (isShopRevocationError(err)) {
+      stoppedForScopeRef.current = true
+      clearScheduledTimer()
+      onAccessDeniedRef.current?.(getApiErrorMessage(err, '无法进入店铺工作台'))
+      return
+    }
+    if (status === 409 || code === 'STATE_CONFLICT') {
+      onTenureConflictRef.current?.()
+      if (rescheduleOnTransient) scheduleNextTimer()
+      return
+    }
+    if (status === 429) {
+      if (captured.reqSeq < lastCommittedSeqRef.current) {
+        return
+      }
+      const parsedRetryAfterMs = parseRetryAfterMs(readRetryAfterHeader(err))
+      let delayMs: number
+      if (parsedRetryAfterMs !== null && parsedRetryAfterMs > 0) {
+        // Strictly honor Retry-After without downward clamping.
+        delayMs = Math.max(heartbeatIntervalMsRef.current, parsedRetryAfterMs)
+      } else {
+        consecutive429Ref.current += 1
+        delayMs = Math.min(
+          leaseTtlMsRef.current * 2,
+          heartbeatIntervalMsRef.current * Math.pow(2, consecutive429Ref.current),
+        )
+      }
+      backoffUntilMsRef.current = Date.now() + delayMs
+      setRateLimitedScope(captured.scopeKey)
+      scheduleNextTimer(delayMs)
+      return
+    }
+    if (captured.reqSeq >= lastCommittedSeqRef.current) {
+      setNetworkErrorScope(captured.scopeKey)
+    }
+    if (rescheduleOnTransient) {
+      scheduleNextTimer()
+    }
+  }, [clearScheduledTimer, isCapturedContextStillValid, scheduleNextTimer])
+
+  const sendHeartbeat = useCallback(async (
+    reason: 'mount' | 'timer' | 'visibility' | 'all_visible' | 'duty_change' | 'bfcache' | 'manual',
+  ) => {
+    if (!mountedRef.current) return
+    const currentScopeKey = liveScopeKeyRef.current
+    const currentTenureKey = liveTenureKeyRef.current
+    if (!currentScopeKey || !currentTenureKey || stoppedForScopeRef.current) return
+
+    const now = Date.now()
+    if (now < backoffUntilMsRef.current) {
+      return
+    }
+    if (
+      heartbeatInFlightRef.current
+      && (reason === 'timer' || reason === 'visibility' || reason === 'all_visible')
+    ) {
+      return
+    }
+    if (
+      reason === 'all_visible'
+      && now - lastHeartbeatFinishedAtRef.current < VISIBLE_HEARTBEAT_COALESCE_MS
+    ) {
+      return
+    }
+
+    const authState = useAuthStore.getState()
+    const currentSessionKey = getAuthSessionScopeKey(authState)
+    if (!currentSessionKey) return
+
+    const captured: CapturedRequestContext = {
+      reqSeq: ++requestSeqRef.current,
+      scopeEpoch: scopeEpochRef.current,
+      scopeKey: currentScopeKey,
+      sessionKey: currentSessionKey,
+      authContext: getAuthSessionContext(authState),
+    }
+    const activeLeaseId = leaseIdRef.current
+    const visibility: 'visible' | 'hidden' =
+      typeof document !== 'undefined' && document.visibilityState === 'hidden'
+        ? 'hidden'
+        : 'visible'
+
+    if (typeof heartbeatMerchantPresence !== 'function') return
+
+    inFlightCountRef.current += 1
+    heartbeatInFlightRef.current = true
+    hasHeartbeatedLeaseIdRef.current = activeLeaseId
+
+    try {
+      const res = await heartbeatMerchantPresence({
+        leaseId: activeLeaseId,
+        visibility,
+        expectedTenureKey: currentTenureKey,
+      })
+      if (!isCapturedContextStillValid(captured)) return
+      if (!res || !res.shopPresence) return
+      lastHeartbeatFinishedAtRef.current = Date.now()
+      heartbeatIntervalMsRef.current = res.heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS
+      leaseTtlMsRef.current = res.leaseTtlMs || DEFAULT_LEASE_TTL_MS
+      backoffUntilMsRef.current = 0
+      consecutive429Ref.current = 0
+      setRateLimitedScope(null)
+      setNetworkErrorScope(null)
+
+      if (captured.reqSeq >= lastCommittedSeqRef.current) {
+        lastCommittedSeqRef.current = captured.reqSeq
+        setPresenceState({ scopeKey: captured.scopeKey, data: res.shopPresence })
+      }
+      if (res.presenceMode === 'disabled') {
+        stoppedForScopeRef.current = true
+        clearScheduledTimer()
+      } else {
+        scheduleNextTimer()
+      }
+    } catch (err) {
+      handleRequestFailure(err, captured, true)
+    } finally {
+      inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1)
+      heartbeatInFlightRef.current = false
+    }
+  }, [clearScheduledTimer, handleRequestFailure, isCapturedContextStillValid, scheduleNextTimer])
+
+  sendHeartbeatRef.current = sendHeartbeat
+
+  const fetchPresenceSnapshot = useCallback(async (reason: 'cs_merchant' | 'manual') => {
+    if (!mountedRef.current) return
+    const currentScopeKey = liveScopeKeyRef.current
+    if (!currentScopeKey || stoppedForScopeRef.current) return
+
+    const now = Date.now()
+    if (now < backoffUntilMsRef.current) {
+      return
+    }
+    if (reason === 'cs_merchant') {
+      if (inFlightCountRef.current > 0) return
+      if (now - lastHeartbeatFinishedAtRef.current < MERCHANT_SYNC_COALESCE_GAP_MS) return
+    }
+
+    const authState = useAuthStore.getState()
+    const currentSessionKey = getAuthSessionScopeKey(authState)
+    if (!currentSessionKey) return
+
+    const captured: CapturedRequestContext = {
+      reqSeq: ++requestSeqRef.current,
+      scopeEpoch: scopeEpochRef.current,
+      scopeKey: currentScopeKey,
+      sessionKey: currentSessionKey,
+      authContext: getAuthSessionContext(authState),
+    }
+
+    if (typeof getMerchantPresence !== 'function') return
+
+    inFlightCountRef.current += 1
+    try {
+      const res = await getMerchantPresence()
+      if (!isCapturedContextStillValid(captured)) return
+      if (!res || !res.presenceMode) return
+      heartbeatIntervalMsRef.current = res.heartbeatIntervalMs || heartbeatIntervalMsRef.current
+      leaseTtlMsRef.current = res.leaseTtlMs || leaseTtlMsRef.current
+      backoffUntilMsRef.current = 0
+      consecutive429Ref.current = 0
+      setRateLimitedScope(null)
+      setNetworkErrorScope(null)
+
+      if (captured.reqSeq >= lastCommittedSeqRef.current) {
+        lastCommittedSeqRef.current = captured.reqSeq
+        setPresenceState({ scopeKey: captured.scopeKey, data: res })
+      }
+      if (res.presenceMode === 'disabled') {
+        stoppedForScopeRef.current = true
+        clearScheduledTimer()
+      }
+    } catch (err) {
+      handleRequestFailure(err, captured, false)
+    } finally {
+      inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1)
+    }
+  }, [clearScheduledTimer, handleRequestFailure, isCapturedContextStillValid])
+
+  useNotificationInvalidation('cs.merchant', () => {
+    void fetchPresenceSnapshot('cs_merchant')
+  })
+
+  useNotificationInvalidation('all.visible', () => {
+    void sendHeartbeat('all_visible')
+  })
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearScheduledTimer()
+    }
+  }, [clearScheduledTimer])
+
+  // Primary scope lifecycle: rotate per-page leaseId, clear old presence/backoff on any
+  // session/merchant/tenure change, bind visibility/BFCache/pagehide handlers.
+  useEffect(() => {
+    scopeEpochRef.current += 1
+    clearScheduledTimer()
+    lastCommittedSeqRef.current = 0
+    backoffUntilMsRef.current = 0
+    consecutive429Ref.current = 0
+    lastHeartbeatFinishedAtRef.current = 0
+    stoppedForScopeRef.current = false
+    setPresenceState(null)
+    setRateLimitedScope(null)
+    setNetworkErrorScope(null)
+
+    const nextLeaseId = generatePresenceLeaseId()
+    leaseIdRef.current = nextLeaseId
+    hasHeartbeatedLeaseIdRef.current = null
+    releasedLeaseIdRef.current = null
+    setLeaseIdState(nextLeaseId)
+
+    if (!scopeKey || !dutyTenureKey || !sessionOwnerKey) {
+      return () => {
+        scopeEpochRef.current += 1
+        clearScheduledTimer()
+      }
+    }
+
+    const boundTenureKey = dutyTenureKey
+    const boundSessionKey = sessionOwnerKey
+
+    const releaseCurrentLeaseKeepalive = () => {
+      if (stoppedForScopeRef.current) return
+      if (typeof releaseMerchantPresenceKeepalive !== 'function') return
+      const currentLeaseId = leaseIdRef.current
+      if (hasHeartbeatedLeaseIdRef.current !== currentLeaseId) return
+      if (releasedLeaseIdRef.current === currentLeaseId) return
+      const liveAuth = useAuthStore.getState()
+      const sent = releaseMerchantPresenceKeepalive(
+        { leaseId: currentLeaseId, expectedTenureKey: boundTenureKey },
+        boundSessionKey,
+        liveAuth.accessToken,
+      )
+      if (sent) {
+        releasedLeaseIdRef.current = currentLeaseId
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (!mountedRef.current || liveScopeKeyRef.current !== scopeKey || stoppedForScopeRef.current) return
+      if (Date.now() < backoffUntilMsRef.current) return
+      if (document.visibilityState === 'visible') {
+        void sendHeartbeatRef.current('visibility')
+      } else {
+        scheduleNextTimer()
+      }
+    }
+
+    const onPageHide = () => {
+      releaseCurrentLeaseKeepalive()
+    }
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      if (!mountedRef.current || liveScopeKeyRef.current !== scopeKey || stoppedForScopeRef.current) return
+      const rotated = generatePresenceLeaseId()
+      leaseIdRef.current = rotated
+      hasHeartbeatedLeaseIdRef.current = null
+      releasedLeaseIdRef.current = null
+      setLeaseIdState(rotated)
+      if (Date.now() >= backoffUntilMsRef.current) {
+        void sendHeartbeatRef.current('bfcache')
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pageshow', onPageShow)
+
+    void sendHeartbeatRef.current('mount')
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pageshow', onPageShow)
+      releaseCurrentLeaseKeepalive()
+      scopeEpochRef.current += 1
+      clearScheduledTimer()
+    }
+  }, [scopeKey, dutyTenureKey, sessionOwnerKey, clearScheduledTimer, scheduleNextTimer])
+
+  // Duty status changes inside the same tenure immediately re-heartbeat so shopPresence refreshes
+  // without waiting for the next 45s tick.
+  const prevDutyRef = useRef<{ scopeKey: string | null; dutyStatus: string | null }>({
+    scopeKey,
+    dutyStatus,
+  })
+  useEffect(() => {
+    const prev = prevDutyRef.current
+    prevDutyRef.current = { scopeKey, dutyStatus }
+    if (
+      scopeKey
+      && prev.scopeKey === scopeKey
+      && prev.dutyStatus !== null
+      && dutyStatus !== null
+      && prev.dutyStatus !== dutyStatus
+    ) {
+      void sendHeartbeatRef.current('duty_change')
+    }
+  }, [scopeKey, dutyStatus])
+
+  const triggerHeartbeat = useCallback(() => {
+    void sendHeartbeatRef.current('manual')
+  }, [])
+
+  const refreshPresence = useCallback(() => {
+    void fetchPresenceSnapshot('manual')
+  }, [fetchPresenceSnapshot])
+
+  const shopPresence =
+    presenceState && scopeKey && presenceState.scopeKey === scopeKey
+      ? presenceState.data
+      : null
+
+  return {
+    shopPresence,
+    leaseId: leaseIdState,
+    rateLimited: Boolean(scopeKey && rateLimitedScope === scopeKey),
+    networkError: Boolean(scopeKey && networkErrorScope === scopeKey),
+    triggerHeartbeat,
+    refreshPresence,
+  }
+}

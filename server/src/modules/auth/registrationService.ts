@@ -17,7 +17,8 @@ import { normalizeInviteCode } from '../../lib/inviteCode.js'
 import { claimInviteCodeForRegistration } from '../invite/service.js'
 import { ensureAccountInTx } from '../wallet/index.js'
 import { getRefreshTokenMaxAgeMs, getSystemConfigValue } from '../../lib/systemConfig.js'
-import { lockUserRefreshSessionMutations, revokeSameUserRefreshCookieSession } from './sessionService.js'
+import { clearPresenceForRevokedSessions } from '../../lib/csPresenceSync.js'
+import { lockUserRefreshSessionMutations, revokeSameUserRefreshCookieSessionInTx } from './sessionService.js'
 import { getLegalRequirement, recordUserConsents, resolveConsentEvidence } from '../legal/service.js'
 import { createClaimedReferralGrowthReward, createRegistrationGrowthReward } from './growthRewards.js'
 import { generateDefaultNickname, normalizeUserNickname } from '../../lib/defaultNickname.js'
@@ -255,7 +256,7 @@ export async function registerUser(
     if (await isAccountBanned(currentUser.id, tx)) throw badRequest('账号已被封禁')
 
     const now = new Date()
-    await revokeSameUserRefreshCookieSession(tx, {
+    const replaced = await revokeSameUserRefreshCookieSessionInTx(tx, {
       userId: currentUser.id,
       tokenHash: existingRefreshToken ? hashRefreshToken(existingRefreshToken) : null,
       now,
@@ -272,8 +273,17 @@ export async function registerUser(
       now,
       network,
     )
-    return { user: currentUser, session }
+    const revokedSessionIds = [
+      ...(replaced.revokedSessionId ? [replaced.revokedSessionId] : []),
+      ...session.evictedSessionIds,
+    ]
+    return { user: currentUser, session, revokedSessionIds }
   })
+  if (issued.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(issued.user.id, issued.revokedSessionIds, {
+      trigger: 'register_replaced',
+    })
+  }
   const accessToken = generateAccessToken(
     issued.user.id,
     issued.user.role,

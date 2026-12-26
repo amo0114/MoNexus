@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { SupportLastMessagePreview } from '../../lib/conversationListSummaries.js'
 import type { PeerReadReceipt } from '../../lib/conversationReadState.js'
+import type { BuyerShopCsStatus } from '../../lib/csPresenceSync.js'
 import { autoCloseAt } from './core.js'
 import { ESCALATION_RESPONSE_MS } from './schema.js'
 
@@ -55,6 +56,7 @@ export function serializeRequesterTicket(
     aiDisclosureVersion?: string | null
     serviceHoursText?: string | null
     peerReadReceipt?: PeerReadReceipt | null
+    shopCsStatus?: BuyerShopCsStatus
   },
 ) {
   const merchantName = ticket.channel === 'merchant' ? ticket.merchant?.name ?? null : null
@@ -73,6 +75,7 @@ export function serializeRequesterTicket(
     aiDisclosureVersion,
     serviceHoursText,
     peerReadReceipt,
+    ...(isMerchantChannel && options?.shopCsStatus !== undefined ? { shopCsStatus: options.shopCsStatus } : {}),
     ...(options?.unreadCount !== undefined ? { unreadCount: options.unreadCount } : {}),
     messages: messages.map((m) => {
       const author = m.authorRole === 'admin'

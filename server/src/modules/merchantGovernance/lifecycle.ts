@@ -4,8 +4,12 @@ import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { forbidden, notFound, badRequest, emailVerificationRequired } from '../../lib/httpError.js'
 import {
+  clearPresenceForRevokedSessions,
+  syncPresenceAfterShopGovernanceChange,
+} from '../../lib/csPresenceSync.js'
+import {
   lockUserRefreshSessionMutations,
-  revokeAllUserRefreshTokens,
+  revokeAllUserRefreshTokensInTx,
   type SessionRequestMetadata,
 } from '../auth/sessionService.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
@@ -193,7 +197,14 @@ export async function decideMerchant(
   key?: string,
   metadata?: SessionRequestMetadata,
 ) {
-  return prisma.$transaction(async (tx) => {
+  let postCommit: {
+    ownerUserId: number
+    revokedSessionIds: string[]
+    alreadyNotifiedMerchantUserIds: number[]
+  } | null = null
+
+  const response = await prisma.$transaction(async (tx) => {
+    postCommit = null
     const auth = await assertPermission(
       actor,
       ['suspend', 'restore'].includes(action) ? 'merchants.suspend' : 'merchants.review',
@@ -269,7 +280,9 @@ export async function decideMerchant(
     }
     if (['approve', 'restore'].includes(action))
       await tx.user.update({ where: { id: m.userId }, data: { role: 'merchant' } })
-    if (action !== 'reject') await revokeAllUserRefreshTokens(m.userId, tx, 'revoke_all', metadata)
+    const revoked = action !== 'reject'
+      ? await revokeAllUserRefreshTokensInTx(m.userId, tx, 'revoke_all', metadata)
+      : { revokedCount: 0, revokedSessionIds: [] as string[] }
     const application = ['approve', 'reject'].includes(action)
       ? await tx.merchantApplicationRevision.findUniqueOrThrow({
           where: { merchantId_version: { merchantId: id, version: m.currentApplicationVersion } },
@@ -303,12 +316,47 @@ export async function decideMerchant(
       where: { merchantId: id, status: 'active' },
       select: { userId: true },
     })
+    const notifiedMemberIds = [m.userId, ...activeStaff.map((s) => s.userId)]
     await emitCsSyncInTx(
       tx,
-      [m.userId, ...activeStaff.map((s) => s.userId)],
+      notifiedMemberIds,
       'merchant',
       `merchant_${action}`,
     )
+    postCommit = {
+      ownerUserId: m.userId,
+      revokedSessionIds: revoked.revokedSessionIds,
+      alreadyNotifiedMerchantUserIds: notifiedMemberIds,
+    }
     return adminApplication(m.userId, tx, auth.permissions)
   })
+
+  if (postCommit) {
+    const info = postCommit as {
+      ownerUserId: number
+      revokedSessionIds: string[]
+      alreadyNotifiedMerchantUserIds: number[]
+    }
+    let existingOriginSeq: number | undefined
+    if (info.revokedSessionIds.length > 0) {
+      const clearOutcomes = await clearPresenceForRevokedSessions(info.ownerUserId, info.revokedSessionIds, {
+        trigger: `merchant_${action}`,
+        extraAffectedMerchantIds: [id],
+        skipReconcileMerchantIds: [id],
+        forceFullByMerchant: new Map([[id, info.alreadyNotifiedMerchantUserIds.length === 0]]),
+      })
+      const shopClear = clearOutcomes.get(id)
+      if (shopClear?.transitioned && shopClear.originSeq > 0) {
+        existingOriginSeq = shopClear.originSeq
+      }
+    }
+    await syncPresenceAfterShopGovernanceChange({
+      merchantId: id,
+      trigger: `merchant_${action}`,
+      alreadyNotifiedMerchantUserIds: info.alreadyNotifiedMerchantUserIds,
+      ...(existingOriginSeq !== undefined ? { existingOriginSeq } : {}),
+    })
+  }
+
+  return response
 }

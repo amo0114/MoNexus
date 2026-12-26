@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { normalizeStoredIpHint } from '../../lib/clientIp.js'
+import { clearPresenceForRevokedSessions } from '../../lib/csPresenceSync.js'
 import { normalizeStoredDeviceLabel, sessionDeviceLabel } from '../../lib/deviceHint.js'
 import { badRequest, notFound, sessionChanged, unauthenticated } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
@@ -160,7 +161,7 @@ export async function hasActiveRefreshSessionSuccessor(
  * advisory lock BEFORE enforcing the active-session cap or issuing the new
  * family. Cookies belonging to any other user are never touched.
  */
-export async function revokeSameUserRefreshCookieSession(
+export async function revokeSameUserRefreshCookieSessionInTx(
   tx: Prisma.TransactionClient,
   input: {
     userId: number
@@ -168,14 +169,14 @@ export async function revokeSameUserRefreshCookieSession(
     now: Date
     metadata?: SessionRequestMetadata
   },
-) {
-  if (!input.tokenHash) return 0
+): Promise<{ revokedCount: number; revokedSessionId: string | null }> {
+  if (!input.tokenHash) return { revokedCount: 0, revokedSessionId: null }
 
   const presented = await tx.refreshToken.findFirst({
     where: { tokenHash: input.tokenHash, userId: input.userId },
     select: { sessionId: true },
   })
-  if (!presented) return 0
+  if (!presented) return { revokedCount: 0, revokedSessionId: null }
 
   const activeRevoked = await tx.refreshToken.updateMany({
     where: {
@@ -207,10 +208,23 @@ export async function revokeSameUserRefreshCookieSession(
       network: input.metadata?.network,
       detail: { reason: 'login_replaced', revokedCount: 1 },
     }, tx)
-    return 1
+    return { revokedCount: 1, revokedSessionId: presented.sessionId }
   }
 
-  return 0
+  return { revokedCount: 0, revokedSessionId: null }
+}
+
+export async function revokeSameUserRefreshCookieSession(
+  tx: Prisma.TransactionClient,
+  input: {
+    userId: number
+    tokenHash?: string | null
+    now: Date
+    metadata?: SessionRequestMetadata
+  },
+) {
+  const res = await revokeSameUserRefreshCookieSessionInTx(tx, input)
+  return res.revokedCount
 }
 
 /**
@@ -218,13 +232,13 @@ export async function revokeSameUserRefreshCookieSession(
  * family is inserted. Must be called inside the user's advisory-lock
  * transaction. Rotation never calls this because it stays in the same family.
  */
-export async function enforceUserActiveSessionLimit(
+export async function enforceUserActiveSessionLimitInTx(
   tx: Prisma.TransactionClient,
   userId: number,
   now: Date,
   metadata?: SessionRequestMetadata,
   maxActiveSessions: number = MAX_ACTIVE_SESSIONS_PER_USER,
-) {
+): Promise<{ revokedCount: number; evictedSessionIds: string[] }> {
   const rows = await tx.refreshToken.findMany({
     where: { userId, ...activeRefreshTokenWhere(now) },
     select: { sessionId: true, lastUsedAt: true },
@@ -238,7 +252,7 @@ export async function enforceUserActiveSessionLimit(
     }
   }
 
-  if (byFamily.size < maxActiveSessions) return 0
+  if (byFamily.size < maxActiveSessions) return { revokedCount: 0, evictedSessionIds: [] }
 
   const evictCount = byFamily.size - maxActiveSessions + 1
   const evictedSessionIds = [...byFamily.entries()]
@@ -260,7 +274,18 @@ export async function enforceUserActiveSessionLimit(
     detail: { reason: 'session_limit', revokedCount: evictedSessionIds.length },
   }, tx)
 
-  return evictedSessionIds.length
+  return { revokedCount: evictedSessionIds.length, evictedSessionIds }
+}
+
+export async function enforceUserActiveSessionLimit(
+  tx: Prisma.TransactionClient,
+  userId: number,
+  now: Date,
+  metadata?: SessionRequestMetadata,
+  maxActiveSessions: number = MAX_ACTIVE_SESSIONS_PER_USER,
+) {
+  const res = await enforceUserActiveSessionLimitInTx(tx, userId, now, metadata, maxActiveSessions)
+  return res.revokedCount
 }
 
 /**
@@ -387,7 +412,7 @@ export async function revokeOwnedNonCurrentSession(input: {
   targetSessionId: string
   metadata?: SessionRequestMetadata
 }) {
-  return prisma.$transaction(async tx => {
+  const result = await prisma.$transaction(async tx => {
     await lockUserRefreshSessionMutations(tx, input.userId)
     await assertCurrentSessionActive(input.userId, input.currentSessionId, tx)
 
@@ -415,6 +440,10 @@ export async function revokeOwnedNonCurrentSession(input: {
 
     return { revokedCount: 1 }
   })
+  await clearPresenceForRevokedSessions(input.userId, [input.targetSessionId], {
+    trigger: 'single_session_revoked',
+  })
+  return result
 }
 
 /** Revokes every active family except the one identified by the caller's sid. */
@@ -423,7 +452,7 @@ export async function revokeOtherSessions(input: {
   currentSessionId: string
   metadata?: SessionRequestMetadata
 }) {
-  return prisma.$transaction(async tx => {
+  const outcome = await prisma.$transaction(async tx => {
     await lockUserRefreshSessionMutations(tx, input.userId)
     await assertCurrentSessionActive(input.userId, input.currentSessionId, tx)
 
@@ -437,7 +466,7 @@ export async function revokeOtherSessions(input: {
       select: { sessionId: true },
     })
     const sessionIds = activeFamilies.map(row => row.sessionId)
-    if (sessionIds.length === 0) return { revokedCount: 0 }
+    if (sessionIds.length === 0) return { revokedCount: 0, revokedSessionIds: [] as string[] }
 
     await tx.refreshToken.updateMany({
       where: { userId: input.userId, sessionId: { in: sessionIds }, revoked: false },
@@ -452,8 +481,14 @@ export async function revokeOtherSessions(input: {
       detail: { reason: 'revoke_others', revokedCount: sessionIds.length },
     }, tx)
 
-    return { revokedCount: sessionIds.length }
+    return { revokedCount: sessionIds.length, revokedSessionIds: sessionIds }
   })
+  if (outcome.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(input.userId, outcome.revokedSessionIds, {
+      trigger: 'revoke_other_sessions',
+    })
+  }
+  return { revokedCount: outcome.revokedCount }
 }
 
 /** Used by the existing logout cookie flow to revoke its whole family. */
@@ -468,7 +503,7 @@ export async function revokeRefreshSessionByTokenHash(input: {
   })
   if (!pointer) return { revokedCount: 0 }
 
-  return prisma.$transaction(async tx => {
+  const outcome = await prisma.$transaction(async tx => {
     await lockUserRefreshSessionMutations(tx, pointer.userId)
 
     const token = await tx.refreshToken.findFirst({
@@ -477,7 +512,7 @@ export async function revokeRefreshSessionByTokenHash(input: {
       where: { tokenHash: input.tokenHash },
       select: { userId: true, sessionId: true },
     })
-    if (!token) return { revokedCount: 0 }
+    if (!token) return { revokedCount: 0, userId: pointer.userId, sessionId: null as string | null }
     if (input.expectedSessionId && token.sessionId !== input.expectedSessionId) {
       throw sessionChanged()
     }
@@ -488,8 +523,54 @@ export async function revokeRefreshSessionByTokenHash(input: {
       reason: 'logout',
       metadata: input.metadata,
     }, tx)
-    return { revokedCount: revokedRows > 0 ? 1 : 0 }
+    return {
+      revokedCount: revokedRows > 0 ? 1 : 0,
+      userId: token.userId,
+      sessionId: token.sessionId,
+    }
   })
+  if (outcome.sessionId) {
+    await clearPresenceForRevokedSessions(outcome.userId, [outcome.sessionId], {
+      trigger: 'logout',
+    })
+  }
+  return { revokedCount: outcome.revokedCount }
+}
+
+export async function revokeAllUserRefreshTokensInTx(
+  userId: number,
+  tx: Prisma.TransactionClient,
+  revokeReason: SessionRevocationReason = 'revoke_all',
+  metadata: SessionRequestMetadata = {},
+  now: Date = new Date(),
+): Promise<{ revokedCount: number; revokedSessionIds: string[] }> {
+  await lockUserRefreshSessionMutations(tx, userId)
+  const activeFamilies = await tx.refreshToken.findMany({
+    where: { userId, ...activeRefreshTokenWhere(now) },
+    distinct: ['sessionId'],
+    select: { sessionId: true },
+  })
+  await tx.refreshToken.updateMany({
+    where: { userId, ...activeRefreshTokenWhere(now) },
+    data: { revoked: true, revokedAt: now, revokeReason },
+  })
+  await tx.refreshToken.updateMany({
+    where: { userId, revoked: false },
+    data: { revoked: true, revokedAt: now, revokeReason: 'expired' },
+  })
+  const revokedSessionIds = activeFamilies.map((f) => f.sessionId)
+  const revokedCount = revokedSessionIds.length
+  if (revokedCount > 0) {
+    await recordSecurityEvent({
+      type: 'session_revoked',
+      userId,
+      ip: metadata.ip,
+      userAgent: metadata.userAgent,
+      network: metadata.network,
+      detail: { reason: revokeReason, revokedCount },
+    }, tx)
+  }
+  return { revokedCount, revokedSessionIds }
 }
 
 export async function revokeAllUserRefreshTokens(
@@ -499,35 +580,17 @@ export async function revokeAllUserRefreshTokens(
   metadata: SessionRequestMetadata = {},
   now: Date = new Date(),
 ) {
-  const revokeInTransaction = async (transaction: Prisma.TransactionClient) => {
-    await lockUserRefreshSessionMutations(transaction, userId)
-    const activeFamilies = await transaction.refreshToken.findMany({
-      where: { userId, ...activeRefreshTokenWhere(now) },
-      distinct: ['sessionId'],
-      select: { sessionId: true },
-    })
-    await transaction.refreshToken.updateMany({
-      where: { userId, ...activeRefreshTokenWhere(now) },
-      data: { revoked: true, revokedAt: now, revokeReason },
-    })
-    await transaction.refreshToken.updateMany({
-      where: { userId, revoked: false },
-      data: { revoked: true, revokedAt: now, revokeReason: 'expired' },
-    })
-    const revokedFamilyCount = activeFamilies.length
-    if (revokedFamilyCount > 0) {
-      await recordSecurityEvent({
-        type: 'session_revoked',
-        userId,
-        ip: metadata.ip,
-        userAgent: metadata.userAgent,
-        network: metadata.network,
-        detail: { reason: revokeReason, revokedCount: revokedFamilyCount },
-      }, transaction)
-    }
-    return revokedFamilyCount
+  if (tx) {
+    const res = await revokeAllUserRefreshTokensInTx(userId, tx, revokeReason, metadata, now)
+    return res.revokedCount
   }
-
-  if (tx) return revokeInTransaction(tx)
-  return prisma.$transaction(revokeInTransaction)
+  const res = await prisma.$transaction((transaction) =>
+    revokeAllUserRefreshTokensInTx(userId, transaction, revokeReason, metadata, now),
+  )
+  if (res.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(userId, res.revokedSessionIds, {
+      trigger: revokeReason,
+    })
+  }
+  return res.revokedCount
 }

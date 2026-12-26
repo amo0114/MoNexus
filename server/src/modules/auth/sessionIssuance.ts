@@ -6,7 +6,7 @@ import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { unauthenticated } from '../../lib/httpError.js'
-import { createRefreshTokenRecord, enforceUserActiveSessionLimit } from './sessionService.js'
+import { createRefreshTokenRecord, enforceUserActiveSessionLimitInTx } from './sessionService.js'
 import { computeSessionExpiry, resolveClampedJwtExp } from './sessionPolicy.js'
 import { recordSessionNetworkSnapshots } from './networkSnapshot.js'
 import { resolveUserNickname } from '../../lib/defaultNickname.js'
@@ -141,8 +141,10 @@ export async function createStoredRefreshToken(
   }
 
   // Enforce the per-user active family cap only when issuing a new family.
+  let evictedSessionIds: string[] = []
   if (existingSession === undefined) {
-    await enforceUserActiveSessionLimit(tx, userId, now, { ip, userAgent, network })
+    const limitResult = await enforceUserActiveSessionLimitInTx(tx, userId, now, { ip, userAgent, network })
+    evictedSessionIds = limitResult.evictedSessionIds
   }
 
   const refreshToken = generateRefreshToken()
@@ -175,5 +177,6 @@ export async function createStoredRefreshToken(
     expiresAt: expiry.expiresAt,
     absoluteExpiresAt: expiry.absoluteExpiresAt,
     sessionId: stored.sessionId,
+    evictedSessionIds,
   }
 }

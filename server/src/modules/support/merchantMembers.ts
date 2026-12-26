@@ -7,6 +7,12 @@ import {
   type CsMemberActor,
 } from '../../lib/csAccessPolicy.js'
 import {
+  advancePresenceAfterStaffHired,
+  clearPresenceAfterStaffRevoked,
+  computeShopPgStateSignature,
+  readMerchantShopPresence,
+} from '../../lib/csPresenceSync.js'
+import {
   lockMerchantCsDutyExclusive,
   lockMerchantRowShared,
   lockMerchantStaffExclusive,
@@ -296,16 +302,24 @@ export async function listStaff(member: MerchantMember) {
   return { staff, invites, limit: MAX_MERCHANT_STAFF, canInviteStaff: member.canInviteStaff }
 }
 
-/** Members the conversation can be assigned to; includes effective PG duty status. */
+/** Members the conversation can be assigned to; includes effective PG duty status & live presence. */
 export async function assignableMembers(member: MerchantMember) {
-  const [merchant, staffRows] = await Promise.all([
+  const [merchant, staffRows, shopPresence] = await Promise.all([
     prisma.merchant.findUniqueOrThrow({ where: { id: member.merchantId }, select: { userId: true } }),
     prisma.merchantStaff.findMany({
       where: { merchantId: member.merchantId, status: 'active' },
       select: { id: true, userId: true },
     }),
+    readMerchantShopPresence({
+      merchantId: member.merchantId,
+      userId: member.userId,
+      isOwner: member.memberRole === 'owner',
+    }),
   ])
   const staffIdByUser = new Map<number, number>(staffRows.map((s) => [s.userId, s.id]))
+  const presenceByUser = new Map(
+    (shopPresence?.members ?? []).map((p) => [p.userId, p]),
+  )
   const ids = [merchant.userId, ...staffRows.map((s) => s.userId)]
   const [users, dutyRows] = await Promise.all([
     prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, nickname: true, email: true } }),
@@ -322,6 +336,7 @@ export async function assignableMembers(member: MerchantMember) {
       memberRole: isOwner ? 'owner' : 'staff',
       staffId: isOwner ? null : (staffIdByUser.get(u.id) ?? null),
     })
+    const live = presenceByUser.get(u.id)
     return {
       id: u.id,
       nickname: u.nickname,
@@ -329,13 +344,15 @@ export async function assignableMembers(member: MerchantMember) {
       role: isOwner ? 'owner' : 'staff',
       dutyStatus: effective.dutyStatus as CsDutyStatus,
       dutyStatusUpdatedAt: effective.statusUpdatedAt ? effective.statusUpdatedAt.toISOString() : null,
+      isConnected: live ? live.isConnected : null,
+      presenceState: live ? live.presenceState : ('unknown' as const),
     }
   })
 }
 
 export async function acceptInvite(userId: number, token: string) {
   try {
-    return await prisma.$transaction(async (tx) => {
+    const txResult = await prisma.$transaction(async (tx) => {
       // Same user lock as merchant application/approval; acquire it before any shop lock.
       await lockUserRefreshSessionMutations(tx, userId)
       const user = await tx.user.findUniqueOrThrow({
@@ -386,8 +403,20 @@ export async function acceptInvite(userId: number, token: string) {
           },
         })
       }
-      return { merchantId: merchant.id, merchantName: merchant.name }
+      const expectedPgSignature = await computeShopPgStateSignature(tx, merchant.id)
+      return {
+        response: { merchantId: merchant.id, merchantName: merchant.name },
+        newStaffId: createdStaff.id,
+        expectedPgSignature,
+      }
     })
+    await advancePresenceAfterStaffHired({
+      merchantId: txResult.response.merchantId,
+      userId,
+      newStaffId: txResult.newStaffId,
+      expectedPgSignature: txResult.expectedPgSignature,
+    })
+    return txResult.response
   } catch (err) {
     // Two shops racing for the same user: the partial unique index decides.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw conflict('你已经是某家店铺的客服，请先退出')
@@ -404,12 +433,19 @@ export async function acceptInvite(userId: number, token: string) {
  *   guaranteeing zero prior-tenure resurrection upon re-hire.
  */
 async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereInput, actorUserId: number) {
-  let revokedUserId: number | null = null
+  let postCommit: {
+    revokedUserId: number
+    revokedStaffId: number
+    prevDutyStatus: CsDutyStatus
+    alreadyNotifiedMerchantUserIds: number[]
+    expectedPgSignature: string | null
+  } | null = null
+
   await prisma.$transaction(async (tx) => {
+    postCommit = null
     await lockMerchantStaffExclusive(tx, merchantId)
     const row = await tx.merchantStaff.findFirst({ where: { ...where, merchantId, status: 'active' } })
     if (!row) throw notFound('客服不存在')
-    revokedUserId = row.userId
     const now = await readDbClockTimestamp(tx)
 
     // Slot 4 SH -> Slot 4.5 EX before touching duty state or Slot 5 conversations.
@@ -424,8 +460,13 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
     // Always consume a duty version on revocation (absent 0 -> 1, existing v -> v + 1).
     const existingDuty = await tx.merchantCsDutyState.findUnique({
       where: { merchantId_userId: { merchantId, userId: row.userId } },
-      select: { version: true },
+      select: { staffId: true, dutyStatus: true, statusUpdatedAt: true, version: true },
     })
+    const prevDutyStatus = readEffectiveDutyState(existingDuty, {
+      merchantId,
+      memberRole: 'staff',
+      staffId: row.id,
+    }).dutyStatus
     const nextDutyVersion = (existingDuty?.version ?? 0) + 1
     await tx.merchantCsDutyState.upsert({
       where: { merchantId_userId: { merchantId, userId: row.userId } },
@@ -459,6 +500,8 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
     const shopCanRead = shop
       ? merchantCapabilities(shop.status, shopOwnerBanned, shop.user.role).includes('history.read')
       : false
+
+    const notifiedMerchantSet = new Set<number>()
 
     // Strictly monotonic 4-phase batch lock order (Slot 3.5 EX -> 4 SH -> 4.5 EX -> 5 EX -> 8 EX):
     // Query ALL statuses (including closed) so terminal `lastHandled*` is cleared even when
@@ -560,6 +603,7 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
           }
           if (eligible.length > 0) {
             await emitCsSyncInTx(tx, eligible, 'merchant', 'staff_revoked_claim_released')
+            for (const uid of eligible) notifiedMerchantSet.add(uid)
           }
         }
       } else if (clearLastHandled) {
@@ -632,6 +676,12 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
           { actorUserId: row.userId, everyone: true },
         )
         await emitSupportTicketCsSyncInTx(tx, ticket, 'staff_revoked_claim_released')
+        if (shopCanRead) {
+          for (const uid of new Set(remainingMembers)) {
+            if (uid === ticket.requesterUserId) continue
+            if (!(await isAccountBanned(uid, tx))) notifiedMerchantSet.add(uid)
+          }
+        }
       } else {
         await tx.supportTicket.update({
           where: { id: ticket.id },
@@ -655,10 +705,35 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
 
     // E5: proactively push zero-body cs.sync so active merchant views & notification caches immediately purge.
     await emitCsSyncInTx(tx, row.userId, 'merchant', 'staff_revoked')
+    notifiedMerchantSet.add(row.userId)
+
+    const expectedPgSignature = await computeShopPgStateSignature(tx, merchantId)
+    postCommit = {
+      revokedUserId: row.userId,
+      revokedStaffId: row.id,
+      prevDutyStatus,
+      alreadyNotifiedMerchantUserIds: [...notifiedMerchantSet],
+      expectedPgSignature,
+    }
   })
 
-  if (revokedUserId !== null) {
-    await publishReadInvalidation(revokedUserId)
+  if (postCommit) {
+    const info = postCommit as {
+      revokedUserId: number
+      revokedStaffId: number
+      prevDutyStatus: CsDutyStatus
+      alreadyNotifiedMerchantUserIds: number[]
+      expectedPgSignature: string | null
+    }
+    await publishReadInvalidation(info.revokedUserId)
+    await clearPresenceAfterStaffRevoked({
+      merchantId,
+      revokedUserId: info.revokedUserId,
+      revokedStaffId: info.revokedStaffId,
+      prevDutyStatus: info.prevDutyStatus,
+      alreadyNotifiedMerchantUserIds: info.alreadyNotifiedMerchantUserIds,
+      expectedPgSignature: info.expectedPgSignature,
+    })
   }
 }
 

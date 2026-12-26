@@ -36,6 +36,7 @@ import {
   useCsDegradedPolling,
 } from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
+import { useMerchantCsPresence } from '../hooks/useMerchantCsPresence'
 import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
 import { useMerchantReadReceiptDwell } from '../hooks/useMerchantReadReceiptDwell'
 import { useAppStore } from '../stores/appStore'
@@ -62,6 +63,10 @@ import {
 import MerchantShell from '../components/merchant/MerchantShell'
 import MerchantPreSalesSheet from '../components/merchant/MerchantPreSalesSheet'
 import MerchantCsDutyBar from '../components/merchant/MerchantCsDutyBar'
+import MerchantCsTeamPresenceStrip, {
+  CS_PRESENCE_STATE_LABELS,
+  MerchantMemberPresenceBadge,
+} from '../components/merchant/MerchantCsTeamPresenceStrip'
 import MerchantCsSharedReadControl from '../components/merchant/MerchantCsSharedReadControl'
 import { MerchantCsReceptionBar, StrictModeClaimRequiredCard } from '../components/merchant/MerchantCsReceptionBar'
 import {
@@ -79,6 +84,7 @@ import type {
   MemberTicket,
   MemberTicketSummary,
   MerchantMemberSelf,
+  MerchantShopPresenceView,
   MerchantStaffCsSummary,
   MerchantTicketActionResponse,
   MerchantUnreadSummary,
@@ -840,6 +846,19 @@ export default function MerchantSupportPage() {
     enabled: Boolean(self) && !fatal,
     onPoll: handleMerchantSync,
   })
+  const {
+    shopPresence,
+    rateLimited: presenceRateLimited,
+    networkError: presenceNetworkError,
+    triggerHeartbeat: triggerPresenceHeartbeat,
+  } = useMerchantCsPresence({
+    self,
+    enabled: Boolean(self) && !fatal,
+    onAccessDenied: evictRevokedView,
+    onTenureConflict: () => {
+      void loadSelf({ background: true })
+    },
+  })
 
   useEffect(() => {
     if (!self) return
@@ -988,6 +1007,7 @@ export default function MerchantSupportPage() {
             onClick={() => {
               void loadSelf({ background: true })
               loadAuxSummaries()
+              triggerPresenceHeartbeat()
               if (channel === 'pre_sales') void loadPreSales()
               else void load()
             }}
@@ -1010,6 +1030,12 @@ export default function MerchantSupportPage() {
           refreshCurrentList()
         }}
         onAccessDenied={evictRevokedView}
+      />
+
+      <MerchantCsTeamPresenceStrip
+        shopPresence={shopPresence}
+        rateLimited={presenceRateLimited}
+        networkError={presenceNetworkError}
       />
 
       {csSummary && (
@@ -1228,6 +1254,7 @@ export default function MerchantSupportPage() {
       <ConversationSheet
         key={`conv:${currentSessionKey ?? 'guest'}:${self.merchantId}:${self.dutyTenureKey ?? self.memberRole}`}
         self={self}
+        shopPresence={shopPresence}
         ticketNo={effectiveOpenNo}
         accessGenRef={accessGenRef}
         strictPolicyConfirmGen={strictPolicyConfirmGen}
@@ -1256,6 +1283,7 @@ export default function MerchantSupportPage() {
           key={`staff:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
           open={staffOpen}
           canManageStaff={self.canWrite}
+          shopPresence={shopPresence}
           onOpenChange={setStaffOpen}
           onPolicyChanged={() => {
             void loadSelf({ background: true })
@@ -1268,8 +1296,9 @@ export default function MerchantSupportPage() {
   )
 }
 
-function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGen = 0, strictPolicyConfirmGenRef, occluded = false, onClose, onChanged, onDutyChanged, onAccessDenied }: {
+function ConversationSheet({ self, shopPresence = null, ticketNo, accessGenRef, strictPolicyConfirmGen = 0, strictPolicyConfirmGenRef, occluded = false, onClose, onChanged, onDutyChanged, onAccessDenied }: {
   self: MerchantMemberSelf
+  shopPresence?: MerchantShopPresenceView | null
   ticketNo: string | null
   accessGenRef: MutableRefObject<number>
   strictPolicyConfirmGen?: number
@@ -2198,13 +2227,24 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
                         }}
                       >
                         <option value="">未分派</option>
-                        {members.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.nickname ?? m.email ?? `成员 #${m.id}`}
-                            {m.role === 'owner' ? '（店主）' : ''}
-                            {m.dutyStatus ? ` · ${CS_DUTY_STATUS_LABELS[m.dutyStatus]}` : ''}
-                          </option>
-                        ))}
+                        {members.map((m) => {
+                          const liveMember = shopPresence?.members.find((pm) => pm.userId === m.id)
+                          const effectivePresenceState = liveMember?.presenceState ?? m.presenceState
+                          const effectiveDutyStatus = liveMember?.dutyStatus ?? m.dutyStatus
+                          const statusSuffix =
+                            effectivePresenceState && effectivePresenceState !== 'unknown'
+                              ? ` · ${CS_PRESENCE_STATE_LABELS[effectivePresenceState]}`
+                              : effectiveDutyStatus
+                                ? ` · ${CS_DUTY_STATUS_LABELS[effectiveDutyStatus]}`
+                                : ''
+                          return (
+                            <option key={m.id} value={m.id}>
+                              {m.nickname ?? m.email ?? `成员 #${m.id}`}
+                              {m.role === 'owner' ? '（店主）' : ''}
+                              {statusSuffix}
+                            </option>
+                          )
+                        })}
                       </select>
                     )}
                     {viewerAccess.canEscalate && (
@@ -2306,11 +2346,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, strictPolicyConfirmGe
 function StaffSheet({
   open,
   canManageStaff,
+  shopPresence = null,
   onOpenChange,
   onPolicyChanged,
 }: {
   open: boolean
   canManageStaff: boolean
+  shopPresence?: MerchantShopPresenceView | null
   onOpenChange: (open: boolean) => void
   onPolicyChanged?: () => void
 }) {
@@ -2442,12 +2484,28 @@ function StaffSheet({
                 <p className="text-[var(--color-text-muted)]">还没有客服。</p>
               ) : (
                 <ul className="divide-y divide-[var(--color-border)]">
-                  {data.staff.map((s) => (
-                    <li key={s.id} className="flex items-center justify-between gap-3 py-2">
-                      <span className="break-all">{s.user.nickname ?? s.user.email}<span className="text-xs text-[var(--color-text-muted)]"> · {s.user.email} · {formatTime(s.createdAt)} 加入</span></span>
-                      <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void run(() => removeStaff(s.id), '移除失败')}>移除</button>
-                    </li>
-                  ))}
+                  {data.staff.map((s) => {
+                    const livePresence = shopPresence?.members.find((m) => m.userId === s.user.id)
+                    return (
+                      <li key={s.id} className="flex items-center justify-between gap-3 py-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="break-all">
+                            {s.user.nickname ?? s.user.email}
+                            <span className="text-xs text-[var(--color-text-muted)]"> · {s.user.email} · {formatTime(s.createdAt)} 加入</span>
+                          </span>
+                          {livePresence && (
+                            <MerchantMemberPresenceBadge
+                              presenceState={livePresence.presenceState}
+                              activeLeaseCount={livePresence.activeLeaseCount}
+                              showLeaseCount={shopPresence?.presenceMode === 'redis'}
+                              testId={`staff-presence-badge-${s.user.id}`}
+                            />
+                          )}
+                        </div>
+                        <button type="button" className="btn-secondary btn-sm shrink-0" disabled={busy} onClick={() => void run(() => removeStaff(s.id), '移除失败')}>移除</button>
+                      </li>
+                    )
+                  })}
                 </ul>
               )}
             </section>

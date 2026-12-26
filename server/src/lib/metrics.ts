@@ -569,3 +569,33 @@ export const csAiWorkerInflight = new client.Gauge({
   help: 'Current in-flight customer service AI tasks inside this worker process',
   registers: [registry],
 })
+
+// ===========================================================================
+// Multi-CS P2 Redis presence & shop status sync metrics (bounded labels only).
+// ===========================================================================
+
+export const csPresenceEventsTotal = new client.Counter({
+  name: 'monexus_cs_presence_events_total',
+  help: 'Multi-CS Redis presence operations by bounded event and outcome',
+  labelNames: ['event', 'outcome'] as const,
+  registers: [registry],
+})
+
+export const csPresenceSyncTotal = new client.Counter({
+  name: 'monexus_cs_presence_sync_total',
+  help: 'Multi-CS presence-driven cs.sync fan-out outcomes by scope, trigger, and outcome',
+  labelNames: ['scope', 'trigger', 'outcome'] as const,
+  registers: [registry],
+})
+
+export const csPresenceActiveShops = new client.Gauge({
+  name: 'monexus_cs_presence_active_shops',
+  help: 'Current number of shops tracked in the CS presence active_shops scan index',
+  registers: [registry],
+})
+
+export const csPresenceSweepOldestOverdueSeconds = new client.Gauge({
+  name: 'monexus_cs_presence_sweep_oldest_overdue_seconds',
+  help: 'Age in seconds of the oldest overdue shop in the CS presence scan index (0 when none)',
+  registers: [registry],
+})
