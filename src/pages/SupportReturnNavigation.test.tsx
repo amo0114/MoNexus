@@ -1671,6 +1671,25 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     expect((window.history.state as { idx?: number } | null)?.idx).toBe(0)
     expectUrl('/support/new/?as=merchant&orderId=50')
     expect(slashSubject).toHaveValue('尾斜杠订单 50 草稿')
+    cleanup()
+
+    // R4 P2: Percent-encoded merchant support route `/support/%6Eew/?as=merchant&orderId=50`
+    resetBrowserHistoryAt('/support/%6Eew/?as=merchant&orderId=50')
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/support/new" element={<SupportNewPage />} />
+        </Routes>
+      </BrowserRouter>,
+    )
+    const encodedSubject = screen.getByLabelText(/标题|主题/i)
+    fireEvent.change(encodedSubject, { target: { value: '编码路径订单 50 草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '联系平台' }))
+    expect((window.history.state as { idx?: number } | null)?.idx).toBe(0)
+    expect(window.location.pathname).toBe('/support/%6Eew/')
+    expect(window.location.search).toBe('?as=merchant&orderId=50')
+    expect(encodedSubject).toHaveValue('编码路径订单 50 草稿')
   })
 
   it('RechargePage strips PayPal approval params on support entry and MerchantShell returns to exact merchant subpage on Cancel', async () => {

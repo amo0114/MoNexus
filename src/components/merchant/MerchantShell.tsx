@@ -1,5 +1,5 @@
 import { useCallback, type ReactNode } from 'react'
-import { matchPath, useLocation, useNavigate } from 'react-router-dom'
+import { matchRoutes, useLocation, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
   DollarSign,
@@ -168,7 +168,7 @@ function isActiveMerchantSupportTab(
     return false
   }
   const [tabPath, tabQuery = ''] = tab.path.split('?')
-  if (matchPath({ path: tabPath, end: true }, location.pathname) === null) return false
+  if (!matchRoutes([{ path: tabPath }], { pathname: location.pathname })) return false
   const requiredParams = new URLSearchParams(tabQuery)
   const currentParams = new URLSearchParams(location.search)
   for (const [key, value] of requiredParams.entries()) {
