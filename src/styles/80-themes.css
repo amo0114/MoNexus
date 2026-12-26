@@ -26,6 +26,7 @@
   --color-points: #3F7A3F;             /* 暖米卡上 5.09:1 */
   --color-on-primary: #3D2210;         /* 深棕 on 暖橙 — 6.33:1 */
   --color-chat-mine-bg: #FF8C42;       /* 暖橙 on 深棕 — 6.33:1 AA */
+  --color-chat-mine-bg-hover: #FF9E5E; /* 浅暖橙 on 深棕 — 7.41:1 AA */
   --color-chat-mine-text: #3D2210;
   --color-chat-action: #AD4B35;        /* 暖陶红 on 暖米底 #FFF8EC 5.19:1 / #FFFEFB 5.48:1 AA */
   --color-chat-muted: #7A4E2D;         /* 暖深棕 on #FFF8EC 6.73:1 / #FFFEFB 7.12:1 AA */
@@ -107,6 +108,7 @@
   --color-points: #2F5C46;           /* 松绿深化 — 纸卡 7.3:1 */
   --color-on-primary: #FFFFFF;       /* 白字 on 花青 8.16:1 */
   --color-chat-mine-bg: #34507A;     /* 花青 on 白字 — 8.16:1 AA */
+  --color-chat-mine-bg-hover: #2A4266; /* 深花青 on 白字 — 10.17:1 AA */
   --color-chat-mine-text: #FFFFFF;
   --color-chat-action: #34507A;      /* 花青 on 宣纸 #EEF0EE 7.12:1 / #F8F9F7 7.73:1 AA */
   --color-chat-muted: #525A63;       /* 深墨灰 on #EEF0EE 6.11:1 / #F8F9F7 6.72:1 AA */

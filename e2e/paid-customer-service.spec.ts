@@ -811,8 +811,8 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   // 2) Buyer scrolls outer window UP to scrollY=0 (inner still has ZERO overflow <= 48 while sentinel
   //    sits below 320px). When compact message #3 arrives via background sync, outer MUST stay at 0
   //    (R2-01 outer yield) AND ONLY outer viewport intersection blocks /read for #3 (P2-R2-01)!
-  // Note: Order B slimmed the disclosure strip & inline product card (~45px saved), so 350px now fits
-  // message #3 on-screen; 320px exercises the exact same short-screen offscreen-sentinel read gate.
+  // Note: Order B slimmed the disclosure strip & inline product card (~25px saved at 667px landscape),
+  // so 350px now fits message #3 on-screen (sentinel y≈345); 320px exercises the exact same offscreen-sentinel gate.
   await mainFixture.clearReads()
   mainFixture.setHours('每日 09:00-23:00（北京时间）')
   const compactMsgs = [
@@ -14497,15 +14497,20 @@ test('Order B: customer support UI polish preserves 6-viewport zero-overflow, si
         const inlineProd = document.querySelector('[data-testid="presales-inline-product-bar"]') as HTMLElement | null
         const inlineTitle = inlineProd?.querySelector('[title]') as HTMLElement | null
         const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const notice = document.querySelector('[data-testid="cs-ai-disclosure-notice"]') as HTMLElement | null
         const sensitive = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]') as HTMLElement | null
         const bannerRect = banner?.getBoundingClientRect()
+        const noticeRect = notice?.getBoundingClientRect()
         const sensRect = sensitive?.getBoundingClientRect()
+        const lineHeight = banner ? parseFloat(window.getComputedStyle(banner).lineHeight) || 16 : 16
         return {
           overflow,
           headingW: heading?.getBoundingClientRect().width ?? 0,
           inlineProdVisible: Boolean(inlineProd),
           inlineTitleW: inlineTitle?.getBoundingClientRect().width ?? 0,
           bannerH: bannerRect?.height ?? 0,
+          noticeLines: noticeRect ? Math.round(noticeRect.height / lineHeight) : 0,
+          sensLines: sensRect ? Math.round(sensRect.height / lineHeight) : 0,
           sensW: sensRect?.width ?? 0,
           sensH: sensRect?.height ?? 0,
           sensBottom: sensRect?.bottom ?? 9999,
@@ -14516,6 +14521,10 @@ test('Order B: customer support UI polish preserves 6-viewport zero-overflow, si
       expect(metrics.overflow, `Order B (${vp.width}px): zero horizontal overflow`).toBeLessThanOrEqual(0)
       expect(metrics.headingW, `Order B (${vp.width}px): shop name stays readable (>= 80px)`).toBeGreaterThanOrEqual(80)
       expect(metrics.bannerH, `Order B (${vp.width}px): mandatory AI disclosure visible`).toBeGreaterThan(12)
+      if (vp.width === 320) {
+        expect(metrics.noticeLines + metrics.sensLines, 'Order B (320px): idle disclosure stays <= 3 lines (no 4-line orphan wrap)').toBeLessThanOrEqual(3)
+        expect(metrics.bannerH, 'Order B (320px): idle disclosure height <= 62px').toBeLessThanOrEqual(62)
+      }
       expect(metrics.sensW, `Order B (${vp.width}px): sensitive-info warning visibly rendered`).toBeGreaterThan(40)
       expect(metrics.sensH, `Order B (${vp.width}px): sensitive-info warning non-zero height`).toBeGreaterThan(10)
       expect(metrics.sensBottom, `Order B (${vp.width}px): sensitive-info warning in initial viewport`).toBeLessThanOrEqual(metrics.innerH)
@@ -14546,6 +14555,15 @@ test('Order B: customer support UI polish preserves 6-viewport zero-overflow, si
         await page.getByTestId('presales-more-menu-trigger').click()
       } else {
         await expect(page.getByTestId('presales-enter-shop-link')).toBeVisible()
+        if (vp.width === 1280) {
+          // Desktop settings trigger opens real session-actions menu (service info, enter shop, all messages, close)
+          await page.getByTestId('presales-settings-trigger').click()
+          await expect(page.getByTestId('presales-more-menu')).toBeVisible()
+          await expect(page.getByTestId('presales-menu-service-info')).toBeVisible()
+          await expect(page.getByTestId('presales-menu-close-button')).toBeVisible()
+          await page.keyboard.press('Escape')
+          await expect(page.getByTestId('presales-more-menu')).toHaveCount(0)
+        }
       }
 
       // Quick-prompt chips visible & zero fake unimplemented controls
@@ -14630,14 +14648,21 @@ test('Order B: customer support UI polish preserves 6-viewport zero-overflow, si
       ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
     })
 
-    // 4. After-sales ticket page (/support/:ticketNo): 320px & 1280px zero overflow, readable header, avatar + visible sensitive warning
+    // 4. After-sales ticket page (/support/:ticketNo): 320px/390px/1280px zero overflow, full verbatim v1.2 copy on <1024px, keyboard auto-collapse & sticky visibility
     for (const vp of [{ width: 320, height: 568, shot: '' }, { width: 390, height: 844, shot: 'aftersales-390-idle.png' }, { width: 1280, height: 800, shot: '' }]) {
       await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.evaluate(() => {
+        ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+      })
       await page.goto(`/support/${ticketNo}`)
       await expect(page.getByTestId('support-ticket-page')).toBeVisible()
       await expect(page.getByTestId('conversation-avatar-merchant').first()).toBeVisible()
       await expect(page.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
       await expect(page.getByTestId('cs-ai-disclosure-sensitive')).toBeVisible()
+      if (vp.width < 1024) {
+        await expect(page.getByTestId('cs-ai-disclosure-notice')).toContainText('第三方 AI 模型可辅助生成客服回复')
+        await expect(page.getByTestId('cs-ai-disclosure-sensitive')).toContainText('请勿发送密码、卡密、授权令牌或个人敏感信息。')
+      }
       const ticketMetrics = await page.evaluate(() => {
         const heading = document.querySelector('[data-testid="support-ticket-page"] h1') as HTMLElement | null
         return {
@@ -14650,6 +14675,37 @@ test('Order B: customer support UI polish preserves 6-viewport zero-overflow, si
       if (vp.shot) {
         await page.evaluate(() => window.scrollTo(0, 0))
         await maybeShot(vp.shot)
+      }
+      if (vp.width === 390) {
+        // Expand optional details, then focus composer + open soft keyboard (vv=460) and scroll down to composer:
+        // extra details MUST auto-collapse, toggle MUST hide, and mandatory disclosure + sensitive warning MUST stay visibly inside [0, 460]!
+        await page.getByTestId('cs-ai-disclosure-toggle').click()
+        await expect(page.getByTestId('cs-ai-disclosure-extra')).toBeVisible()
+        const replyInput = page.getByLabel('回复内容')
+        await replyInput.scrollIntoViewIfNeeded()
+        await replyInput.focus()
+        await page.evaluate(() => {
+          ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(460, 0)
+        })
+        await expect(page.getByTestId('cs-ai-disclosure-extra')).toHaveCount(0)
+        await expect(page.getByTestId('cs-ai-disclosure-toggle')).toHaveCount(0)
+        const afterKb = await page.evaluate(() => {
+          const b = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+          const s = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]')?.getBoundingClientRect()
+          return {
+            bTop: b?.top ?? -1,
+            bBottom: b?.bottom ?? 9999,
+            sTop: s?.top ?? -1,
+            sBottom: s?.bottom ?? 9999,
+          }
+        })
+        expect(afterKb.bTop, 'Order B after-sales 390px keyboard: disclosure stays on-screen').toBeGreaterThanOrEqual(0)
+        expect(afterKb.bBottom, 'Order B after-sales 390px keyboard: disclosure fits inside 460px viewport').toBeLessThanOrEqual(460)
+        expect(afterKb.sTop, 'Order B after-sales 390px keyboard: sensitive warning on-screen').toBeGreaterThanOrEqual(0)
+        expect(afterKb.sBottom, 'Order B after-sales 390px keyboard: sensitive warning inside 460px viewport').toBeLessThanOrEqual(460)
+        await page.evaluate(() => {
+          ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+        })
       }
     }
   } finally {

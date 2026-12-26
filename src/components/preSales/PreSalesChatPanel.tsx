@@ -71,6 +71,8 @@ import {
   CHAT_BUBBLE_THEIRS_CLASS,
   CHAT_EVENT_ROW_CLASS,
   CHAT_MUTED_TEXT_CLASS,
+  CHAT_PRIMARY_ACTION_BUTTON_CLASS,
+  CHAT_SECONDARY_ACTION_BUTTON_CLASS,
   CHAT_TIME_DIVIDER_CLASS,
   CHAT_TONAL_ACTION_BUTTON_CLASS,
 } from '../support/chatStyles'
@@ -2842,6 +2844,81 @@ export default function PreSalesChatPanel({
     )
   }
 
+  const renderSessionActionsMenu = (mode: 'mobile' | 'desktop') => (
+    <div
+      role="menu"
+      aria-label="售前咨询设置与更多操作"
+      className={`absolute right-0 ${
+        mode === 'mobile' && isUltraCompactKeyboard ? 'top-8 p-1 overflow-y-auto' : 'top-10 p-1.5'
+      } z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg`}
+      style={
+        mode === 'mobile' && isUltraCompactKeyboard && mobileViewport.height !== null
+          ? { maxHeight: `${Math.max(72, Math.floor(mobileViewport.height - 40))}px` }
+          : undefined
+      }
+      data-testid="presales-more-menu"
+    >
+      {effectiveMerchantId != null && (
+        <Link
+          role="menuitem"
+          to={`/shops/${effectiveMerchantId}`}
+          onClick={() => setMenuOpen(false)}
+          className={`flex items-center gap-2 rounded-lg px-3 ${
+            mode === 'mobile' && isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+          } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]`}
+          data-testid="presales-menu-enter-shop"
+        >
+          <Store className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
+          进入店铺
+        </Link>
+      )}
+      <button
+        role="menuitem"
+        type="button"
+        onClick={() => {
+          setMenuOpen(false)
+          setServiceInfoOpen(true)
+        }}
+        className={`w-full flex items-center gap-2 rounded-lg px-3 ${
+          mode === 'mobile' && isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+        } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)] cursor-pointer text-left`}
+        data-testid="presales-menu-service-info"
+      >
+        <Settings2 className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
+        店铺服务说明
+      </button>
+      <Link
+        role="menuitem"
+        to="/support?tab=pre-sales"
+        onClick={() => setMenuOpen(false)}
+        className={`flex items-center gap-2 rounded-lg px-3 ${
+          mode === 'mobile' && isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+        } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]`}
+      >
+        <MessageSquare className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
+        全部客服消息
+      </Link>
+      {detail && !isClosed && (
+        <button
+          role="menuitem"
+          type="button"
+          disabled={closeBusy}
+          onClick={() => {
+            setMenuOpen(false)
+            setCloseOpen(true)
+          }}
+          className={`w-full flex items-center gap-2 rounded-lg px-3 ${
+            mode === 'mobile' && isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+          } text-xs font-semibold text-[var(--color-danger-text)] hover:bg-[var(--color-danger-bg)] cursor-pointer text-left disabled:opacity-50`}
+          data-testid={mode === 'mobile' ? 'presales-close-button' : 'presales-menu-close-button'}
+        >
+          <XCircle className="w-4 h-4" aria-hidden="true" />
+          结束咨询
+        </button>
+      )}
+    </div>
+  )
+
   return (
     <div
       ref={panelRef}
@@ -2993,7 +3070,7 @@ export default function PreSalesChatPanel({
                 to={`/shops/${effectiveMerchantId}`}
                 aria-label="进入店铺"
                 title="进入店铺"
-                className={`hidden min-[390px]:inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-background)] text-[var(--color-text)] text-xs font-medium shrink-0 focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
+                className={`hidden min-[390px]:inline-flex ${CHAT_SECONDARY_ACTION_BUTTON_CLASS} text-xs shrink-0 ${
                   canRequestHuman ? 'w-8 h-8' : 'h-8 px-2 min-[430px]:px-2.5'
                 }`}
                 data-testid="presales-enter-shop-link"
@@ -3048,79 +3125,7 @@ export default function PreSalesChatPanel({
                   <Settings2 className="w-[18px] h-[18px]" aria-hidden="true" />
                 )}
               </button>
-              {menuOpen && (
-                  <div
-                    role="menu"
-                    aria-label="售前咨询设置与更多操作"
-                    className={`absolute right-0 ${
-                      isUltraCompactKeyboard ? 'top-8 p-1 overflow-y-auto' : 'top-10 p-1.5'
-                    } z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg`}
-                    style={
-                      isUltraCompactKeyboard && mobileViewport.height !== null
-                        ? { maxHeight: `${Math.max(72, Math.floor(mobileViewport.height - 40))}px` }
-                        : undefined
-                    }
-                    data-testid="presales-more-menu"
-                  >
-                  {effectiveMerchantId != null && (
-                    <Link
-                      role="menuitem"
-                      to={`/shops/${effectiveMerchantId}`}
-                      onClick={() => setMenuOpen(false)}
-                      className={`flex items-center gap-2 rounded-lg px-3 ${
-                        isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
-                      } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]`}
-                      data-testid="presales-menu-enter-shop"
-                    >
-                      <Store className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
-                      进入店铺
-                    </Link>
-                  )}
-                  <button
-                    role="menuitem"
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false)
-                      setServiceInfoOpen(true)
-                    }}
-                    className={`w-full flex items-center gap-2 rounded-lg px-3 ${
-                      isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
-                    } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)] cursor-pointer text-left`}
-                  >
-                    <Settings2 className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
-                    店铺服务说明
-                  </button>
-                  <Link
-                    role="menuitem"
-                    to="/support?tab=pre-sales"
-                    onClick={() => setMenuOpen(false)}
-                    className={`flex items-center gap-2 rounded-lg px-3 ${
-                      isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
-                    } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]`}
-                  >
-                    <MessageSquare className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
-                    全部客服消息
-                  </Link>
-                  {detail && !isClosed && (
-                    <button
-                      role="menuitem"
-                      type="button"
-                      disabled={closeBusy}
-                      onClick={() => {
-                        setMenuOpen(false)
-                        setCloseOpen(true)
-                      }}
-                      className={`w-full flex items-center gap-2 rounded-lg px-3 ${
-                        isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
-                      } text-xs font-semibold text-[var(--color-danger-text)] hover:bg-[var(--color-danger-bg)] cursor-pointer text-left disabled:opacity-50`}
-                      data-testid="presales-close-button"
-                    >
-                      <XCircle className="w-4 h-4" aria-hidden="true" />
-                      结束咨询
-                    </button>
-                  )}
-                </div>
-              )}
+              {menuOpen && renderSessionActionsMenu('mobile')}
             </div>
           </div>
         </header>
@@ -3180,7 +3185,7 @@ export default function PreSalesChatPanel({
             {effectiveMerchantId != null && (
               <Link
                 to={`/shops/${effectiveMerchantId}`}
-                className="btn-secondary h-8 max-lg:min-h-[36px] !px-2.5 text-xs inline-flex items-center gap-1 whitespace-nowrap"
+                className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} h-8 max-lg:min-h-[36px] px-2.5 text-xs whitespace-nowrap`}
                 data-testid="presales-enter-shop-link"
               >
                 <Store className="w-3.5 h-3.5" aria-hidden="true" />
@@ -3200,16 +3205,22 @@ export default function PreSalesChatPanel({
                 {handoffBusy ? '转接中…' : isWorkspaceHeightLocked ? '转人工' : '转人工客服'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setServiceInfoOpen(true)}
-              aria-label="店铺服务与会话设置"
-              title="店铺服务与会话设置"
-              className={`h-8 w-8 max-lg:min-h-[36px] max-lg:min-w-[36px] rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-background)] ${CHAT_MUTED_TEXT_CLASS} hover:text-[var(--color-text)] inline-flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]`}
-              data-testid="presales-settings-trigger"
-            >
-              <Settings2 className="w-4 h-4" aria-hidden="true" />
-            </button>
+            <div className="relative" ref={menuWrapRef}>
+              <button
+                ref={menuTriggerRef}
+                type="button"
+                aria-label="会话设置与更多操作"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                title="会话设置与更多操作"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} h-8 w-8 max-lg:min-h-[36px] max-lg:min-w-[36px] ${CHAT_MUTED_TEXT_CLASS}`}
+                data-testid="presales-settings-trigger"
+              >
+                <Settings2 className="w-4 h-4" aria-hidden="true" />
+              </button>
+              {menuOpen && renderSessionActionsMenu('desktop')}
+            </div>
             {detail && !isClosed && (
               <button
                 type="button"
@@ -3644,14 +3655,14 @@ export default function PreSalesChatPanel({
             )}
             <button
               type="button"
-              className={`btn-primary text-sm inline-flex items-center gap-1.5 shrink-0 ${
+              className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} text-sm shrink-0 ${
                 isUltraCompactKeyboard
-                  ? 'min-h-[30px] !py-0.5 !px-2.5 min-w-[58px]'
+                  ? 'min-h-[30px] py-0.5 px-2.5 min-w-[58px]'
                   : mobileImmersive
                     ? keyboardOpen
-                      ? 'min-h-[40px] !py-2 !px-3 min-w-[70px]'
-                      : 'min-h-[44px] !py-2.5 !px-3.5 min-w-[76px]'
-                    : 'min-h-[44px] !py-2.5 !px-4 min-w-[88px]'
+                      ? 'min-h-[40px] py-2 px-3 min-w-[70px]'
+                      : 'min-h-[44px] py-2.5 px-3.5 min-w-[76px]'
+                    : 'min-h-[44px] py-2.5 px-4 min-w-[88px]'
               }`}
               disabled={!draft.trim() || sending}
               onClick={() => void handleSend()}

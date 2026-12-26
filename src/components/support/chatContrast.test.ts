@@ -5,6 +5,8 @@ import { MERCHANT_AVATAR_PALETTE } from './ConversationAvatar'
 import {
   CHAT_EVENT_ROW_CLASS,
   CHAT_MUTED_TEXT_CLASS,
+  CHAT_PRIMARY_ACTION_BUTTON_CLASS,
+  CHAT_SECONDARY_ACTION_BUTTON_CLASS,
   CHAT_TONAL_ACTION_BUTTON_CLASS,
 } from './chatStyles'
 import {
@@ -193,11 +195,34 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
     }
   })
 
-  it('keeps handoff tonal button, AI disclosure strip, and all support status/reception badges >= 4.5:1 across all 4 themes', () => {
+  it('keeps chat primary/secondary/tonal action buttons, AI disclosure strip, and all support status/reception badges >= 4.5:1 across all 4 themes', () => {
     expect(CHAT_TONAL_ACTION_BUTTON_CLASS).toContain('color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))')
     expect(CHAT_TONAL_ACTION_BUTTON_CLASS).toContain('hover:bg-[color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))]')
+    expect(CHAT_PRIMARY_ACTION_BUTTON_CLASS).toContain('bg-[var(--color-chat-mine-bg)]')
+    expect(CHAT_PRIMARY_ACTION_BUTTON_CLASS).toContain('hover:bg-[var(--color-chat-mine-bg-hover)]')
+    expect(CHAT_PRIMARY_ACTION_BUTTON_CLASS).toContain('text-[var(--color-chat-mine-text)]')
+    expect(CHAT_SECONDARY_ACTION_BUTTON_CLASS).toContain('bg-[var(--color-surface)]')
+    expect(CHAT_SECONDARY_ACTION_BUTTON_CLASS).toContain('text-[var(--color-text)]')
+    expect(CHAT_SECONDARY_ACTION_BUTTON_CLASS).toContain('hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))]')
+    expect(CHAT_SECONDARY_ACTION_BUTTON_CLASS).toContain('hover:text-[var(--color-chat-action)]')
+
+    // Guard against regressing ProductContextCard / PreSalesChatPanel buttons back to global .btn-primary/.btn-secondary
+    // whose light/soft resting or hover tokens fall below 4.5:1 for 12px-14px chat actions (P1-02).
+    const productCardSource = fs.readFileSync(
+      path.join(ROOT_DIR, 'src/components/support/ProductContextCard.tsx'),
+      'utf8',
+    )
+    expect(productCardSource).not.toMatch(/\bbtn-primary\b|\bbtn-secondary\b/)
+    expect(productCardSource).toContain('CHAT_PRIMARY_ACTION_BUTTON_CLASS')
+    expect(productCardSource).toContain('CHAT_SECONDARY_ACTION_BUTTON_CLASS')
 
     const extraPairs: Array<{ label: string; fg: string; bg: string }> = [
+      { label: 'chat primary button resting (send / switch product)', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg)' },
+      { label: 'chat primary button hover (send / switch product)', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg-hover)' },
+      { label: 'chat secondary button resting (enter shop / view product)', fg: 'var(--color-text)', bg: 'var(--color-surface)' },
+      { label: 'chat secondary button hover (enter shop / view product)', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
+      { label: 'quick-prompt chip resting', fg: 'var(--color-text)', bg: 'var(--color-background)' },
+      { label: 'quick-prompt chip hover', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
       { label: 'handoff tonal resting', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
       { label: 'handoff tonal hover', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))' },
       { label: 'disclosure compact text', fg: 'var(--color-text)', bg: 'color-mix(in_srgb,var(--color-primary)_6%,var(--color-surface))' },

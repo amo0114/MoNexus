@@ -42,3 +42,11 @@ export const CHAT_EVENT_ROW_CLASS =
 /** Opaque surface-mixed tonal button verified >= 5.0:1 resting and >= 4.68:1 hover across all 4 themes. */
 export const CHAT_TONAL_ACTION_BUTTON_CLASS =
   'inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--color-primary-border-subtle)] bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] hover:bg-[color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))] text-[var(--color-chat-action)] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]'
+
+/** Chat primary action button verified >= 5.98:1 resting and >= 7.41:1 hover across all 4 themes. */
+export const CHAT_PRIMARY_ACTION_BUTTON_CLASS =
+  'inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--color-chat-mine-bg)] hover:bg-[var(--color-chat-mine-bg-hover)] text-[var(--color-chat-mine-text)] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]'
+
+/** Chat secondary action button verified >= 9.4:1 resting and >= 5.01:1 hover across all 4 themes. */
+export const CHAT_SECONDARY_ACTION_BUTTON_CLASS =
+  'inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] hover:text-[var(--color-chat-action)] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]'

@@ -20,6 +20,7 @@ import {
 } from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
+import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
@@ -217,6 +218,12 @@ export default function SupportTicketPage() {
     DEFAULT_TICKET_RETURN,
   )
   const isTwoColumnWorkspace = inDesktopWorkspace && !isWideDesktop
+  const mobileTicketViewport = useMobileVisualViewportRaw(!inDesktopWorkspace)
+  const mobileTicketKeyboardOpen = !inDesktopWorkspace && mobileTicketViewport.keyboardOpen
+  const mobileTicketUltraCompact =
+    mobileTicketKeyboardOpen
+    && mobileTicketViewport.height !== null
+    && mobileTicketViewport.height < 280
   const drawerScopeKey = `${currentSessionKey ?? 'guest'}:${ticketNo}`
   const [contextDrawerState, setContextDrawerState] = useState<{
     scope: string
@@ -902,18 +909,6 @@ export default function SupportTicketPage() {
             </div>
           )}
 
-          {/* Standalone <1024px AI disclosure banner */}
-          {!inDesktopWorkspace && isMerchantChannel && (
-            <AiDisclosureBanner
-              aiEnabled={ticket.aiEnabled}
-              aiDisclosureVersion={ticket.aiDisclosureVersion}
-              serviceHoursText={ticket.serviceHoursText}
-              hideServiceHours={false}
-              compact
-              expandable
-            />
-          )}
-
           {!inDesktopWorkspace && ticket.status === 'resolved' && (
             <div className="mt-1 rounded-xl bg-[var(--color-success-bg)] px-3 py-2.5 text-sm text-[var(--color-success-text)] flex flex-wrap items-center justify-between gap-2">
               <span>{ticket.channel === 'merchant' && !ticket.escalatedAt ? '店铺' : '平台'}已标记为已解决{ticket.autoCloseAt ? `，${formatTime(ticket.autoCloseAt)} 后无回复将自动关闭` : ''}。仍有问题可继续回复。</span>
@@ -926,6 +921,31 @@ export default function SupportTicketPage() {
             <TicketEscalationBar ticket={ticket} busy={busy} onEscalate={triggerEscalate} />
           )}
         </section>
+
+        {/* Standalone <1024px sticky AI disclosure banner: preserves verbatim full v1.2 copy, stays visible
+            below navbar when scrolling to ReplyComposer / opening soft keyboard, and auto-collapses extra details. */}
+        {!inDesktopWorkspace && isMerchantChannel && (
+          <div
+            className="sticky top-[calc(var(--safe-top)+4.25rem)] z-20 rounded-xl bg-[var(--color-background)]"
+            style={
+              mobileTicketKeyboardOpen && mobileTicketViewport.offsetTop > 0
+                ? { top: `calc(var(--safe-top) + ${Math.round(mobileTicketViewport.offsetTop)}px + 4.25rem)` }
+                : undefined
+            }
+            data-testid="support-ticket-disclosure-sticky"
+          >
+            <AiDisclosureBanner
+              aiEnabled={ticket.aiEnabled}
+              aiDisclosureVersion={ticket.aiDisclosureVersion}
+              serviceHoursText={ticket.serviceHoursText}
+              hideServiceHours={mobileTicketKeyboardOpen}
+              compact
+              copyVariant="full"
+              ultraCompact={mobileTicketUltraCompact}
+              expandable={!mobileTicketKeyboardOpen}
+            />
+          </div>
+        )}
 
         {/* Keep AI disclosure banner sticky & visible inside desktop workspace even when short screens scroll to the composer */}
         {inDesktopWorkspace && isMerchantChannel && (

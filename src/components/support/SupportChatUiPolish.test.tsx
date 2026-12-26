@@ -240,6 +240,28 @@ describe('Order B: AiDisclosureBanner compliance red lines', () => {
     expect(screen.getByTestId('cs-ai-disclosure-sensitive')).toBeVisible()
     expect(screen.getByRole('link', { name: '《隐私政策》v1.2' })).toBeVisible()
   })
+
+  it('preserves verbatim full v1.2 copy in compact strip when copyVariant="full" is specified', () => {
+    render(
+      <MemoryRouter>
+        <AiDisclosureBanner
+          aiEnabled
+          aiDisclosureVersion="1.2"
+          hideServiceHours
+          compact
+          copyVariant="full"
+          expandable
+        />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('cs-ai-disclosure-notice')).toHaveTextContent(
+      '第三方 AI 模型可辅助生成客服回复，详见 《隐私政策》v1.2',
+    )
+    expect(screen.getByTestId('cs-ai-disclosure-sensitive')).toHaveTextContent(
+      '请勿发送密码、卡密、授权令牌或个人敏感信息。',
+    )
+  })
 })
 
 describe('Order B: ConversationAvatar, ProductContextCard, QuickPromptChipsBar', () => {
@@ -350,12 +372,23 @@ describe('Order B: PreSalesChatPanel, TicketThread, MerchantPreSalesSheet, Suppo
       expect(screen.getByText('人工客服为您确认：全平台可用。')).toBeInTheDocument()
     })
 
-    // 1. Header: shop initial avatar + direct enter-shop + settings trigger + real-only status badges (zero fake online status)
+    // 1. Header: shop initial avatar + direct enter-shop + real session settings menu + real-only status badges (zero fake online status)
     expect(screen.getByTestId('conversation-avatar-merchant')).toHaveTextContent('星')
     expect(screen.getByTestId('presales-enter-shop-link')).toHaveAttribute('href', '/shops/7')
     expect(screen.getByTestId('presales-settings-trigger')).toBeInTheDocument()
     expect(screen.getByTestId('presales-reception-badge')).toHaveTextContent('AI 已辅助回复')
     expect(screen.queryByText(/在线|离线/)).not.toBeInTheDocument()
+
+    // Desktop settings trigger opens real session-actions menu (service info, enter shop, all support messages, close conversation)
+    await user.click(screen.getByTestId('presales-settings-trigger'))
+    const menu = screen.getByTestId('presales-more-menu')
+    expect(menu).toBeVisible()
+    expect(screen.getByTestId('presales-menu-enter-shop')).toHaveAttribute('href', '/shops/7')
+    expect(screen.getByTestId('presales-menu-service-info')).toHaveTextContent('店铺服务说明')
+    expect(screen.getByTestId('presales-menu-close-button')).toHaveTextContent('结束咨询')
+    await user.click(screen.getByTestId('presales-menu-close-button'))
+    expect(await screen.findByText('结束售前咨询？')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
 
     // 2. Single pinned product card + lightweight historical product_card events (including null contextProduct fallback)
     expect(screen.getByTestId('presales-inline-product-bar')).toHaveTextContent('企业专线节点包（30天）')
@@ -596,7 +629,13 @@ describe('Order B: PreSalesChatPanel, TicketThread, MerchantPreSalesSheet, Suppo
     expect(await screen.findByText('无法激活')).toBeInTheDocument()
     expect(screen.getByTestId('conversation-avatar-merchant')).toHaveTextContent('星')
     expect(screen.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
-    expect(screen.getByTestId('cs-ai-disclosure-sensitive')).toBeVisible()
+    // Standalone <1024px after-sales preserves exact full baseline v1.2 copy verbatim
+    expect(screen.getByTestId('cs-ai-disclosure-notice')).toHaveTextContent(
+      '第三方 AI 模型可辅助生成客服回复，详见 《隐私政策》v1.2',
+    )
+    expect(screen.getByTestId('cs-ai-disclosure-sensitive')).toHaveTextContent(
+      '请勿发送密码、卡密、授权令牌或个人敏感信息。',
+    )
     expect(screen.getByTestId('cs-ai-disclosure-toggle')).toBeInTheDocument()
   })
 })

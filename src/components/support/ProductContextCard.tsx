@@ -9,7 +9,12 @@ import {
   Send,
 } from 'lucide-react'
 import type { PreSalesProductBrief } from '../../types/support'
-import { CHAT_ACTION_LINK_CLASS, CHAT_MUTED_TEXT_CLASS } from './chatStyles'
+import {
+  CHAT_ACTION_LINK_CLASS,
+  CHAT_MUTED_TEXT_CLASS,
+  CHAT_PRIMARY_ACTION_BUTTON_CLASS,
+  CHAT_SECONDARY_ACTION_BUTTON_CLASS,
+} from './chatStyles'
 
 export function ProductContextThumb({
   product,
@@ -118,7 +123,7 @@ export default function ProductContextCard({
         {isSwitch ? (
           <button
             type="button"
-            className="btn-primary w-full !py-1.5 !px-3 !text-xs min-h-[34px]"
+            className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} w-full py-1.5 px-3 text-xs min-h-[34px]`}
             disabled={switching}
             onClick={onSwitch}
             data-testid="presales-switch-product-confirm"
@@ -134,7 +139,7 @@ export default function ProductContextCard({
           <Link
             to={`/product/${product.id}`}
             onClick={onNavigateLink}
-            className="btn-secondary w-full !py-1.5 !px-3 !text-xs min-h-[34px]"
+            className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} w-full py-1.5 px-3 text-xs min-h-[34px]`}
           >
             <span>查看商品详情</span>
             <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -180,8 +185,8 @@ export default function ProductContextCard({
         {isSwitch ? (
           <button
             type="button"
-            className={`btn-primary text-xs shrink-0 whitespace-nowrap ${
-              mobileCompact ? '!py-1 !px-2 min-h-[32px]' : '!py-1.5 !px-3 min-h-[36px]'
+            className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} text-xs shrink-0 whitespace-nowrap ${
+              mobileCompact ? 'py-1 px-2 min-h-[32px]' : 'py-1.5 px-3 min-h-[36px]'
             }`}
             disabled={switching}
             onClick={onSwitch}
