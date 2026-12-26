@@ -286,6 +286,7 @@ export default function AnnouncementCenter({
       const returnState = isBuyerSupportEntryRoute(item.deeplink)
         ? prepareSupportReturnStateForPush({
             location: { pathname: originPathname, search: originSearch },
+            locationKey: originLocationKey,
             currentSessionKey: originSessionKey,
             allowHistoryBack: true,
             defaultSupportLabel: item.deeplink.startsWith('/pre-sales')

@@ -2,6 +2,59 @@ const ORDER_KEY = 'monexus:recharge:pendingOrderId'
 
 export const RECHARGE_ORDER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+export type ActiveRechargeIntentMode = 'cancel' | 'resume'
+
+interface ActiveRechargeIntentRecord {
+  token: number
+  locationKey: string
+  sessionKey: string
+  orderId: string
+  mode: ActiveRechargeIntentMode
+}
+
+let activeRechargeIntentSeq = 0
+const activeRechargeIntents = new Map<string, ActiveRechargeIntentRecord>()
+
+/**
+ * Registers the live cancel/resume intent of a mounted `RechargePage` keyed by its React Router
+ * `location.key`, active auth `sessionKey`, and `orderId`. Survives `takePendingOrder()` after
+ * the first `getRechargeOrder` lookup so any support exit (page link or top-bar AnnouncementCenter)
+ * preserves same-Idempotency-Key retries even for pending-marker-only `/recharge?order=<UUID>` URLs.
+ */
+export function registerActiveRechargeIntent(opts: {
+  locationKey: string
+  sessionKey: string
+  orderId: string
+  mode: ActiveRechargeIntentMode
+}): () => void {
+  const token = ++activeRechargeIntentSeq
+  activeRechargeIntents.set(opts.locationKey, {
+    token,
+    locationKey: opts.locationKey,
+    sessionKey: opts.sessionKey,
+    orderId: opts.orderId,
+    mode: opts.mode,
+  })
+  return () => {
+    const current = activeRechargeIntents.get(opts.locationKey)
+    if (current && current.token === token) {
+      activeRechargeIntents.delete(opts.locationKey)
+    }
+  }
+}
+
+export function readActiveRechargeIntent(opts: {
+  locationKey: string | null | undefined
+  sessionKey: string | null
+  orderId: string | null
+}): ActiveRechargeIntentMode | null {
+  if (!opts.locationKey || !opts.sessionKey || !opts.orderId) return null
+  const current = activeRechargeIntents.get(opts.locationKey)
+  if (!current) return null
+  if (current.sessionKey !== opts.sessionKey || current.orderId !== opts.orderId) return null
+  return current.mode
+}
+
 export function isRechargeOrderId(value: string | null | undefined): value is string {
   return typeof value === 'string' && RECHARGE_ORDER_ID.test(value)
 }
@@ -151,6 +204,7 @@ export function deriveRechargeSupportOriginTransition(opts: {
   search: string
   locationState: unknown
   currentSessionKey: string | null
+  locationKey?: string | null
 }): {
   statePatch?: Record<string, unknown>
   consumePendingOrderId?: string
@@ -163,7 +217,15 @@ export function deriveRechargeSupportOriginTransition(opts: {
   })
   if (!resolved.orderId) return {}
 
-  if (resolved.explicitCancel) {
+  const activeIntent = readActiveRechargeIntent({
+    locationKey: opts.locationKey,
+    sessionKey: opts.currentSessionKey,
+    orderId: resolved.orderId,
+  })
+  const explicitCancel = resolved.explicitCancel || activeIntent === 'cancel'
+  const resumePayment = !explicitCancel && (resolved.resumePayment || activeIntent === 'resume')
+
+  if (explicitCancel) {
     return {
       consumePendingOrderId: peekPendingOrder() === resolved.orderId ? resolved.orderId : undefined,
       statePatch: {
@@ -175,7 +237,7 @@ export function deriveRechargeSupportOriginTransition(opts: {
     }
   }
 
-  if (resolved.resumePayment) {
+  if (resumePayment) {
     return {
       statePatch: {
         resumeRechargeOrderId: resolved.orderId,

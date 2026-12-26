@@ -290,6 +290,8 @@ export function resolveReturnOriginFromLocation(
  */
 export function prepareSupportReturnStateForPush(opts: {
   location: { pathname: string; search: string }
+  /** Optional React Router `location.key` for reading mounted page transition state (defaults to browser history key / `'default'`). */
+  locationKey?: string
   currentSessionKey: string | null
   allowHistoryBack?: boolean
   defaultSupportLabel?: string
@@ -304,6 +306,7 @@ export function prepareSupportReturnStateForPush(opts: {
 }): SupportReturnLocationState | undefined {
   const {
     location,
+    locationKey,
     currentSessionKey,
     allowHistoryBack = true,
     defaultSupportLabel = DEFAULT_PRESALES_RETURN.returnLabel,
@@ -327,11 +330,15 @@ export function prepareSupportReturnStateForPush(opts: {
       ? (window.history.state as Record<string, unknown>)
       : null
   const isRechargeOrigin = origin.returnTo === '/recharge' || origin.returnTo.startsWith('/recharge?')
+  const resolvedLocationKey =
+    locationKey
+    ?? (typeof rawHistoryState?.key === 'string' && rawHistoryState.key.length > 0 ? rawHistoryState.key : 'default')
   const rechargeTransition = isRechargeOrigin
     ? deriveRechargeSupportOriginTransition({
         search: location.search,
         locationState: rawHistoryState?.usr,
         currentSessionKey,
+        locationKey: resolvedLocationKey,
       })
     : {}
   if (rechargeTransition.consumePendingOrderId && peekPendingOrder() === rechargeTransition.consumePendingOrderId) {

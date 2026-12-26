@@ -1457,6 +1457,130 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     expect(rechargeApi.completeRechargeOrder.mock.calls[1][1]).toBe(firstKey)
   })
 
+  it('R3 P1: pending-marker-only /recharge?order=<UUID> (no approval query params) preserves same-key retry across both RechargePage link and AnnouncementCenter', async () => {
+    installViewport('mobile')
+    const transientErr = Object.assign(new Error('temporarily unknown'), {
+      response: { status: 409, data: { error: { code: 'PAYMENT_STATE_UNKNOWN', message: 'temporarily unknown' } } },
+    })
+
+    // 1) RechargePage own "充值遇到问题" link with pending-only /recharge?order=<UUID>
+    rememberPendingOrder(VALID_GUID)
+    rechargeApi.getRechargeOrder.mockResolvedValue(makeRechargeOrder('pending_payment', { provider: 'paypal' }))
+    rechargeApi.completeRechargeOrder
+      .mockRejectedValueOnce(transientErr)
+      .mockResolvedValueOnce(makeRechargeOrder('pending_payment', { provider: 'paypal' }))
+
+    resetBrowserHistoryAt(`/recharge?order=${VALID_GUID}`)
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/recharge" element={<RechargePage />} />
+          <Route path="/support/new" element={<SupportNewPage />} />
+        </Routes>
+      </BrowserRouter>,
+    )
+
+    await waitFor(() => expect(rechargeApi.completeRechargeOrder).toHaveBeenCalledTimes(1))
+    const firstKeyLink = rechargeApi.completeRechargeOrder.mock.calls[0][1]
+    expect(peekPendingOrder()).toBeNull()
+
+    fireEvent.click(screen.getByTestId('recharge-contact-platform'))
+    await waitFor(() => expectUrl('/support/new?category=recharge'))
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expectUrl(`/recharge?order=${VALID_GUID}`))
+
+    await waitFor(() => expect(rechargeApi.completeRechargeOrder).toHaveBeenCalledTimes(2), { timeout: 4000 })
+    expect(rechargeApi.completeRechargeOrder.mock.calls[1][0]).toBe(VALID_GUID)
+    expect(rechargeApi.completeRechargeOrder.mock.calls[1][1]).toBe(firstKeyLink)
+    cleanup()
+
+    // 2) Top-bar AnnouncementCenter with pending-only /recharge?order=<UUID>
+    sessionStorage.clear()
+    rememberPendingOrder(VALID_GUID)
+    notificationsApi.getNotifications.mockResolvedValue({
+      notifications: [{
+        id: 88,
+        category: 'support' as const,
+        eventType: 'support.reply',
+        title: '售前客服回复',
+        body: '点击查看会话',
+        deeplink: '/pre-sales/MNPS-42',
+        status: 'unread' as const,
+        createdAt: '2026-12-25T10:00:00Z',
+        readAt: null,
+        meta: {},
+      }],
+      nextCursor: null,
+      hasMore: false,
+    })
+    notificationsApi.markAsRead.mockResolvedValue(undefined)
+    useAppStore.setState({ notificationUnreadCount: 1 })
+    rechargeApi.getRechargeOrder.mockReset()
+    rechargeApi.getRechargeOrder.mockResolvedValue(makeRechargeOrder('pending_payment', { provider: 'paypal' }))
+    rechargeApi.completeRechargeOrder.mockReset()
+    rechargeApi.completeRechargeOrder
+      .mockRejectedValueOnce(transientErr)
+      .mockResolvedValueOnce(makeRechargeOrder('pending_payment', { provider: 'paypal' }))
+
+    resetBrowserHistoryAt(`/recharge?order=${VALID_GUID}`)
+    const onOpenChange = vi.fn()
+    const centerView = render(
+      <BrowserRouter>
+        <UrlProbe />
+        <AnnouncementCenter
+          open
+          onOpenChange={onOpenChange}
+          items={[]}
+          unreadCount={0}
+          onMarkRead={vi.fn().mockResolvedValue(undefined)}
+          onAcknowledge={vi.fn().mockResolvedValue(undefined)}
+        />
+        <Routes>
+          <Route path="/recharge" element={<RechargePage />} />
+          <Route element={<SupportWorkspaceLayout />}>
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>,
+    )
+
+    await waitFor(() => expect(rechargeApi.completeRechargeOrder).toHaveBeenCalledTimes(1))
+    const firstKeyCenter = rechargeApi.completeRechargeOrder.mock.calls[0][1]
+    expect(peekPendingOrder()).toBeNull()
+
+    fireEvent.click(await screen.findByTestId('notification-center-message-88'))
+    await waitFor(() => expectUrl('/pre-sales/MNPS-42'))
+    centerView.rerender(
+      <BrowserRouter>
+        <UrlProbe />
+        <AnnouncementCenter
+          open={false}
+          onOpenChange={onOpenChange}
+          items={[]}
+          unreadCount={0}
+          onMarkRead={vi.fn().mockResolvedValue(undefined)}
+          onAcknowledge={vi.fn().mockResolvedValue(undefined)}
+        />
+        <Routes>
+          <Route path="/recharge" element={<RechargePage />} />
+          <Route element={<SupportWorkspaceLayout />}>
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>,
+    )
+    await screen.findByTestId('presales-chat-panel')
+    fireEvent.click(screen.getByTestId('presales-back-link'))
+    await waitFor(() => expectUrl(`/recharge?order=${VALID_GUID}`))
+
+    await waitFor(() => expect(rechargeApi.completeRechargeOrder).toHaveBeenCalledTimes(2), { timeout: 4000 })
+    expect(rechargeApi.completeRechargeOrder.mock.calls[1][0]).toBe(VALID_GUID)
+    expect(rechargeApi.completeRechargeOrder.mock.calls[1][1]).toBe(firstKeyCenter)
+  })
+
   it('P2-02 & P2-03: MerchantShell preserves safe view filters and ignores duplicate clicks on active 联系平台', async () => {
     installViewport('desktop3')
     resetBrowserHistoryAt('/')
@@ -1529,6 +1653,24 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     expect((window.history.state as { idx?: number } | null)?.idx).toBe(0)
     expectUrl('/support/new?as=merchant&orderId=50')
     expect(paramSubject).toHaveValue('订单 50 商家工单草稿')
+    cleanup()
+
+    // R3 P2: Trailing-slash parameterized merchant support route `/support/new/?as=merchant&orderId=50`
+    resetBrowserHistoryAt('/support/new/?as=merchant&orderId=50')
+    render(
+      <BrowserRouter>
+        <UrlProbe />
+        <Routes>
+          <Route path="/support/new" element={<SupportNewPage />} />
+        </Routes>
+      </BrowserRouter>,
+    )
+    const slashSubject = screen.getByLabelText(/标题|主题/i)
+    fireEvent.change(slashSubject, { target: { value: '尾斜杠订单 50 草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '联系平台' }))
+    expect((window.history.state as { idx?: number } | null)?.idx).toBe(0)
+    expectUrl('/support/new/?as=merchant&orderId=50')
+    expect(slashSubject).toHaveValue('尾斜杠订单 50 草稿')
   })
 
   it('RechargePage strips PayPal approval params on support entry and MerchantShell returns to exact merchant subpage on Cancel', async () => {

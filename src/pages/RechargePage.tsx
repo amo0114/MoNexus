@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react'
+import { useLayoutEffect, useState, type MouseEvent } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import RechargeCheckout from './recharge/RechargeCheckout'
 import RechargeHistory from './recharge/RechargeHistory'
@@ -6,6 +6,7 @@ import RechargeResult from './recharge/RechargeResult'
 import { peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
 import {
   hasRechargeApprovalReturnParams,
+  registerActiveRechargeIntent,
   resolveRechargeNavigationState,
   resolveRechargePendingOrderId,
 } from '../domain/recharge/returnState'
@@ -45,6 +46,19 @@ function RechargePageSession() {
   const previousOrderId = orderId ?? switchSourceId
   const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (previousOrderId ? readRechargeReturnTo(previousOrderId) : null)
 
+  // Persist the live cancel/resume intent for this mounted RechargePage location so any support
+  // navigation (page link or top-bar AnnouncementCenter) still preserves same-key retries even
+  // after RechargeResult's first lookup consumes the sessionStorage pending marker.
+  useLayoutEffect(() => {
+    if (!orderId || !currentSessionKey || (!explicitCancel && !resumePayment)) return
+    return registerActiveRechargeIntent({
+      locationKey: location.key,
+      sessionKey: currentSessionKey,
+      orderId,
+      mode: explicitCancel ? 'cancel' : 'resume',
+    })
+  }, [location.key, currentSessionKey, orderId, explicitCancel, resumePayment])
+
   if (!orderId && !history && !switchSourceId && (rawOrder !== null || hasRechargeApprovalReturnParams(params))) {
     // Storage can be unavailable after a provider hand-off. Never guess an
     // order or initiate a new checkout when there is no usable reference.
@@ -80,6 +94,7 @@ function RechargePageSession() {
     event.preventDefault()
     const returnState = prepareSupportReturnStateForPush({
       location: { pathname: location.pathname, search: location.search },
+      locationKey: location.key,
       currentSessionKey,
       allowHistoryBack: true,
       defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
