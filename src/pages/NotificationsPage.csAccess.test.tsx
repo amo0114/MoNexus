@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import NotificationsPage from './NotificationsPage'
 import { getInvalidationScheduler } from '../realtime/runtime'
@@ -281,5 +281,91 @@ describe('NotificationsPage real-InvalidationScheduler CS access races', () => {
     expect(mocks.markAsRead).toHaveBeenCalledWith(100)
     expect(mocks.markAsRead).toHaveBeenCalledWith(99)
     expect(screen.getByTestId('route-probe').textContent).toBe('/support/T88')
+  })
+
+  it('R6-P2: does not revert confirmed read status to unread when an overlapping cursor-rewound load-more response resolves after markAllAsRead', async () => {
+    const scheduler = getInvalidationScheduler()
+    const first = {
+      notifications: Array.from({ length: 20 }, (_, i) => makeNotification(120 - i, `first-${i}`)),
+      nextCursor: 101,
+      hasMore: true,
+    }
+    const secondInitial = {
+      notifications: [
+        {
+          ...makeNotification(100, 'support reply'),
+          category: 'support' as const,
+          eventType: 'support.merchant_replied_requester',
+        },
+        {
+          ...makeNotification(99, 'order delivered'),
+          category: 'order' as const,
+          eventType: 'order.delivered_buyer',
+          deeplink: '/orders?focus=99',
+        },
+      ],
+      nextCursor: null,
+      hasMore: false,
+    }
+    let secondPageCalls = 0
+    let resolveDelayedSecond!: (value: typeof secondInitial) => void
+    mocks.getNotifications.mockImplementation(({ cursor }: { cursor?: number } = {}) => {
+      if (cursor !== 101) return Promise.resolve(first)
+      secondPageCalls += 1
+      if (secondPageCalls === 1) return Promise.resolve(secondInitial)
+      return new Promise((resolve) => {
+        resolveDelayedSecond = resolve
+      })
+    })
+    mocks.markAllAsRead.mockResolvedValue({ updated: 21 })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByTestId('notifications-load-more'))
+    expect(await screen.findByTestId('notification-item-100')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-99')).toBeInTheDocument()
+
+    // Foreground resume prunes page-2 support item and rewinds cursor to 101 while keeping item 99
+    await act(async () => {
+      scheduler.publishNow('all.visible')
+    })
+    expect(screen.queryByTestId('notification-item-100')).not.toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-99')).toBeInTheDocument()
+
+    // Start overlapping load-more (remains in flight)
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+    await waitFor(() => expect(secondPageCalls).toBe(2))
+
+    // Mark all read succeeds before the overlapping page-2 response resolves
+    const markAllBtn = screen.getByTestId('notifications-mark-all')
+    await act(async () => {
+      fireEvent.click(markAllBtn)
+    })
+    expect(mocks.markAllAsRead).toHaveBeenCalledTimes(1)
+    expect(markAllBtn).toBeDisabled()
+
+    // Late overlapping page returns stale unread item 99 alongside already-read item 100
+    await act(async () => {
+      resolveDelayedSecond({
+        notifications: [
+          { ...secondInitial.notifications[0], status: 'read', readAt: '2026-12-26T00:05:00.000Z' },
+          { ...secondInitial.notifications[1], status: 'unread', readAt: null },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      })
+    })
+
+    // Descending order restored AND confirmed read status on item 99 is preserved (not reverted to unread)
+    expect(await screen.findByTestId('notification-item-100')).toBeInTheDocument()
+    expect(markAllBtn).toBeDisabled()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notification-item-99'))
+    })
+    expect(mocks.markAsRead).not.toHaveBeenCalled()
   })
 })
