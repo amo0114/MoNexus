@@ -43,7 +43,7 @@ export const CHAT_EVENT_ROW_CLASS =
 export const CHAT_TONAL_ACTION_BUTTON_CLASS =
   'inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--color-primary-border-subtle)] bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] hover:bg-[color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))] text-[var(--color-chat-action)] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]'
 
-/** Chat primary action button verified >= 5.98:1 resting and >= 7.41:1 hover across all 4 themes. */
+/** Chat primary action button verified >= 5.98:1 resting and >= 7.18:1 hover across all 4 themes. */
 export const CHAT_PRIMARY_ACTION_BUTTON_CLASS =
   'inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-[var(--color-chat-mine-bg)] hover:bg-[var(--color-chat-mine-bg-hover)] text-[var(--color-chat-mine-text)] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]'
 

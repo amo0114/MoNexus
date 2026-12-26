@@ -20,6 +20,7 @@ import {
 } from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
+import { useIsMobileViewport } from '../hooks/useMediaQuery'
 import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -218,12 +219,18 @@ export default function SupportTicketPage() {
     DEFAULT_TICKET_RETURN,
   )
   const isTwoColumnWorkspace = inDesktopWorkspace && !isWideDesktop
-  const mobileTicketViewport = useMobileVisualViewportRaw(!inDesktopWorkspace)
+  const isMobileViewport = useIsMobileViewport()
+  const mobileTicketViewport = useMobileVisualViewportRaw(!inDesktopWorkspace, { includeTablet: true })
   const mobileTicketKeyboardOpen = !inDesktopWorkspace && mobileTicketViewport.keyboardOpen
   const mobileTicketUltraCompact =
     mobileTicketKeyboardOpen
     && mobileTicketViewport.height !== null
     && mobileTicketViewport.height < 280
+  const ticketDisclosureTopPx = (() => {
+    const navClearancePx = isMobileViewport ? 68 : 76
+    if (!mobileTicketKeyboardOpen) return navClearancePx
+    return Math.max(navClearancePx, mobileTicketViewport.offsetTop + 8)
+  })()
   const drawerScopeKey = `${currentSessionKey ?? 'guest'}:${ticketNo}`
   const [contextDrawerState, setContextDrawerState] = useState<{
     scope: string
@@ -923,15 +930,12 @@ export default function SupportTicketPage() {
         </section>
 
         {/* Standalone <1024px sticky AI disclosure banner: preserves verbatim full v1.2 copy, stays visible
-            below navbar when scrolling to ReplyComposer / opening soft keyboard, and auto-collapses extra details. */}
+            below navbar / inside visualViewport (including 768-1023px tablet & non-zero offsetTop) when
+            scrolling to ReplyComposer or opening soft keyboard, and auto-collapses optional details. */}
         {!inDesktopWorkspace && isMerchantChannel && (
           <div
-            className="sticky top-[calc(var(--safe-top)+4.25rem)] z-20 rounded-xl bg-[var(--color-background)]"
-            style={
-              mobileTicketKeyboardOpen && mobileTicketViewport.offsetTop > 0
-                ? { top: `calc(var(--safe-top) + ${Math.round(mobileTicketViewport.offsetTop)}px + 4.25rem)` }
-                : undefined
-            }
+            className="sticky z-20 rounded-xl bg-[var(--color-background)]"
+            style={{ top: `calc(var(--safe-top) + ${ticketDisclosureTopPx}px)` }}
             data-testid="support-ticket-disclosure-sticky"
           >
             <AiDisclosureBanner

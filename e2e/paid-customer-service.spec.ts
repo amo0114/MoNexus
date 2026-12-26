@@ -14648,8 +14648,17 @@ test('Order B: customer support UI polish preserves 6-viewport zero-overflow, si
       ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
     })
 
-    // 4. After-sales ticket page (/support/:ticketNo): 320px/390px/1280px zero overflow, full verbatim v1.2 copy on <1024px, keyboard auto-collapse & sticky visibility
-    for (const vp of [{ width: 320, height: 568, shot: '' }, { width: 390, height: 844, shot: 'aftersales-390-idle.png' }, { width: 1280, height: 800, shot: '' }]) {
+    // 4. After-sales ticket page (/support/:ticketNo): 320/390/767/768/1023/1280px zero overflow, full verbatim v1.2 copy on <1024px,
+    //    plus keyboard auto-collapse & sticky visualViewport visibility (both offsetTop=0 and offsetTop=220) across mobile AND tablet!
+    const ticketViewports = [
+      { width: 320, height: 568, shot: '', checkKeyboard: false },
+      { width: 390, height: 844, shot: 'aftersales-390-idle.png', checkKeyboard: true },
+      { width: 767, height: 900, shot: '', checkKeyboard: true },
+      { width: 768, height: 900, shot: '', checkKeyboard: true },
+      { width: 1023, height: 900, shot: '', checkKeyboard: true },
+      { width: 1280, height: 800, shot: '', checkKeyboard: false },
+    ] as const
+    for (const vp of ticketViewports) {
       await page.setViewportSize({ width: vp.width, height: vp.height })
       await page.evaluate(() => {
         ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
@@ -14676,33 +14685,41 @@ test('Order B: customer support UI polish preserves 6-viewport zero-overflow, si
         await page.evaluate(() => window.scrollTo(0, 0))
         await maybeShot(vp.shot)
       }
-      if (vp.width === 390) {
-        // Expand optional details, then focus composer + open soft keyboard (vv=460) and scroll down to composer:
-        // extra details MUST auto-collapse, toggle MUST hide, and mandatory disclosure + sensitive warning MUST stay visibly inside [0, 460]!
-        await page.getByTestId('cs-ai-disclosure-toggle').click()
-        await expect(page.getByTestId('cs-ai-disclosure-extra')).toBeVisible()
-        const replyInput = page.getByLabel('回复内容')
-        await replyInput.scrollIntoViewIfNeeded()
-        await replyInput.focus()
-        await page.evaluate(() => {
-          ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(460, 0)
-        })
-        await expect(page.getByTestId('cs-ai-disclosure-extra')).toHaveCount(0)
-        await expect(page.getByTestId('cs-ai-disclosure-toggle')).toHaveCount(0)
-        const afterKb = await page.evaluate(() => {
-          const b = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
-          const s = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]')?.getBoundingClientRect()
-          return {
-            bTop: b?.top ?? -1,
-            bBottom: b?.bottom ?? 9999,
-            sTop: s?.top ?? -1,
-            sBottom: s?.bottom ?? 9999,
-          }
-        })
-        expect(afterKb.bTop, 'Order B after-sales 390px keyboard: disclosure stays on-screen').toBeGreaterThanOrEqual(0)
-        expect(afterKb.bBottom, 'Order B after-sales 390px keyboard: disclosure fits inside 460px viewport').toBeLessThanOrEqual(460)
-        expect(afterKb.sTop, 'Order B after-sales 390px keyboard: sensitive warning on-screen').toBeGreaterThanOrEqual(0)
-        expect(afterKb.sBottom, 'Order B after-sales 390px keyboard: sensitive warning inside 460px viewport').toBeLessThanOrEqual(460)
+      if (vp.checkKeyboard) {
+        // Test BOTH offsetTop=0 ([0, 460]) AND non-zero offsetTop=220 ([220, 680]) while scrolled to ReplyComposer
+        for (const vvCase of [{ h: 460, top: 0 }, { h: 460, top: 220 }] as const) {
+          await page.evaluate(() => {
+            ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
+            window.scrollTo(0, 0)
+          })
+          await expect(page.getByTestId('cs-ai-disclosure-toggle')).toBeVisible()
+          await page.getByTestId('cs-ai-disclosure-toggle').click()
+          await expect(page.getByTestId('cs-ai-disclosure-extra')).toBeVisible()
+          const replyInput = page.getByLabel('回复内容')
+          await replyInput.scrollIntoViewIfNeeded()
+          await replyInput.focus()
+          await page.evaluate(({ h, top }) => {
+            ;(window as unknown as { __setFakeVv: (hh: number | null, tt?: number) => void }).__setFakeVv(h, top)
+          }, vvCase)
+          await expect(page.getByTestId('cs-ai-disclosure-extra'), `${vp.width}px top=${vvCase.top}: extra auto-collapses`).toHaveCount(0)
+          await expect(page.getByTestId('cs-ai-disclosure-toggle'), `${vp.width}px top=${vvCase.top}: toggle hides`).toHaveCount(0)
+          const afterKb = await page.evaluate(() => {
+            const b = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+            const s = document.querySelector('[data-testid="cs-ai-disclosure-sensitive"]')?.getBoundingClientRect()
+            return {
+              bTop: b?.top ?? -1,
+              bBottom: b?.bottom ?? 9999,
+              sTop: s?.top ?? -1,
+              sBottom: s?.bottom ?? 9999,
+            }
+          })
+          const vvTop = vvCase.top
+          const vvBottom = vvCase.top + vvCase.h
+          expect(afterKb.bTop, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): disclosure >= vvTop`).toBeGreaterThanOrEqual(vvTop)
+          expect(afterKb.bBottom, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): disclosure <= vvBottom`).toBeLessThanOrEqual(vvBottom)
+          expect(afterKb.sTop, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): sensitive >= vvTop`).toBeGreaterThanOrEqual(vvTop)
+          expect(afterKb.sBottom, `Order B after-sales ${vp.width}px (vv=[${vvTop},${vvBottom}]): sensitive <= vvBottom`).toBeLessThanOrEqual(vvBottom)
+        }
         await page.evaluate(() => {
           ;(window as unknown as { __setFakeVv: (h: number | null, top?: number) => void }).__setFakeVv(null, 0)
         })
