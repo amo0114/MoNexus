@@ -1,4 +1,9 @@
 import type { NavigateFunction } from 'react-router-dom'
+import {
+  deriveRechargeSupportOriginTransition,
+  peekPendingOrder,
+  takePendingOrder,
+} from '../domain/recharge/returnState'
 import { useAppStore } from '../stores/appStore'
 import {
   buildProtectedReturnTo,
@@ -313,39 +318,66 @@ export function prepareSupportReturnStateForPush(opts: {
   const currentIdx = capturedOriginIdx !== undefined ? capturedOriginIdx : readBrowserHistoryIdx()
   const cleanHistoryUrl = resolveCleanOriginHistoryUrl(location, origin.returnTo)
   const currentUrl = `${location.pathname}${location.search}`
-  const hasStatePatch = Boolean(originHistoryStatePatch && Object.keys(originHistoryStatePatch).length > 0)
+
+  // P1-01 / P1-02: Whenever ANY support entry leaves `/recharge` (e.g. RechargePage's own link
+  // or top-bar AnnouncementCenter), centrally preserve session- & order-bound explicitCancel or
+  // resumeRechargeOrderId before stripping raw payment callback parameters from the history entry.
+  const rawHistoryState =
+    typeof window !== 'undefined' && window.history.state && typeof window.history.state === 'object'
+      ? (window.history.state as Record<string, unknown>)
+      : null
+  const isRechargeOrigin = origin.returnTo === '/recharge' || origin.returnTo.startsWith('/recharge?')
+  const rechargeTransition = isRechargeOrigin
+    ? deriveRechargeSupportOriginTransition({
+        search: location.search,
+        locationState: rawHistoryState?.usr,
+        currentSessionKey,
+      })
+    : {}
+  if (rechargeTransition.consumePendingOrderId && peekPendingOrder() === rechargeTransition.consumePendingOrderId) {
+    takePendingOrder()
+  }
+
+  const effectiveStatePatch =
+    rechargeTransition.statePatch || originHistoryStatePatch
+      ? {
+          ...(rechargeTransition.statePatch ?? {}),
+          ...(originHistoryStatePatch ?? {}),
+        }
+      : undefined
+  const hasStatePatch = Boolean(effectiveStatePatch && Object.keys(effectiveStatePatch).length > 0)
   let historyClean = currentUrl === cleanHistoryUrl && !hasStatePatch
 
   if (!historyClean && allowHistoryBack && currentIdx !== null && typeof window !== 'undefined') {
     const liveUrl = `${window.location.pathname}${window.location.search}`
     if (liveUrl === currentUrl && typeof window.history.replaceState === 'function') {
-      try {
-        const rawHistoryState =
-          window.history.state && typeof window.history.state === 'object'
-            ? (window.history.state as Record<string, unknown>)
-            : null
-        const nextHistoryState =
-          hasStatePatch && rawHistoryState
-            ? (() => {
-                const existingUsr =
-                  rawHistoryState.usr && typeof rawHistoryState.usr === 'object'
-                    ? (rawHistoryState.usr as Record<string, unknown>)
-                    : {}
-                const mergedUsr: Record<string, unknown> = { ...existingUsr }
-                for (const [k, v] of Object.entries(originHistoryStatePatch!)) {
-                  if (v === undefined) delete mergedUsr[k]
-                  else mergedUsr[k] = v
-                }
-                return {
-                  ...rawHistoryState,
-                  usr: Object.keys(mergedUsr).length > 0 ? mergedUsr : null,
-                }
-              })()
-            : window.history.state
-        window.history.replaceState(nextHistoryState, '', cleanHistoryUrl)
-        historyClean = `${window.location.pathname}${window.location.search}` === cleanHistoryUrl
-      } catch {
+      if (hasStatePatch && !rawHistoryState) {
         historyClean = false
+      } else {
+        try {
+          const nextHistoryState =
+            hasStatePatch && rawHistoryState
+              ? (() => {
+                  const existingUsr =
+                    rawHistoryState.usr && typeof rawHistoryState.usr === 'object'
+                      ? (rawHistoryState.usr as Record<string, unknown>)
+                      : {}
+                  const mergedUsr: Record<string, unknown> = { ...existingUsr }
+                  for (const [k, v] of Object.entries(effectiveStatePatch!)) {
+                    if (v === undefined) delete mergedUsr[k]
+                    else mergedUsr[k] = v
+                  }
+                  return {
+                    ...rawHistoryState,
+                    usr: Object.keys(mergedUsr).length > 0 ? mergedUsr : null,
+                  }
+                })()
+              : window.history.state
+          window.history.replaceState(nextHistoryState, '', cleanHistoryUrl)
+          historyClean = `${window.location.pathname}${window.location.search}` === cleanHistoryUrl
+        } catch {
+          historyClean = false
+        }
       }
     }
   }

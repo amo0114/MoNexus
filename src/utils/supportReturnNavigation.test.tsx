@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { peekPendingOrder, rememberPendingOrder } from '../domain/recharge/returnState'
 import SupportBackLink from '../components/support/SupportBackLink'
 import { useAppStore } from '../stores/appStore'
 import {
@@ -31,6 +32,7 @@ function makeJwt(userId: number, sid: string): string {
 describe('supportReturnNavigation unit & security boundaries', () => {
   beforeEach(() => {
     setHistoryIdxReaderForTests(null)
+    sessionStorage.clear()
     window.history.replaceState(null, '', '/')
   })
 
@@ -296,21 +298,18 @@ describe('supportReturnNavigation unit & security boundaries', () => {
       originHistoryIdx: 2,
     })
 
-    // 3. Recharge with PayPal approval params + nested xboardAccountLinkId + originHistoryStatePatch.
+    // 3. Recharge with PayPal approval params + nested xboardAccountLinkId -> automatically preserves
+    //    resumeRechargeOrderId/resumeRechargeSessionKey even when caller passes NO originHistoryStatePatch!
     const nestedDirty = encodeURIComponent(`/product/42?offerId=7&xboardAccountLinkId=${VALID_GUID}`)
+    const priorCanceledOrderId = '22222222-3333-4444-8555-666666666666'
     window.history.replaceState(
-      { idx: 3, key: 'k3', usr: { existingFlag: true, staleField: 'drop-me' } },
+      { idx: 3, key: 'k3', usr: { existingFlag: true, canceledRechargeOrderId: priorCanceledOrderId, canceledRechargeSessionKey: session } },
       '',
       `/recharge?order=${VALID_GUID}&PayerID=PAYER1&token=TOK1&returnTo=${nestedDirty}`,
     )
     const rechargeState = prepareSupportReturnStateForPush({
       location: { pathname: '/recharge', search: `?order=${VALID_GUID}&PayerID=PAYER1&token=TOK1&returnTo=${nestedDirty}` },
       currentSessionKey: session,
-      originHistoryStatePatch: {
-        resumeRechargeOrderId: VALID_GUID,
-        resumeRechargeSessionKey: session,
-        staleField: undefined,
-      },
     })
     const expectedCleanRecharge = `/recharge?order=${VALID_GUID}&returnTo=${encodeURIComponent('/product/42?offerId=7')}`
     expect(`${window.location.pathname}${window.location.search}`).toBe(expectedCleanRecharge)
@@ -320,6 +319,25 @@ describe('supportReturnNavigation unit & security boundaries', () => {
       existingFlag: true,
       resumeRechargeOrderId: VALID_GUID,
       resumeRechargeSessionKey: session,
+    })
+
+    // 3b. Recharge explicitCancel automatically consumes matching pending order and stamps canceled state.
+    rememberPendingOrder(VALID_GUID)
+    window.history.replaceState(
+      { idx: 3, key: 'k3b', usr: { resumeRechargeOrderId: VALID_GUID, resumeRechargeSessionKey: session } },
+      '',
+      `/recharge?order=${VALID_GUID}&success=false`,
+    )
+    const cancelRechargeState = prepareSupportReturnStateForPush({
+      location: { pathname: '/recharge', search: `?order=${VALID_GUID}&success=false` },
+      currentSessionKey: session,
+    })
+    expect(peekPendingOrder()).toBeNull()
+    expect(`${window.location.pathname}${window.location.search}`).toBe(`/recharge?order=${VALID_GUID}`)
+    expect(cancelRechargeState?.returnViaHistoryBack).toBe(true)
+    expect((window.history.state as { usr?: Record<string, unknown> } | null)?.usr).toEqual({
+      canceledRechargeOrderId: VALID_GUID,
+      canceledRechargeSessionKey: session,
     })
 
     // 4. Support inbox with search q -> keeps q in native history slot for same-session POP, NEVER copies q into returnTo!

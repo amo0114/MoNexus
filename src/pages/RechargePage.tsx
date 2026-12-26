@@ -3,7 +3,12 @@ import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react
 import RechargeCheckout from './recharge/RechargeCheckout'
 import RechargeHistory from './recharge/RechargeHistory'
 import RechargeResult from './recharge/RechargeResult'
-import { isRechargeOrderId, peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
+import { peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
+import {
+  hasRechargeApprovalReturnParams,
+  resolveRechargeNavigationState,
+  resolveRechargePendingOrderId,
+} from '../domain/recharge/returnState'
 import { parseSafeProductReturnTo } from '../utils/returnTo'
 import {
   DEFAULT_TICKET_RETURN,
@@ -11,14 +16,6 @@ import {
 } from '../utils/supportReturnNavigation'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
-
-function hasApprovalReturnParams(params: URLSearchParams): boolean {
-  return params.has('token')
-    || params.has('PayerID')
-    || params.has('paymentId')
-    || params.has('redirect_status')
-    || params.has('success')
-}
 
 export default function RechargePage() {
   const session = useAuthStore(getAuthSessionScopeKey)
@@ -30,52 +27,25 @@ function RechargePageSession() {
   const location = useLocation()
   const navigate = useNavigate()
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
-  const rawOrder = params.get('order')
-  const orderParam = isRechargeOrderId(rawOrder) ? rawOrder : null
-  const history = params.get('history') === '1'
-  const rawSwitch = params.get('switchFrom')
-  const switchSourceId = isRechargeOrderId(rawSwitch) ? rawSwitch : null
-  const [sessionOrderId, setSessionOrderId] = useState(() => {
-    const pending = peekPendingOrder()
-    if (!isRechargeOrderId(pending)) return null
-    if (rawOrder !== null && pending !== orderParam) return null
-    if (!orderParam && history) return null
-    return pending
+  const [sessionOrderId, setSessionOrderId] = useState(() => resolveRechargePendingOrderId(params))
+  const {
+    rawOrder,
+    orderParam,
+    history,
+    switchSourceId,
+    orderId,
+    explicitCancel,
+    resumePayment,
+  } = resolveRechargeNavigationState({
+    search: location.search,
+    locationState: location.state,
+    currentSessionKey,
+    sessionOrderId,
   })
-  const orderId = orderParam ?? (switchSourceId ? null : sessionOrderId)
   const previousOrderId = orderId ?? switchSourceId
   const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (previousOrderId ? readRechargeReturnTo(previousOrderId) : null)
-  const rawLocState = (location.state as {
-    resumeRechargeOrderId?: unknown
-    resumeRechargeSessionKey?: unknown
-    canceledRechargeOrderId?: unknown
-    canceledRechargeSessionKey?: unknown
-  } | null) ?? null
-  const resumeStateSessionMatches =
-    rawLocState?.resumeRechargeSessionKey === undefined
-    || rawLocState.resumeRechargeSessionKey === currentSessionKey
-  const stateResumeOrderId =
-    resumeStateSessionMatches && typeof rawLocState?.resumeRechargeOrderId === 'string'
-      ? rawLocState.resumeRechargeOrderId
-      : null
-  const cancelStateSessionMatches =
-    typeof rawLocState?.canceledRechargeSessionKey === 'string'
-    && currentSessionKey !== null
-    && rawLocState.canceledRechargeSessionKey === currentSessionKey
-  const stateCanceledOrderId =
-    cancelStateSessionMatches && typeof rawLocState?.canceledRechargeOrderId === 'string'
-      ? rawLocState.canceledRechargeOrderId
-      : null
-  const explicitCancel = params.get('success') === 'false' || params.get('redirect_status') === 'canceled'
-    || params.get('redirect_status') === 'cancelled' || params.get('redirect_status') === 'failed'
-    || Boolean(orderId && stateCanceledOrderId === orderId)
-  const resumePayment = !explicitCancel && (
-    Boolean(sessionOrderId && orderId === sessionOrderId)
-    || hasApprovalReturnParams(params)
-    || Boolean(orderId && stateResumeOrderId === orderId)
-  )
 
-  if (!orderId && !history && !switchSourceId && (rawOrder !== null || hasApprovalReturnParams(params))) {
+  if (!orderId && !history && !switchSourceId && (rawOrder !== null || hasRechargeApprovalReturnParams(params))) {
     // Storage can be unavailable after a provider hand-off. Never guess an
     // order or initiate a new checkout when there is no usable reference.
     return <Navigate replace to="/recharge?history=1" />
@@ -108,37 +78,11 @@ function RechargePageSession() {
       return
     }
     event.preventDefault()
-    // P1-01 / P1-02: Before stripping raw payment approval/cancel query params from the `/recharge`
-    // history entry, encode the session-bound & order-bound cancel/resume decision in router state
-    // so returning from support neither triggers an unintended capture on an explicitly canceled
-    // order nor drops same-idempotency-key completion retry after a transient failure.
-    let originHistoryStatePatch: Record<string, unknown> | undefined
-    if (orderId && currentSessionKey) {
-      if (explicitCancel) {
-        if (peekPendingOrder() === orderId) {
-          takePendingOrder()
-        }
-        originHistoryStatePatch = {
-          canceledRechargeOrderId: orderId,
-          canceledRechargeSessionKey: currentSessionKey,
-          resumeRechargeOrderId: undefined,
-          resumeRechargeSessionKey: undefined,
-        }
-      } else if (resumePayment) {
-        originHistoryStatePatch = {
-          resumeRechargeOrderId: orderId,
-          resumeRechargeSessionKey: currentSessionKey,
-          canceledRechargeOrderId: undefined,
-          canceledRechargeSessionKey: undefined,
-        }
-      }
-    }
     const returnState = prepareSupportReturnStateForPush({
       location: { pathname: location.pathname, search: location.search },
       currentSessionKey,
       allowHistoryBack: true,
       defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
-      originHistoryStatePatch,
     })
     navigate('/support/new?category=recharge', returnState ? { state: returnState } : undefined)
   }

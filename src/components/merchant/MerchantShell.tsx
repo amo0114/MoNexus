@@ -159,6 +159,24 @@ export function MerchantNav({
   )
 }
 
+function isActiveMerchantSupportTab(
+  tab: MerchantTab,
+  active: MerchantTabKey | null,
+  location: { pathname: string; search: string },
+): boolean {
+  if (!tab.path || tab.key !== active || !isBuyerSupportEntryRoute(tab.path)) {
+    return false
+  }
+  const [tabPath, tabQuery = ''] = tab.path.split('?')
+  if (location.pathname !== tabPath) return false
+  const requiredParams = new URLSearchParams(tabQuery)
+  const currentParams = new URLSearchParams(location.search)
+  for (const [key, value] of requiredParams.entries()) {
+    if (currentParams.get(key) !== value) return false
+  }
+  return true
+}
+
 /** Gives all merchant workspace pages the unified PanelShell navigation rail & mobile drawer. */
 export default function MerchantShell({
   active,
@@ -177,9 +195,10 @@ export default function MerchantShell({
     (tab: MerchantTab) => {
       if (tab.path) {
         if (isBuyerSupportEntryRoute(tab.path)) {
-          // P2-03: Re-clicking the already-active support composer tab must not push a duplicate
-          // history entry or overwrite the original merchant return target & unsent form draft.
-          if (tab.key === active && `${location.pathname}${location.search}` === tab.path) {
+          // P2-03: Re-clicking the already-active support composer tab (including parameterized
+          // `/support/new?as=merchant&orderId=...`) must not push a duplicate history entry or
+          // wipe the original merchant return target & unsent form draft.
+          if (isActiveMerchantSupportTab(tab, active, location)) {
             return
           }
           const returnState = prepareSupportReturnStateForPush({
@@ -198,12 +217,18 @@ export default function MerchantShell({
         navigate('/merchant', { state: { [MERCHANT_TAB_STATE]: tab.key } })
       }
     },
-    [active, currentSessionKey, location.pathname, location.search, navigate, onSelectLocalTab],
+    [active, currentSessionKey, location, navigate, onSelectLocalTab],
   )
 
   const willNavigateAway = useCallback(
-    (key: MerchantTabKey) => Boolean(MERCHANT_TAB_MAP.get(key)?.path) || !onSelectLocalTab,
-    [onSelectLocalTab],
+    (key: MerchantTabKey) => {
+      const tab = MERCHANT_TAB_MAP.get(key)
+      if (tab && isActiveMerchantSupportTab(tab, active, location)) {
+        return false
+      }
+      return Boolean(tab?.path) || !onSelectLocalTab
+    },
+    [active, location, onSelectLocalTab],
   )
 
   return (
