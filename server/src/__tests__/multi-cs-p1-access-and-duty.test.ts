@@ -1127,6 +1127,29 @@ describe('Multi-CS P1 access control, D1 switch, dual tenure anchors & duty CAS'
         expect((await api.get(`/api/merchant-support/tickets/${oldNo}`).set(authHeader(staffAToken))).status).toBe(404)
       }
       expect((await api.get(`/api/merchant-support/pre-sales/${ps1No}`).set(authHeader(staffAToken))).status).toBe(404)
+
+      // Legacy revokeStaff simulation (only flips MerchantStaff.status='revoked', leaving assigneeStaffId & lastHandledStaffId
+      // pointing at tenure #3 on closed ticket T4!) -> re-hire tenure #4 -> MUST still get 404!
+      const t4 = await createMerchantOrderAndTicket({ merchantId: merchant.id, ownerUserId: owner.id, buyerId: buyer.id, buyerToken, subject: 'T4-legacy-revoke-closed' })
+      expect((await api.post(`/api/merchant-support/tickets/${t4.ticketNo}/assign`).set(authHeader(ownerToken)).send({ assigneeUserId: staffA.id })).status).toBe(200)
+      expect((await api.post(`/api/support/tickets/${t4.ticketNo}/withdraw`).set(authHeader(buyerToken))).status).toBe(200)
+      await prisma.merchantStaff.update({ where: { id: staffTenure3.id }, data: { status: 'revoked', revokedAt: new Date() } })
+      await addStaffMember(ownerToken, staffAToken)
+      const staffTenure4 = await prisma.merchantStaff.findFirstOrThrow({
+        where: { merchantId: merchant.id, userId: staffA.id, status: 'active' },
+      })
+      expect(staffTenure4.id).not.toBe(staffTenure3.id)
+      expect((await api.get(`/api/merchant-support/tickets/${t4.ticketNo}`).set(authHeader(staffAToken))).status).toBe(404)
+
+      // P1 removeStaff directly clears `lastHandledByUserId` & `lastHandledStaffId` on closed ticket T5 as well
+      const t5 = await createMerchantOrderAndTicket({ merchantId: merchant.id, ownerUserId: owner.id, buyerId: buyer.id, buyerToken, subject: 'T5-p1-revoke-closed' })
+      await setDutyActive(staffAToken)
+      expect((await api.post(`/api/merchant-support/tickets/${t5.ticketNo}/claim`).set(authHeader(staffAToken))).status).toBe(200)
+      expect((await api.post(`/api/merchant-support/tickets/${t5.ticketNo}/close`).set(authHeader(staffAToken)).send({ reason: 'done' })).status).toBe(200)
+      expect((await api.post(`/api/merchant-support/staff/${staffTenure4.id}/remove`).set(authHeader(ownerToken))).status).toBe(204)
+      const t5AfterRevoke = await prisma.supportTicket.findUniqueOrThrow({ where: { id: t5.ticket.id } })
+      expect(t5AfterRevoke.lastHandledByUserId).toBeNull()
+      expect(t5AfterRevoke.lastHandledStaffId).toBeNull()
     } finally {
       await rowHolder.query('ROLLBACK').catch(() => {})
       await rowHolder.end()
@@ -1586,5 +1609,57 @@ describe('Multi-CS P1 access control, D1 switch, dual tenure anchors & duty CAS'
       await dutyHolder.query('ROLLBACK').catch(() => {})
       await dutyHolder.end()
     }
+
+    // 5) Dual-channel batch release: activate Staff A (tenure #3), claim BOTH a pre-sales conversation
+    //    AND an after-sales ticket, then `offline + releaseActiveClaims: true` releases both in one tx!
+    const selfA3BeforeAct = await api.get('/api/merchant-support/self').set(authHeader(staffAToken))
+    const tenureA3 = selfA3BeforeAct.body.dutyTenureKey as string
+    const verA3 = selfA3BeforeAct.body.dutyStatusVersion as number
+    const actA3 = await api.put('/api/merchant-support/duty-status').set(authHeader(staffAToken)).send({
+      dutyStatus: 'active',
+      expectedVersion: verA3,
+      expectedTenureKey: tenureA3,
+    })
+    expect(actA3.status).toBe(200)
+    expect(actA3.body.version).toBe(verA3 + 1)
+
+    const { ticketNo: dualAsNo } = await createMerchantOrderAndTicket({
+      merchantId: merchant.id,
+      ownerUserId: owner.id,
+      buyerId: buyer.id,
+      buyerToken,
+      subject: 'DualChannelReleaseAS',
+    })
+    const dualPsCreate = await api
+      .post('/api/pre-sales')
+      .set(authHeader(buyerToken))
+      .set('Idempotency-Key', `ps-dual-rel-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: merchant.id, body: '双通道批量释放售前' })
+    expect(dualPsCreate.status).toBe(201)
+    const dualPsNo = dualPsCreate.body.conversationNo as string
+
+    expect((await api.post(`/api/merchant-support/tickets/${dualAsNo}/claim`).set(authHeader(staffAToken))).status).toBe(200)
+    expect((await api.post(`/api/merchant-support/pre-sales/${dualPsNo}/claim`).set(authHeader(staffAToken))).status).toBe(200)
+
+    const dualRelRes = await api.put('/api/merchant-support/duty-status').set(authHeader(staffAToken)).send({
+      dutyStatus: 'offline',
+      releaseActiveClaims: true,
+      expectedVersion: verA3 + 1,
+      expectedTenureKey: tenureA3,
+    })
+    expect(dualRelRes.status).toBe(200)
+    // Staff A already held `newTenureTicketNo` plus `dualAsNo` (2 after-sales) and `dualPsNo` (1 pre-sales)
+    expect(dualRelRes.body).toMatchObject({
+      dutyStatus: 'offline',
+      version: verA3 + 2,
+      releasedPreSalesCount: 1,
+      releasedAfterSalesCount: 2,
+    })
+    const dualAsRow = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: dualAsNo } })
+    const dualPsRow = await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: dualPsNo } })
+    expect(dualAsRow.receptionStatus).toBe('waiting_human')
+    expect(dualAsRow.claimedByUserId).toBeNull()
+    expect(dualPsRow.receptionStatus).toBe('waiting_human')
+    expect(dualPsRow.claimedByUserId).toBeNull()
   })
 })

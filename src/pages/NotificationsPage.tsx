@@ -56,6 +56,8 @@ export default function NotificationsPage() {
   const itemsFilterRef = useRef<FilterTab>(filter)
   const itemsRef = useRef<Notification[]>(items)
   const loadRequestRef = useRef(0)
+  const activeForegroundLoadRef = useRef(0)
+  const authoritativeRefreshPendingRef = useRef(false)
   const backgroundRequestRef = useRef(0)
   const backgroundLandedSeqRef = useRef(0)
   const hasPaginationBoundaryRef = useRef(false)
@@ -90,6 +92,7 @@ export default function NotificationsPage() {
       setLoadingMore(true)
       setAppendError(null)
     } else {
+      activeForegroundLoadRef.current = request
       setLoading(true)
       setAppendError(null)
     }
@@ -103,7 +106,10 @@ export default function NotificationsPage() {
       })
       if (request !== loadRequestRef.current || filterRef.current !== requestedFilter) return
       if (append && itemsFilterRef.current !== requestedFilter) return
-      if (!append) itemsFilterRef.current = requestedFilter
+      if (!append) {
+        itemsFilterRef.current = requestedFilter
+        authoritativeRefreshPendingRef.current = false
+      }
       const realtimeLandedFirst = !append && backgroundLandedSeqRef.current > bgSeqAtStart
       setItems((prev) => {
         if (append) return appendUniqueNotifications(prev, data.notifications)
@@ -135,6 +141,7 @@ export default function NotificationsPage() {
         }
       }
     } finally {
+      if (activeForegroundLoadRef.current === request) activeForegroundLoadRef.current = 0
       if (request === loadRequestRef.current) { setLoading(false); setLoadingMore(false) }
     }
   }, [filter, showToast])
@@ -142,36 +149,6 @@ export default function NotificationsPage() {
   useEffect(() => {
     void load()
   }, [load])
-
-  // SPEC-NOTIFY-RT-001 (T-FE-003): realtime notifications reload the current
-  // filter's first page in the background — keep existing content, no skeleton,
-  // and never corrupt pagination (dedupe by id, no append to history).
-  const reloadFirstPageBackground = useCallback(async () => {
-    const request = ++backgroundRequestRef.current
-    const requestedFilter = filter
-    try {
-      const category: NotificationCategory | undefined = filter === 'all' ? undefined : filter
-      const data = await getNotifications({ limit: 20, category })
-      if (request !== backgroundRequestRef.current
-        || filterRef.current !== requestedFilter
-        || itemsFilterRef.current !== requestedFilter) return
-      backgroundLandedSeqRef.current += 1
-      setItems((prev) => mergeNotificationFirstPage(data.notifications, prev))
-      // If realtime landed the initial page for this filter before any foreground
-      // fetch settled, adopt its pagination cursor so "加载更多" remains reachable;
-      // once a boundary exists, never move the user's pagination cursor.
-      if (!hasPaginationBoundaryRef.current) {
-        setNextCursor(data.nextCursor)
-        setHasMore(data.hasMore)
-        hasPaginationBoundaryRef.current = true
-      }
-      setLoadError(null)
-      setLoading(false)
-      void refreshNotificationUnread()
-    } catch {
-      // keep old values; wait for the next calibration/fallback tick
-    }
-  }, [filter, refreshNotificationUnread])
 
   // Multi-CS P1 (R2-P1-02): authority/claim/policy changes must synchronously drop cached
   // support rows, invalidate all earlier in-flight list/append requests, and replace page 1
@@ -184,6 +161,8 @@ export default function NotificationsPage() {
     }
     // Invalidate both foreground (including load-more append) and earlier background requests.
     loadRequestRef.current += 1
+    activeForegroundLoadRef.current = 0
+    authoritativeRefreshPendingRef.current = true
     const request = ++backgroundRequestRef.current
     backgroundLandedSeqRef.current += 1
     setLoadingMore(false)
@@ -199,6 +178,7 @@ export default function NotificationsPage() {
       ) {
         return
       }
+      authoritativeRefreshPendingRef.current = false
       backgroundLandedSeqRef.current += 1
       setItems(data.notifications)
       setNextCursor(data.nextCursor)
@@ -226,12 +206,64 @@ export default function NotificationsPage() {
     }
   }, [refreshNotificationUnread, showToast])
 
+  // SPEC-NOTIFY-RT-001 (T-FE-003): realtime notifications reload the current
+  // filter's first page in the background — keep existing content, no skeleton,
+  // and never corrupt pagination (dedupe by id, no append to history).
+  // If an authoritative support-access refresh is still pending on 'all'/'support',
+  // preserve authoritative replacement semantics & error/loading termination.
+  const reloadFirstPageBackground = useCallback(async () => {
+    const requestedFilter = filterRef.current
+    if (
+      authoritativeRefreshPendingRef.current
+      && (requestedFilter === 'all' || requestedFilter === 'support')
+    ) {
+      await reloadAuthoritativeSupportAccess()
+      return
+    }
+    const request = ++backgroundRequestRef.current
+    try {
+      const category: NotificationCategory | undefined = requestedFilter === 'all' ? undefined : requestedFilter
+      const data = await getNotifications({ limit: 20, category })
+      if (request !== backgroundRequestRef.current
+        || filterRef.current !== requestedFilter
+        || itemsFilterRef.current !== requestedFilter) return
+      backgroundLandedSeqRef.current += 1
+      setItems((prev) => mergeNotificationFirstPage(data.notifications, prev))
+      // If realtime landed the initial page for this filter before any foreground
+      // fetch settled, adopt its pagination cursor so "加载更多" remains reachable;
+      // once a boundary exists, never move the user's pagination cursor.
+      if (!hasPaginationBoundaryRef.current) {
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+        hasPaginationBoundaryRef.current = true
+      }
+      setLoadError(null)
+      setLoading(false)
+      void refreshNotificationUnread()
+    } catch (err) {
+      // If no live foreground load remains to terminate loading (e.g. superseded earlier),
+      // end loading and surface retryable failure state rather than leaving a permanent skeleton.
+      if (
+        mountedRef.current
+        && request === backgroundRequestRef.current
+        && filterRef.current === requestedFilter
+        && itemsFilterRef.current === requestedFilter
+        && activeForegroundLoadRef.current !== loadRequestRef.current
+      ) {
+        setLoading(false)
+        if (!hasPaginationBoundaryRef.current) {
+          const disabled = (err as { response?: { status?: number } })?.response?.status === 404
+          setLoadError(disabled ? 'disabled' : 'failed')
+        }
+      }
+    }
+  }, [refreshNotificationUnread, reloadAuthoritativeSupportAccess])
+
   const handleAllVisibleInvalidation = useCallback(() => {
     const activeFilter = filterRef.current
-    const hasSupportRows =
-      activeFilter === 'support'
-      || (activeFilter === 'all' && itemsRef.current.some((n) => n.category === 'support'))
-    if (hasSupportRows) {
+    // Always run authoritative replacement on 'all'/'support' even when initial load is still in flight
+    // with empty items, so a late pre-revocation initial load can never merge revoked support rows back in.
+    if (activeFilter === 'all' || activeFilter === 'support') {
       void reloadAuthoritativeSupportAccess()
       return
     }
@@ -249,6 +281,8 @@ export default function NotificationsPage() {
     // also the new filter's merge base if a realtime refresh wins the race with
     // the ordinary first-page load.
     loadRequestRef.current += 1
+    activeForegroundLoadRef.current = 0
+    authoritativeRefreshPendingRef.current = false
     backgroundRequestRef.current += 1
     backgroundLandedSeqRef.current += 1
     hasPaginationBoundaryRef.current = false

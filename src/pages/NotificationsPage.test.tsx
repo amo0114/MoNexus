@@ -328,11 +328,75 @@ describe('NotificationsPage loading, error and append recovery', () => {
     // Late resolution of superseded initial load MUST be ignored
     await act(async () => {
       resolveInitial({
-        notifications: [makeNotification(555, { category: 'support', title: '迟到首次加载失权通知' })],
+        notifications: [{
+          ...makeNotification(555, '迟到首次加载失权通知'),
+          category: 'support',
+          eventType: 'support.conversation_created_merchant',
+        }],
         nextCursor: null,
         hasMore: false,
       })
     })
     expect(screen.queryByTestId('notification-item-555')).not.toBeInTheDocument()
+  })
+
+  it('R2-Race1: terminates loading and surfaces retryable error when ordinary notifications refresh fails after cs_access superseded initial load', async () => {
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = []
+    mocks.getNotifications.mockImplementation(
+      () => new Promise((resolve, reject) => {
+        pending.push({ resolve, reject })
+      }),
+    )
+
+    render(<MemoryRouter><NotificationsPage /></MemoryRouter>)
+    await act(async () => {
+      void mocks.invalidationHandlers.get('notifications.cs_access')?.()
+    })
+    await act(async () => {
+      void mocks.invalidationHandlers.get('notifications')?.()
+    })
+    expect(pending).toHaveLength(3)
+
+    await act(async () => {
+      pending[0].resolve({ notifications: [], nextCursor: null, hasMore: false })
+      pending[1].resolve({ notifications: [makeNotification(200, '中间通知')], nextCursor: null, hasMore: false })
+      pending[2].reject(new Error('network down'))
+    })
+
+    expect(screen.queryByRole('status', { name: '加载中' })).not.toBeInTheDocument()
+    expect(await screen.findByTestId('notifications-error')).toBeInTheDocument()
+  })
+
+  it('R2-Race2: discards late pre-revocation initial load with support notifications when all.visible fires while initial load is still in flight on filter=all', async () => {
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = []
+    mocks.getNotifications.mockImplementation(
+      () => new Promise((resolve, reject) => {
+        pending.push({ resolve, reject })
+      }),
+    )
+
+    render(<MemoryRouter><NotificationsPage /></MemoryRouter>)
+    await act(async () => {
+      void mocks.invalidationHandlers.get('all.visible')?.()
+    })
+    expect(pending).toHaveLength(2)
+
+    await act(async () => {
+      pending[1].resolve({ notifications: [], nextCursor: null, hasMore: false })
+    })
+    await act(async () => {
+      pending[0].resolve({
+        notifications: [{
+          ...makeNotification(555, '迟到失权客服通知'),
+          category: 'support',
+          eventType: 'support.conversation_created_merchant',
+        }],
+        nextCursor: null,
+        hasMore: false,
+      })
+    })
+
+    expect(screen.queryByTestId('notification-item-555')).not.toBeInTheDocument()
+    expect(mocks.refreshNotificationUnread).toHaveBeenCalledWith({ force: true })
   })
 })

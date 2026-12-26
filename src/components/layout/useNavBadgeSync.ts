@@ -43,7 +43,7 @@ export function useNavBadgeSync(announcements: AnnouncementsState) {
   })
   useNotificationInvalidation('all.visible', () => {
     if (!user) return
-    void refreshNotificationUnread()
+    void refreshNotificationUnread({ force: true })
     void refreshSupportUnread()
     void announcements.reload().catch(() => {})
     // 补拉性质（ready/回前台/校准）：走 1s 间隔去重，避免与登录初始化重复。

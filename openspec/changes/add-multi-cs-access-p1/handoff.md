@@ -2,7 +2,7 @@
 
 - Spec / 契约: `openspec/changes/add-multi-cs-access-p1/`（`proposal.md`、`design.md`、`specs/*`、`tasks.md` — R6 获批版）
 - 方案评审线: `[多客服 P1+P2 方案线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3A20a654ed-945d-43b5-8176-0c4dd832df3a)`（R6 `APPROVE`）
-- 代码审查线: `[多客服 P1+P2 审查线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3Amulti-cs-p1-code-review-r1)`（R1 `REQUEST_CHANGES` → R1 全部 4 P0 + 8 P1 + 2 P2 + 1 P3 已闭环，待 R2 复审）
+- 代码审查线: `[多客服 P1+P2 审查线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3Amulti-cs-p1-code-review-r1)`（R1 全部 15 项与 R2 中断前实测发现全部已闭环，待 R3 终审）
 - 写入负责人: gemini-4-neon (xhigh)（更新时间 2026-12-26）
 - 分支 / worktree: `feat/multi-cs-p1` / `/root/projects/worktrees/feat-multi-cs-p1`
 - Base: `origin/develop@49e4f931bd2c2712ffbb4de9e3db89e60a32fdae`
@@ -26,6 +26,12 @@
   - **P1-08**：修正 `cs-m1-migrations-and-backup.test.ts` 中 4 条精确并发索引名，补齐全量 P1 v3 恢复、M1/pre-P1 恢复后迁移前清理校验、3 枚触发器绑定与 9 条 `convalidated=true` 约束断言，并构造迁移前已离任复聘业务数据验证 1b 回填将旧关闭工单 `assigneeStaffId` 置 `NULL` 而保留当前有效分派与认领。
   - **P2-01 & P2-02**：修复 `AnnouncementCenter` 与 `NotificationsPage` 最新有效请求结束 loading 与权威刷新失败可重试提示；`appStore.refreshNotificationUnread({ force: true })` 在 `notifications.cs_access` 时作废在途旧计数并防止迟到响应回写。
   - **P3-01**：对齐 `e2e/paid-customer-service.spec.ts` 4 处 `viewerAccess` 模拟为 `owner_handler`、`sharedReadEnabled: false`、真实 epoch 格式并加 `satisfies ViewerAccess` 类型约束。
+- **R2 复审增量收口**：
+  - 修复 `NotificationsPage.tsx` 两条竞态：追踪 `activeForegroundLoadRef` 与 `authoritativeRefreshPendingRef`，确保 `notifications.cs_access` 之后普通 `notifications` 刷新维持权威替换语义且在无在途前台加载时终止 loading 并呈现可重试错误；`all.visible` 在 `'all' | 'support'` 下无条件走权威刷新并作废迟到的首次加载。
+  - `AnnouncementCenter.tsx` 与 `useNavBadgeSync.ts` 在 `all.visible` 同步带 `{ force: true }` 刷未读计数。
+  - 新增真实 `InvalidationScheduler` 回归测试 `src/pages/NotificationsPage.csAccess.test.tsx`，并修正 `NotificationsPage.test.tsx` 第 331 行构造参数。
+  - 修正 `e2e/paid-customer-service.spec.ts` 售后店主 `publicReceiptEpoch` 为 `unclaimed:owner:<id>:0`（与 `csAccessPolicy.ts:380` 一致）。
+  - 在 `multi-cs-p1-access-and-duty.test.ts` 恢复 R1 中旧版 `revokeStaff` 关闭工单复聘隔离、`removeStaff` 直接清空已关闭工单 `lastHandled*`，以及双通道同时批量释放（`releasedPreSalesCount: 1` + `releasedAfterSalesCount: 2`）断言。
 
 ## 待完成
 - 提交 R1 修复 commit，送固定 Astra 审查线 R2 复审至 `APPROVE`
@@ -44,7 +50,7 @@
 | `npm run build` | 0 | 前端 `tsc -b && vite build` 通过 |
 | `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构测试、架构与 OpenAPI 检查、2/2 迁移安全测试与静态检查全通过 |
 | `openspec validate add-multi-cs-access-p1 --strict && git diff --check origin/develop` | 0 | OpenSpec 严格校验与空白检查通过 |
-| `npm test` | 0 | 328/328 前端测试文件、2,989/2,989 用例全通过（无并发争用） |
+| `npm test` | 0 | 329/329 前端测试文件、2,993/2,993 用例全通过（含新增真实调度器 `NotificationsPage.csAccess.test.tsx`） |
 | `cs-m1-migrations-and-backup.test.ts` | 0 | 4/4 通过（PG 16.15 4 档归档直恢/v3、3 函数/3 触发器/9 约束/4 索引、迁移前复聘 1b 回填与原子回滚） |
 | 12 套后端客服/工单/通知集成测试（`multi-cs-p1-access-and-duty`、`cs-read-receipts`、`pre-sales-conversations`、`support-merchant-conversations`、`cs-im-list-backend`、`cs-m1-review-fixes`、`cs-realtime-and-auth`、`cs-unified-inbox`、`support-after-sales-ai`、`support-tickets`、`notification-expiry`、`notification-remediation-concurrency`） | 0 | 12/12 文件、79/79 用例全通过 |
 

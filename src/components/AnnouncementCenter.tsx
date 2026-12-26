@@ -243,6 +243,7 @@ export default function AnnouncementCenter({
   })
   useNotificationInvalidation('all.visible', () => {
     loadMessagesPreview({ purgeSupportFirst: true })
+    void refreshNotificationUnread({ force: true })
   })
 
   async function markRead(announcement: PublicAnnouncement) {
