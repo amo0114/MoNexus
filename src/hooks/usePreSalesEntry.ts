@@ -4,6 +4,10 @@ import { getPreSalesEntry } from '../api/preSales'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
 import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
+import {
+  DEFAULT_PRESALES_RETURN,
+  prepareSupportReturnStateForPush,
+} from '../utils/supportReturnNavigation'
 import type { PreSalesEntry, PreSalesProductBrief } from '../types/support'
 
 export interface PreSalesCandidateProduct extends PreSalesProductBrief {
@@ -52,18 +56,6 @@ function buildSanitizedProductLoginReturnTo(pathname: string, search: string): s
     if (withOffer) return withOffer
   }
   return basePath
-}
-
-function resolveReturnMeta(pathname: string): { returnTo: string; returnLabel: string } {
-  const safeProduct = parseSafeProductReturnTo(pathname)
-  if (safeProduct) {
-    return { returnTo: safeProduct, returnLabel: '返回商品详情' }
-  }
-  const safeShop = parseSafeProtectedReturnTo(pathname)
-  if (safeShop && safeShop.startsWith('/shops/')) {
-    return { returnTo: safeShop, returnLabel: '返回店铺' }
-  }
-  return { returnTo: '/support?tab=pre-sales', returnLabel: '返回客服消息' }
 }
 
 /**
@@ -144,7 +136,6 @@ export function usePreSalesEntry({
 
   const openPreSales = useCallback(() => {
     if (!entry) return
-    const { returnTo, returnLabel } = resolveReturnMeta(location.pathname)
     if (entry.requiresLogin || !isLoggedIn) {
       // P1-04 + P1-R5-03: use canonical safe returnTo contracts honored by LoginPage,
       // stripping account-bound query parameters (e.g. xboardAccountLinkId) on PDP links.
@@ -166,6 +157,18 @@ export function usePreSalesEntry({
       return
     }
 
+    const returnState = prepareSupportReturnStateForPush({
+      location: { pathname: location.pathname, search: location.search },
+      currentSessionKey,
+      allowHistoryBack: true,
+      defaultSupportLabel: DEFAULT_PRESALES_RETURN.returnLabel,
+    }) ?? {
+      entrySessionKey: currentSessionKey,
+      returnTo: DEFAULT_PRESALES_RETURN.returnTo,
+      returnLabel: DEFAULT_PRESALES_RETURN.returnLabel,
+      returnViaHistoryBack: false,
+    }
+
     const candidateWithMerchant: PreSalesCandidateProduct | null = product
       ? { ...product, merchantId: entry.merchantId }
       : null
@@ -175,10 +178,8 @@ export function usePreSalesEntry({
       const q = targetProductId != null ? `?productId=${targetProductId}` : ''
       navigate(`/pre-sales/${encodeURIComponent(resolvedConvNo)}${q}`, {
         state: {
-          entrySessionKey: currentSessionKey,
+          ...returnState,
           candidateProduct: candidateWithMerchant,
-          returnTo,
-          returnLabel,
         },
       })
       return
@@ -189,7 +190,7 @@ export function usePreSalesEntry({
     if (targetProductId != null) params.set('productId', String(targetProductId))
     navigate(`/pre-sales/new?${params.toString()}`, {
       state: {
-        entrySessionKey: currentSessionKey,
+        ...returnState,
         merchantName: entry.merchantName,
         candidateProduct: candidateWithMerchant,
         aiEnabled: entry.aiEnabled,
@@ -197,8 +198,6 @@ export function usePreSalesEntry({
         serviceHoursText: entry.serviceHoursText,
         requiresEmailVerification: entry.requiresEmailVerification,
         canStart: entry.canStart,
-        returnTo,
-        returnLabel,
       },
     })
   }, [currentSessionKey, entry, isLoggedIn, location.pathname, location.search, navigate, product, resolvedConvNo, resolvedProductId])

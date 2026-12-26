@@ -1,5 +1,5 @@
 import { useCallback, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
   DollarSign,
@@ -16,7 +16,13 @@ import {
   Store,
 } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { canReadMerchantOperations, canReadMerchantReviews, isMerchantReadOnly } from '../../auth/merchantAccess'
+import {
+  DEFAULT_TICKET_RETURN,
+  isBuyerSupportEntryRoute,
+  prepareSupportReturnStateForPush,
+} from '../../utils/supportReturnNavigation'
 import PanelNav, { type PanelNavGroup } from '../navigation/PanelNav'
 import PanelShell from '../navigation/PanelShell'
 import MerchantReadOnlyBanner from './MerchantReadOnlyBanner'
@@ -165,9 +171,21 @@ export default function MerchantShell({
   children: ReactNode
 }) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const handleSelect = useCallback(
     (tab: MerchantTab) => {
       if (tab.path) {
+        if (isBuyerSupportEntryRoute(tab.path)) {
+          const returnState = prepareSupportReturnStateForPush({
+            location: { pathname: location.pathname, search: location.search },
+            currentSessionKey,
+            allowHistoryBack: true,
+            defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+          })
+          navigate(tab.path, returnState ? { state: returnState } : undefined)
+          return
+        }
         navigate(tab.path)
       } else if (onSelectLocalTab) {
         onSelectLocalTab(tab.key)
@@ -175,7 +193,7 @@ export default function MerchantShell({
         navigate('/merchant', { state: { [MERCHANT_TAB_STATE]: tab.key } })
       }
     },
-    [navigate, onSelectLocalTab],
+    [currentSessionKey, location.pathname, location.search, navigate, onSelectLocalTab],
   )
 
   const willNavigateAway = useCallback(

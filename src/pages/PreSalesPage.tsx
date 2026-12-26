@@ -6,6 +6,7 @@ import { getPublicProductDetail } from '../api/catalog'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import PreSalesChatPanel, { type PreSalesPanelSyncSnapshot } from '../components/preSales/PreSalesChatPanel'
 import { PreSalesContextDrawer, PreSalesRightRail } from '../components/preSales/PreSalesContextRail'
+import SupportBackLink from '../components/support/SupportBackLink'
 import { useSupportWorkspace } from '../components/support/SupportWorkspaceContext'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
@@ -13,11 +14,16 @@ import { useIsDesktopViewport, useIsMobileViewport } from '../hooks/useMediaQuer
 import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import type { PreSalesCandidateProduct } from '../hooks/usePreSalesEntry'
 import { useAuthStore } from '../stores/authStore'
-import { buildProtectedReturnTo, parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
+import { buildProtectedReturnTo } from '../utils/returnTo'
+import {
+  DEFAULT_PRESALES_RETURN,
+  buildForwardedSupportReturnState,
+  resolveSupportReturnTarget,
+  type SupportReturnLocationState,
+} from '../utils/supportReturnNavigation'
 import type { PreSalesEntry } from '../types/support'
 
-interface PreSalesLocationState {
-  entrySessionKey?: string | null
+interface PreSalesLocationState extends SupportReturnLocationState {
   merchantName?: string
   candidateProduct?: PreSalesCandidateProduct | null
   aiEnabled?: boolean
@@ -25,65 +31,9 @@ interface PreSalesLocationState {
   serviceHoursText?: string | null
   requiresEmailVerification?: boolean
   canStart?: boolean
-  returnTo?: string
-  returnLabel?: string
   /** Unsent composer draft preserved strictly across same-session `/new -> /:convNo` creation (R2-01). */
   preservedDraft?: string
   preservedDraftConversationNo?: string
-}
-
-const DEFAULT_RETURN = {
-  returnTo: '/support?tab=pre-sales',
-  returnLabel: '返回客服消息',
-  isSupportList: true,
-}
-
-/**
- * Validate internal back-link strictly from session-matched router state (`P0-01`).
- * Strips query parameters on product paths (e.g. `xboardAccountLinkId`) so no
- * account-bound params survive route transitions.
- */
-function resolveSafeReturn(
-  trustedLocState: PreSalesLocationState | null,
-): { returnTo: string; returnLabel: string; isSupportList: boolean } {
-  const raw = trustedLocState?.returnTo
-  if (typeof raw !== 'string' || !raw) return DEFAULT_RETURN
-
-  const rawPathOnly = raw.split('?')[0]
-  const safeProduct = parseSafeProductReturnTo(rawPathOnly)
-  if (safeProduct) {
-    return {
-      returnTo: safeProduct,
-      returnLabel:
-        typeof trustedLocState?.returnLabel === 'string' && trustedLocState.returnLabel.trim().length > 0
-          ? trustedLocState.returnLabel.trim()
-          : '返回商品详情',
-      isSupportList: false,
-    }
-  }
-
-  const safeProtected = parseSafeProtectedReturnTo(raw)
-  if (safeProtected) {
-    if (safeProtected.startsWith('/shops/')) {
-      return {
-        returnTo: safeProtected,
-        returnLabel:
-          typeof trustedLocState?.returnLabel === 'string' && trustedLocState.returnLabel.trim().length > 0
-            ? trustedLocState.returnLabel.trim()
-            : '返回店铺',
-        isSupportList: false,
-      }
-    }
-    if (safeProtected.startsWith('/support')) {
-      return {
-        returnTo: safeProtected,
-        returnLabel: DEFAULT_RETURN.returnLabel,
-        isSupportList: true,
-      }
-    }
-  }
-
-  return DEFAULT_RETURN
 }
 
 /**
@@ -181,9 +131,14 @@ export default function PreSalesPage() {
   }, [workspaceRevocation, currentSessionKey, drawerScopeKey])
 
   const switchProductActionRef = useRef<(() => void) | null>(null)
-  const safeReturn = useMemo(() => resolveSafeReturn(trustedLocState), [trustedLocState])
-  const safeReturnRef = useRef(safeReturn)
-  safeReturnRef.current = safeReturn
+  const safeReturn = resolveSupportReturnTarget(locState, currentSessionKey, DEFAULT_PRESALES_RETURN)
+  const forwardedReturnState = buildForwardedSupportReturnState(
+    locState,
+    currentSessionKey,
+    DEFAULT_PRESALES_RETURN,
+  )
+  const forwardedReturnStateRef = useRef(forwardedReturnState)
+  forwardedReturnStateRef.current = forwardedReturnState
 
   const trustedLocCandidate =
     trustedLocState?.candidateProduct && (!productId || trustedLocState.candidateProduct.id === productId)
@@ -252,13 +207,14 @@ export default function PreSalesPage() {
         setEntryState({ scope: entryScopeKey, status: 'ready', entry: res })
         if (res.available && res.existingConversationNo) {
           const q = productId ? `?productId=${productId}` : ''
-          const latestReturn = safeReturnRef.current
+          const latestForwarded = forwardedReturnStateRef.current
           navigate(`/pre-sales/${encodeURIComponent(res.existingConversationNo)}${q}`, {
             replace: true,
-            state: {
+            state: latestForwarded ?? {
               entrySessionKey: currentSessionKey,
-              returnTo: latestReturn.returnTo,
-              returnLabel: latestReturn.returnLabel,
+              returnTo: DEFAULT_PRESALES_RETURN.returnTo,
+              returnLabel: DEFAULT_PRESALES_RETURN.returnLabel,
+              returnViaHistoryBack: false,
             },
           })
         }
@@ -399,15 +355,15 @@ export default function PreSalesPage() {
       className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
       style={{ paddingTop: 'calc(0.625rem + var(--safe-top))' }}
     >
-      <Link
-        to={safeReturn.returnTo}
+      <SupportBackLink
+        backTarget={safeReturn}
         aria-label={safeReturn.returnLabel}
         className="inline-flex items-center gap-1.5 min-h-[40px] px-2 rounded-lg text-sm font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]"
         data-testid="presales-back-link"
       >
         <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span>{safeReturn.returnLabel}</span>
-      </Link>
+      </SupportBackLink>
     </header>
   ) : null
 
@@ -433,14 +389,14 @@ export default function PreSalesPage() {
           }
         >
           {!inDesktopWorkspace || !safeReturn.isSupportList ? (
-            <Link
-              to={safeReturn.returnTo}
+            <SupportBackLink
+              backTarget={safeReturn}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
               data-testid="presales-back-link"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{safeReturn.returnLabel}</span>
-            </Link>
+            </SupportBackLink>
           ) : (
             <span />
           )}
@@ -523,9 +479,9 @@ export default function PreSalesPage() {
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-3" data-testid="presales-entry-unavailable">
                 <p className="text-base font-bold text-[var(--color-text)]">暂时无法发起售前咨询</p>
                 <p className="text-xs text-[var(--color-text-muted)]">该店铺暂未开放售前咨询，或目标商品当前不可用。</p>
-                <Link to={safeReturn.returnTo} className="btn-secondary btn-sm mt-1">
+                <SupportBackLink backTarget={safeReturn} className="btn-secondary btn-sm mt-1">
                   {safeReturn.returnLabel}
-                </Link>
+                </SupportBackLink>
               </div>
             </>
           ) : (
@@ -541,6 +497,7 @@ export default function PreSalesPage() {
               requiresEmailVerification={entryOk?.requiresEmailVerification ?? false}
               canStart={entryOk?.canStart ?? false}
               mobileImmersive={isMobileViewport}
+              backTarget={safeReturn}
               returnTo={safeReturn.returnTo}
               returnLabel={safeReturn.returnLabel}
               initialDraft={preservedDraftForConversation}
@@ -559,12 +516,16 @@ export default function PreSalesPage() {
               onSyncSnapshotChange={handleSyncSnapshotChange}
               switchProductActionRef={switchProductActionRef}
               onConversationCreated={(created, preservedDraft) => {
+                const latestForwarded = forwardedReturnStateRef.current
                 navigate(`/pre-sales/${encodeURIComponent(created.conversationNo)}`, {
                   replace: true,
                   state: {
-                    entrySessionKey: currentSessionKey,
-                    returnTo: safeReturn.returnTo,
-                    returnLabel: safeReturn.returnLabel,
+                    ...(latestForwarded ?? {
+                      entrySessionKey: currentSessionKey,
+                      returnTo: DEFAULT_PRESALES_RETURN.returnTo,
+                      returnLabel: DEFAULT_PRESALES_RETURN.returnLabel,
+                      returnViaHistoryBack: false,
+                    }),
                     ...(preservedDraft
                       ? {
                           preservedDraft,

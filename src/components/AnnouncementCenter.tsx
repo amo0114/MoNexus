@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Bell, CheckCheck, CircleAlert, Inbox, Megaphone, ShieldCheck } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog'
 import type { PublicAnnouncement } from '../types/admin'
@@ -11,9 +11,16 @@ import { useNotificationInvalidation } from '../hooks/useNotificationInvalidatio
 import { formatBadgeCount } from '../utils/orderAttention'
 import { broadcastReadInvalidation } from '../realtime/readSyncBroadcast'
 import { useAuthStore } from '../stores/authStore'
-import { getAuthSessionContext } from '../auth/sessionContext'
+import { getAuthSessionContext, getAuthSessionScopeKey } from '../auth/sessionContext'
 import { formatDateTime } from '../utils/datetime'
 import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
+import {
+  DEFAULT_PRESALES_RETURN,
+  DEFAULT_TICKET_RETURN,
+  isBuyerSupportEntryRoute,
+  prepareSupportReturnStateForPush,
+  readBrowserHistoryIdx,
+} from '../utils/supportReturnNavigation'
 import NotificationCard from './NotificationCard'
 import EmptyState from './ui/EmptyState'
 
@@ -84,13 +91,32 @@ export default function AnnouncementCenter({
     ? `${authContext.userId}:${authContext.sessionId}:${authContext.authEpoch}`
     : `${userId ?? 'visitor'}:unbound:${authEpoch}`
   const navigate = useNavigate()
+  const location = useLocation()
   const [workingId, setWorkingId] = useState<number | null>(null)
   const [tab, setTab] = useState<CenterTab>('announcements')
   const [messageSnapshot, setMessageSnapshot] = useState<{ ownerKey: string; items: Notification[] } | null>(null)
   const [messagesLoading, setMessagesLoading] = useState(false)
   const currentMessageOwnerKeyRef = useRef(messageOwnerKey)
   const previousMessageOwnerKeyRef = useRef(messageOwnerKey)
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+  const openMessageSeqRef = useRef(0)
+  const latestLocationKeyRef = useRef(location.key)
   currentMessageOwnerKeyRef.current = messageOwnerKey
+  if (openRef.current !== open || latestLocationKeyRef.current !== location.key) {
+    if (!open || latestLocationKeyRef.current !== location.key) {
+      openMessageSeqRef.current += 1
+    }
+    openRef.current = open
+    latestLocationKeyRef.current = location.key
+  }
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      openMessageSeqRef.current += 1
+    }
+  }, [])
   const messages = messageSnapshot?.ownerKey === messageOwnerKey ? messageSnapshot.items : []
 
   const defaultTab = useMemo<CenterTab>(() => {
@@ -107,6 +133,7 @@ export default function AnnouncementCenter({
   useEffect(() => {
     if (previousMessageOwnerKeyRef.current === messageOwnerKey) return
     previousMessageOwnerKeyRef.current = messageOwnerKey
+    openMessageSeqRef.current += 1
     setMessageSnapshot(null)
     setMessagesLoading(false)
     setWorkingId(null)
@@ -191,13 +218,28 @@ export default function AnnouncementCenter({
 
   async function openMessage(group: NotificationGroup) {
     const item = group.latest
+    const reqSeq = ++openMessageSeqRef.current
     const requestOwnerKey = messageOwnerKey
+    const originSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const originLocationKey = location.key
+    const originPathname = location.pathname
+    const originSearch = location.search
+    const originIdx = readBrowserHistoryIdx()
+    const stillOwnsNavigation = () =>
+      mountedRef.current
+      && openRef.current
+      && openMessageSeqRef.current === reqSeq
+      && currentMessageOwnerKeyRef.current === requestOwnerKey
+      && getAuthSessionScopeKey(useAuthStore.getState()) === originSessionKey
+      && latestLocationKeyRef.current === originLocationKey
+      && readBrowserHistoryIdx() === originIdx
+
     setWorkingId(item.id)
     try {
       if (group.unreadIds.length > 0) {
         // Opening the order card reads every update of that order it summarises.
         await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
-        if (currentMessageOwnerKeyRef.current !== requestOwnerKey) return
+        if (!stillOwnsNavigation()) return
         void refreshNotificationUnread()
         // PR-5：提示同浏览器其他 Tab 刷新未读数（实时关闭时的兜底通道）。
         broadcastReadInvalidation()
@@ -205,15 +247,28 @@ export default function AnnouncementCenter({
           ? { ...current, items: markGroupRead(current.items, group.unreadIds) }
           : current)
       }
-      if (currentMessageOwnerKeyRef.current !== requestOwnerKey) return
+      if (!stillOwnsNavigation()) return
+      const returnState = isBuyerSupportEntryRoute(item.deeplink)
+        ? prepareSupportReturnStateForPush({
+            location: { pathname: originPathname, search: originSearch },
+            currentSessionKey: originSessionKey,
+            allowHistoryBack: true,
+            defaultSupportLabel: item.deeplink.startsWith('/pre-sales')
+              ? DEFAULT_PRESALES_RETURN.returnLabel
+              : DEFAULT_TICKET_RETURN.returnLabel,
+            capturedOriginIdx: originIdx,
+          })
+        : undefined
       onOpenChange(false)
-      navigate(item.deeplink)
+      navigate(item.deeplink, returnState ? { state: returnState } : undefined)
     } catch (err) {
-      if (currentMessageOwnerKeyRef.current === requestOwnerKey) {
+      if (mountedRef.current && currentMessageOwnerKeyRef.current === requestOwnerKey && openMessageSeqRef.current === reqSeq) {
         showToast(getApiErrorMessage(err, '打开消息失败'), 'error')
       }
     } finally {
-      if (currentMessageOwnerKeyRef.current === requestOwnerKey) setWorkingId(null)
+      if (mountedRef.current && currentMessageOwnerKeyRef.current === requestOwnerKey && openMessageSeqRef.current === reqSeq) {
+        setWorkingId(null)
+      }
     }
   }
 

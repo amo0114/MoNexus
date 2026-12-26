@@ -1,10 +1,14 @@
-import { useState } from 'react'
-import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import { useState, type MouseEvent } from 'react'
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import RechargeCheckout from './recharge/RechargeCheckout'
 import RechargeHistory from './recharge/RechargeHistory'
 import RechargeResult from './recharge/RechargeResult'
 import { isRechargeOrderId, peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
 import { parseSafeProductReturnTo } from '../utils/returnTo'
+import {
+  DEFAULT_TICKET_RETURN,
+  prepareSupportReturnStateForPush,
+} from '../utils/supportReturnNavigation'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
 
@@ -24,6 +28,8 @@ export default function RechargePage() {
 function RechargePageSession() {
   const [params] = useSearchParams()
   const location = useLocation()
+  const navigate = useNavigate()
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const rawOrder = params.get('order')
   const orderParam = isRechargeOrderId(rawOrder) ? rawOrder : null
   const history = params.get('history') === '1'
@@ -71,6 +77,27 @@ function RechargePageSession() {
     setSessionOrderId(null)
   }
 
+  function handleContactPlatformClick(event: MouseEvent<HTMLAnchorElement>) {
+    if (
+      event.defaultPrevented
+      || event.button !== 0
+      || event.metaKey
+      || event.ctrlKey
+      || event.shiftKey
+      || event.altKey
+    ) {
+      return
+    }
+    event.preventDefault()
+    const returnState = prepareSupportReturnStateForPush({
+      location: { pathname: location.pathname, search: location.search },
+      currentSessionKey,
+      allowHistoryBack: true,
+      defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+    })
+    navigate('/support/new?category=recharge', returnState ? { state: returnState } : undefined)
+  }
+
   return (
     <div className="fade-in max-w-3xl mx-auto space-y-5" data-testid="recharge-page">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -78,7 +105,14 @@ function RechargePageSession() {
           <h1 className="font-heading text-2xl font-bold text-[var(--color-text)]">积分充值</h1>
           <p className="text-sm text-[var(--color-text-muted)] mt-1">
             到账以本页订单状态为准，不会根据跳转参数显示成功。
-            <Link to="/support/new?category=recharge" className="text-[var(--color-primary)] font-semibold hover:underline" data-testid="recharge-contact-platform">充值遇到问题</Link>
+            <Link
+              to="/support/new?category=recharge"
+              onClick={handleContactPlatformClick}
+              className="text-[var(--color-primary)] font-semibold hover:underline"
+              data-testid="recharge-contact-platform"
+            >
+              充值遇到问题
+            </Link>
           </p>
         </div>
         {!orderId && (

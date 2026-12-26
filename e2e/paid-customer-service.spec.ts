@@ -13722,3 +13722,319 @@ test('Phase 2 PR 6 R3: inbox revocation stays sticky across resyncs, revoked row
     await ctx.close()
   }
 })
+
+test('Order A: support back navigation loop-free across mobile PDP -> /new -> created -> Back -> Back, forward/reload, and desktop rail A->B replace', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  const page = await ctx.newPage()
+
+  const payload = Buffer.from(
+    JSON.stringify({ userId: 99701, role: 'user', sid: 'nav-buyer-a', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString('base64url')
+  const fakeToken = `eyJhbGciOiJIUzI1NiJ9.${payload}.sig`
+  const buyer = {
+    id: 99701,
+    username: 'nav_buyer',
+    email: 'nav-buyer@test.local',
+    nickname: '导航测试买家',
+    role: 'user',
+    points: 500,
+    emailVerified: '2026-12-01T00:00:00.000Z',
+    merchant: null,
+    merchantStaff: null,
+  }
+
+  const product42 = {
+    id: 42,
+    name: '星河高速节点月卡',
+    type: '网络节点',
+    price: 200,
+    stock: 15,
+    description: '实时自动发货节点月卡',
+    richDescription: '<p>实时自动发货</p>',
+    imageUrl: null,
+    category: { id: 1, code: 'vpn', label: '网络节点' },
+    merchant: { id: 88, name: '星河严选', status: 'active' },
+    offers: [
+      {
+        id: 701,
+        name: '标准月卡',
+        price: 200,
+        stock: 15,
+        deliveryMode: 'instant_inventory',
+        status: 'active',
+        availabilityStatus: 'available',
+      },
+    ],
+    details: { highlights: [], faq: [] },
+  }
+
+  let createdConversationNo: string | null = null
+  const createdConvNo = 'MNPS-NAV-001'
+  const ticketNo = 'TK-NAV-002'
+  const nowIso = '2026-12-26T01:00:00.000Z'
+
+  const makeCreatedDetail = () => ({
+    conversationNo: createdConvNo,
+    merchantId: 88,
+    merchantName: '星河严选',
+    merchantStatus: 'active',
+    sourceType: 'product',
+    initialProduct: { id: 42, name: product42.name, imageUrl: null, price: 200 },
+    sourceProduct: { id: 42, name: product42.name, imageUrl: null, price: 200 },
+    status: 'open',
+    storedStatus: 'open',
+    closeReason: null,
+    closedAt: null,
+    graceCloseAt: null,
+    receptionStatus: 'ai_replied',
+    serviceHoursText: '每日 09:00-23:00',
+    unreadCount: 0,
+    lastActivityAt: nowIso,
+    createdAt: nowIso,
+    aiEnabled: true,
+    aiDisclosureVersion: '1.2',
+    buyerMessageEpoch: 1,
+    messages: [
+      {
+        id: 101,
+        kind: 'message',
+        author: 'buyer',
+        senderType: 'human',
+        authorDisplayName: buyer.nickname,
+        body: '请问支持 macOS 吗？',
+        eventCode: null,
+        contextProductIdSnapshot: 42,
+        contextProduct: null,
+        aiDisclosureVersion: '1.2',
+        knowledgeVersionId: null,
+        createdAt: nowIso,
+      },
+    ],
+  })
+
+  try {
+    await page.addInitScript(({ token, user, sessionId }) => {
+      if (!localStorage.getItem('monexus-auth')) {
+        localStorage.setItem(
+          'monexus-auth',
+          JSON.stringify({ state: { accessToken: token, user, sessionId, isLoggedIn: true }, version: 0 }),
+        )
+      }
+    }, { token: fakeToken, user: buyer, sessionId: 'nav-buyer-a' })
+
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+
+      if (p === '/api/auth/me') return route.fulfill({ json: buyer })
+      if (p === '/api/auth/refresh') return route.fulfill({ json: { accessToken: fakeToken, user: buyer } })
+      if (p === '/api/config/registry') {
+        return route.fulfill({
+          json: {
+            productTypes: [{ value: '网络节点', label: '网络节点' }],
+            productCategories: [{ id: 1, code: 'vpn', label: '网络节点', status: 'active' }],
+            capabilities: {},
+          },
+        })
+      }
+      if (p === '/api/product-templates') return route.fulfill({ json: { registryVersion: 1, templates: [] } })
+      if (p === '/api/announcements' || p === '/api/announcements/active') return route.fulfill({ json: [] })
+      if (p === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/orders/attention-count') return route.fulfill({ json: { count: 0 } })
+      if (p === '/api/points/checkin/status') return route.fulfill({ json: { hasCheckedIn: true } })
+      if (p === '/api/merchandising/placements/home') return route.fulfill({ json: { hero: [], featured: [], editorial: [] } })
+      if (p === '/api/products' && req.method() === 'GET') {
+        return route.fulfill({ json: { items: [product42], nextCursor: null, hasMore: false } })
+      }
+      if (p === '/api/products/42' && req.method() === 'GET') {
+        return route.fulfill({ json: product42 })
+      }
+      if (p === '/api/products/42/reviews') {
+        return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 10, summary: null } })
+      }
+      if (p === '/api/products/42/recommendations') {
+        return route.fulfill({ json: { items: [] } })
+      }
+      if (p === '/api/favorites/42') return route.fulfill({ json: { favorite: false } })
+      if (p === '/api/pre-sales/entry') {
+        return route.fulfill({
+          json: {
+            available: true,
+            merchantId: 88,
+            merchantName: '星河严选',
+            serviceHoursText: '每日 09:00-23:00',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            requiresLogin: false,
+            requiresEmailVerification: false,
+            canStart: true,
+            existingConversationNo: createdConversationNo,
+          },
+        })
+      }
+      if (p === '/api/pre-sales' && req.method() === 'POST') {
+        createdConversationNo = createdConvNo
+        return route.fulfill({ status: 201, json: makeCreatedDetail() })
+      }
+      if (p === `/api/pre-sales/${createdConvNo}` && req.method() === 'GET') {
+        return route.fulfill({ json: makeCreatedDetail() })
+      }
+      if (p === `/api/pre-sales/${createdConvNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { conversationNo: createdConvNo, lastReadMessageId: 101, lastReadAt: nowIso } })
+      }
+      if (p === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+      }
+      if (p === '/api/support/inbox' && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                key: 'pre_sales:801',
+                sourceType: 'pre_sales',
+                sourceId: 801,
+                channel: 'pre_sales',
+                businessNo: createdConvNo,
+                routePath: `/pre-sales/${createdConvNo}`,
+                title: '星河严选',
+                subtitle: product42.name,
+                merchantId: 88,
+                merchantName: '星河严选',
+                merchantAvatarUrl: null,
+                status: 'open',
+                receptionStatus: 'ai_replied',
+                unreadCount: 0,
+                readByCounterparty: false,
+                lastVisibleActivityAt: nowIso,
+                lastVisibleMessagePreview: '请问支持 macOS 吗？',
+              },
+              {
+                key: 'support:802',
+                sourceType: 'support',
+                sourceId: 802,
+                channel: 'after_sales',
+                businessNo: ticketNo,
+                routePath: `/support/${ticketNo}`,
+                title: '星河严选',
+                subtitle: '订单交付咨询',
+                merchantId: 88,
+                merchantName: '星河严选',
+                merchantAvatarUrl: null,
+                status: 'open',
+                receptionStatus: null,
+                unreadCount: 0,
+                readByCounterparty: false,
+                lastVisibleActivityAt: nowIso,
+                lastVisibleMessagePreview: '请核对订单',
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+            unreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
+          },
+        })
+      }
+      if (p === `/api/support/tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo,
+            channel: 'merchant',
+            requesterRole: 'user',
+            category: 'delivery',
+            subject: '订单交付咨询',
+            status: 'open',
+            order: { id: 50, orderNo: 'ORD-50' },
+            createdAt: nowIso,
+            lastActivityAt: nowIso,
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-27T01:00:00.000Z',
+            firstRespondedAt: null,
+            merchantName: '星河严选',
+            aiEnabled: false,
+            aiDisclosureVersion: null,
+            messages: [
+              { id: 1, kind: 'message', author: 'requester', body: '请核对订单', eventCode: null, createdAt: nowIso, attachments: [] },
+            ],
+          },
+        })
+      }
+      if (p === `/api/support/tickets/${ticketNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { ticketNo, lastReadMessageId: 1, lastReadAt: nowIso } })
+      }
+      return route.fulfill({ status: 200, json: {} })
+    })
+
+    const currentPathWithQuery = () =>
+      page.evaluate(() => decodeURIComponent(`${window.location.pathname}${window.location.search}`))
+
+    // 1. Mobile real SPA journey: / -> click product -> /product/42 -> 客服 -> /pre-sales/new -> send -> replace /pre-sales/MNPS-NAV-001
+    await page.goto('/')
+    const productLink = page.locator('a[href="/product/42"]').first()
+    await expect(productLink).toBeVisible({ timeout: 10_000 })
+    await productLink.click()
+    await expect.poll(currentPathWithQuery).toBe('/product/42')
+
+    const csBtn = page.getByTestId('presales-entry-button')
+    await expect(csBtn).toBeVisible({ timeout: 10_000 })
+    await csBtn.click()
+    await expect.poll(currentPathWithQuery).toBe('/pre-sales/new?merchantId=88&productId=42')
+
+    await expect(page.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
+    await page.getByTestId('presales-composer-input').fill('请问支持 macOS 吗？')
+    await page.getByTestId('presales-composer-send').click()
+    await expect.poll(currentPathWithQuery).toBe(`/pre-sales/${createdConvNo}`)
+
+    // 2. In-app Back from chat -> /product/42, then in-app Back from PDP -> / (NO LOOP!).
+    await page.getByTestId('presales-back-link').click()
+    await expect.poll(currentPathWithQuery).toBe('/product/42')
+
+    await page.getByRole('button', { name: '返回上一页' }).click()
+    await expect.poll(currentPathWithQuery).toBe('/')
+
+    // 3. Browser forward -> /product/42 -> browser forward -> /pre-sales/MNPS-NAV-001 -> F5 reload -> Back -> /product/42 -> PDP Back -> /.
+    await page.goForward()
+    await expect.poll(currentPathWithQuery).toBe('/product/42')
+    await page.goForward()
+    await expect.poll(currentPathWithQuery).toBe(`/pre-sales/${createdConvNo}`)
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible({ timeout: 10_000 })
+    await page.getByTestId('presales-back-link').click()
+    await expect.poll(currentPathWithQuery).toBe('/product/42')
+
+    await page.getByRole('button', { name: '返回上一页' }).click()
+    await expect.poll(currentPathWithQuery).toBe('/')
+
+    // 4. Desktop 3-column workspace: / -> /support -> search -> open A (PUSH) -> switch B (REPLACE) -> shrink mobile -> Back -> /support?q=星河 -> goBack -> /.
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.getByTestId('nav-support').click()
+    await expect.poll(currentPathWithQuery).toBe('/support')
+    await page.getByTestId('support-inbox-search').fill('星河')
+    await expect.poll(currentPathWithQuery).toBe('/support?q=星河')
+
+    await page.getByTestId('presales-conversation-row').first().click()
+    await expect.poll(currentPathWithQuery).toBe(`/pre-sales/${createdConvNo}`)
+    await expect(page.getByTestId('presales-chat-panel')).toBeVisible()
+
+    await page.getByTestId('support-ticket-row').first().click()
+    await expect.poll(currentPathWithQuery).toBe(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-ticket-page')).toBeVisible()
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByTestId('support-ticket-back-link').click()
+    await expect.poll(currentPathWithQuery).toBe('/support?q=星河')
+
+    await page.goBack()
+    await expect.poll(currentPathWithQuery).toBe('/')
+  } finally {
+    await ctx.close()
+  }
+})

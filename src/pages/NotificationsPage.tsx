@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Bell, BellOff, CheckCheck, Inbox } from 'lucide-react'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
@@ -10,20 +10,31 @@ import {
   markAsRead,
 } from '../api/notifications'
 import { getApiErrorMessage } from '../api/error'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
+import { useAuthStore } from '../stores/authStore'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { broadcastReadInvalidation } from '../realtime/readSyncBroadcast'
 import type { Notification, NotificationCategory } from '../types/notification'
 import { appendUniqueNotifications, mergeNotificationFirstPage } from '../utils/notificationMerge'
 import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
+import {
+  DEFAULT_PRESALES_RETURN,
+  DEFAULT_TICKET_RETURN,
+  isBuyerSupportEntryRoute,
+  prepareSupportReturnStateForPush,
+  readBrowserHistoryIdx,
+} from '../utils/supportReturnNavigation'
 import NotificationCard from '../components/NotificationCard'
 
 type FilterTab = 'all' | 'order' | 'support' | 'system'
 
 export default function NotificationsPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const showToast = useAppStore((s) => s.showToast)
   const refreshNotificationUnread = useAppStore((s) => s.refreshNotificationUnread)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
 
   const [filter, setFilter] = useState<FilterTab>('all')
   const [items, setItems] = useState<Notification[]>([])
@@ -43,6 +54,22 @@ export default function NotificationsPage() {
   const backgroundRequestRef = useRef(0)
   const backgroundLandedSeqRef = useRef(0)
   const hasPaginationBoundaryRef = useRef(false)
+  const mountedRef = useRef(true)
+  const navSeqRef = useRef(0)
+  const latestLocationKeyRef = useRef(location.key)
+  const latestSessionKeyRef = useRef(currentSessionKey)
+  if (latestLocationKeyRef.current !== location.key || latestSessionKeyRef.current !== currentSessionKey) {
+    navSeqRef.current += 1
+    latestLocationKeyRef.current = location.key
+    latestSessionKeyRef.current = currentSessionKey
+  }
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      navSeqRef.current += 1
+    }
+  }, [])
   filterRef.current = filter
 
   const load = useCallback(async (opts?: { append?: boolean; cursor?: number | null }) => {
@@ -161,25 +188,73 @@ export default function NotificationsPage() {
     setFilter(next)
   }
 
+  function navigateToNotificationDeeplink(
+    deeplink: string,
+    origin: { pathname: string; search: string; sessionKey: string | null; idx: number | null },
+  ) {
+    if (isBuyerSupportEntryRoute(deeplink)) {
+      const returnState = prepareSupportReturnStateForPush({
+        location: { pathname: origin.pathname, search: origin.search },
+        currentSessionKey: origin.sessionKey,
+        allowHistoryBack: true,
+        defaultSupportLabel: deeplink.startsWith('/pre-sales')
+          ? DEFAULT_PRESALES_RETURN.returnLabel
+          : DEFAULT_TICKET_RETURN.returnLabel,
+        capturedOriginIdx: origin.idx,
+      })
+      navigate(deeplink, returnState ? { state: returnState } : undefined)
+      return
+    }
+    navigate(deeplink)
+  }
+
   async function handleMarkRead(group: NotificationGroup) {
     const item = group.latest
+    const reqSeq = ++navSeqRef.current
+    const originSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const originLocationKey = location.key
+    const originPathname = location.pathname
+    const originSearch = location.search
+    const originIdx = readBrowserHistoryIdx()
+    const stillOwnsNavigation = () =>
+      mountedRef.current
+      && navSeqRef.current === reqSeq
+      && latestLocationKeyRef.current === originLocationKey
+      && getAuthSessionScopeKey(useAuthStore.getState()) === originSessionKey
+      && readBrowserHistoryIdx() === originIdx
+
     if (group.unreadIds.length === 0) {
-      navigate(item.deeplink)
+      navigateToNotificationDeeplink(item.deeplink, {
+        pathname: originPathname,
+        search: originSearch,
+        sessionKey: originSessionKey,
+        idx: originIdx,
+      })
       return
     }
     setWorkingId(item.id)
     try {
       // Opening the order card reads every update of that order it summarises.
       await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
+      if (!stillOwnsNavigation()) return
       setItems((prev) => markGroupRead(prev, group.unreadIds))
       void refreshNotificationUnread()
       // PR-5：提示同浏览器其他 Tab 刷新未读数（实时关闭时的兜底通道）。
       broadcastReadInvalidation()
-      navigate(item.deeplink)
+      navigateToNotificationDeeplink(item.deeplink, {
+        pathname: originPathname,
+        search: originSearch,
+        sessionKey: originSessionKey,
+        idx: originIdx,
+      })
     } catch (err) {
-      showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
+      if (stillOwnsNavigation()) {
+        showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
+      }
     } finally {
-      setWorkingId(null)
+      if (mountedRef.current && navSeqRef.current === reqSeq) {
+        setWorkingId(null)
+      }
     }
   }
 

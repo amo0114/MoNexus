@@ -14,6 +14,7 @@ import { catalogApi, getPublicProductDetail } from '../api/catalog'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { captureException } from '../lib/errorReporter'
 import { productCheckoutReturn } from '../utils/productCheckoutReturn'
+import { navigateBackFromProduct } from '../utils/supportReturnNavigation'
 import { parsePositiveId } from '../components/merchant/workbench/navigation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -763,7 +764,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
           fileDeliverySize={fileDeliverySize}
           deliveryTemplate={deliveryTemplate}
           highlights={highlights}
-          onBack={() => navigate(-1)}
+          onBack={() => navigateBackFromProduct(navigate, product)}
           onGoEarnPoints={() => navigate('/')}
           onToggleFavorite={toggleFavorite}
           onOpenShare={() => setShareOpen(true)}
