@@ -263,4 +263,81 @@ describe('AnnouncementCenter Tab Prioritization (NTF-11)', () => {
     })
     expect(screen.queryByText('失权客服工单通知')).not.toBeInTheDocument()
   })
+
+  it('P0-03 + P2-01: consecutive real-scheduler notifications.cs_access immediately purges bell even while another subscriber hangs and terminates loading cleanly', async () => {
+    const scheduler = getInvalidationScheduler()
+    let resolveSlowSibling!: () => void
+    const unsubSlowSibling = scheduler.subscribe(
+      'notifications.cs_access',
+      () => new Promise<void>((r) => { resolveSlowSibling = r }),
+    )
+
+    try {
+      useAppStore.setState({ notificationUnreadCount: 3 })
+      let resolveInitialPreview!: (v: unknown) => void
+      getNotifications
+        .mockReturnValueOnce(new Promise((r) => { resolveInitialPreview = r }))
+        .mockResolvedValueOnce({
+          notifications: [
+            {
+              id: 701,
+              category: 'support',
+              eventType: 'support.conversation_created_merchant',
+              title: '第一次授权期间客服通知',
+              body: '工单 #T-701',
+              deeplink: '/merchant-support?ticket=T-701',
+              status: 'unread',
+              createdAt: new Date().toISOString(),
+              readAt: null,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        })
+        .mockResolvedValueOnce({
+          notifications: [],
+          nextCursor: null,
+          hasMore: false,
+        })
+
+      render(
+        <BrowserRouter>
+          <AnnouncementCenter
+            open={true}
+            onOpenChange={vi.fn()}
+            items={[]}
+            unreadCount={0}
+            onMarkRead={vi.fn().mockResolvedValue(undefined)}
+            onAcknowledge={vi.fn().mockResolvedValue(undefined)}
+          />
+        </BrowserRouter>,
+      )
+
+      // 1st cs_access runs through REAL scheduler (superseding initial showLoading=true request)
+      await act(async () => {
+        scheduler.publishNow('notifications.cs_access')
+      })
+      // P2-01: loading terminates cleanly even though initial showLoading=true never settled!
+      expect(await screen.findByText('第一次授权期间客服通知')).toBeInTheDocument()
+      expect(screen.queryByText('加载中…')).not.toBeInTheDocument()
+
+      // 2nd cs_access arrives WHILE sibling subscriber's 1st Promise is STILL hanging!
+      await act(async () => {
+        scheduler.publishNow('notifications.cs_access')
+      })
+
+      // P0-03: bell MUST purge #701 and finish its 2nd refresh IMMEDIATELY without waiting for slow sibling!
+      await waitFor(() => {
+        expect(screen.queryByText('第一次授权期间客服通知')).not.toBeInTheDocument()
+      })
+      expect(getNotifications).toHaveBeenCalledTimes(3)
+
+      await act(async () => {
+        resolveInitialPreview({ notifications: [], nextCursor: null, hasMore: false })
+        resolveSlowSibling()
+      })
+    } finally {
+      unsubSlowSibling()
+    }
+  })
 })

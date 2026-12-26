@@ -16,6 +16,7 @@ import {
 import { maskEmail } from '../../lib/email.js'
 import {
   alreadyClaimed,
+  badRequest,
   conflict,
   conversationActionForbidden,
   conversationClaimRequired,
@@ -23,6 +24,7 @@ import {
   dutyStatusNotActive,
   HttpError,
   notFound,
+  stateConflict,
 } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
@@ -41,7 +43,6 @@ import {
 import { escalateInTx } from './conversations.js'
 import {
   appendEvent,
-  assertStatus,
   autoCloseAt,
   contentHash,
   emitSupportTicketCsSyncInTx,
@@ -61,7 +62,7 @@ import {
   type MerchantMember,
   type VerifiedMerchantMemberTx,
 } from './merchantMembers.js'
-import type { merchantListQuerySchema } from './schema.js'
+import type { merchantListQuerySchema, TicketStatus } from './schema.js'
 import type { z } from 'zod'
 
 // Summary only: delivery content and files never reach the merchant-side conversation view.
@@ -151,46 +152,53 @@ function serializeItem(t: Row, now = new Date(), unreadCount?: number, viewerAcc
 
 export async function listForMember(member: MerchantMember, query: z.infer<typeof merchantListQuerySchema>) {
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
-  const csConfig = await readMerchantCsConfig(prisma, member.merchantId)
-  const discoverable = afterSalesDiscoverableWhere(member, csConfig.staffSharedReadEnabled)
-  const views: Record<typeof query.view, Prisma.SupportTicketWhereInput> = {
-    active: { status: { not: 'closed' } },
-    waiting_human: { status: { in: ['open', 'waiting_requester'] }, receptionStatus: 'waiting_human' },
-    claimed_by_me: { status: { not: 'closed' }, receptionStatus: 'human_active', claimedByUserId: member.userId },
-    mine: {
-      status: { not: 'closed' },
-      assigneeUserId: member.userId,
-      ...(member.memberRole === 'staff' && member.staffId !== null ? { assigneeStaffId: member.staffId } : {}),
-    },
-    unassigned: { status: { not: 'closed' }, assigneeUserId: null },
-    escalated: { status: { not: 'closed' }, escalatedAt: { not: null } },
-    closed: { status: 'closed' },
-    all: {},
-  }
-  const where = { AND: [discoverable, views[query.view]] }
-  const [items, total] = await Promise.all([
-    prisma.supportTicket.findMany({
-      where,
-      include: INCLUDE,
-      orderBy: query.view === 'closed' || query.view === 'all'
-        ? [{ lastActivityAt: 'desc' }, { id: 'desc' }]
-        : [{ firstResponseDueAt: 'asc' }, { id: 'asc' }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-    prisma.supportTicket.count({ where }),
-  ])
-  const now = new Date()
-  const unreadMap = await countSupportUnreadByTicketIds(prisma, member.userId, 'merchant', items.map((t) => t.id))
-  return {
-    items: items.map((t) => {
-      const access = evaluateAfterSalesAccess(member, t, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
-      return serializeItem(t, now, unreadMap.get(t.id) ?? 0, access.viewerAccess)
-    }),
-    total,
-    page,
-    pageSize,
-  }
+  return prisma.$transaction(async (tx) => {
+    // Linearize list authorization against concurrent revokeStaff and updateSharedRead (Slot 3.5 EX).
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
+    const discoverable = afterSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled)
+    const views: Record<typeof query.view, Prisma.SupportTicketWhereInput> = {
+      active: { status: { not: 'closed' } },
+      waiting_human: { status: { in: ['open', 'waiting_requester'] }, receptionStatus: 'waiting_human' },
+      claimed_by_me: { status: { not: 'closed' }, receptionStatus: 'human_active', claimedByUserId: actor.userId },
+      mine: {
+        status: { not: 'closed' },
+        assigneeUserId: actor.userId,
+        ...(actor.memberRole === 'staff' && actor.staffId !== null ? { assigneeStaffId: actor.staffId } : {}),
+      },
+      unassigned: { status: { not: 'closed' }, assigneeUserId: null },
+      escalated: { status: { not: 'closed' }, escalatedAt: { not: null } },
+      closed: { status: 'closed' },
+      all: {},
+    }
+    const where = { AND: [discoverable, views[query.view]] }
+    const [items, total, dbNow] = await Promise.all([
+      tx.supportTicket.findMany({
+        where,
+        include: INCLUDE,
+        orderBy: query.view === 'closed' || query.view === 'all'
+          ? [{ lastActivityAt: 'desc' }, { id: 'desc' }]
+          : [{ firstResponseDueAt: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      tx.supportTicket.count({ where }),
+      readDbClockTimestamp(tx),
+    ])
+    const unreadMap = await countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', items.map((t) => t.id))
+    return {
+      items: items.map((t) => {
+        const access = evaluateAfterSalesAccess(actor, t, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
+        return serializeItem(t, dbNow, unreadMap.get(t.id) ?? 0, access.viewerAccess)
+      }),
+      total,
+      page,
+      pageSize,
+    }
+  })
 }
 
 async function memberTicketId(member: MerchantMember, ticketNo: string, db: Tx | typeof prisma = prisma) {
@@ -413,7 +421,12 @@ async function runMemberWriteTx<T>(
 }
 
 function assertNotEscalated(ticket: { escalatedAt: Date | null }) {
-  if (ticket.escalatedAt) throw conflict('平台已介入，结案由平台处理')
+  if (ticket.escalatedAt) throw stateConflict('平台已介入，结案由平台处理')
+}
+
+function assertStatus(ticket: { status: string }, allowed: readonly TicketStatus[], message: string) {
+  if (ticket.status === 'closed') throw stateConflict('工单已关闭，如有新问题请新建工单')
+  if (!allowed.includes(ticket.status as TicketStatus)) throw stateConflict(message)
 }
 
 function resolveTerminalLastHandled(
@@ -450,8 +463,11 @@ export async function replyAsMember(
   images: ValidImage[],
   requestKey: string,
 ) {
-  const ticketId = await memberTicketId(member, ticketNo)
   const takeover = input.takeover === true
+  if (input.internal && takeover) {
+    throw badRequest('内部备注不支持强制接管，请使用公开回复进行接管')
+  }
+  const ticketId = await memberTicketId(member, ticketNo)
   // M1 backwards-compatible payload hash preserving exact legacy field order & image digests:
   // omit `takeover` unless explicitly `true` so M1 historical == M3a omitted == M3a `false`/`"false"`.
   const legacyPayload = {
@@ -506,16 +522,22 @@ export async function replyAsMember(
   }
 
   const uploads = await uploadImages(images)
-  let exactReplayAfterRace = false
+  let exactReplayDetail: Awaited<ReturnType<typeof serializeTicketDetailInTx>> | null = null
   try {
     await runMemberWriteTx(member, ticketId, { lockDutyShare: !input.internal }, async ({ tx, actor, ticket, sharedReadEnabled }) => {
       const access = evaluateAfterSalesAccess(actor, ticket, { sharedReadEnabled })
       const raced = await tx.supportTicketMessage.findUnique({
         where: { authorUserId_requestKey: { authorUserId: actor.userId, requestKey } },
       })
-      // Step 3: exact replay guard FIRST
+      // Step 3: exact replay guard FIRST — lost full-text access MUST return 404 (not 403),
+      // while authorized exact replay serializes in-tx and discards unreferenced duplicate blobs.
       if (raced && raced.ticketId === ticket.id && raced.requestHash === hash) {
-        exactReplayAfterRace = true
+        if (!access.canReadFullText) {
+          throw notFound('会话不存在')
+        }
+        const fullTicket = await tx.supportTicket.findUnique({ where: { id: ticket.id }, include: INCLUDE })
+        if (!fullTicket) throw notFound('会话不存在')
+        exactReplayDetail = await serializeTicketDetailInTx(tx, actor, fullTicket, access.viewerAccess)
         return
       }
       if (!access.canDiscover) throw notFound('会话不存在')
@@ -624,8 +646,8 @@ export async function replyAsMember(
   }
   await discardUnrecorded(uploads)
 
-  if (exactReplayAfterRace) {
-    return getForMember(member, ticketNo)
+  if (exactReplayDetail) {
+    return exactReplayDetail
   }
   return getForMember(member, ticketNo)
 }
@@ -855,15 +877,15 @@ export async function resolveAsMember(member: MerchantMember, ticketNo: string, 
     }
     assertNotEscalated(ticket)
     assertStatus(ticket, ['open', 'waiting_requester'], '当前状态不能标记为已解决')
-    if (!access.canResolve) {
-      throw conversationActionForbidden('只有店主、当前业务负责人或未分派时的接待客服可以标记已解决')
-    }
-
-    // P0-01: decouple `canResolve` from `canReplyPublic` — sending a public note while another
-    // colleague is actively handling (`isClaimedByOther`) MUST return 409 ALREADY_CLAIMED (no implicit takeover).
+    // Step 5d BEFORE Step 5g (design.md §2.2): sending a public note while another
+    // colleague is actively handling (`isClaimedByOther`) MUST return 409 ALREADY_CLAIMED
+    // regardless of whether caller holds `canResolve`.
     const trimmedNote = note?.trim() ?? ''
     if (trimmedNote.length > 0 && access.isClaimedByOther) {
       throw alreadyClaimed('当前有其他客服正在接待该会话，不能借解决接口附带公开消息；请先沟通释放或省略附言解决')
+    }
+    if (!access.canResolve) {
+      throw conversationActionForbidden('只有店主、当前业务负责人或未分派时的接待客服可以标记已解决')
     }
 
     const now = await readDbClockTimestamp(tx)

@@ -27,6 +27,7 @@ import {
   type PendingCsSyncMetric,
 } from '../../lib/realtimeCsSync.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { readPeriodGroupLogicalStatesBatch } from '../customerServiceBilling/index.js'
 import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
 import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
 import { assertActiveMerchantMemberReadInTx, type MerchantMember } from './merchantMembers.js'
@@ -193,7 +194,8 @@ export async function markMerchantTicketRead(
           publicReceiptMessageId = null
         }
       } else {
-        publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'support', ticket.id)
+        // When caller did not request a public receipt update, return null rather than echoing historical watermark.
+        publicReceiptMessageId = null
       }
     }
 
@@ -301,6 +303,7 @@ export async function getRequesterUnreadSummary(userId: number) {
 function preSalesDiscoverableWhereForSummary(
   member: Pick<MerchantMember, 'merchantId' | 'userId' | 'memberRole' | 'staffId'>,
   sharedReadEnabled: boolean,
+  logicallyClosedGroupIds: readonly number[],
 ): Prisma.PreSalesConversationWhereInput {
   const base: Prisma.PreSalesConversationWhereInput = {
     merchantId: member.merchantId,
@@ -313,12 +316,20 @@ function preSalesDiscoverableWhereForSummary(
     { receptionStatus: 'human_active', claimedByUserId: member.userId },
     {
       status: { in: ['open', 'grace'] },
+      ...(logicallyClosedGroupIds.length > 0
+        ? { servicePeriodGroupId: { notIn: [...logicallyClosedGroupIds] } }
+        : {}),
       OR: [{ receptionStatus: { not: 'human_active' } }, { claimedByUserId: null }],
     },
   ]
   if (member.staffId !== null) {
     staffBranches.push({
-      status: 'closed',
+      OR: [
+        { status: 'closed' },
+        ...(logicallyClosedGroupIds.length > 0
+          ? [{ servicePeriodGroupId: { in: [...logicallyClosedGroupIds] } }]
+          : []),
+      ],
       lastHandledByUserId: member.userId,
       lastHandledStaffId: member.staffId,
     })
@@ -327,36 +338,62 @@ function preSalesDiscoverableWhereForSummary(
 }
 
 /**
- * Merchant member unread summary strictly aligned with `canDiscover` across both channels
- * so strict-mode ordinary staff never receive phantom unread badges from hidden colleague sessions.
+ * Merchant member unread summary strictly linearized with revocation / shared-read toggle (Slot 3.5 SH)
+ * and aligned with `canDiscover` (including pre-sales logical grace expiry) across both channels.
  */
 export async function getMerchantUnreadSummary(member: MerchantMember) {
-  const csConfig = await readMerchantCsConfig(prisma, member.merchantId)
-  const [preSalesRows, ticketRows] = await Promise.all([
-    prisma.preSalesConversation.findMany({
-      where: preSalesDiscoverableWhereForSummary(member, csConfig.staffSharedReadEnabled),
-      select: { id: true },
-    }),
-    prisma.supportTicket.findMany({
-      where: afterSalesDiscoverableWhere(member, csConfig.staffSharedReadEnabled),
-      select: { id: true },
-    }),
-  ])
+  return prisma.$transaction(async (tx) => {
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    const [csConfig, dbNow] = await Promise.all([
+      readMerchantCsConfig(tx, member.merchantId, { lockShare: true }),
+      readDbClockTimestamp(tx),
+    ])
 
-  const [preSalesMap, supportMap] = await Promise.all([
-    countPreSalesUnreadByConversationIds(prisma, member.userId, 'merchant', preSalesRows.map((r) => r.id)),
-    countSupportUnreadByTicketIds(prisma, member.userId, 'merchant', ticketRows.map((r) => r.id)),
-  ])
+    let logicallyClosedGroupIds: number[] = []
+    if (actor.memberRole !== 'owner' && !csConfig.staffSharedReadEnabled) {
+      const candidateGroups = await tx.customerServicePeriodGroup.findMany({
+        where: { merchantId: actor.merchantId },
+        select: { id: true },
+      })
+      const logicalMap = await readPeriodGroupLogicalStatesBatch(
+        tx,
+        candidateGroups.map((g) => g.id),
+        dbNow,
+      )
+      logicallyClosedGroupIds = [...logicalMap.entries()]
+        .filter(([, state]) => state.logicalStatus === 'closed')
+        .map(([groupId]) => groupId)
+    }
 
-  let preSalesUnread = 0
-  for (const count of preSalesMap.values()) preSalesUnread += count
+    const [preSalesRows, ticketRows] = await Promise.all([
+      tx.preSalesConversation.findMany({
+        where: preSalesDiscoverableWhereForSummary(actor, csConfig.staffSharedReadEnabled, logicallyClosedGroupIds),
+        select: { id: true },
+      }),
+      tx.supportTicket.findMany({
+        where: afterSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled),
+        select: { id: true },
+      }),
+    ])
 
-  let afterSalesUnread = 0
-  for (const count of supportMap.values()) afterSalesUnread += count
+    const [preSalesMap, supportMap] = await Promise.all([
+      countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', preSalesRows.map((r) => r.id)),
+      countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', ticketRows.map((r) => r.id)),
+    ])
 
-  return {
-    preSalesUnread,
-    afterSalesUnread,
-    totalUnread: preSalesUnread + afterSalesUnread,
-  }
+    let preSalesUnread = 0
+    for (const count of preSalesMap.values()) preSalesUnread += count
+
+    let afterSalesUnread = 0
+    for (const count of supportMap.values()) afterSalesUnread += count
+
+    return {
+      preSalesUnread,
+      afterSalesUnread,
+      totalUnread: preSalesUnread + afterSalesUnread,
+    }
+  })
 }

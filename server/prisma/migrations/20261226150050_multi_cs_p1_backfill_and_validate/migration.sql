@@ -63,6 +63,9 @@ WHERE t."channel" = 'merchant'
   );
 
 -- 4) Non-blocking validation (ShareUpdateExclusiveLock on referencing table, RowShareLock on referenced table)
+ALTER TABLE "PreSalesConversation" VALIDATE CONSTRAINT "PreSalesConversation_claimEpoch_check";
+ALTER TABLE "SupportTicket" VALIDATE CONSTRAINT "SupportTicket_claimEpoch_check";
+ALTER TABLE "SupportTicket" VALIDATE CONSTRAINT "SupportTicket_assignmentEpoch_check";
 ALTER TABLE "MerchantCsConfig" VALIDATE CONSTRAINT "MerchantCsConfig_staffSharedReadUpdatedByUserId_fkey";
 ALTER TABLE "PreSalesConversation" VALIDATE CONSTRAINT "PreSalesConversation_lastHandledByUserId_fkey";
 ALTER TABLE "PreSalesConversation" VALIDATE CONSTRAINT "PreSalesConversation_lastHandledStaffId_fkey";

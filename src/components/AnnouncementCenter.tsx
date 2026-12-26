@@ -180,6 +180,7 @@ export default function AnnouncementCenter({
       ))
     }
     if (!openRef.current || tabRef.current !== 'messages') {
+      setMessagesLoading(false)
       return
     }
     if (opts?.showLoading) setMessagesLoading(true)
@@ -209,9 +210,10 @@ export default function AnnouncementCenter({
         }
       })
       .finally(() => {
+        // Always terminate loading when the latest valid request settles (including background
+        // invalidations that superseded an initial `showLoading: true` request, fixing P2-01).
         if (
-          opts?.showLoading
-          && mountedRef.current
+          mountedRef.current
           && reqSeq === previewSeqRef.current
           && currentMessageOwnerKeyRef.current === requestOwnerKey
         ) {
@@ -237,7 +239,7 @@ export default function AnnouncementCenter({
   // immediately (even while closed) and monotonically replace the preview snapshot.
   useNotificationInvalidation('notifications.cs_access', () => {
     loadMessagesPreview({ purgeSupportFirst: true })
-    void refreshNotificationUnread()
+    void refreshNotificationUnread({ force: true })
   })
   useNotificationInvalidation('all.visible', () => {
     loadMessagesPreview({ purgeSupportFirst: true })

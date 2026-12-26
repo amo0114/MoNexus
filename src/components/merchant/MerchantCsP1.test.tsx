@@ -2,9 +2,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MerchantSupportPage from '../../pages/MerchantSupportPage'
-import type { MemberTicket, PreSalesMerchantDetail, ViewerAccess } from '../../types/support'
+import MerchantPreSalesSheet from './MerchantPreSalesSheet'
+import type { MemberTicket, MerchantMemberSelf, PreSalesMerchantDetail, ViewerAccess } from '../../types/support'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
+import { getInvalidationScheduler } from '../../realtime/runtime'
 
 const api = vi.hoisted(() => ({
   getMemberSelf: vi.fn(),
@@ -484,5 +486,302 @@ describe('Multi-CS P1 frontend controls, cache purge and bystander suppression',
       (call) => Boolean((call[2] as { publicReceiptMessageId?: number } | undefined)?.publicReceiptMessageId),
     )
     expect(publicReceiptCalls).toHaveLength(0)
+  })
+
+  it('P0-01: synchronously purges open MerchantPreSalesSheet full-text on sharedReadEnabled true->false and dutyTenureKey change even when refresh fails or old GET returns late', async () => {
+    let resolveLatePreRevoke!: (value: PreSalesMerchantDetail) => void
+    const sharedSelf: MerchantMemberSelf = {
+      merchantId: 1,
+      merchantName: '星河小店',
+      memberRole: 'staff',
+      canWrite: true,
+      sharedReadEnabled: true,
+      dutyStatus: 'active',
+      dutyStatusVersion: 1,
+      dutyTenureKey: 'm:1:staff:19',
+      dutyStatusUpdatedAt: '2026-12-26T01:00:00.000Z',
+    }
+    const strictSelf: MerchantMemberSelf = {
+      ...sharedSelf,
+      sharedReadEnabled: false,
+    }
+    const rehiredSelf: MerchantMemberSelf = {
+      ...sharedSelf,
+      dutyTenureKey: 'm:1:staff:42',
+    }
+
+    const sharedDetail = makePreSalesDetail({
+      messages: [
+        {
+          id: 301,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorName: null,
+          body: 'sample-shared-message',
+          eventCode: null,
+          contextProduct: null,
+          createdAt: '2026-12-26T02:00:00.000Z',
+        },
+      ],
+    })
+
+    preSalesApi.getMerchantPreSales
+      .mockResolvedValueOnce(sharedDetail)
+      // Background sync started BEFORE revocation that resolves LATE
+      .mockReturnValueOnce(new Promise<PreSalesMerchantDetail>((r) => { resolveLatePreRevoke = r }))
+      // Fresh reload AFTER sharedReadEnabled flips false FAILS with network timeout
+      .mockRejectedValueOnce(new Error('network timeout'))
+      // After re-hire (tenure change) reload succeeds cleanly, then fails on next tenure change
+      .mockResolvedValueOnce(sharedDetail)
+      .mockRejectedValueOnce(new Error('network timeout'))
+
+    const accessGenRef = { current: 1 }
+    const { rerender } = render(
+      <MerchantPreSalesSheet
+        self={sharedSelf}
+        conversationNo="MNPS-P1-1"
+        accessGenRef={accessGenRef}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onAccessDenied={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('sample-shared-message')).toBeInTheDocument()
+
+    // Trigger a background sync while still shared (hangs in flight)
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+
+    // Owner disables shared-read -> `self.sharedReadEnabled` transitions true -> false
+    rerender(
+      <MerchantPreSalesSheet
+        self={strictSelf}
+        conversationNo="MNPS-P1-1"
+        accessGenRef={accessGenRef}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onAccessDenied={vi.fn()}
+      />,
+    )
+
+    // Synchronously purged on the very render — NEVER waits for background GET!
+    expect(screen.queryByText('sample-shared-message')).not.toBeInTheDocument()
+
+    // Even after fresh reload fails AND pre-revocation GET resolves late, message MUST stay gone
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-error-state')).toBeInTheDocument()
+    })
+    await act(async () => {
+      resolveLatePreRevoke(sharedDetail)
+    })
+    expect(screen.queryByText('sample-shared-message')).not.toBeInTheDocument()
+
+    // Same-shop re-hire (`dutyTenureKey` change) also synchronously purges cached full text
+    rerender(
+      <MerchantPreSalesSheet
+        self={rehiredSelf}
+        conversationNo="MNPS-P1-1"
+        accessGenRef={accessGenRef}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onAccessDenied={vi.fn()}
+      />,
+    )
+    expect(await screen.findByText('sample-shared-message')).toBeInTheDocument()
+    rerender(
+      <MerchantPreSalesSheet
+        self={{ ...rehiredSelf, dutyTenureKey: 'm:1:staff:99' }}
+        conversationNo="MNPS-P1-1"
+        accessGenRef={accessGenRef}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onAccessDenied={vi.fn()}
+      />,
+    )
+    expect(screen.queryByText('sample-shared-message')).not.toBeInTheDocument()
+  })
+
+  it('P0-01: after-sales open bystander sheet unmounts attachments & revokes Blob URLs immediately when /self reports sharedReadEnabled=false even if detail refresh fails', async () => {
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:bystander-att-revoke')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    try {
+      const sharedSelf: MerchantMemberSelf = {
+        merchantId: 1,
+        merchantName: '星河小店',
+        memberRole: 'staff',
+        canWrite: true,
+        sharedReadEnabled: true,
+        dutyStatus: 'active',
+        dutyStatusVersion: 1,
+        dutyTenureKey: 'm:1:staff:19',
+        dutyStatusUpdatedAt: '2026-12-26T01:00:00.000Z',
+      }
+      api.getMemberSelf
+        .mockResolvedValueOnce(sharedSelf)
+        .mockResolvedValueOnce({ ...sharedSelf, sharedReadEnabled: false })
+      api.getMemberTicket
+        .mockResolvedValueOnce(
+          makeTicket({
+            claimedBy: { id: 9, nickname: '客服乙' },
+            viewerAccess: makeViewerAccess({
+              mode: 'shared_readonly',
+              sharedReadEnabled: true,
+              canReplyPublic: false,
+              canPostInternalNote: false,
+              canRelease: false,
+              canEmitPublicReceipt: false,
+              publicReceiptEpoch: null,
+            }),
+          }),
+        )
+        .mockRejectedValue(new Error('temporary 503 after disable'))
+
+      render(<MemoryRouter initialEntries={['/merchant-support?ticket=MNTK-P1-1']}><MerchantSupportPage /></MemoryRouter>)
+
+      expect(await screen.findByText('敏感历史正文-PRIVATE-101')).toBeInTheDocument()
+      await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+
+      // cs.sync arrives -> loadSelf returns sharedReadEnabled=false, while detail refresh fails
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+
+      await waitFor(() => {
+        expect(screen.queryByText('敏感历史正文-PRIVATE-101')).not.toBeInTheDocument()
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:bystander-att-revoke')
+      })
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    }
+  })
+
+  it('P1-03: owner confirming takeover reply after background detail switched to owner_supervision STILL sends internal=false, takeover=true', async () => {
+    api.getMemberSelf.mockResolvedValue({
+      merchantId: 1,
+      merchantName: '星河小店',
+      memberRole: 'owner',
+      canWrite: true,
+      canManageTeamPolicy: true,
+      sharedReadEnabled: false,
+      dutyStatus: 'active',
+      dutyStatusVersion: 1,
+      dutyTenureKey: 'm:1:owner',
+      dutyStatusUpdatedAt: '2026-12-26T01:00:00.000Z',
+    })
+    // Initial load: unclaimed so owner sees public reply composer (`canReplyPublic: true`)
+    const initialUnclaimed = makeTicket({
+      claimedBy: null,
+      receptionStatus: 'waiting_human',
+      viewerAccess: makeViewerAccess({
+        mode: 'owner_handler',
+        canClaim: true,
+        canRelease: false,
+        canTakeover: false,
+        canReplyPublic: true,
+        canPostInternalNote: true,
+        publicReceiptEpoch: 'unclaimed:owner:7:0:a0',
+      }),
+    })
+    // Background refresh lands BEFORE owner confirms takeover -> `owner_supervision` (`canReplyPublic: false, canPostInternalNote: true`)
+    const afterColleagueClaimed = makeTicket({
+      claimedBy: { id: 9, nickname: '客服乙' },
+      receptionStatus: 'human_active',
+      viewerAccess: makeViewerAccess({
+        mode: 'owner_supervision',
+        canClaim: false,
+        canRelease: true,
+        canTakeover: true,
+        canReplyPublic: false,
+        canPostInternalNote: true,
+        canEmitPublicReceipt: false,
+        publicReceiptEpoch: null,
+      }),
+    })
+    const afterTakeoverReply = makeTicket({
+      claimedBy: { id: 7, nickname: '店主' },
+      receptionStatus: 'human_active',
+      viewerAccess: makeViewerAccess({
+        mode: 'owner_handler',
+        canReplyPublic: true,
+        canPostInternalNote: true,
+        publicReceiptEpoch: 'claim:7:2',
+      }),
+    })
+
+    api.getMemberTicket
+      .mockResolvedValueOnce(initialUnclaimed)
+      .mockResolvedValueOnce(afterColleagueClaimed)
+    api.memberReply
+      .mockRejectedValueOnce({
+        response: { status: 409, data: { error: { code: 'ALREADY_CLAIMED', message: '该售后会话已由其他客服认领' } } },
+      })
+      .mockResolvedValueOnce(afterTakeoverReply)
+
+    render(<MemoryRouter initialEntries={['/merchant-support?ticket=MNTK-P1-1']}><MerchantSupportPage /></MemoryRouter>)
+
+    const sheet = await screen.findByTestId('merchant-support-sheet')
+    fireEvent.change(within(sheet).getByLabelText('回复内容'), { target: { value: '店主接管后公开回复' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: '回复买家' }))
+
+    // Wait for BOTH takeover dialog AND background refresh into `owner_supervision`
+    expect(await screen.findByText('确认接管当前会话？')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(within(sheet).getByTestId('merchant-ticket-bystander-banner')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '确认接管' }))
+    await waitFor(() => {
+      expect(api.memberReply).toHaveBeenCalledTimes(2)
+    })
+    expect(api.memberReply.mock.calls[1][1]).toEqual({
+      body: '店主接管后公开回复',
+      internal: false,
+      takeover: true,
+    })
+  })
+
+  it('P1-02: never starts public read-receipt dwell when detail lacks a server publicReceiptEpoch', async () => {
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) } as DOMRect)
+    HTMLElement.prototype.getBoundingClientRect = function mockRect() {
+      return makeRect(0, 0, 400, 400)
+    }
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      api.getMemberSelf.mockResolvedValue({
+        merchantId: 1,
+        merchantName: '星河小店',
+        memberRole: 'owner',
+        canWrite: true,
+        sharedReadEnabled: false,
+        dutyStatus: 'active',
+        dutyStatusVersion: 1,
+        dutyTenureKey: 'm:1:owner',
+        dutyStatusUpdatedAt: '2026-12-26T01:00:00.000Z',
+      })
+      const legacyTicketNoAccess = makeTicket({
+        viewerAccess: undefined,
+      })
+      api.getMemberTicket.mockResolvedValueOnce(legacyTicketNoAccess)
+
+      render(<MemoryRouter initialEntries={['/merchant-support?ticket=MNTK-P1-1']}><MerchantSupportPage /></MemoryRouter>)
+      expect(await screen.findByText('敏感历史正文-PRIVATE-101')).toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(1200)
+      })
+      const publicReceiptCalls = api.markMemberTicketRead.mock.calls.filter(
+        (call) => Boolean((call[2] as { publicReceiptMessageId?: number } | undefined)?.publicReceiptMessageId),
+      )
+      expect(publicReceiptCalls).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+      HTMLElement.prototype.getBoundingClientRect = origGetRect
+    }
   })
 })

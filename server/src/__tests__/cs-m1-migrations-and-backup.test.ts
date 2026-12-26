@@ -281,8 +281,8 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "clarifyConsecutive";
         DROP INDEX IF EXISTS public."SupportTicket_requesterUserId_lastVisibleActivityAt_id_idx";
         DROP INDEX IF EXISTS public."SupportTicket_requester_channel_visible_id_idx";
-        DROP INDEX IF EXISTS public."SupportTicket_merchantId_lastHandledByUserId_status_idx";
-        DROP INDEX IF EXISTS public."SupportTicket_merchantId_claimedByUserId_active_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_merchant_lastHandled_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_merchant_claimed_status_idx";
         ALTER TABLE public."AiGeneration"
           DROP CONSTRAINT IF EXISTS "AiGeneration_merchantId_fkey",
           DROP COLUMN IF EXISTS "merchantId";
@@ -414,17 +414,20 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP FUNCTION IF EXISTS public.cs_sync_support_ticket_last_handled();
         DROP TABLE IF EXISTS public."MerchantCsPolicyAudit";
         DROP TABLE IF EXISTS public."MerchantCsDutyState";
-        DROP INDEX IF EXISTS public."PreSalesConversation_merchantId_lastHandledByUserId_status_idx";
-        DROP INDEX IF EXISTS public."SupportTicket_merchantId_lastHandledByUserId_status_idx";
-        DROP INDEX IF EXISTS public."PreSalesConversation_merchantId_claimedByUserId_active_idx";
-        DROP INDEX IF EXISTS public."SupportTicket_merchantId_claimedByUserId_active_idx";
+        DROP INDEX IF EXISTS public."PreSalesConversation_merchant_lastHandled_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_merchant_lastHandled_idx";
+        DROP INDEX IF EXISTS public."PreSalesConversation_merchant_claimed_status_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_merchant_claimed_status_idx";
         ALTER TABLE public."PreSalesConversation"
+          DROP CONSTRAINT IF EXISTS "PreSalesConversation_claimEpoch_check",
           DROP CONSTRAINT IF EXISTS "PreSalesConversation_lastHandledByUserId_fkey",
           DROP CONSTRAINT IF EXISTS "PreSalesConversation_lastHandledStaffId_fkey",
           DROP COLUMN IF EXISTS "lastHandledByUserId",
           DROP COLUMN IF EXISTS "lastHandledStaffId",
           DROP COLUMN IF EXISTS "claimEpoch";
         ALTER TABLE public."SupportTicket"
+          DROP CONSTRAINT IF EXISTS "SupportTicket_claimEpoch_check",
+          DROP CONSTRAINT IF EXISTS "SupportTicket_assignmentEpoch_check",
           DROP CONSTRAINT IF EXISTS "SupportTicket_lastHandledByUserId_fkey",
           DROP CONSTRAINT IF EXISTS "SupportTicket_lastHandledStaffId_fkey",
           DROP CONSTRAINT IF EXISTS "SupportTicket_assigneeStaffId_fkey",
@@ -452,6 +455,19 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         VALUES ('m1-pre-receipt-backup@test.local', 'hash-placeholder', 'M1PreReceipt', 'admin', 'active', NOW(), NOW());
       `], { env: pgEnv })
 
+      // Verify srcDb truly has ZERO P1 concurrent indexes before dumping M1 archive!
+      expect(
+        await psqlScalar(
+          srcUrlNoPass,
+          `SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname IN (
+            'PreSalesConversation_merchant_lastHandled_idx',
+            'SupportTicket_merchant_lastHandled_idx',
+            'PreSalesConversation_merchant_claimed_status_idx',
+            'SupportTicket_merchant_claimed_status_idx'
+          )`,
+        ),
+      ).toBe('0')
+
       const m1Dump = pathMod.join(tmpDir, 'm1-pre-receipt.dump')
       await execFileAsync('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--file', m1Dump, '--dbname', srcUrlNoPass], { env: pgEnv })
       const m1Toc = (await execFileAsync('pg_restore', ['--list', m1Dump], { env: pgEnv })).stdout
@@ -466,9 +482,23 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(prefix).toContain('DROP FUNCTION IF EXISTS public.cs_sync_support_ticket_last_handled();')
       expect(prefix).not.toContain('DROP TABLE IF EXISTS public."CustomerServicePlan";')
 
-      // Direct restore + post-restore migrate deploy recreates ConversationReceiptState cleanly.
+      // Direct restore onto full P1 target -> assert ALL P1 functions/triggers/FKs/indexes are GONE BEFORE migrate deploy (P1-08)!
       await restoreDatabase(m1Dump, undefined, { databaseUrl: dstUrl })
       expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'm1-pre-receipt-backup@test.local'`)).toBe('m1-pre-receipt-backup@test.local')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_policy_audit_immutable()') IS NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_presales_last_handled()') IS NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_support_ticket_last_handled()') IS NULL`)).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname IN (
+            'PreSalesConversation_merchant_lastHandled_idx',
+            'SupportTicket_merchant_lastHandled_idx',
+            'PreSalesConversation_merchant_claimed_status_idx',
+            'SupportTicket_merchant_claimed_status_idx'
+          )`,
+        ),
+      ).toBe('0')
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
       expect(
@@ -568,7 +598,63 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseMigrationsSql], { env: pgEnv })
       }
 
-      // Vintage 4 (full P1): dump complete P1 DB -> zero target-only drop prefix -> preserves all 3 functions!
+      const assertFullP1ObjectsIntact = async (dbUrlNoPass: string) => {
+        expect(await psqlScalar(dbUrlNoPass, `SELECT to_regclass('public."MerchantCsPolicyAudit"') IS NOT NULL`)).toBe('t')
+        expect(await psqlScalar(dbUrlNoPass, `SELECT to_regclass('public."MerchantCsDutyState"') IS NOT NULL`)).toBe('t')
+        expect(await psqlScalar(dbUrlNoPass, `SELECT to_regprocedure('public.cs_policy_audit_immutable()') IS NOT NULL`)).toBe('t')
+        expect(await psqlScalar(dbUrlNoPass, `SELECT to_regprocedure('public.cs_sync_presales_last_handled()') IS NOT NULL`)).toBe('t')
+        expect(await psqlScalar(dbUrlNoPass, `SELECT to_regprocedure('public.cs_sync_support_ticket_last_handled()') IS NOT NULL`)).toBe('t')
+        // Verify all 3 triggers are actually attached to their exact tables
+        expect(
+          await psqlScalar(
+            dbUrlNoPass,
+            `SELECT COUNT(*) FROM pg_trigger tg
+             JOIN pg_class cl ON cl.oid = tg.tgrelid
+             WHERE NOT tg.tgisinternal
+               AND (
+                 (cl.relname = 'MerchantCsPolicyAudit' AND tg.tgname = 'MerchantCsPolicyAudit_immutable_trg')
+                 OR (cl.relname = 'PreSalesConversation' AND tg.tgname = 'PreSalesConversation_sync_last_handled_trg')
+                 OR (cl.relname = 'SupportTicket' AND tg.tgname = 'SupportTicket_sync_last_handled_trg')
+               )`,
+          ),
+        ).toBe('3')
+        // Verify all 6 reverse FKs + 3 epoch CHECK constraints exist AND are `convalidated = true` (P1-01 & P1-08)
+        expect(
+          await psqlScalar(
+            dbUrlNoPass,
+            `SELECT COUNT(*) FROM pg_constraint
+             WHERE convalidated = true
+               AND conname IN (
+                 'MerchantCsConfig_staffSharedReadUpdatedByUserId_fkey',
+                 'PreSalesConversation_lastHandledByUserId_fkey',
+                 'PreSalesConversation_lastHandledStaffId_fkey',
+                 'SupportTicket_lastHandledByUserId_fkey',
+                 'SupportTicket_lastHandledStaffId_fkey',
+                 'SupportTicket_assigneeStaffId_fkey',
+                 'PreSalesConversation_claimEpoch_check',
+                 'SupportTicket_claimEpoch_check',
+                 'SupportTicket_assignmentEpoch_check'
+               )`,
+          ),
+        ).toBe('9')
+        // Verify all 4 concurrent indexes exist and are valid + ready
+        expect(
+          await psqlScalar(
+            dbUrlNoPass,
+            `SELECT COUNT(*) FROM pg_index ix
+             JOIN pg_class cl ON cl.oid = ix.indexrelid
+             WHERE ix.indisvalid = true AND ix.indisready = true
+               AND cl.relname IN (
+                 'PreSalesConversation_merchant_lastHandled_idx',
+                 'SupportTicket_merchant_lastHandled_idx',
+                 'PreSalesConversation_merchant_claimed_status_idx',
+                 'SupportTicket_merchant_claimed_status_idx'
+               )`,
+          ),
+        ).toBe('4')
+      }
+
+      // Vintage 4 (full P1): dump complete P1 DB -> direct restore AND v3 restore both preserve all P1 objects!
       await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c', `
         INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
         VALUES ('full-p1-backup@test.local', 'hash-placeholder', 'FullP1', 'admin', 'active', NOW(), NOW());
@@ -577,13 +663,18 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       await execFileAsync('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--file', fullP1Dump, '--dbname', srcUrlNoPass], { env: pgEnv })
       const fullP1Toc = (await execFileAsync('pg_restore', ['--list', fullP1Dump], { env: pgEnv })).stdout
       expect(legacyTargetOnlyDropPrefix(fullP1Toc)).toBe('')
+
       await restoreDatabase(fullP1Dump, undefined, { databaseUrl: dstUrl })
       expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'full-p1-backup@test.local'`)).toBe('full-p1-backup@test.local')
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_policy_audit_immutable()') IS NOT NULL`)).toBe('t')
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_presales_last_handled()') IS NOT NULL`)).toBe('t')
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_support_ticket_last_handled()') IS NOT NULL`)).toBe('t')
+      await assertFullP1ObjectsIntact(dstUrlNoPass)
 
-      // Vintage 3 (pre-P1): strip ONLY Multi-CS P1 objects (keep ConversationReceiptState & all M1/PR2/PR4 tables)
+      // Full P1 v3 restore (`videoObjects = []`) also preserves all 3 functions, 3 triggers, 9 constraints, 4 indexes!
+      await restoreDatabase(fullP1Dump, [], { databaseUrl: dstUrl })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'full-p1-backup@test.local'`)).toBe('full-p1-backup@test.local')
+      await assertFullP1ObjectsIntact(dstUrlNoPass)
+
+      // Vintage 3 (pre-P1): strip ALL Multi-CS P1 objects (exact 4 index names + 3 CHECKs + 6 FKs + 3 triggers/functions + 2 tables)
+      // AND seed authentic pre-migration business data covering pre-migration re-hire backfill isolation (P1-08)!
       await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c', `
         DROP TRIGGER IF EXISTS "MerchantCsPolicyAudit_immutable_trg" ON public."MerchantCsPolicyAudit";
         DROP FUNCTION IF EXISTS public.cs_policy_audit_immutable();
@@ -593,17 +684,20 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP FUNCTION IF EXISTS public.cs_sync_support_ticket_last_handled();
         DROP TABLE IF EXISTS public."MerchantCsPolicyAudit";
         DROP TABLE IF EXISTS public."MerchantCsDutyState";
-        DROP INDEX IF EXISTS public."PreSalesConversation_merchantId_lastHandledByUserId_status_idx";
-        DROP INDEX IF EXISTS public."SupportTicket_merchantId_lastHandledByUserId_status_idx";
-        DROP INDEX IF EXISTS public."PreSalesConversation_merchantId_claimedByUserId_active_idx";
-        DROP INDEX IF EXISTS public."SupportTicket_merchantId_claimedByUserId_active_idx";
+        DROP INDEX IF EXISTS public."PreSalesConversation_merchant_lastHandled_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_merchant_lastHandled_idx";
+        DROP INDEX IF EXISTS public."PreSalesConversation_merchant_claimed_status_idx";
+        DROP INDEX IF EXISTS public."SupportTicket_merchant_claimed_status_idx";
         ALTER TABLE public."PreSalesConversation"
+          DROP CONSTRAINT IF EXISTS "PreSalesConversation_claimEpoch_check",
           DROP CONSTRAINT IF EXISTS "PreSalesConversation_lastHandledByUserId_fkey",
           DROP CONSTRAINT IF EXISTS "PreSalesConversation_lastHandledStaffId_fkey",
           DROP COLUMN IF EXISTS "lastHandledByUserId",
           DROP COLUMN IF EXISTS "lastHandledStaffId",
           DROP COLUMN IF EXISTS "claimEpoch";
         ALTER TABLE public."SupportTicket"
+          DROP CONSTRAINT IF EXISTS "SupportTicket_claimEpoch_check",
+          DROP CONSTRAINT IF EXISTS "SupportTicket_assignmentEpoch_check",
           DROP CONSTRAINT IF EXISTS "SupportTicket_lastHandledByUserId_fkey",
           DROP CONSTRAINT IF EXISTS "SupportTicket_lastHandledStaffId_fkey",
           DROP CONSTRAINT IF EXISTS "SupportTicket_assigneeStaffId_fkey",
@@ -618,9 +712,54 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "staffSharedReadUpdatedAt",
           DROP COLUMN IF EXISTS "staffSharedReadUpdatedByUserId";
         DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261226150000_multi_cs_p1_schema';
-        INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
-        VALUES ('pre-p1-backup@test.local', 'hash-placeholder', 'PreP1', 'admin', 'active', NOW(), NOW());
+
+        INSERT INTO public."User" (id, email, password, nickname, role, status, "emailVerified", "updatedAt") VALUES
+          (9001, 'pre-p1-owner@test.local', 'hash-placeholder', 'PreP1Owner', 'merchant', 'active', NOW(), NOW()),
+          (9002, 'pre-p1-staff-a@test.local', 'hash-placeholder', 'PreP1StaffA', 'user', 'active', NOW(), NOW()),
+          (9003, 'pre-p1-staff-b@test.local', 'hash-placeholder', 'PreP1StaffB', 'user', 'active', NOW(), NOW()),
+          (9004, 'pre-p1-buyer@test.local', 'hash-placeholder', 'PreP1Buyer', 'user', 'active', NOW(), NOW());
+        INSERT INTO public."Merchant" (id, "userId", name, status, "commissionRate", "updatedAt")
+        VALUES (9101, 9001, 'PreP1Shop', 'active', 0.1, NOW());
+        INSERT INTO public."MerchantStaff" (id, "merchantId", "userId", status, "invitedByUserId", "createdAt", "revokedAt") VALUES
+          (9201, 9101, 9002, 'revoked', 9001, NOW() - INTERVAL '30 days', NOW() - INTERVAL '10 days'),
+          (9202, 9101, 9002, 'active',  9001, NOW() - INTERVAL '5 days',  NULL),
+          (9203, 9101, 9003, 'active',  9001, NOW() - INTERVAL '20 days', NULL);
+        INSERT INTO public."CustomerServicePeriodGroup" (id, "merchantId", status, "createdAt", "updatedAt")
+        VALUES (9301, 9101, 'active', NOW(), NOW());
+        INSERT INTO public."PreSalesConversation" (
+          id, "conversationNo", "merchantId", "buyerUserId", "servicePeriodGroupId", "sourceType",
+          status, "receptionStatus", "claimedByUserId", "claimedAt", "lastActivityAt",
+          "requestKey", "requestHash", "createdAt", "updatedAt"
+        ) VALUES (
+          9401, 'MNPS20261226-PREP1CLAIM01', 9101, 9004, 9301, 'shop',
+          'open', 'human_active', 9003, NOW() - INTERVAL '1 hour', NOW(),
+          'prep1-claim-rk-1', repeat('a', 64), NOW() - INTERVAL '2 hours', NOW()
+        );
+        INSERT INTO public."SupportTicket" (
+          id, "ticketNo", channel, "requesterUserId", "requesterRole", "merchantId",
+          category, subject, status, "assigneeUserId", "receptionStatus", "claimedByUserId",
+          "firstResponseDueAt", "lastActivityAt", "lastVisibleActivityAt", "closedAt", "resolvedAt",
+          "requestKey", "requestHash", "createdAt", "updatedAt"
+        ) VALUES
+          (9501, 'MNTK20261226-OLDCLOSED001', 'merchant', 9004, 'user', 9101, 'delivery', 'OldClosedA', 'closed', 9002, 'waiting_human', NULL, NOW(), NOW(), NOW(), NOW() - INTERVAL '15 days', NULL, 'prep1-tk-rk-1', repeat('b', 64), NOW() - INTERVAL '20 days', NOW()),
+          (9502, 'MNTK20261226-CUROPEN00002', 'merchant', 9004, 'user', 9101, 'delivery', 'CurOpenA', 'open', 9002, 'waiting_human', NULL, NOW() + INTERVAL '1 day', NOW(), NOW(), NULL, NULL, 'prep1-tk-rk-2', repeat('c', 64), NOW() - INTERVAL '1 day', NOW()),
+          (9503, 'MNTK20261226-CURRES000003', 'merchant', 9004, 'user', 9101, 'delivery', 'CurResolvedA', 'resolved', 9002, 'waiting_human', NULL, NOW(), NOW(), NOW(), NULL, NOW() - INTERVAL '1 hour', 'prep1-tk-rk-3', repeat('d', 64), NOW() - INTERVAL '1 day', NOW()),
+          (9504, 'MNTK20261226-BCLOSED00004', 'merchant', 9004, 'user', 9101, 'delivery', 'ClosedB', 'closed', 9003, 'waiting_human', NULL, NOW(), NOW(), NOW(), NOW() - INTERVAL '2 days', NULL, 'prep1-tk-rk-4', repeat('e', 64), NOW() - INTERVAL '3 days', NOW()),
+          (9505, 'MNTK20261226-BACTIVE00005', 'merchant', 9004, 'user', 9101, 'delivery', 'ActiveClaimB', 'open', NULL, 'human_active', 9003, NOW() + INTERVAL '1 day', NOW(), NOW(), NULL, NULL, 'prep1-tk-rk-5', repeat('f', 64), NOW() - INTERVAL '1 hour', NOW());
       `], { env: pgEnv })
+
+      // Confirm srcDb truly has ZERO P1 indexes before dumping pre-P1 archive!
+      expect(
+        await psqlScalar(
+          srcUrlNoPass,
+          `SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname IN (
+            'PreSalesConversation_merchant_lastHandled_idx',
+            'SupportTicket_merchant_lastHandled_idx',
+            'PreSalesConversation_merchant_claimed_status_idx',
+            'SupportTicket_merchant_claimed_status_idx'
+          )`,
+        ),
+      ).toBe('0')
 
       const preP1Dump = pathMod.join(tmpDir, 'pre-p1.dump')
       await execFileAsync('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--file', preP1Dump, '--dbname', srcUrlNoPass], { env: pgEnv })
@@ -633,31 +772,50 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(preP1Prefix).toContain('DROP TABLE IF EXISTS public."MerchantCsDutyState";')
       expect(preP1Prefix).not.toContain('DROP TABLE IF EXISTS public."ConversationReceiptState";')
 
-      // Direct restore onto full P1 target -> P1 functions & tables removed cleanly, then migrate deploy rebuilds!
+      // Direct restore onto full P1 target -> ALL P1 functions/triggers/indexes removed BEFORE migrate deploy!
       await restoreDatabase(preP1Dump, undefined, { databaseUrl: dstUrl })
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_policy_audit_immutable()') IS NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_presales_last_handled()') IS NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_support_ticket_last_handled()') IS NULL`)).toBe('t')
+      expect(
+        await psqlScalar(
+          dstUrlNoPass,
+          `SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname IN (
+            'PreSalesConversation_merchant_lastHandled_idx',
+            'SupportTicket_merchant_lastHandled_idx',
+            'PreSalesConversation_merchant_claimed_status_idx',
+            'SupportTicket_merchant_claimed_status_idx'
+          )`,
+        ),
+      ).toBe('0')
+
+      // Run REAL P1 migrations (1a + 1b + 4 concurrent indexes) on restored pre-P1 business data!
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."MerchantCsPolicyAudit"') IS NOT NULL`)).toBe('t')
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."MerchantCsDutyState"') IS NOT NULL`)).toBe('t')
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_policy_audit_immutable()') IS NOT NULL`)).toBe('t')
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_presales_last_handled()') IS NOT NULL`)).toBe('t')
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_support_ticket_last_handled()') IS NOT NULL`)).toBe('t')
+      await assertFullP1ObjectsIntact(dstUrlNoPass)
+
+      // Verify Migration 1b backfill results on authentic pre-P1 rows (P1-08):
+      expect(
+        await psqlScalar(dstUrlNoPass, `SELECT "assigneeUserId"::text || '|' || COALESCE("assigneeStaffId"::text, 'NULL') FROM public."SupportTicket" WHERE id = 9501`),
+      ).toBe('9002|NULL')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT "assigneeStaffId" FROM public."SupportTicket" WHERE id = 9502`)).toBe('9202')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT "assigneeStaffId" FROM public."SupportTicket" WHERE id = 9503`)).toBe('9202')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT "assigneeStaffId" FROM public."SupportTicket" WHERE id = 9504`)).toBe('9203')
+      expect(
+        await psqlScalar(dstUrlNoPass, `SELECT "lastHandledByUserId"::text || '|' || "lastHandledStaffId"::text FROM public."SupportTicket" WHERE id = 9505`),
+      ).toBe('9003|9203')
+      expect(
+        await psqlScalar(dstUrlNoPass, `SELECT "lastHandledByUserId"::text || '|' || "lastHandledStaffId"::text FROM public."PreSalesConversation" WHERE id = 9401`),
+      ).toBe('9003|9203')
 
       // v3 SQL restore + migrate deploy rebuild
       await restoreDatabase(preP1Dump, [], { databaseUrl: dstUrl })
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
-      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."MerchantCsDutyState"') IS NOT NULL`)).toBe('t')
+      await assertFullP1ObjectsIntact(dstUrlNoPass)
 
       // Atomic rollback on mid-tx error preserves target-DB P1 duty row canary
       await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dstUrlNoPass, '-c', `
-        INSERT INTO public."Merchant" ("userId", name, status, "commissionRate", "updatedAt")
-        SELECT id, 'P1CanaryShop', 'active', 0.1, NOW() FROM public."User" WHERE email = 'pre-p1-backup@test.local';
         INSERT INTO public."MerchantCsDutyState" ("merchantId", "userId", "dutyStatus", "statusUpdatedAt", "updatedByUserId", version, "updatedAt")
-        SELECT m.id, u.id, 'active', NOW(), u.id, 7, NOW()
-        FROM public."Merchant" m JOIN public."User" u ON u.id = m."userId"
-        WHERE m.name = 'P1CanaryShop';
+        VALUES (9101, 9001, 'active', NOW(), 9001, 7, NOW());
       `], { env: pgEnv })
       await expect(
         restoreDatabase(preP1Dump, [{

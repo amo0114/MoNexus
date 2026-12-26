@@ -73,7 +73,8 @@ export const merchantMarkReadSchema = z
   .object({
     lastReadMessageId: z.number().int().min(0),
     publicReceiptMessageId: z.number().int().positive().optional(),
-    publicReceiptEpoch: z.string().trim().min(1).max(64).optional(),
+    /** Raw un-trimmed public receipt epoch; empty or mismatched values still allow personal cursor update while rejecting public receipt in-tx. */
+    publicReceiptEpoch: z.string().max(128).optional(),
   })
   .strict()
   .refine(
@@ -143,6 +144,15 @@ export const merchantReplySchema = z
     takeover: strictMultipartBoolean(),
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.internal && data.takeover) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['takeover'],
+        message: '内部备注不支持强制接管，请使用公开回复进行接管',
+      })
+    }
+  })
 export const merchantAssignSchema = z.object({ assigneeUserId: z.number().int().positive().nullable() }).strict()
 export const staffInviteParamSchema = z.object({ inviteId: z.coerce.number().int().positive() })
 export const staffParamSchema = z.object({ staffId: z.coerce.number().int().positive() })

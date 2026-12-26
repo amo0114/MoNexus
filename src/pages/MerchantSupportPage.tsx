@@ -466,11 +466,19 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
-      const prevMerchantId = selfRef.current?.merchantId ?? null
+      const prevSelf = selfRef.current
+      const prevMerchantId = prevSelf?.merchantId ?? null
       const merchantChanged = prevMerchantId !== null && prevMerchantId !== next.merchantId
-      if (merchantChanged) {
-        // P0-01: same-session shop switch must synchronously invalidate all prior shop generations,
-        // clear cached lists/errors/unread/summaries, and close open drawers before rendering new shop.
+      const tenureChanged = prevSelf !== null && (prevSelf.dutyTenureKey ?? null) !== (next.dutyTenureKey ?? null)
+      const sharedReadRevoked =
+        prevSelf !== null
+        && prevSelf.memberRole !== 'owner'
+        && prevSelf.sharedReadEnabled === true
+        && next.sharedReadEnabled === false
+      if (merchantChanged || tenureChanged || sharedReadRevoked) {
+        // P0-01: shop switch, same-shop re-hire (tenure change), or owner disabling shared-read MUST
+        // synchronously invalidate all prior list/sheet generations and clear cached lists/unread/summaries
+        // so revoked bystander data never remains visible if a background refresh fails or arrives late.
         accessGenRef.current += 1
         listFilterGenRef.current += 1
         listRequestRef.current += 1
@@ -481,21 +489,23 @@ export default function MerchantSupportPage() {
         preSalesForegroundReqRef.current += 1
         preSalesCommittedSeqRef.current = 0
         setUnreadState(null)
-        setCsSummaryState(null)
         setDataState(null)
         setErrorState(null)
         setPreSalesDataState(null)
         setPreSalesErrorState(null)
-        setStaffOpen(false)
-        setLeaveOpen(false)
-        if (openNoRef.current || openPreSalesNoRef.current) {
-          setStaleSheetGuard({
-            merchantId: next.merchantId,
-            ticketNo: openNoRef.current,
-            preSalesNo: openPreSalesNoRef.current,
-          })
+        if (merchantChanged || tenureChanged) {
+          setCsSummaryState(null)
+          setStaffOpen(false)
+          setLeaveOpen(false)
+          if (openNoRef.current || openPreSalesNoRef.current) {
+            setStaleSheetGuard({
+              merchantId: next.merchantId,
+              ticketNo: openNoRef.current,
+              preSalesNo: openPreSalesNoRef.current,
+            })
+          }
+          clearOpenSheetsRef.current()
         }
-        clearOpenSheetsRef.current()
       }
       selfRef.current = next
       setSelfState((prev) => (
@@ -1110,7 +1120,7 @@ export default function MerchantSupportPage() {
       )}
 
       <ConversationSheet
-        key={`conv:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
+        key={`conv:${currentSessionKey ?? 'guest'}:${self.merchantId}:${self.dutyTenureKey ?? self.memberRole}`}
         self={self}
         ticketNo={effectiveOpenNo}
         accessGenRef={accessGenRef}
@@ -1121,7 +1131,7 @@ export default function MerchantSupportPage() {
         onAccessDenied={evictRevokedView}
       />
       <MerchantPreSalesSheet
-        key={`presales:${currentSessionKey ?? 'guest'}:${self.merchantId}`}
+        key={`presales:${currentSessionKey ?? 'guest'}:${self.merchantId}:${self.dutyTenureKey ?? self.memberRole}`}
         self={self}
         conversationNo={effectiveOpenPreSalesNo}
         accessGenRef={accessGenRef}
@@ -1162,12 +1172,14 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [ticketState, setTicketState] = useState<{
+    scope: string
     ticketNo: string
     sessionKey: string | null
     merchantId: number
     ticket: MemberTicket
   } | null>(null)
   const [errorState, setErrorState] = useState<{
+    scope: string
     ticketNo: string
     sessionKey: string | null
     merchantId: number
@@ -1198,10 +1210,36 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const lastReceiptConfigSeqRef = useRef(0)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
-  const activeScopeRef = useRef<string | null>(`${currentSessionKey ?? 'guest'}:${self.merchantId}:${ticketNo ?? ''}`)
+  const prevAuthRef = useRef({
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+  })
+  const policyRevocationGenRef = useRef(0)
+  const prevAuth = prevAuthRef.current
+  const authTightened =
+    prevAuth.merchantId !== self.merchantId
+    || prevAuth.dutyTenureKey !== (self.dutyTenureKey ?? null)
+    || prevAuth.memberRole !== self.memberRole
+    || (self.memberRole !== 'owner' && prevAuth.sharedReadEnabled && !self.sharedReadEnabled)
+  if (authTightened) {
+    policyRevocationGenRef.current += 1
+  }
+  prevAuthRef.current = {
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+  }
+  const policyRevocationGen = policyRevocationGenRef.current
+
+  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${policyRevocationGen}:${ticketNo ?? ''}`
+  const activeScopeRef = useRef<string | null>(sheetScope)
   const activeTicketNoRef = useRef<string | null>(ticketNo)
   const activeMerchantIdRef = useRef<number>(self.merchantId)
   const latestTicketSnapshotRef = useRef<{
+    scope: string
     ticketNo: string
     sessionKey: string | null
     merchantId: number
@@ -1211,7 +1249,6 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
-  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${ticketNo ?? ''}`
   if (activeScopeRef.current !== sheetScope || activeTicketNoRef.current !== ticketNo) {
     activeScopeRef.current = sheetScope
     activeTicketNoRef.current = ticketNo
@@ -1219,11 +1256,14 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     openGenRef.current += 1
     detailRequestRef.current += 1
     membersRequestRef.current += 1
+    accessEpochRef.current += 1
     membersLoadedScopeRef.current = null
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestTicketSnapshotRef.current = null
+    ticketRef.current = null
     lastReadSentRef.current = 0
+    replyIntent.current.reset()
   }
 
   useEffect(() => {
@@ -1238,14 +1278,16 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
 
   const ticket =
     ticketNo
-    && ticketState?.ticketNo === ticketNo
+    && ticketState?.scope === sheetScope
+    && ticketState.ticketNo === ticketNo
     && ticketState.sessionKey === currentSessionKey
     && ticketState.merchantId === self.merchantId
       ? ticketState.ticket
       : null
   const error =
     ticketNo
-    && errorState?.ticketNo === ticketNo
+    && errorState?.scope === sheetScope
+    && errorState.ticketNo === ticketNo
     && errorState.sessionKey === currentSessionKey
     && errorState.merchantId === self.merchantId
       ? errorState
@@ -1256,7 +1298,8 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       : []
   ticketRef.current =
     ticketNo
-    && latestTicketSnapshotRef.current?.ticketNo === ticketNo
+    && latestTicketSnapshotRef.current?.scope === sheetScope
+    && latestTicketSnapshotRef.current.ticketNo === ticketNo
     && latestTicketSnapshotRef.current.sessionKey === currentSessionKey
     && latestTicketSnapshotRef.current.merchantId === self.merchantId
       ? latestTicketSnapshotRef.current.ticket
@@ -1293,6 +1336,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     if (isClaimRequiredError(err)) {
       purgeConversationSheetCache()
       setErrorState({
+        scope: activeScopeRef.current ?? '',
         ticketNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
@@ -1310,6 +1354,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     if (status === 404) {
       purgeConversationSheetCache()
       setErrorState({
+        scope: activeScopeRef.current ?? '',
         ticketNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
@@ -1336,8 +1381,10 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
   ): MemberTicket => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
+    const reqScope = activeScopeRef.current ?? ''
     const syncBase =
       latestTicketSnapshotRef.current
+      && latestTicketSnapshotRef.current.scope === reqScope
       && latestTicketSnapshotRef.current.ticketNo === targetNo
       && latestTicketSnapshotRef.current.sessionKey === reqSessionKey
       && latestTicketSnapshotRef.current.merchantId === reqMerchantId
@@ -1360,6 +1407,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       lastReceiptConfigSeqRef.current = opts.seq
     }
     latestTicketSnapshotRef.current = {
+      scope: reqScope,
       ticketNo: targetNo,
       sessionKey: reqSessionKey,
       merchantId: reqMerchantId,
@@ -1369,6 +1417,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     setTicketState((prev) => {
       const samePrev =
         prev
+        && prev.scope === reqScope
         && prev.ticketNo === targetNo
         && prev.sessionKey === reqSessionKey
         && prev.merchantId === reqMerchantId
@@ -1381,6 +1430,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
         receiptSupersededByOrder,
       })
       return {
+        scope: reqScope,
         ticketNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
@@ -1471,8 +1521,8 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     const targetNo = currentTicket?.ticketNo ?? activeTicketNoRef.current
     if (!targetNo || !currentTicket) return 'ok' as const
     const currentAccess = resolveAfterSalesViewerAccess(selfRef.current, currentTicket, meIdRef.current)
-    if (!currentAccess.canEmitPublicReceipt) return 'ignored' as const
-    if (currentTicket.viewerAccess && !currentAccess.publicReceiptEpoch) return 'ignored' as const
+    // P1-02: require an explicit non-empty server `publicReceiptEpoch` before emitting public receipts.
+    if (!currentAccess.canEmitPublicReceipt || !currentAccess.publicReceiptEpoch) return 'ignored' as const
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
@@ -1525,19 +1575,18 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     }
   }, [accessGenRef, handleTerminalAccessError])
 
-  const hasServerAccess = Boolean(ticket?.viewerAccess)
   const canRunPublicReceiptDwell = Boolean(
     ticketNo
     && ticket
     && receiptEffectiveAtMs !== null
     && viewerAccess?.canEmitPublicReceipt
-    && (!hasServerAccess || Boolean(viewerAccess.publicReceiptEpoch)),
+    && viewerAccess.publicReceiptEpoch,
   )
 
   const { registerMessageElement } = useMerchantReadReceiptDwell({
     scopeKey:
-      ticket && ticketNo
-        ? `${currentSessionKey ?? 'guest'}:${self.merchantId}:support:${ticket.ticketNo}:${accessEpoch}:${viewerAccess?.publicReceiptEpoch ?? 'legacy'}`
+      ticket && ticketNo && viewerAccess?.publicReceiptEpoch
+        ? `${sheetScope}:support:${accessEpoch}:${viewerAccess.publicReceiptEpoch}`
         : null,
     enabled: canRunPublicReceiptDwell,
     blocked: occluded || takeoverPrompt !== null,
@@ -1639,6 +1688,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
       if (!background) {
         setErrorState({
+          scope: activeScopeRef.current ?? '',
           ticketNo: targetNo,
           sessionKey: reqSessionKey,
           merchantId: reqMerchantId,
@@ -1668,7 +1718,11 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestTicketSnapshotRef.current = null
+    ticketRef.current = null
+    setTicketState(null)
+    setErrorState(null)
     setMembersState(null)
+    setAccessEpoch(accessEpochRef.current)
     replyIntent.current.reset()
     setInternal(false)
     setCloseReason('')
@@ -1680,7 +1734,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       detailRequestRef.current += 1
       membersRequestRef.current += 1
     }
-  }, [loadDetail, currentSessionKey, self.merchantId])
+  }, [loadDetail, currentSessionKey, self.merchantId, policyRevocationGen])
 
   const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
 
@@ -1787,9 +1841,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
     const reqMerchantId = self.merchantId
-    const effectiveInternal = viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote
-      ? true
-      : internal
+    // P1-03: explicit owner takeover reply MUST preserve public-reply intent (`internal: false`)
+    // even if a background detail refresh already switched viewerAccess to `owner_supervision` (`internalOnlyMode`).
+    const effectiveInternal = takeover
+      ? false
+      : (viewerAccess && !viewerAccess.canReplyPublic && viewerAccess.canPostInternalNote
+        ? true
+        : internal)
     const ownsTarget = () =>
       mountedRef.current
       && accessGenRef.current === reqAccessGen
@@ -1816,6 +1874,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, occluded = false, onC
       if (ownsTarget()) {
         keptOpen = applyTicketMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq)
         if (keptOpen) {
+          if (takeover) setInternal(false)
           replyIntent.current.reset()
           scrollThreadToBottom()
         }

@@ -253,6 +253,10 @@ export function conflict(message: string) {
   return new HttpError(409, 'CONFLICT', message)
 }
 
+export function stateConflict(message: string) {
+  return new HttpError(409, 'STATE_CONFLICT', message)
+}
+
 export function mfaChallengeInvalid(message = 'MFA 验证请求无效或已过期') {
   return new HttpError(400, 'MFA_CHALLENGE_INVALID', message)
 }

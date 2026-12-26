@@ -161,6 +161,22 @@ export class InvalidationScheduler {
   }
 
   private dispatch(topic: InvalidationTopic): void {
+    // Multi-CS P1 (P0-03): authority/revocation invalidations MUST run every subscriber immediately
+    // even while an earlier async subscriber fetch is still pending, so cached revoked notifications
+    // are pruned synchronously across both the full page and the bell popover. Each subscriber guards
+    // its own async fetches with a monotonic sequence number.
+    if (topic === 'notifications.cs_access') {
+      const set = this.subscribers.get(topic)
+      if (!set) return
+      for (const cb of [...set]) {
+        try {
+          void Promise.resolve(cb()).catch(() => {})
+        } catch {
+          // isolate subscriber failures
+        }
+      }
+      return
+    }
     if (this.inflight.has(topic)) {
       this.dirty.add(topic)
       return

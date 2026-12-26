@@ -97,7 +97,32 @@ export function resolvePreSalesViewerAccess(
   detail: PreSalesMerchantDetail,
   currentUserId: number | null,
 ): ViewerAccess {
-  if (detail.viewerAccess) return detail.viewerAccess
+  if (detail.viewerAccess) {
+    // Defense-in-depth (P0-01): never trust a cached `shared_readonly` snapshot after `self.sharedReadEnabled` flipped off.
+    if (
+      self.memberRole !== 'owner'
+      && self.sharedReadEnabled === false
+      && detail.viewerAccess.mode === 'shared_readonly'
+    ) {
+      return {
+        mode: 'hidden',
+        sharedReadEnabled: false,
+        canReadFullText: false,
+        canReplyPublic: false,
+        canPostInternalNote: false,
+        canClaim: false,
+        canTakeover: false,
+        canRelease: false,
+        canAssign: false,
+        canResolve: false,
+        canClose: false,
+        canEscalate: false,
+        canEmitPublicReceipt: false,
+        publicReceiptEpoch: null,
+      }
+    }
+    return detail.viewerAccess
+  }
   const isOwner = self.memberRole === 'owner'
   const isActive = detail.status !== 'closed'
   const isActiveClaimant = Boolean(
@@ -134,7 +159,32 @@ export function resolveAfterSalesViewerAccess(
   ticket: MemberTicket,
   currentUserId: number | null,
 ): ViewerAccess {
-  if (ticket.viewerAccess) return ticket.viewerAccess
+  if (ticket.viewerAccess) {
+    // Defense-in-depth (P0-01): never trust a cached `shared_readonly` snapshot after `self.sharedReadEnabled` flipped off.
+    if (
+      self.memberRole !== 'owner'
+      && self.sharedReadEnabled === false
+      && ticket.viewerAccess.mode === 'shared_readonly'
+    ) {
+      return {
+        mode: 'hidden',
+        sharedReadEnabled: false,
+        canReadFullText: false,
+        canReplyPublic: false,
+        canPostInternalNote: false,
+        canClaim: false,
+        canTakeover: false,
+        canRelease: false,
+        canAssign: false,
+        canResolve: false,
+        canClose: false,
+        canEscalate: false,
+        canEmitPublicReceipt: false,
+        publicReceiptEpoch: null,
+      }
+    }
+    return ticket.viewerAccess
+  }
   const isOwner = self.memberRole === 'owner'
   const isActive = ticket.status === 'open' || ticket.status === 'waiting_requester'
   const notClosed = ticket.status !== 'closed'

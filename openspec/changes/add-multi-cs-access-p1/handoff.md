@@ -2,7 +2,7 @@
 
 - Spec / 契约: `openspec/changes/add-multi-cs-access-p1/`（`proposal.md`、`design.md`、`specs/*`、`tasks.md` — R6 获批版）
 - 方案评审线: `[多客服 P1+P2 方案线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3A20a654ed-945d-43b5-8176-0c4dd832df3a)`（R6 `APPROVE`）
-- 代码审查线: 即将创建固定单条 Astra 审查线（`多客服 P1+P2 审查线 (Astra)`）
+- 代码审查线: `[多客服 P1+P2 审查线 (Astra)](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af71e2e8a-bd9e-40a6-abe0-fdf9f994c376%3Adelegate-task%3Amulti-cs-p1-code-review-r1)`（R1 `REQUEST_CHANGES` → R1 全部 4 P0 + 8 P1 + 2 P2 + 1 P3 已闭环，待 R2 复审）
 - 写入负责人: gemini-4-neon (xhigh)（更新时间 2026-12-26）
 - 分支 / worktree: `feat/multi-cs-p1` / `/root/projects/worktrees/feat-multi-cs-p1`
 - Base: `origin/develop@49e4f931bd2c2712ffbb4de9e3db89e60a32fdae`
@@ -10,18 +10,25 @@
 
 ## 已完成（附证据）
 - **OpenSpec R6 终审通过**：Astra 方案线 R6 给出 `APPROVE`，独立 P1 售后 2D 可视区门禁确认另立独立 `fix/` PR。
-- **数据库 Schema、6 个迁移与 4 类归档备份兼容**：
-  - `server/prisma/schema.prisma` + 6 个迁移（`20261226150000_multi_cs_p1_schema`、`20261226150050_multi_cs_p1_backfill_and_validate` 及 4 条独立单语句 `CREATE INDEX CONCURRENTLY`）。
-  - `server/src/modules/portable-backups/service.ts` 注册 `MULTI_CS_P1_TABLES` 与独立 `MULTI_CS_P1_TARGET_ONLY_PREAMBLE`（清理全部 P1 触发器、3 枚函数 `cs_policy_audit_immutable()` / `cs_sync_presales_last_handled()` / `cs_sync_support_ticket_last_handled()` 与 6 条反向 FK），在 PG 16.15 完成 `pre-M1` / `M1` / `pre-P1` / `full P1` 四版本真实归档恢复验证。
-- **后端纯策略层、锁序、值班状态、共享开关与通知过滤**：
-  - 新增 `server/src/lib/csAccessPolicy.ts`、`server/src/modules/support/csDutyState.ts`、`server/src/modules/support/csTeamPolicy.ts`；扩展 `httpError.ts`、`csLocks.ts`、`merchantCustomerService/*`、`support/*`、`preSales/*`、`notifications/service.ts`。
-  - 全面落地 6 步判定序、`Slot 4.5` 与 `Slot 5 SH`、双任职期锚点（`assigneeStaffId` + `lastHandledStaffId`）、双代次 `publicReceiptEpoch`（含独立 `assignmentEpoch`）、`expectedTenureKey` + `expectedVersion` 双重 CAS、通用 `redacted_after_action` 安全回读及显式业务方向通知过滤。
-- **前端公共组件、撤权清缓存与移动/桌面双端改造**：
-  - 新增 `src/components/merchant/{merchantCsAccess.ts,MerchantCsDutyBar.tsx,MerchantCsReceptionBar.tsx,MerchantCsSharedReadControl.tsx}`；改造 `MerchantSupportPage.tsx`、`MerchantPreSalesSheet.tsx`、`useMerchantReadReceiptDwell.ts`、`NotificationRealtimeBridge.tsx`、`NotificationsPage.tsx`、`AnnouncementCenter.tsx`、`useNavBadgeSync.ts`、`notificationMerge.ts`。
-  - 零 Tailwind `var()` 透明度后缀；对齐 `e2e/paid-customer-service.spec.ts` 中 2 处模拟 `/api/merchant-support/*` 响应夹具。
+- **P1 初始实施（commit `5a912728`）**：完成数据库 Schema、6 个迁移、4 档可移植备份兼容、纯策略层 `csAccessPolicy.ts`、值班双重 CAS、共享开关与不可变审计、通知显式方向过滤、前端公共组件抽取与撤权清缓存。
+- **R1 审查闭环（全部 4 项 P0、8 项 P1、2 项 P2、1 项 P3）**：
+  - **P0-01**：`MerchantSupportPage` `loadSelf()` 在 `sharedReadRevoked || tenureChanged || merchantChanged` 时同步推进代次并清空列表/未读/汇总；`ConversationSheet` 与 `MerchantPreSalesSheet` 在渲染期同步递增 `policyRevocationGen` 刷新 `sheetScope`，立即卸载旧消息正文、附件 Blob URL 与草稿，`merchantCsAccess.ts` 二次兜底拒绝过期的 `shared_readonly` 快照；补齐后台 GET 失败、迟到 GET、迟到 mutation 与 `revokeObjectURL` 组件测试。
+  - **P0-02**：在 `csAccessPolicy.ts` 实现与 `evaluateLogicalPeriodGroup` 一一对应的 `isPreSalesPeriodGroupLogicallyClosed` 与 `buildPreSalesLogicallyClosedSql(dbNow)`，将售前逻辑到期纳入 `listMerchantPreSales`（分页/总数/视图过滤）、`getMerchantUnreadSummary`、`notifications/service.ts` SQL 及 `canReceiveSupportRealtimeNotification`（`RepeatableRead` 单快照），并补齐 `graceCloseCron` 未运行时的跨 5 入口后端集成测试。
+  - **P0-03**：`InvalidationScheduler` 对 `notifications.cs_access` 立即无阻塞派发全部订阅者（保留普通主题的 `inflight + dirty` 合并），经真实 `InvalidationScheduler` 回归测试验证。
+  - **P0-04**：`listForMember`、`listMerchantPreSales`、`getMerchantUnreadSummary` 全部进入事务持 Slot 1 SH + Slot 3.5 SH（`merchant-staff` + `Merchant`）+ 成员重验 + Slot 4 SH（`MerchantCsConfig`）线性化授权；通知 SQL 同语句联表核验 `MerchantStaff` + `MerchantCsConfig`，实时通知判定包入 `RepeatableRead` 单快照。
+  - **P1-01**：迁移 1a 三条既有表 epoch `CHECK` 改为 `NOT VALID`，移至迁移 1b `VALIDATE CONSTRAINT` 独立非阻塞校验（新分支未应用迁移，已通过 `check:migrations` 与 9 条 `convalidated=true` 校验）。
+  - **P1-02**：双通道 `markReadSchema` 保留原始未 `trim` 的 `publicReceiptEpoch`，事务内严格非空精确匹配；未传目标/空值/失配均仅推进个人游标并返回 `publicReceiptMessageId: null`；前端移除 `!hasServerAccess` 放行条件，要求显式服务端 `publicReceiptEpoch` 后才启动 dwell。
+  - **P1-03**：`ConversationSheet` 显式保留接管公开回复意图（`takeover ? false : ...`），服务端 Zod 与服务层双重拒绝 `internal: true && takeover: true`（400）。
+  - **P1-04**：`resolveAsMember` 严格执行 5d（非空公开附言撞他人认领 → `409 ALREADY_CLAIMED`）早于 5g（`canResolve` → `403 CONVERSATION_ACTION_FORBIDDEN`）；新增 `stateConflict()` 统一商家工作台状态冲突返回 `409 STATE_CONFLICT`。
+  - **P1-05**：`replyAsMember` 写事务内精确重放分支校验 `!access.canReadFullText → 404`（并在 pre-commit 异常回收上传对象），授权精确重放锁内序列化并通过 `discardUnrecorded` 回收重复上传对象；补齐上传后失权并发重放与对象计数断言。
+  - **P1-06**：使用真实 `hashtextextended('merchant-staff:<id>', 0)` + 独立 `pg.Client` 观测 `pg_locks`/`pg_blocking_pids`，分批 ≤3 路（防低核 CI 连接池饿死）完成售后+售前 10 个读/列表/未读入口正向阻塞屏障、`PUT /settings/shared-read` 反向阻塞屏障，及 `storage.getObjectStream` 暂停期间 Slot 3.5 EX 无锁证明。
+  - **P1-07**：修复 `markAsRead(userId, notifId)` 参数顺序并验证撤权前可正常已读；补齐 `removeStaff` 与买家 `/withdraw`、管理员 `close`、`closeStaleResolvedTickets` 双向 PG 行锁并发屏障（含 `pg_blocking_pids` 递归闭包观测 tuple 链式排队）；补齐 `active v1` 复聘、缺行 `v0` 复聘+自动认领保护、旧任职期无法释放新任职期会话，及 Slot 4.5 自动认领 vs 批量退出并发测试。
+  - **P1-08**：修正 `cs-m1-migrations-and-backup.test.ts` 中 4 条精确并发索引名，补齐全量 P1 v3 恢复、M1/pre-P1 恢复后迁移前清理校验、3 枚触发器绑定与 9 条 `convalidated=true` 约束断言，并构造迁移前已离任复聘业务数据验证 1b 回填将旧关闭工单 `assigneeStaffId` 置 `NULL` 而保留当前有效分派与认领。
+  - **P2-01 & P2-02**：修复 `AnnouncementCenter` 与 `NotificationsPage` 最新有效请求结束 loading 与权威刷新失败可重试提示；`appStore.refreshNotificationUnread({ force: true })` 在 `notifications.cs_access` 时作废在途旧计数并防止迟到响应回写。
+  - **P3-01**：对齐 `e2e/paid-customer-service.spec.ts` 4 处 `viewerAccess` 模拟为 `owner_handler`、`sharedReadEnabled: false`、真实 epoch 格式并加 `satisfies ViewerAccess` 类型约束。
 
 ## 待完成
-- 提交 `feat/multi-cs-p1` 本地代码并向固定 Astra 审查线发起独立代码审查，按发现循环修复至 `APPROVE`
+- 提交 R1 修复 commit，送固定 Astra 审查线 R2 复审至 `APPROVE`
 - 推送 `feat/multi-cs-p1`、创建 PR（base `develop`，创建时即带 `run-e2e` 标签）、逐项核对 CI 至 `CI OK`
 - 停下等待 Owner 批准合入 `develop`（不自行合并/发版/部署）
 
@@ -29,20 +36,20 @@
 1. **独立 P1（售后工单页 `aiDisclosureVersion` 缺 2D 可视区门禁）**：与 Astra 一致确认不纳入本 PR，另立小 `fix/` PR 同步修复 `SupportTicketPage.tsx` 与 `SupportNewPage.tsx`。
 2. **隐私政策法律文本（`privacy` v1.3）**：未改 `privacy` 版本与 AI 告知 v1.2 文案，已在店主开关处提供平台隐私/审计责任告知与二次确认；若后续需补充条款，另起 `privacy` v1.4 变更。
 
-## 验证记录
+## 验证记录（R1 修复后最新全量结果）
 | 命令 | 结果（exit code） | 说明 |
 |---|---|---|
-| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy` | 0 | PG 16.15 全量 173 个迁移部署通过 |
+| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy` | 0 | 全新空库 PG 16.15 全量 173 个迁移部署通过 |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | 后端 `tsc` + `check:build` 通过 |
 | `npm run build` | 0 | 前端 `tsc -b && vite build` 通过 |
-| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构测试、架构与 OpenAPI 检查、迁移安全检查全通过 |
-| `openspec validate add-multi-cs-access-p1 --strict` | 0 | OpenSpec 严格校验通过 |
-| `npm test` | 0 | 328/328 测试文件、2,982/2,982 用例全通过 |
-| 后端核心 8 套集成测试（含新增 `multi-cs-p1-access-and-duty.test.ts` 与 4 版本 `cs-m1-migrations-and-backup.test.ts`） | 0 | PG 16.15 全部通过（51/51 用例） |
-| 后端相邻 17 套集成测试（`support-*`、`notification-*`、`auth-session-retention-and-backup`、`cs-m1-review-fixes`、`cs-unified-inbox`、`customer-service-*`、`merchant-*`、`portable-restore-bootstrap-password`、`app-mount-order`、`openapi-contract`、`migration-safety`） | 0 | PG 16.15 全部通过 |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构测试、架构与 OpenAPI 检查、2/2 迁移安全测试与静态检查全通过 |
+| `openspec validate add-multi-cs-access-p1 --strict && git diff --check origin/develop` | 0 | OpenSpec 严格校验与空白检查通过 |
+| `npm test` | 0 | 328/328 前端测试文件、2,989/2,989 用例全通过（无并发争用） |
+| `cs-m1-migrations-and-backup.test.ts` | 0 | 4/4 通过（PG 16.15 4 档归档直恢/v3、3 函数/3 触发器/9 约束/4 索引、迁移前复聘 1b 回填与原子回滚） |
+| 12 套后端客服/工单/通知集成测试（`multi-cs-p1-access-and-duty`、`cs-read-receipts`、`pre-sales-conversations`、`support-merchant-conversations`、`cs-im-list-backend`、`cs-m1-review-fixes`、`cs-realtime-and-auth`、`cs-unified-inbox`、`support-after-sales-ai`、`support-tickets`、`notification-expiry`、`notification-remediation-concurrency`） | 0 | 12/12 文件、79/79 用例全通过 |
 
 ## 未运行 / 无法验证
 - 完整 Playwright E2E 套件（`paid-customer-service.spec.ts`、`support-merchant-conversations.spec.ts`、`notification-realtime.spec.ts` 等）与全量后端非客服域套件未在本地全部重跑，将随 PR 带 `run-e2e` 标签在 GitHub Actions CI 全量执行并逐项核对至 `CI OK`。
 
 ## 下一步
-- 提交 `feat/multi-cs-p1` 后启动固定 Astra 代码审查线进入 R1 独立代码审查。
+- 提交 R1 修复 commit，送固定 Astra 代码审查线 R2 复审。

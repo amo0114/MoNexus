@@ -1,3 +1,5 @@
+import { Prisma } from '@prisma/client'
+
 /**
  * Pure, module-dependency-free Multi-CS P1 access control policy (`server/src/lib/`).
  *
@@ -549,4 +551,106 @@ export function classifySupportNotificationDirection(
   if (MERCHANT_AFTER_SALES_SET.has(eventType)) return 'merchant_after_sales'
   if (MERCHANT_PRE_SALES_SET.has(eventType)) return 'merchant_pre_sales'
   return 'unknown_merchant'
+}
+
+const PRE_SALES_GRACE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+export type PreSalesPeriodGroupLogicalInput = {
+  status: string
+  serviceEndedAt: Date | null
+  graceCloseAt: Date | null
+}
+
+export type PreSalesEntitlementLogicalInput = {
+  planType: string
+  status: string
+  startsAt: Date
+  endsAt: Date
+  endedAt: Date | null
+  remainingReplies: number
+}
+
+/**
+ * Pure logical-expiry evaluator mirroring `customerServiceBilling/readEntitlement.ts`
+ * so `notifications` can determine pre-sales logical closure without importing billing modules (AG-05).
+ */
+export function isPreSalesPeriodGroupLogicallyClosed(
+  group: PreSalesPeriodGroupLogicalInput | null | undefined,
+  entitlements: readonly PreSalesEntitlementLogicalInput[],
+  dbNow: Date,
+): boolean {
+  if (!group || group.status === 'closed') return true
+  const nowMs = dbNow.getTime()
+  if (group.status === 'grace') {
+    const graceCloseAt = group.graceCloseAt
+      ?? (group.serviceEndedAt ? new Date(group.serviceEndedAt.getTime() + PRE_SALES_GRACE_WINDOW_MS) : null)
+    return graceCloseAt !== null && nowMs >= graceCloseAt.getTime()
+  }
+  const hasActiveEntitlement = entitlements.some((e) => {
+    if (e.planType === 'trial' && e.remainingReplies <= 0) return false
+    if (e.status === 'active') return e.endsAt.getTime() > nowMs
+    if (e.status === 'scheduled') return e.startsAt.getTime() <= nowMs && e.endsAt.getTime() > nowMs
+    return false
+  })
+  if (hasActiveEntitlement) return false
+  let anchor: Date | null = null
+  for (const e of entitlements) {
+    const candidate = e.endedAt && e.endedAt.getTime() < e.endsAt.getTime() ? e.endedAt : e.endsAt
+    if (!anchor || candidate.getTime() > anchor.getTime()) {
+      anchor = candidate
+    }
+  }
+  const effectiveServiceEndedAt = anchor ?? dbNow
+  const effectiveGraceCloseAt = new Date(effectiveServiceEndedAt.getTime() + PRE_SALES_GRACE_WINDOW_MS)
+  return nowMs >= effectiveGraceCloseAt.getTime()
+}
+
+/**
+ * SQL predicate evaluating whether alias `c` (`"PreSalesConversation"`) is logically closed at `dbNow`,
+ * matching `evaluateLogicalPeriodGroup` & `isPreSalesPeriodGroupLogicallyClosed` 1-to-1.
+ */
+export function buildPreSalesLogicallyClosedSql(dbNow: Date): Prisma.Sql {
+  return Prisma.sql`(
+    c."status" = 'closed'
+    OR NOT EXISTS (
+      SELECT 1
+      FROM "CustomerServicePeriodGroup" pg
+      WHERE pg."id" = c."servicePeriodGroupId"
+        AND pg."status" <> 'closed'
+        AND (
+          (
+            pg."status" = 'grace'
+            AND (
+              COALESCE(pg."graceCloseAt", pg."serviceEndedAt" + INTERVAL '7 days') IS NULL
+              OR COALESCE(pg."graceCloseAt", pg."serviceEndedAt" + INTERVAL '7 days') > ${dbNow}
+            )
+          )
+          OR (
+            pg."status" = 'active'
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM "CustomerServiceEntitlement" e
+                WHERE e."periodGroupId" = pg."id"
+                  AND (
+                    (e."status" = 'active' AND e."endsAt" > ${dbNow})
+                    OR (e."status" = 'scheduled' AND e."startsAt" <= ${dbNow} AND e."endsAt" > ${dbNow})
+                  )
+                  AND (e."planType" <> 'trial' OR e."remainingReplies" > 0)
+              )
+              OR (
+                SELECT MAX(LEAST(e."endsAt", COALESCE(e."endedAt", e."endsAt")))
+                FROM "CustomerServiceEntitlement" e
+                WHERE e."periodGroupId" = pg."id"
+              ) IS NULL
+              OR (
+                SELECT MAX(LEAST(e."endsAt", COALESCE(e."endedAt", e."endsAt")))
+                FROM "CustomerServiceEntitlement" e
+                WHERE e."periodGroupId" = pg."id"
+              ) + INTERVAL '7 days' > ${dbNow}
+            )
+          )
+        )
+    )
+  )`
 }

@@ -118,7 +118,7 @@ ALTER TABLE "PreSalesConversation"
     ADD COLUMN "claimEpoch" INTEGER NOT NULL DEFAULT 0;
 
 ALTER TABLE "PreSalesConversation"
-    ADD CONSTRAINT "PreSalesConversation_claimEpoch_check" CHECK ("claimEpoch" >= 0),
+    ADD CONSTRAINT "PreSalesConversation_claimEpoch_check" CHECK ("claimEpoch" >= 0) NOT VALID,
     ADD CONSTRAINT "PreSalesConversation_lastHandledByUserId_fkey"
         FOREIGN KEY ("lastHandledByUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE NOT VALID,
     ADD CONSTRAINT "PreSalesConversation_lastHandledStaffId_fkey"
@@ -191,8 +191,8 @@ ALTER TABLE "SupportTicket"
     ADD COLUMN "claimEpoch" INTEGER NOT NULL DEFAULT 0;
 
 ALTER TABLE "SupportTicket"
-    ADD CONSTRAINT "SupportTicket_claimEpoch_check" CHECK ("claimEpoch" >= 0),
-    ADD CONSTRAINT "SupportTicket_assignmentEpoch_check" CHECK ("assignmentEpoch" >= 0),
+    ADD CONSTRAINT "SupportTicket_claimEpoch_check" CHECK ("claimEpoch" >= 0) NOT VALID,
+    ADD CONSTRAINT "SupportTicket_assignmentEpoch_check" CHECK ("assignmentEpoch" >= 0) NOT VALID,
     ADD CONSTRAINT "SupportTicket_lastHandledByUserId_fkey"
         FOREIGN KEY ("lastHandledByUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE NOT VALID,
     ADD CONSTRAINT "SupportTicket_lastHandledStaffId_fkey"

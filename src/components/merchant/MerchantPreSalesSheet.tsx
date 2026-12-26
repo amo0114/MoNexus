@@ -182,12 +182,14 @@ export default function MerchantPreSalesSheet({
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [detailState, setDetailState] = useState<{
+    scope: string
     conversationNo: string
     sessionKey: string | null
     merchantId: number
     detail: PreSalesMerchantDetail
   } | null>(null)
   const [errorState, setErrorState] = useState<{
+    scope: string
     conversationNo: string
     sessionKey: string | null
     merchantId: number
@@ -209,10 +211,36 @@ export default function MerchantPreSalesSheet({
   const lastReceiptConfigSeqRef = useRef(0)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
-  const activeScopeRef = useRef<string | null>(`${currentSessionKey ?? 'guest'}:${self.merchantId}:${conversationNo ?? ''}`)
+  const prevAuthRef = useRef({
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+  })
+  const policyRevocationGenRef = useRef(0)
+  const prevAuth = prevAuthRef.current
+  const authTightened =
+    prevAuth.merchantId !== self.merchantId
+    || prevAuth.dutyTenureKey !== (self.dutyTenureKey ?? null)
+    || prevAuth.memberRole !== self.memberRole
+    || (self.memberRole !== 'owner' && prevAuth.sharedReadEnabled && !self.sharedReadEnabled)
+  if (authTightened) {
+    policyRevocationGenRef.current += 1
+  }
+  prevAuthRef.current = {
+    merchantId: self.merchantId,
+    dutyTenureKey: self.dutyTenureKey ?? null,
+    memberRole: self.memberRole,
+    sharedReadEnabled: Boolean(self.sharedReadEnabled),
+  }
+  const policyRevocationGen = policyRevocationGenRef.current
+
+  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${policyRevocationGen}:${conversationNo ?? ''}`
+  const activeScopeRef = useRef<string | null>(sheetScope)
   const activeNoRef = useRef<string | null>(conversationNo)
   const activeMerchantIdRef = useRef<number>(self.merchantId)
   const latestDetailSnapshotRef = useRef<{
+    scope: string
     conversationNo: string
     sessionKey: string | null
     merchantId: number
@@ -222,17 +250,19 @@ export default function MerchantPreSalesSheet({
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
-  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${conversationNo ?? ''}`
   if (activeScopeRef.current !== sheetScope || activeNoRef.current !== conversationNo) {
     activeScopeRef.current = sheetScope
     activeNoRef.current = conversationNo
     activeMerchantIdRef.current = self.merchantId
     openGenRef.current += 1
     detailReqRef.current += 1
+    accessEpochRef.current += 1
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestDetailSnapshotRef.current = null
+    detailRef.current = null
     lastReadSentRef.current = 0
+    replyIntentRef.current.reset()
   }
 
   useEffect(() => {
@@ -246,21 +276,24 @@ export default function MerchantPreSalesSheet({
 
   const detail =
     conversationNo
-    && detailState?.conversationNo === conversationNo
+    && detailState?.scope === sheetScope
+    && detailState.conversationNo === conversationNo
     && detailState.sessionKey === currentSessionKey
     && detailState.merchantId === self.merchantId
       ? detailState.detail
       : null
   const error =
     conversationNo
-    && errorState?.conversationNo === conversationNo
+    && errorState?.scope === sheetScope
+    && errorState.conversationNo === conversationNo
     && errorState.sessionKey === currentSessionKey
     && errorState.merchantId === self.merchantId
       ? errorState
       : null
   detailRef.current =
     conversationNo
-    && latestDetailSnapshotRef.current?.conversationNo === conversationNo
+    && latestDetailSnapshotRef.current?.scope === sheetScope
+    && latestDetailSnapshotRef.current.conversationNo === conversationNo
     && latestDetailSnapshotRef.current.sessionKey === currentSessionKey
     && latestDetailSnapshotRef.current.merchantId === self.merchantId
       ? latestDetailSnapshotRef.current.detail
@@ -295,6 +328,7 @@ export default function MerchantPreSalesSheet({
     if (isClaimRequiredError(err)) {
       purgeConversationSheetCache()
       setErrorState({
+        scope: activeScopeRef.current ?? '',
         conversationNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
@@ -312,6 +346,7 @@ export default function MerchantPreSalesSheet({
     if (status === 404) {
       purgeConversationSheetCache()
       setErrorState({
+        scope: activeScopeRef.current ?? '',
         conversationNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
@@ -338,8 +373,10 @@ export default function MerchantPreSalesSheet({
   ): PreSalesMerchantDetail => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
+    const reqScope = activeScopeRef.current ?? ''
     const syncBase =
       latestDetailSnapshotRef.current
+      && latestDetailSnapshotRef.current.scope === reqScope
       && latestDetailSnapshotRef.current.conversationNo === targetNo
       && latestDetailSnapshotRef.current.sessionKey === reqSessionKey
       && latestDetailSnapshotRef.current.merchantId === reqMerchantId
@@ -362,6 +399,7 @@ export default function MerchantPreSalesSheet({
       lastReceiptConfigSeqRef.current = opts.seq
     }
     latestDetailSnapshotRef.current = {
+      scope: reqScope,
       conversationNo: targetNo,
       sessionKey: reqSessionKey,
       merchantId: reqMerchantId,
@@ -371,6 +409,7 @@ export default function MerchantPreSalesSheet({
     setDetailState((prev) => {
       const samePrev =
         prev
+        && prev.scope === reqScope
         && prev.conversationNo === targetNo
         && prev.sessionKey === reqSessionKey
         && prev.merchantId === reqMerchantId
@@ -383,6 +422,7 @@ export default function MerchantPreSalesSheet({
         receiptSupersededByOrder,
       })
       return {
+        scope: reqScope,
         conversationNo: targetNo,
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
@@ -465,8 +505,8 @@ export default function MerchantPreSalesSheet({
     const targetNo = currentDetail?.conversationNo ?? activeNoRef.current
     if (!targetNo || !currentDetail) return 'ok' as const
     const currentAccess = resolvePreSalesViewerAccess(selfRef.current, currentDetail, meIdRef.current)
-    if (!currentAccess.canEmitPublicReceipt) return 'ignored' as const
-    if (currentDetail.viewerAccess && !currentAccess.publicReceiptEpoch) return 'ignored' as const
+    // P1-02: require an explicit non-empty server `publicReceiptEpoch` before emitting public receipts.
+    if (!currentAccess.canEmitPublicReceipt || !currentAccess.publicReceiptEpoch) return 'ignored' as const
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
@@ -519,19 +559,18 @@ export default function MerchantPreSalesSheet({
     }
   }, [accessGenRef, handleTerminalAccessError])
 
-  const hasServerAccess = Boolean(detail?.viewerAccess)
   const canRunPublicReceiptDwell = Boolean(
     conversationNo
     && detail
     && receiptEffectiveAtMs !== null
     && viewerAccess?.canEmitPublicReceipt
-    && (!hasServerAccess || Boolean(viewerAccess.publicReceiptEpoch)),
+    && viewerAccess.publicReceiptEpoch,
   )
 
   const { registerMessageElement } = useMerchantReadReceiptDwell({
     scopeKey:
-      detail && conversationNo
-        ? `${currentSessionKey ?? 'guest'}:${self.merchantId}:presales:${detail.conversationNo}:${accessEpoch}:${viewerAccess?.publicReceiptEpoch ?? 'legacy'}`
+      detail && conversationNo && viewerAccess?.publicReceiptEpoch
+        ? `${sheetScope}:presales:${accessEpoch}:${viewerAccess.publicReceiptEpoch}`
         : null,
     enabled: canRunPublicReceiptDwell,
     blocked: occluded || takeoverPrompt !== null || closeOpen,
@@ -602,6 +641,7 @@ export default function MerchantPreSalesSheet({
       if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
       if (!background) {
         setErrorState({
+          scope: activeScopeRef.current ?? '',
           conversationNo: targetNo,
           sessionKey: reqSessionKey,
           merchantId: reqMerchantId,
@@ -617,7 +657,11 @@ export default function MerchantPreSalesSheet({
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     latestDetailSnapshotRef.current = null
+    detailRef.current = null
     replyIntentRef.current.reset()
+    setDetailState(null)
+    setErrorState(null)
+    setAccessEpoch(accessEpochRef.current)
     setBody('')
     setBusy(false)
     setSending(false)
@@ -628,7 +672,7 @@ export default function MerchantPreSalesSheet({
       openGenRef.current += 1
       detailReqRef.current += 1
     }
-  }, [loadDetail, currentSessionKey, self.merchantId])
+  }, [loadDetail, currentSessionKey, self.merchantId, policyRevocationGen])
 
   const handleSync = useCallback(() => {
     if (!activeNoRef.current) return

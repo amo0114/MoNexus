@@ -307,4 +307,32 @@ describe('NotificationsPage loading, error and append recovery', () => {
     expect(await screen.findByTestId('notification-item-3')).toBeInTheDocument()
     expect(screen.getByTestId('notification-item-2')).toBeInTheDocument()
   })
+
+  it('P2-01: terminates loading and surfaces retryable error state when authoritative cs_access refresh supersedes initial load and fails', async () => {
+    let resolveInitial!: (value: unknown) => void
+    mocks.getNotifications
+      .mockReturnValueOnce(new Promise((r) => { resolveInitial = r }))
+      .mockRejectedValueOnce(new Error('upstream unavailable'))
+
+    render(<MemoryRouter><NotificationsPage /></MemoryRouter>)
+
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications.cs_access')?.()
+    })
+
+    // Must NOT stay in permanent loading skeleton; retryable failure state must appear
+    expect(await screen.findByText('消息加载失败')).toBeInTheDocument()
+    expect(screen.getByTestId('admin-error-retry')).toBeInTheDocument()
+    expect(mocks.refreshNotificationUnread).toHaveBeenCalledWith({ force: true })
+
+    // Late resolution of superseded initial load MUST be ignored
+    await act(async () => {
+      resolveInitial({
+        notifications: [makeNotification(555, { category: 'support', title: '迟到首次加载失权通知' })],
+        nextCursor: null,
+        hasMore: false,
+      })
+    })
+    expect(screen.queryByTestId('notification-item-555')).not.toBeInTheDocument()
+  })
 })

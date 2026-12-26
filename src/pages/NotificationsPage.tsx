@@ -178,7 +178,7 @@ export default function NotificationsPage() {
   // authoritatively without union-merging revoked notifications back into state.
   const reloadAuthoritativeSupportAccess = useCallback(async () => {
     const requestedFilter = filterRef.current
-    void refreshNotificationUnread()
+    void refreshNotificationUnread({ force: true })
     if (requestedFilter !== 'all' && requestedFilter !== 'support') {
       return
     }
@@ -206,10 +206,25 @@ export default function NotificationsPage() {
       hasPaginationBoundaryRef.current = true
       setLoadError(null)
       setLoading(false)
-    } catch {
-      // Cached support rows stay pruned until the next successful refresh so revoked items never linger.
+    } catch (err) {
+      // Cached support rows stay pruned so revoked items never linger; always end loading
+      // and surface retryable failure state if the latest authoritative refresh fails (P2-01).
+      if (
+        mountedRef.current
+        && request === backgroundRequestRef.current
+        && filterRef.current === requestedFilter
+        && itemsFilterRef.current === requestedFilter
+      ) {
+        const disabled = (err as { response?: { status?: number } })?.response?.status === 404
+        setLoading(false)
+        if (!hasPaginationBoundaryRef.current) {
+          setLoadError(disabled ? 'disabled' : 'failed')
+        } else {
+          showToast(getApiErrorMessage(err, '同步最新消息失败，请稍后重试'), 'error')
+        }
+      }
     }
-  }, [refreshNotificationUnread])
+  }, [refreshNotificationUnread, showToast])
 
   const handleAllVisibleInvalidation = useCallback(() => {
     const activeFilter = filterRef.current

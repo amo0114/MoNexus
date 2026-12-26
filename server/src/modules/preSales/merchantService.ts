@@ -23,13 +23,13 @@ import {
 } from '../../lib/csLocks.js'
 import {
   alreadyClaimed,
-  conflict,
   conversationActionForbidden,
   conversationClaimRequired,
   conversationTakeoverForbidden,
   dutyStatusNotActive,
   HttpError,
   notFound,
+  stateConflict,
 } from '../../lib/httpError.js'
 import { csPreSalesEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
@@ -86,6 +86,7 @@ function memberPreSalesWhere(
 function preSalesDiscoverableWhere(
   member: Pick<MerchantMember, 'merchantId' | 'userId' | 'memberRole' | 'staffId'>,
   sharedReadEnabled: boolean,
+  logicallyClosedGroupIds: readonly number[],
 ): Prisma.PreSalesConversationWhereInput {
   const base = memberPreSalesWhere(member)
   if (member.memberRole === 'owner' || sharedReadEnabled) {
@@ -95,12 +96,20 @@ function preSalesDiscoverableWhere(
     { receptionStatus: 'human_active', claimedByUserId: member.userId },
     {
       status: { in: ['open', 'grace'] },
+      ...(logicallyClosedGroupIds.length > 0
+        ? { servicePeriodGroupId: { notIn: [...logicallyClosedGroupIds] } }
+        : {}),
       OR: [{ receptionStatus: { not: 'human_active' } }, { claimedByUserId: null }],
     },
   ]
   if (member.staffId !== null) {
     staffBranches.push({
-      status: 'closed',
+      OR: [
+        { status: 'closed' },
+        ...(logicallyClosedGroupIds.length > 0
+          ? [{ servicePeriodGroupId: { in: [...logicallyClosedGroupIds] } }]
+          : []),
+      ],
       lastHandledByUserId: member.userId,
       lastHandledStaffId: member.staffId,
     })
@@ -113,57 +122,84 @@ export async function listMerchantPreSales(
   query: z.infer<typeof merchantListQuerySchema>,
 ) {
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
-  const [dbNow, csConfig] = await Promise.all([
-    readDbClockTimestamp(prisma),
-    readMerchantCsConfig(prisma, member.merchantId),
-  ])
+  return prisma.$transaction(async (tx) => {
+    // Linearize list authorization against concurrent revokeStaff and updateSharedRead (Slot 3.5 EX).
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    const [dbNow, csConfig, candidateGroups] = await Promise.all([
+      readDbClockTimestamp(tx),
+      readMerchantCsConfig(tx, member.merchantId, { lockShare: true }),
+      tx.customerServicePeriodGroup.findMany({
+        where: { merchantId: actor.merchantId },
+        select: { id: true },
+      }),
+    ])
 
-  const viewWhere: Record<typeof query.view, Prisma.PreSalesConversationWhereInput> = {
-    active: { status: { in: ['open', 'grace'] } },
-    waiting_human: { status: { in: ['open', 'grace'] }, receptionStatus: 'waiting_human' },
-    mine: { status: { in: ['open', 'grace'] }, receptionStatus: 'human_active', claimedByUserId: member.userId },
-    closed: { status: 'closed' },
-    all: {},
-  }
-  const where: Prisma.PreSalesConversationWhereInput = {
-    AND: [preSalesDiscoverableWhere(member, csConfig.staffSharedReadEnabled), viewWhere[query.view]],
-  }
+    const allLogicalStates = await readPeriodGroupLogicalStatesBatch(
+      tx,
+      candidateGroups.map((g) => g.id),
+      dbNow,
+    )
+    const logicallyClosedGroupIds = [...allLogicalStates.entries()]
+      .filter(([, state]) => state.logicalStatus === 'closed')
+      .map(([groupId]) => groupId)
 
-  const [rows, total] = await Promise.all([
-    prisma.preSalesConversation.findMany({
-      where,
-      include: PRE_SALES_CONVERSATION_INCLUDE,
-      orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-    prisma.preSalesConversation.count({ where }),
-  ])
+    const notLogicallyClosedWhere: Prisma.PreSalesConversationWhereInput = logicallyClosedGroupIds.length > 0
+      ? { servicePeriodGroupId: { notIn: logicallyClosedGroupIds } }
+      : {}
+    const logicallyClosedWhere: Prisma.PreSalesConversationWhereInput = logicallyClosedGroupIds.length > 0
+      ? { OR: [{ status: 'closed' }, { servicePeriodGroupId: { in: logicallyClosedGroupIds } }] }
+      : { status: 'closed' }
 
-  const [logicalStates, unreadMap] = await Promise.all([
-    readPeriodGroupLogicalStatesBatch(prisma, rows.map((r) => r.servicePeriodGroupId), dbNow),
-    countPreSalesUnreadByConversationIds(prisma, member.userId, 'merchant', rows.map((r) => r.id)),
-  ])
+    const viewWhere: Record<typeof query.view, Prisma.PreSalesConversationWhereInput> = {
+      active: { status: { in: ['open', 'grace'] }, ...notLogicallyClosedWhere },
+      waiting_human: { status: { in: ['open', 'grace'] }, ...notLogicallyClosedWhere, receptionStatus: 'waiting_human' },
+      mine: { status: { in: ['open', 'grace'] }, ...notLogicallyClosedWhere, receptionStatus: 'human_active', claimedByUserId: actor.userId },
+      closed: logicallyClosedWhere,
+      all: {},
+    }
+    const where: Prisma.PreSalesConversationWhereInput = {
+      AND: [
+        preSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled, logicallyClosedGroupIds),
+        viewWhere[query.view],
+      ],
+    }
 
-  return {
-    items: rows.map((conv) => {
-      const logical = logicalStates.get(conv.servicePeriodGroupId)
-      const access = evaluatePreSalesAccess(member, conv, {
-        sharedReadEnabled: csConfig.staffSharedReadEnabled,
-        logicalClosed: logical?.logicalStatus === 'closed',
-      })
-      return serializeMerchantListItem(
-        conv,
-        logical,
-        csConfig.serviceHoursText,
-        unreadMap.get(conv.id) ?? 0,
-        access.viewerAccess,
-      )
-    }),
-    total,
-    page,
-    pageSize,
-  }
+    const [rows, total] = await Promise.all([
+      tx.preSalesConversation.findMany({
+        where,
+        include: PRE_SALES_CONVERSATION_INCLUDE,
+        orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      tx.preSalesConversation.count({ where }),
+    ])
+
+    const unreadMap = await countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', rows.map((r) => r.id))
+
+    return {
+      items: rows.map((conv) => {
+        const logical = allLogicalStates.get(conv.servicePeriodGroupId)
+        const access = evaluatePreSalesAccess(actor, conv, {
+          sharedReadEnabled: csConfig.staffSharedReadEnabled,
+          logicalClosed: !logical || logical.logicalStatus === 'closed',
+        })
+        return serializeMerchantListItem(
+          conv,
+          logical,
+          csConfig.serviceHoursText,
+          unreadMap.get(conv.id) ?? 0,
+          access.viewerAccess,
+        )
+      }),
+      total,
+      page,
+      pageSize,
+    }
+  })
 }
 
 async function serializePreSalesDetailInTx(
@@ -335,7 +371,7 @@ export async function claimPreSalesConversation(
 
     // Step 5b: status check (including logically closed grace period)
     if (logicalClosed) {
-      throw conflict('该售前会话已关闭，不能认领')
+      throw stateConflict('该售前会话已关闭，不能认领')
     }
 
     // Step 5c: takeover authorization
@@ -448,7 +484,7 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
       throw new HttpError(409, 'STATE_CONFLICT', '该售前会话当前未被认领，无需释放')
     }
     if (logicalClosed) {
-      throw conflict('该售前会话已关闭，无法释放接待')
+      throw stateConflict('该售前会话已关闭，无法释放接待')
     }
     if (conv.receptionStatus !== 'human_active') {
       throw new HttpError(409, 'STATE_CONFLICT', '该售前会话当前未被认领，无需释放')
@@ -560,7 +596,7 @@ export async function replyAsMerchantPreSales(
       if (raced) throw idempotencyReused()
       // Step 5b: status check
       if (logicalClosed) {
-        throw conflict('该售前会话已关闭，无法继续回复')
+        throw stateConflict('该售前会话已关闭，无法继续回复')
       }
       // Step 5c: takeover authorization
       if (takeover && !canForceTakeover(actor)) {
@@ -700,7 +736,7 @@ export async function closeAsMerchantPreSales(member: MerchantMember, conversati
       throw conversationActionForbidden('只有当前接待客服或店主可以关闭售前会话')
     }
     if (!logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
-      throw conflict('该售前会话已因服务期收尾结束关闭')
+      throw stateConflict('该售前会话已因服务期收尾结束关闭')
     }
     if (!access.isActiveClaimant && !access.isOwner) {
       throw conversationActionForbidden('只有当前接待客服或店主可以关闭售前会话')
@@ -850,7 +886,8 @@ export async function markMerchantPreSalesRead(
           publicReceiptMessageId = null
         }
       } else {
-        publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'pre_sales', conv.id)
+        // When caller did not request a public receipt update, return null rather than echoing historical watermark.
+        publicReceiptMessageId = null
       }
     }
 
