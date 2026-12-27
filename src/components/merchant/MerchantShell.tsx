@@ -16,14 +16,16 @@ import {
   Store,
 } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
+import { useAppStore } from '../../stores/appStore'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
-import { canReadMerchantOperations, canReadMerchantReviews, isMerchantReadOnly } from '../../auth/merchantAccess'
+import { canReadMerchantOperations, canReadMerchantReviews, hasMerchantSupportEntry, isMerchantReadOnly } from '../../auth/merchantAccess'
+import { getMerchantSupportBadgeInfo, MERCHANT_SUPPORT_ENTRY_LABEL } from '../support/SupportEntryLinks'
 import {
   DEFAULT_TICKET_RETURN,
   isBuyerSupportEntryRoute,
   prepareSupportReturnStateForPush,
 } from '../../utils/supportReturnNavigation'
-import PanelNav, { type PanelNavGroup } from '../navigation/PanelNav'
+import PanelNav, { type PanelNavGroup, type PanelNavPresentation } from '../navigation/PanelNav'
 import PanelShell from '../navigation/PanelShell'
 import MerchantReadOnlyBanner from './MerchantReadOnlyBanner'
 
@@ -57,7 +59,7 @@ export const MERCHANT_TABS: MerchantTab[] = [
   { key: 'orders', label: '订单管理', Icon: ShoppingBag },
   { key: 'operations', label: '经营数据', Icon: BarChart3, path: '/merchant/dashboard' },
   { key: 'promotions', label: '推广中心', Icon: Megaphone, path: '/merchant/promotions' },
-  { key: 'conversations', label: '订单会话', Icon: MessagesSquare, path: '/merchant-support' },
+  { key: 'conversations', label: MERCHANT_SUPPORT_ENTRY_LABEL, Icon: MessagesSquare, path: '/merchant-support' },
   { key: 'customerService', label: '付费客服', Icon: Sparkles, path: '/merchant/customer-service' },
   { key: 'reviews', label: '评价管理', Icon: MessageSquareText, path: '/merchant/reviews' },
   { key: 'support', label: '联系平台', Icon: Headset, path: '/support/new?as=merchant' },
@@ -98,7 +100,7 @@ export const MERCHANT_NAV_GROUPS: PanelNavGroup<MerchantTabKey>[] = [
 /** Router state key used to open a /merchant panel from another merchant route. */
 export const MERCHANT_TAB_STATE = 'merchantTab'
 
-const HISTORICAL_TABS = new Set<MerchantTabKey>(['orders', 'reviews', 'settlements', 'profile', 'conversations', 'customerService', 'support'])
+const HISTORICAL_TABS = new Set<MerchantTabKey>(['orders', 'reviews', 'settlements', 'profile', 'customerService', 'support'])
 
 export function isHistoricalMerchantTab(tab: MerchantTabKey) {
   return HISTORICAL_TABS.has(tab)
@@ -108,19 +110,24 @@ export function MerchantNav({
   activeKey,
   onSelect,
   willNavigateAway,
+  navPresentation = 'sidebar',
 }: {
   activeKey: MerchantTabKey | null
   onSelect: (tab: MerchantTab) => void
   /** Marks items that trigger a route change so cross-route focus handoff survives async unmount/mount. */
   willNavigateAway?: (key: MerchantTabKey) => boolean
+  navPresentation?: PanelNavPresentation
 }) {
   const user = useAuthStore((s) => s.user)
+  const merchantSummary = useAppStore((s) => s.merchantSupportSummary)
+  const conversationsBadge = getMerchantSupportBadgeInfo(merchantSummary).count
 
   const isTabAvailable = useCallback(
     (key: MerchantTabKey) => {
       if (key === 'operations' || key === 'workbench') return canReadMerchantOperations(user)
       if (key === 'dashboard') return !user || canReadMerchantOperations(user)
       if (key === 'reviews') return canReadMerchantReviews(user)
+      if (key === 'conversations') return hasMerchantSupportEntry(user)
       return !isMerchantReadOnly(user) || isHistoricalMerchantTab(key)
     },
     [user],
@@ -140,10 +147,12 @@ export function MerchantNav({
       activeItem={activeKey}
       onSelect={handleSelect}
       isItemAvailable={isTabAvailable}
+      badges={conversationsBadge > 0 ? { conversations: conversationsBadge } : undefined}
       breadcrumbRoot="商家中心"
       fallbackLabel="选择面板"
       testIdPrefix="merchant"
       desktopBreakpoint="lg"
+      navPresentation={navPresentation}
       collapsibleGroups={false}
       sidebarWidthClassName="w-56 xl:w-60"
       sidebarSurface="card"
@@ -181,11 +190,14 @@ function isActiveMerchantSupportTab(
 export default function MerchantShell({
   active,
   onSelectLocalTab,
+  navPresentation = 'sidebar',
   children,
 }: {
   active: MerchantTabKey | null
   /** Optional handler for local /merchant panel switching without route navigation. */
   onSelectLocalTab?: (key: MerchantTabKey) => void
+  /** 'drawer' hides the desktop 240px sidebar so full-screen workbenches (e.g. /merchant-support) use 100% width. */
+  navPresentation?: PanelNavPresentation
   children: ReactNode
 }) {
   const navigate = useNavigate()
@@ -234,9 +246,10 @@ export default function MerchantShell({
   return (
     <PanelShell
       desktopBreakpoint="lg"
-      nav={<MerchantNav activeKey={active} onSelect={handleSelect} willNavigateAway={willNavigateAway} />}
+      navPresentation={navPresentation}
+      nav={<MerchantNav activeKey={active} onSelect={handleSelect} willNavigateAway={willNavigateAway} navPresentation={navPresentation} />}
       banner={<MerchantReadOnlyBanner />}
-      contentClassName="flex-1 min-w-0"
+      contentClassName={navPresentation === 'drawer' ? 'flex-1 min-w-0 min-h-0 flex flex-col' : 'flex-1 min-w-0'}
     >
       {children}
     </PanelShell>

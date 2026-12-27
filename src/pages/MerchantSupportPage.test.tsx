@@ -1092,7 +1092,8 @@ describe('MerchantSupportPage', () => {
     )
 
     expect(await screen.findByText('SHOP1-SECRET-BUYER')).toBeInTheDocument()
-    expect(await screen.findByText('SHOP1-TICKET-BODY')).toBeInTheDocument()
+    const shop1Sheet = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(shop1Sheet).findByText('SHOP1-TICKET-BODY')).toBeInTheDocument()
     expect(await screen.findByRole('option', { name: 'SHOP1-MEMBER' })).toBeInTheDocument()
     expect(within(screen.getByTestId('merchant-channel-after-sales')).getByText('5')).toBeInTheDocument()
     expect(within(screen.getByTestId('merchant-channel-pre-sales')).getByText('7')).toBeInTheDocument()

@@ -408,7 +408,7 @@ export default function PreSalesPage() {
                 data-testid="presales-all-messages-link"
               >
                 <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>全部客服消息</span>
+                <span>全部我的咨询</span>
               </Link>
             )}
             {showContextDrawerToggle && (

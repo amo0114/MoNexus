@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type {
   ConversationListSummary,
+  MerchantPreSalesLastMessagePreview,
   PreSalesLastMessagePreview,
 } from '../../lib/conversationListSummaries.js'
 import type { PeerReadReceipt } from '../../lib/conversationReadState.js'
@@ -168,6 +169,7 @@ export function serializeMerchantListItem(
   serviceHoursText: string | null,
   unreadCount: number,
   viewerAccess?: ViewerAccess,
+  lastMessage?: MerchantPreSalesLastMessagePreview | null,
 ) {
   const { effectiveStatus, effectiveGraceCloseAt } = resolveEffectiveStatus(conv, logicalState)
   return {
@@ -195,6 +197,7 @@ export function serializeMerchantListItem(
     lastActivityAt: conv.lastActivityAt,
     createdAt: conv.createdAt,
     ...(viewerAccess !== undefined ? { viewerAccess } : {}),
+    ...(lastMessage !== undefined ? { lastMessage } : {}),
   }
 }
 

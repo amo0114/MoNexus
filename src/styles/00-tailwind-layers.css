@@ -142,7 +142,7 @@ select.input.appearance-none {
 }
 
 .input::placeholder {
-  color: var(--color-text-muted);
+  color: var(--color-chat-muted);
 }
 
 .input:focus {

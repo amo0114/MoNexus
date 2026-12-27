@@ -179,7 +179,7 @@ it('shows the server staff blocker, and checks again only when requested', async
     }],
   }).mockResolvedValue(eligibility)
   renderPage()
-  expect(await screen.findByRole('link', { name: '前往客服工作台' })).toHaveAttribute('href', '/merchant-support')
+  expect(await screen.findByRole('link', { name: '前往商家接待台' })).toHaveAttribute('href', '/merchant-support')
   expect(screen.queryByLabelText(/商家名称/)).toBeNull()
   expect(applyMerchant).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: '重新检查资格' }))

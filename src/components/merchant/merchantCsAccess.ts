@@ -21,7 +21,7 @@ export const CS_DUTY_STATUS_LABELS: Record<CsDutyStatus, string> = {
 export const CS_DUTY_STATUS_TONES: Record<CsDutyStatus, string> = {
   active: 'bg-[var(--color-success-bg)] text-[var(--color-success-text)] border-[color-mix(in_srgb,var(--color-success)_30%,transparent)]',
   paused: 'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)] border-[color-mix(in_srgb,var(--color-warning)_30%,transparent)]',
-  offline: 'bg-[var(--color-surface)] text-[var(--color-text-muted)] border-[var(--color-border)]',
+  offline: 'bg-[var(--color-surface)] text-[var(--color-chat-muted)] border-[var(--color-border)]',
 }
 
 export const VIEWER_ACCESS_MODE_LABELS: Record<ViewerAccessMode, string> = {

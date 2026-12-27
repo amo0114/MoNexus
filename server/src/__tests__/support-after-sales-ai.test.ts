@@ -830,10 +830,16 @@ describe('support after-sales AI extensions (M1 Task 3.3)', () => {
     })
 
     const staffMerchantSummary = await api.get('/api/merchant-support/unread-summary').set(staff.h).expect(200)
-    expect(staffMerchantSummary.body).toEqual({
+    expect(staffMerchantSummary.body).toMatchObject({
+      merchantId: merchant.id,
       preSalesUnread: 1, // buyer's pre-sales message
       afterSalesUnread: 4, // 2 buyer + 1 admin public + 1 owner merchant_internal
       totalUnread: 5,
+      preSalesWaitingHuman: 0,
+      afterSalesWaitingHuman: 0,
+      totalWaitingHuman: 0,
     })
+    expect(typeof staffMerchantSummary.body.dutyTenureKey).toBe('string')
+    expect(staffMerchantSummary.body.dutyTenureKey).toMatch(new RegExp(`^m:${merchant.id}:staff:`))
   })
 })

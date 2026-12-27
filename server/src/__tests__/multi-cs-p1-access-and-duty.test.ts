@@ -486,7 +486,15 @@ describe('Multi-CS P1 access control, D1 switch, dual tenure anchors & duty CAS'
 
       const unreadRes = await unreadP
       expect(unreadRes.status).toBe(200)
-      expect(unreadRes.body).toEqual({ preSalesUnread: 0, afterSalesUnread: 0, totalUnread: 0 })
+      expect(unreadRes.body).toMatchObject({
+        merchantId: merchant.id,
+        preSalesUnread: 0,
+        afterSalesUnread: 0,
+        totalUnread: 0,
+        preSalesWaitingHuman: 0,
+        afterSalesWaitingHuman: 0,
+        totalWaitingHuman: 0,
+      })
 
       // Direction B (Reverse barrier): holder holds Slot 3.5 SH (in-flight read) -> `PUT /settings/shared-read`
       // MUST genuinely block waiting for ExclusiveLock on holderPid until holder commits!

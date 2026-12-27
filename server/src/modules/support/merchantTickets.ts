@@ -1,4 +1,8 @@
 import { Prisma } from '@prisma/client'
+import {
+  loadSupportMerchantListPageAtomic,
+  type MerchantSupportLastMessagePreview,
+} from '../../lib/conversationListSummaries.js'
 import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
 import {
   canForceTakeover,
@@ -123,7 +127,13 @@ export function afterSalesDiscoverableWhere(
   return { AND: [base, { OR: staffBranches }] }
 }
 
-function serializeItem(t: Row, now = new Date(), unreadCount?: number, viewerAccess?: ViewerAccess) {
+function serializeItem(
+  t: Row,
+  now = new Date(),
+  unreadCount?: number,
+  viewerAccess?: ViewerAccess,
+  lastMessage?: MerchantSupportLastMessagePreview | null,
+) {
   return {
     ticketNo: t.ticketNo,
     category: t.category,
@@ -147,6 +157,7 @@ function serializeItem(t: Row, now = new Date(), unreadCount?: number, viewerAcc
     closedAt: t.closedAt,
     ...(unreadCount !== undefined ? { unreadCount } : {}),
     ...(viewerAccess !== undefined ? { viewerAccess } : {}),
+    ...(lastMessage !== undefined ? { lastMessage } : {}),
   }
 }
 
@@ -159,42 +170,72 @@ export async function listForMember(member: MerchantMember, query: z.infer<typeo
     await lockMerchantRowShared(tx, member.merchantId)
     const actor = await assertActiveMerchantMemberReadInTx(tx, member)
     const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
-    const discoverable = afterSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled)
-    const views: Record<typeof query.view, Prisma.SupportTicketWhereInput> = {
-      active: { status: { not: 'closed' } },
-      waiting_human: { status: { in: ['open', 'waiting_requester'] }, receptionStatus: 'waiting_human' },
-      claimed_by_me: { status: { not: 'closed' }, receptionStatus: 'human_active', claimedByUserId: actor.userId },
-      mine: {
-        status: { not: 'closed' },
-        assigneeUserId: actor.userId,
-        ...(actor.memberRole === 'staff' && actor.staffId !== null ? { assigneeStaffId: actor.staffId } : {}),
-      },
-      unassigned: { status: { not: 'closed' }, assigneeUserId: null },
-      escalated: { status: { not: 'closed' }, escalatedAt: { not: null } },
-      closed: { status: 'closed' },
-      all: {},
-    }
-    const where = { AND: [discoverable, views[query.view]] }
-    const [items, total, dbNow] = await Promise.all([
-      tx.supportTicket.findMany({
-        where,
-        include: INCLUDE,
-        orderBy: query.view === 'closed' || query.view === 'all'
-          ? [{ lastActivityAt: 'desc' }, { id: 'desc' }]
-          : [{ firstResponseDueAt: 'asc' }, { id: 'asc' }],
-        skip: (page - 1) * pageSize,
-        take: pageSize,
+    // F4 + P0-04: single-statement MVCC atomic snapshot for discoverability, view filter,
+    // exact cross-page total, pagination, live auth + claim/assignee/timestamps, and LATERAL preview.
+    const [atomicPage, dbNow] = await Promise.all([
+      loadSupportMerchantListPageAtomic(tx, {
+        actor,
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+        view: query.view,
+        page,
+        pageSize,
       }),
-      tx.supportTicket.count({ where }),
       readDbClockTimestamp(tx),
     ])
-    const unreadMap = await countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', items.map((t) => t.id))
+    const itemIds = atomicPage.rows.map((row) => row.id)
+    const [hydratedRows, unreadMap] = itemIds.length > 0
+      ? await Promise.all([
+          tx.supportTicket.findMany({
+            where: { id: { in: itemIds } },
+            include: INCLUDE,
+          }),
+          countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', itemIds),
+        ])
+      : [[], new Map<number, number>()]
+    const hydratedById = new Map(hydratedRows.map((row) => [row.id, row]))
+    const serializedItems: ReturnType<typeof serializeItem>[] = []
+    for (const entry of atomicPage.rows) {
+      const hydrated = hydratedById.get(entry.id)
+      if (!hydrated) continue
+      const { liveAuth } = entry
+      const liveRow: Row = {
+        ...hydrated,
+        status: liveAuth.status,
+        receptionStatus: liveAuth.receptionStatus,
+        claimedByUserId: liveAuth.claimedByUserId,
+        claimedBy: liveAuth.claimedByUserId !== null
+          ? { id: liveAuth.claimedByUserId, nickname: liveAuth.claimedByNickname }
+          : null,
+        claimedAt: liveAuth.claimedAt,
+        claimExpiresAt: liveAuth.claimExpiresAt,
+        assigneeUserId: liveAuth.assigneeUserId,
+        assigneeStaffId: liveAuth.assigneeStaffId,
+        assignee: liveAuth.assigneeUserId !== null
+          ? { id: liveAuth.assigneeUserId, nickname: liveAuth.assigneeNickname }
+          : null,
+        assignmentEpoch: liveAuth.assignmentEpoch,
+        lastHandledByUserId: liveAuth.lastHandledByUserId,
+        lastHandledStaffId: liveAuth.lastHandledStaffId,
+        claimEpoch: liveAuth.claimEpoch,
+        escalatedAt: liveAuth.escalatedAt,
+        firstRespondedAt: liveAuth.firstRespondedAt,
+        lastActivityAt: liveAuth.lastActivityAt,
+        resolvedAt: liveAuth.resolvedAt,
+        closedAt: liveAuth.closedAt,
+      }
+      const liveAccess = evaluateAfterSalesAccess(actor, liveRow, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
+      if (!liveAccess.canDiscover) continue
+      const lastMessage =
+        liveAccess.viewerAccess.canReadFullText && entry.authorized
+          ? entry.lastMessage
+          : null
+      serializedItems.push(
+        serializeItem(liveRow, dbNow, unreadMap.get(entry.id) ?? 0, liveAccess.viewerAccess, lastMessage),
+      )
+    }
     return {
-      items: items.map((t) => {
-        const access = evaluateAfterSalesAccess(actor, t, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
-        return serializeItem(t, dbNow, unreadMap.get(t.id) ?? 0, access.viewerAccess)
-      }),
-      total,
+      items: serializedItems,
+      total: atomicPage.total,
       page,
       pageSize,
     }

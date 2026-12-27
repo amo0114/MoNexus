@@ -1,4 +1,6 @@
 import { createContext, useContext } from 'react'
+import type { UnifiedInboxItem } from '../../types/support'
+import type { ThreadPreviewOverlay, ThreadPreviewProjectionUpdate } from './threadPreviewOverlay'
 
 export interface WorkspaceAccessRevocation {
   id: number
@@ -8,6 +10,25 @@ export interface WorkspaceAccessRevocation {
   status?: number
   message: string
 }
+
+/**
+ * Watermark emitted by the left inbox rail whenever a valid, non-revoked server snapshot
+ * observes the currently active thread row, allowing the detail pane to pull incremental
+ * updates immediately when list updates arrive first (never loops on `unreadCount`).
+ */
+export interface ActiveRowWatermark {
+  sessionKey: string | null
+  routePath: string
+  lastMessageId: number | null
+  lastVisibleActivityAt: string
+  status: string
+  receptionStatus: string
+  readByCounterparty: boolean | null
+  snapshotStartSeq: number
+}
+
+export type BuyerPreviewOverlay = ThreadPreviewOverlay<NonNullable<UnifiedInboxItem['lastMessage']>>
+export type BuyerPreviewProjectionUpdate = ThreadPreviewProjectionUpdate<NonNullable<UnifiedInboxItem['lastMessage']>>
 
 /**
  * Compares two workspace thread route paths after stripping trailing slashes and
@@ -28,6 +49,15 @@ export function matchesWorkspaceRoutePath(
   }
 }
 
+export function normalizeWorkspaceRouteKey(routePath: string): string {
+  const trimmed = routePath.length > 1 ? routePath.replace(/\/+$/, '') : routePath
+  try {
+    return decodeURIComponent(trimmed)
+  } catch {
+    return trimmed
+  }
+}
+
 export interface SupportWorkspaceContextValue {
   /** True when mounted inside the desktop multi-column SupportWorkspaceLayout (`>=1024px`). */
   inDesktopWorkspace: boolean
@@ -39,6 +69,22 @@ export interface SupportWorkspaceContextValue {
   workspaceRevocation: WorkspaceAccessRevocation | null
   /** Monotonic counter incremented ONLY when a previously active workspace revocation explicitly recovers in the same session. */
   inboxRecoverySeq: number
+  /** Latest verified list-row watermark matching `activeRoutePath` (list -> detail immediate sync bridge). */
+  activeRowWatermark: ActiveRowWatermark | null
+  /** Display-only per-route preview overlays published by detail panes (detail -> list single-source projection). */
+  previewOverlays: Readonly<Record<string, BuyerPreviewOverlay>>
+  /** Allocates a strictly monotonic sequence shared between inbox snapshots and detail/mutation commits. */
+  allocateSyncSeq: () => number
+  /** Publishes an observed server list watermark for the currently active thread row. */
+  notifyActiveRowObserved: (watermark: ActiveRowWatermark) => void
+  /** Publishes a display-only 3-domain preview projection for `routePath` (never mutates inbox items/cursors). */
+  publishThreadProjection: (
+    routePath: string,
+    sessionKey: string | null,
+    update: BuyerPreviewProjectionUpdate,
+  ) => void
+  /** Clears any display-only preview overlay for `routePath`. */
+  clearThreadProjection: (routePath: string, sessionKey: string | null) => void
   /** Synchronous session-scoped check for active workspace-level revocation (blocks same-tick/in-flight detail commits & `/read`). */
   isWorkspaceRevokedForSession: (sessionKey: string | null) => boolean
   /** Triggers a single-flight background refresh of the mounted left inbox rail after thread read/reply/status changes. */
@@ -60,12 +106,21 @@ export interface SupportWorkspaceContextValue {
   retryWorkspaceInbox: () => void
 }
 
+let fallbackSyncSeq = 0
+const EMPTY_OVERLAYS: Readonly<Record<string, BuyerPreviewOverlay>> = {}
+
 const DEFAULT_WORKSPACE_CONTEXT: SupportWorkspaceContextValue = {
   inDesktopWorkspace: false,
   isWideDesktop: false,
   activeRoutePath: null,
   workspaceRevocation: null,
   inboxRecoverySeq: 0,
+  activeRowWatermark: null,
+  previewOverlays: EMPTY_OVERLAYS,
+  allocateSyncSeq: () => ++fallbackSyncSeq,
+  notifyActiveRowObserved: () => {},
+  publishThreadProjection: () => {},
+  clearThreadProjection: () => {},
   isWorkspaceRevokedForSession: () => false,
   notifyThreadMutated: () => {},
   notifyThreadAccessRevoked: () => {},

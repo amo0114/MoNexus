@@ -72,6 +72,32 @@ export const EVENT_INVALIDATION_MATRIX: Record<string, { topics: InvalidationTop
   'order.dispute_escalated_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'warning' } },
   'order.dispute_escalated_merchant': { topics: ['notifications', 'merchant.orders', 'merchant.stats'], toast: { level: 'warning' } },
   'order.provision_delayed_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'warning' } },
+  // Support ticket / after-sales realtime invalidation (15 events; silent — synced on the same CS bus as cs.sync).
+  // Note: merchant-initiated platform tickets (`support.replied_requester` / `support.resolved_requester`) are viewed in
+  // the requester inbox (`/support`), so they invalidate `cs.buyer`.
+  'support.replied_requester': { topics: ['notifications', 'cs.buyer'], toast: { level: null } },
+  'support.resolved_requester': { topics: ['notifications', 'cs.buyer'], toast: { level: null } },
+  'support.merchant_replied_requester': { topics: ['notifications', 'cs.buyer'], toast: { level: null } },
+  'support.escalated_requester': { topics: ['notifications', 'cs.buyer'], toast: { level: null } },
+  'support.ai_replied_requester': { topics: ['notifications', 'cs.buyer'], toast: { level: null } },
+  'support.conversation_created_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.requester_replied_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.platform_replied_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.assigned_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.escalated_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.ai_handoff_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.buyer_handoff_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.claim_timeout_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'support.requester_replied_admin': { topics: ['notifications', 'cs.admin'], toast: { level: null } },
+  'support.assigned_admin': { topics: ['notifications', 'cs.admin'], toast: { level: null } },
+  // Pre-sales realtime invalidation (7 events; silent — synced on the same CS bus as cs.sync).
+  'presales.merchant_replied_buyer': { topics: ['notifications', 'cs.buyer'], toast: { level: null } },
+  'presales.ai_replied_buyer': { topics: ['notifications', 'cs.buyer'], toast: { level: null } },
+  'presales.created_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'presales.buyer_replied_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'presales.ai_handoff_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'presales.buyer_handoff_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
+  'presales.claim_timeout_merchant': { topics: ['notifications', 'cs.merchant'], toast: { level: null } },
 }
 
 /** Unknown events only invalidate notifications and never toast (NRT-022). */
@@ -131,7 +157,14 @@ export class InvalidationScheduler {
   private readonly timers = new Map<InvalidationTopic, ReturnType<typeof setTimeout>>()
   private readonly inflight = new Map<InvalidationTopic, number>()
   private readonly dirty = new Set<InvalidationTopic>()
+  private readonly lastDispatchSeq = new Map<InvalidationTopic, number>()
+  private dispatchSeq = 0
   private epoch = 0
+
+  /** Monotonic sequence of the most recent dispatch execution for `topic` (used to dedupe same-event fan-out). */
+  getTopicDispatchSeq(topic: InvalidationTopic): number {
+    return this.lastDispatchSeq.get(topic) ?? 0
+  }
 
   subscribe(topic: InvalidationTopic, cb: Subscriber): () => void {
     let set = this.subscribers.get(topic)
@@ -166,6 +199,7 @@ export class InvalidationScheduler {
     // are pruned synchronously across both the full page and the bell popover. Each subscriber guards
     // its own async fetches with a monotonic sequence number.
     if (topic === 'notifications.cs_access') {
+      this.lastDispatchSeq.set(topic, ++this.dispatchSeq)
       const set = this.subscribers.get(topic)
       if (!set) return
       for (const cb of [...set]) {
@@ -187,6 +221,7 @@ export class InvalidationScheduler {
   }
 
   private async run(topic: InvalidationTopic, epoch: number): Promise<void> {
+    this.lastDispatchSeq.set(topic, ++this.dispatchSeq)
     const set = this.subscribers.get(topic)
     const pending = set ? [...set].map((cb) => {
       try { return Promise.resolve(cb()) } catch (error) { return Promise.reject(error) }
@@ -210,6 +245,7 @@ export class InvalidationScheduler {
     this.timers.clear()
     this.inflight.clear()
     this.dirty.clear()
+    this.lastDispatchSeq.clear()
   }
 
   get pendingTimers(): number {

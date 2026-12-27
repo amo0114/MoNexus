@@ -16,7 +16,7 @@ export default function CountBadge({
     <span
       aria-hidden="true"
       data-testid={testId}
-      className={`min-w-4 h-4 px-1 rounded-full bg-[var(--color-danger)] text-[10px] leading-4 font-bold text-white text-center ring-2 ring-[var(--color-surface)] ${className}`}
+      className={`min-w-4 h-4 px-1 rounded-full bg-[var(--color-danger-badge-bg)] text-[10px] leading-4 font-bold text-[var(--color-danger-badge-text)] text-center ring-2 ring-[var(--color-surface)] ${className}`}
     >
       {label}
     </span>
