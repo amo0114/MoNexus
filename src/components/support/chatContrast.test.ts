@@ -206,8 +206,9 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
     expect(CHAT_SECONDARY_ACTION_BUTTON_CLASS).toContain('hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))]')
     expect(CHAT_SECONDARY_ACTION_BUTTON_CLASS).toContain('hover:text-[var(--color-chat-action)]')
 
-    // Guard against regressing ProductContextCard / PreSalesChatPanel buttons back to global .btn-primary/.btn-secondary
-    // whose light/soft resting or hover tokens fall below 4.5:1 for 12px-14px chat actions (P1-02).
+    // Guard against regressing ProductContextCard / Merchant Workbench / ReplyComposer / SupportEntryLinks
+    // back to low-contrast global tokens (`.btn-primary`, `.btn-tonal`, `text-[var(--color-text-muted)]`,
+    // `text-[var(--color-primary)]`, `text-[var(--color-danger)]`) whose light/soft pairs fall below 4.5:1 (P1-07).
     const productCardSource = fs.readFileSync(
       path.join(ROOT_DIR, 'src/components/support/ProductContextCard.tsx'),
       'utf8',
@@ -215,6 +216,32 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
     expect(productCardSource).not.toMatch(/\bbtn-primary\b|\bbtn-secondary\b/)
     expect(productCardSource).toContain('CHAT_PRIMARY_ACTION_BUTTON_CLASS')
     expect(productCardSource).toContain('CHAT_SECONDARY_ACTION_BUTTON_CLASS')
+
+    const guardedWorkbenchFiles = [
+      'src/pages/MerchantSupportPage.tsx',
+      'src/components/merchant/MerchantAfterSalesPane.tsx',
+      'src/components/merchant/MerchantPreSalesSheet.tsx',
+      'src/components/merchant/MerchantCsDutyBar.tsx',
+      'src/components/merchant/MerchantCsTeamPresenceStrip.tsx',
+      'src/components/merchant/MerchantCsReceptionBar.tsx',
+      'src/components/support/ReplyComposer.tsx',
+      'src/components/support/SupportEntryLinks.tsx',
+    ]
+    for (const relPath of guardedWorkbenchFiles) {
+      const src = fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8')
+      expect(src, `${relPath} must not use low-contrast text-[var(--color-text-muted)]`).not.toMatch(
+        /text-\[var\(--color-text-muted\)\]/,
+      )
+      expect(src, `${relPath} must not use low-contrast .btn-primary or .btn-tonal`).not.toMatch(
+        /\bbtn-primary\b|\bbtn-tonal\b/,
+      )
+      expect(src, `${relPath} must not use low-contrast text-[var(--color-primary)]`).not.toMatch(
+        /text-\[var\(--color-primary\)\]/,
+      )
+      expect(src, `${relPath} must not use low-contrast text-[var(--color-danger)]`).not.toMatch(
+        /text-\[var\(--color-danger\)\]/,
+      )
+    }
 
     const extraPairs: Array<{ label: string; fg: string; bg: string }> = [
       { label: 'chat primary button resting (send / switch product)', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg)' },
@@ -231,17 +258,25 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
       { label: 'disclosure full action link', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_8%,var(--color-surface))' },
       { label: 'disclosure full sensitive warning', fg: 'var(--color-warning-text)', bg: 'color-mix(in_srgb,var(--color-primary)_8%,var(--color-surface))' },
       { label: 'product switch event points', fg: 'var(--color-points)', bg: 'color-mix(in_srgb,var(--color-surface)_90%,var(--color-background))' },
-      // Merchant workbench & shared SupportEntryLinks 4-theme WCAG AA pairs
+      // Merchant workbench, ReplyComposer, DutyBar, PresenceStrip & SupportEntryLinks 4-theme WCAG AA pairs (P1-07)
+      { label: 'chat muted metadata on surface (header / composer / staff)', fg: 'var(--color-chat-muted)', bg: 'var(--color-surface)' },
+      { label: 'chat muted metadata on background (context rail / cards)', fg: 'var(--color-chat-muted)', bg: 'var(--color-background)' },
+      { label: 'chat muted metadata on bystander tint', fg: 'var(--color-chat-muted)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
       { label: 'merchant entry pill inactive', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
       { label: 'merchant entry pill hover', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))' },
       { label: 'merchant entry pill active', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg)' },
       { label: 'merchant workbench cross-channel waiting alert', fg: 'var(--color-warning-text)', bg: 'var(--color-warning-bg)' },
       { label: 'merchant workbench unread/danger badge', fg: 'var(--color-danger-text)', bg: 'var(--color-danger-bg)' },
+      { label: 'merchant workbench danger text on surface', fg: 'var(--color-danger-text)', bg: 'var(--color-surface)' },
+      { label: 'merchant workbench danger text on background', fg: 'var(--color-danger-text)', bg: 'var(--color-background)' },
       { label: 'merchant workbench claimable cue on surface', fg: 'var(--color-chat-action)', bg: 'var(--color-surface)' },
       { label: 'merchant workbench claimable cue on selected row', fg: 'var(--color-chat-action)', bg: 'var(--color-primary-tint)' },
+      { label: 'merchant workbench shared-read / standby badge', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
       { label: 'merchant workbench context points on background', fg: 'var(--color-points)', bg: 'var(--color-background)' },
       { label: 'merchant workbench SLA overdue on surface', fg: 'var(--color-danger-text)', bg: 'var(--color-surface)' },
       { label: 'merchant workbench SLA overdue on background', fg: 'var(--color-danger-text)', bg: 'var(--color-background)' },
+      { label: 'merchant workbench resolve tonal button resting', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
+      { label: 'merchant workbench resolve tonal button hover', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))' },
     ]
 
     for (const [groupName, map] of [

@@ -1,4 +1,5 @@
 import { AlertTriangle, MonitorSmartphone, Radio, WifiOff } from 'lucide-react'
+import { CHAT_MUTED_TEXT_CLASS } from '../support/chatStyles'
 import type {
   CsPresenceState,
   MerchantShopPresenceView,
@@ -22,11 +23,11 @@ export const CS_PRESENCE_STATE_TONES: Record<CsPresenceState, string> = {
   paused:
     'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)] border-[color-mix(in_srgb,var(--color-warning)_30%,transparent)]',
   standby:
-    'bg-[var(--color-primary-tint)] text-[var(--color-primary)] border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)]',
+    'bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] text-[var(--color-chat-action)] border-[color-mix(in_srgb,var(--color-primary)_28%,transparent)]',
   offline:
-    'bg-[var(--color-surface)] text-[var(--color-text-muted)] border-[var(--color-border)]',
+    'bg-[var(--color-surface)] text-[var(--color-chat-muted)] border-[var(--color-border)]',
   unknown:
-    'bg-[var(--color-surface)] text-[var(--color-text-muted)] border-[var(--color-border)]',
+    'bg-[var(--color-surface)] text-[var(--color-chat-muted)] border-[var(--color-border)]',
 }
 
 const PRESENCE_DOT_TONES: Record<CsPresenceState, string> = {
@@ -51,9 +52,9 @@ const SHOP_STATUS_TONES: Record<ShopCsStatusValue, string> = {
   human_away:
     'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)] border-[color-mix(in_srgb,var(--color-warning)_30%,transparent)]',
   human_offline:
-    'bg-[var(--color-surface)] text-[var(--color-text-muted)] border-[var(--color-border)]',
+    'bg-[var(--color-surface)] text-[var(--color-chat-muted)] border-[var(--color-border)]',
   unknown:
-    'bg-[var(--color-surface)] text-[var(--color-text-muted)] border-[var(--color-border)]',
+    'bg-[var(--color-surface)] text-[var(--color-chat-muted)] border-[var(--color-border)]',
 }
 
 export function MerchantMemberPresenceBadge({
@@ -105,14 +106,14 @@ export default function MerchantCsTeamPresenceStrip({
 
   return (
     <div
-      className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs flex flex-col gap-2"
+      className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs flex flex-col gap-1.5"
       data-testid="merchant-cs-team-presence-strip"
       data-presence-mode={shopPresence?.presenceMode ?? 'unavailable'}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-text)]">
-            <Radio className="w-3.5 h-3.5 text-[var(--color-primary)]" aria-hidden="true" />
+            <Radio className="w-3.5 h-3.5 text-[var(--color-chat-action)]" aria-hidden="true" />
             店铺实时在线状态：
           </span>
           {shopPresence && (
@@ -125,7 +126,7 @@ export default function MerchantCsTeamPresenceStrip({
             </span>
           )}
           {shopPresence?.presenceMode === 'redis' && (
-            <span className="text-[var(--color-text-muted)]" data-testid="merchant-cs-presence-summary">
+            <span className={CHAT_MUTED_TEXT_CLASS} data-testid="merchant-cs-presence-summary">
               在线接待 {shopPresence.summary.onlineActiveCount ?? 0} 人 · 暂离挂起 {shopPresence.summary.onlinePausedCount ?? 0} 人 · 已连线 {shopPresence.summary.connectedCount ?? 0}/{shopPresence.summary.totalMembers} 人
               {(shopPresence.summary.disconnectedActiveCount ?? 0) > 0 && (
                 <> · 值班中（离线） {shopPresence.summary.disconnectedActiveCount} 人</>
@@ -134,7 +135,7 @@ export default function MerchantCsTeamPresenceStrip({
           )}
           {shopPresence?.presenceMode === 'redis' && (shopPresence.self.activeLeaseCount ?? 0) > 0 && (
             <span
-              className="inline-flex items-center gap-1 text-[var(--color-text-muted)]"
+              className={`inline-flex items-center gap-1 ${CHAT_MUTED_TEXT_CLASS}`}
               data-testid="merchant-cs-self-lease-count"
             >
               <MonitorSmartphone className="w-3.5 h-3.5" aria-hidden="true" />
@@ -143,10 +144,10 @@ export default function MerchantCsTeamPresenceStrip({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {shopPresence?.presenceMode === 'disabled' && (
             <span
-              className="inline-flex items-center gap-1 text-[var(--color-text-muted)]"
+              className={`inline-flex items-center gap-1 ${CHAT_MUTED_TEXT_CLASS}`}
               data-testid="merchant-cs-presence-disabled-notice"
             >
               <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
@@ -173,7 +174,7 @@ export default function MerchantCsTeamPresenceStrip({
           )}
           {!rateLimited && networkError && (
             <span
-              className="inline-flex items-center gap-1 text-[var(--color-text-muted)]"
+              className={`inline-flex items-center gap-1 ${CHAT_MUTED_TEXT_CLASS}`}
               data-testid="merchant-cs-presence-network-notice"
             >
               <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
@@ -185,7 +186,7 @@ export default function MerchantCsTeamPresenceStrip({
 
       {shopPresence && shopPresence.members.length > 0 && (
         <div
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex flex-wrap items-center gap-1"
           data-testid="merchant-cs-team-presence-members"
         >
           {shopPresence.members.map((member) => {
@@ -194,7 +195,7 @@ export default function MerchantCsTeamPresenceStrip({
               <span
                 key={member.userId}
                 data-testid={`merchant-presence-member-${member.userId}`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2 py-1 text-[11px] text-[var(--color-text)]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2 py-0.5 text-[11px] text-[var(--color-text)]"
               >
                 <span className="font-medium truncate max-w-[140px]">
                   {displayName}

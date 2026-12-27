@@ -122,6 +122,8 @@ export default function MerchantSupportPage() {
   const merchantSupportSummary = useAppStore((s) => s.merchantSupportSummary)
   const merchantSupportSummaryStatus = useAppStore((s) => s.merchantSupportSummaryStatus)
   const merchantSupportSummaryScope = useAppStore((s) => s.merchantSupportSummaryScope)
+  const merchantSupportSummaryForbiddenScope = useAppStore((s) => s.merchantSupportSummaryForbiddenScope)
+  const merchantSupportSummaryForbiddenReason = useAppStore((s) => s.merchantSupportSummaryForbiddenReason)
   const confirmMerchantSupportScope = useAppStore((s) => s.confirmMerchantSupportScope)
   const refreshMerchantSupportSummary = useAppStore((s) => s.refreshMerchantSupportSummary)
   const invalidateMerchantSupportSummary = useAppStore((s) => s.invalidateMerchantSupportSummary)
@@ -160,6 +162,20 @@ export default function MerchantSupportPage() {
     ),
   )
   const unread = summaryMatchesSelf ? merchantSupportSummary : null
+  // P0-03: detect current-scope authoritative 403/404 summary revocation strictly matching active (session, merchantId, dutyTenureKey).
+  const currentScopeSummaryForbidden = Boolean(
+    self
+    && effectiveSessionKey
+    && merchantSupportSummaryStatus === 'forbidden'
+    && merchantSupportSummaryForbiddenScope
+    && merchantSupportSummaryForbiddenScope.sessionKey === effectiveSessionKey
+    && (merchantSupportSummaryForbiddenScope.merchantId === null || merchantSupportSummaryForbiddenScope.merchantId === self.merchantId)
+    && (
+      !self.dutyTenureKey
+      || merchantSupportSummaryForbiddenScope.dutyTenureKey === null
+      || merchantSupportSummaryForbiddenScope.dutyTenureKey === self.dutyTenureKey
+    ),
+  )
   const summarySettledForSelf = Boolean(
     self
     && (
@@ -787,6 +803,17 @@ export default function MerchantSupportPage() {
         setStrictPolicyConfirmGen(strictPolicyConfirmGenRef.current)
       }
       selfRef.current = next
+      // P0-03: synchronously advance/confirm summary scope BEFORE `setSelfState` so recovering from
+      // a historical `forbidden` state (e.g. re-hire) clears `merchantSupportSummaryStatus: 'forbidden'`
+      // prior to rendering the new `self` and never triggers false self-eviction.
+      const selfSessionKey = reqSessionKey ?? (useAuthStore.getState().user ? `user:${useAuthStore.getState().user!.id}` : null)
+      if (selfSessionKey) {
+        void confirmMerchantSupportScope({
+          sessionKey: selfSessionKey,
+          merchantId: next.merchantId,
+          dutyTenureKey: next.dutyTenureKey ?? null,
+        })
+      }
       if (purgedStaleSharedAfterList && channelRef.current === 'after_sales' && activeListRequestsRef.current.size === 0) {
         void loadRef.current({ background: false })
       }
@@ -834,7 +861,7 @@ export default function MerchantSupportPage() {
         })
       }
     }
-  }, [evictRevokedView])
+  }, [evictRevokedView, confirmMerchantSupportScope])
 
   useEffect(() => {
     const sessionChanged = prevSessionKeyRef.current !== currentSessionKey
@@ -926,16 +953,16 @@ export default function MerchantSupportPage() {
         return
       }
 
-      // P0-02 + P1-03: whenever a valid list response reports `canReadFullText === false` at a
-      // snapshotStartSeq >= any authoritative claim overlay, immediately clear its overlay.
-      // (Active detail panes independently compare `observedRowWatermark.snapshotStartSeq` to
-      // purge cached full-text without looping on already-redacted claimable cards.)
+      // P0-02 + P1-03: whenever a valid list response reports `canReadFullText === false`,
+      // immediately clear its overlay UNLESS a strictly newer authorizing mutation commit
+      // (`isMutationCommit === true && seq > snapshotStartSeq`) superseded it. Ordinary GETs NEVER exempt.
       const downgradedTickets = next.items
         .filter((item) => {
           if (item.viewerAccess?.canReadFullText !== false) return false
           const ov = afterSalesOverlaysRef.current[item.ticketNo]
           if (
-            ov?.businessMetaLayer?.canReadFullText === true
+            ov?.businessMetaLayer?.isMutationCommit === true
+            && ov.businessMetaLayer.canReadFullText === true
             && ov.businessMetaLayer.seq > snapshotStartSeq
           ) {
             return false
@@ -1058,13 +1085,14 @@ export default function MerchantSupportPage() {
       }
 
       // P0-02 + P1-03: clear stale preview overlays when list observes `canReadFullText === false`
-      // unless superseded by a strictly newer authoritative claim commit (`seq > snapshotStartSeq`).
+      // unless superseded by a strictly newer authorizing mutation commit (`isMutationCommit && seq > snapshotStartSeq`).
       const downgradedConvs = next.items
         .filter((item) => {
           if (item.viewerAccess?.canReadFullText !== false) return false
           const ov = preSalesOverlaysRef.current[item.conversationNo]
           if (
-            ov?.businessMetaLayer?.canReadFullText === true
+            ov?.businessMetaLayer?.isMutationCommit === true
+            && ov.businessMetaLayer.canReadFullText === true
             && ov.businessMetaLayer.seq > snapshotStartSeq
           ) {
             return false
@@ -1258,6 +1286,13 @@ export default function MerchantSupportPage() {
     },
   })
 
+  // P0-03: immediately evict all protected workbench data when current-scope summary confirms 403/404 revocation
+  // (even if `/self`, list, and detail refreshes are transiently offline).
+  useEffect(() => {
+    if (!currentScopeSummaryForbidden) return
+    evictRevokedView(merchantSupportSummaryForbiddenReason ?? '无法进入店铺工作台')
+  }, [currentScopeSummaryForbidden, merchantSupportSummaryForbiddenReason, evictRevokedView])
+
   // Confirm authoritative `(sessionKey, merchantId, dutyTenureKey)` with the appStore summary coordinator
   // whenever `/self` identifies a shop/tenure (never fires a duplicate GET if already ready or in-flight).
   const selfMerchantId = self?.merchantId ?? null
@@ -1413,10 +1448,10 @@ export default function MerchantSupportPage() {
         />
         {canLeaveRestrictedShop && (
           <div className="flex flex-col items-center gap-2 border-t border-[var(--color-border)] pt-4 text-center">
-            <p className="text-xs text-[var(--color-text-muted)]">
+            <p className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
               当前无法查看「{user!.merchantStaff!.merchantName}」的订单会话；如不再担任该店客服，可主动退出团队。
             </p>
-            <button type="button" className="btn-secondary btn-sm" disabled={leaving} onClick={() => setLeaveOpen(true)}>
+            <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50`} disabled={leaving} onClick={() => setLeaveOpen(true)}>
               {leaving ? '退出中…' : '退出店铺'}
             </button>
           </div>
@@ -1440,54 +1475,71 @@ export default function MerchantSupportPage() {
   const activeChannelWaitingHuman = channel === 'after_sales' ? afterSalesWaitingHuman : preSalesWaitingHuman
 
   const showPresenceStrip = Boolean(shopPresence || presenceRateLimited || presenceNetworkError)
+  const mobileThreadCoversPage = !isDesktopWorkbench && activeThread !== null
+  const crossChannelWaitingAlertInfo = otherChannelWaitingHuman > 0
+    ? {
+        targetChannel: otherChannel,
+        targetLabel: otherChannelLabel,
+        count: otherChannelWaitingHuman,
+        onJump: () => jumpToWaitingHuman(otherChannel),
+      }
+    : null
 
   return wrapContent(
     <div
-      className={`flex flex-col gap-2 w-full ${
-        isDesktopWorkbench ? 'flex-1 min-h-0 overflow-hidden' : ''
+      className={`flex flex-col gap-1.5 w-full ${
+        isDesktopWorkbench ? 'flex-1 min-h-0 overflow-y-auto' : ''
       }`}
       data-testid="merchant-support-page"
     >
       {/* Top Workbench Header & Compact Duty / Presence / Cross-Channel Alert Strips */}
-      <div className="shrink-0 flex flex-col gap-1.5">
+      <div
+        ref={(el) => {
+          if (!el) return
+          if (mobileThreadCoversPage) el.setAttribute('inert', '')
+          else el.removeAttribute('inert')
+        }}
+        aria-hidden={mobileThreadCoversPage ? true : undefined}
+        className="shrink-0 flex flex-col gap-1.5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
           <h1
             className="font-heading text-base sm:text-lg font-bold text-[var(--color-text)] flex items-center gap-2 min-w-0 flex-1"
             title={`${MERCHANT_SUPPORT_ENTRY_LABEL} · ${self.merchantName}`}
           >
-            <Headset className="w-5 h-5 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+            <Headset className="w-5 h-5 text-[var(--color-chat-action)] shrink-0" aria-hidden="true" />
             <span className="truncate">{MERCHANT_SUPPORT_ENTRY_LABEL} · {self.merchantName}</span>
           </h1>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {self.memberRole === 'owner' && (
               <Link
                 to="/merchant/customer-service"
-                className="btn-secondary btn-sm inline-flex items-center gap-1"
+                className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1`}
                 data-testid="merchant-support-cs-console-link"
               >
-                <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>付费客服设置</span>
               </Link>
             )}
             {canOpenTeamSettings && (
               <button
                 type="button"
-                className="btn-secondary btn-sm inline-flex items-center gap-1"
+                className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer`}
                 onClick={() => setStaffOpen(true)}
                 data-testid="merchant-support-staff"
               >
-                <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>客服管理</span>
               </button>
             )}
             {self.memberRole === 'staff' && (
-              <button type="button" className="btn-secondary btn-sm" onClick={() => setLeaveOpen(true)}>
+              <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer`} onClick={() => setLeaveOpen(true)}>
                 退出店铺
               </button>
             )}
             <button
               type="button"
-              className="btn-secondary btn-sm inline-flex items-center gap-1"
+              className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer`}
               onClick={() => {
                 void loadSelf({ background: true })
                 if (effectiveSessionKey) {
@@ -1506,19 +1558,19 @@ export default function MerchantSupportPage() {
                 else void load()
               }}
             >
-              <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>刷新</span>
             </button>
           </div>
         </div>
 
         {!self.canWrite && (
-          <p className="rounded-xl bg-[var(--color-warning-bg)] px-3 py-1.5 text-xs sm:text-sm text-[var(--color-warning-text)]">
+          <p className="rounded-xl bg-[var(--color-warning-bg)] px-3 py-1 text-xs sm:text-sm text-[var(--color-warning-text)]">
             店铺当前状态只允许查看会话。
           </p>
         )}
 
-        <div className={showPresenceStrip ? 'grid grid-cols-1 xl:grid-cols-2 gap-1.5 items-stretch' : 'flex flex-col'}>
+        <div className={showPresenceStrip ? 'grid grid-cols-1 lg:grid-cols-2 gap-1.5 items-stretch' : 'flex flex-col'}>
           <MerchantCsDutyBar
             self={self}
             onDutyUpdated={handleDutyUpdated}
@@ -1534,11 +1586,11 @@ export default function MerchantSupportPage() {
 
         {csSummary && (
           <div
-            className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--color-text-muted)]"
+            className={`rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs flex flex-wrap items-center gap-x-4 gap-y-0.5 ${CHAT_MUTED_TEXT_CLASS}`}
             data-testid="merchant-cs-status-strip"
           >
             <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-text)]">
-              <Bot className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+              <Bot className="w-3.5 h-3.5 text-[var(--color-chat-action)] shrink-0" aria-hidden="true" />
               客服服务状态：
               {csSummary.servicePeriod.logicalStatus === 'active'
                 ? `生效中（剩余 ${csSummary.servicePeriod.remainingReplies} 次 AI 回复）`
@@ -1558,13 +1610,13 @@ export default function MerchantSupportPage() {
           </div>
         )}
 
-        {/* Cross-channel unclaimed waiting-human strong alert banner */}
-        {otherChannelWaitingHuman > 0 && (
+        {/* Cross-channel unclaimed waiting-human strong alert banner (rendered inside mobile thread layer when active on <1024px) */}
+        {otherChannelWaitingHuman > 0 && !mobileThreadCoversPage && (
           <div
             role="status"
             aria-live="polite"
             data-testid="merchant-cross-channel-waiting-alert"
-            className="rounded-xl border border-[color-mix(in_srgb,var(--color-warning-text)_30%,transparent)] bg-[var(--color-warning-bg)] text-[var(--color-warning-text)] px-3.5 py-2 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2"
+            className="rounded-xl border border-[color-mix(in_srgb,var(--color-warning-text)_30%,transparent)] bg-[var(--color-warning-bg)] text-[var(--color-warning-text)] px-3 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2"
           >
             <span className="inline-flex items-center gap-1.5 font-semibold min-w-0">
               <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1576,7 +1628,7 @@ export default function MerchantSupportPage() {
               type="button"
               onClick={() => jumpToWaitingHuman(otherChannel)}
               data-testid="merchant-cross-channel-jump"
-              className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg inline-flex items-center gap-1 shrink-0 py-1.5 px-3 text-xs font-semibold cursor-pointer`}
+              className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg inline-flex items-center gap-1 shrink-0 py-1 px-2.5 text-xs font-semibold cursor-pointer`}
             >
               <span>立即前往{otherChannelLabel}</span>
               <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1589,7 +1641,7 @@ export default function MerchantSupportPage() {
       <div
         className={
           isDesktopWorkbench
-            ? 'flex-1 min-h-0 flex items-stretch gap-3 w-full overflow-hidden'
+            ? 'flex-1 min-h-[340px] flex items-stretch gap-3 w-full overflow-hidden'
             : 'flex flex-col gap-3 w-full'
         }
         data-testid="merchant-workbench-layout"
@@ -1745,7 +1797,8 @@ export default function MerchantSupportPage() {
                     const overlay = afterSalesOverlays[t.ticketNo]
                     const listSeq = dataEntry?.snapshotStartSeq ?? 0
                     const overlayGrantsFullText = Boolean(
-                      overlay?.businessMetaLayer?.canReadFullText === true
+                      overlay?.businessMetaLayer?.isMutationCommit === true
+                      && overlay.businessMetaLayer.canReadFullText === true
                       && overlay.businessMetaLayer.seq > listSeq,
                     )
                     const canRead = t.viewerAccess?.canReadFullText !== false || overlayGrantsFullText
@@ -1850,7 +1903,8 @@ export default function MerchantSupportPage() {
                   const overlay = preSalesOverlays[item.conversationNo]
                   const listSeq = preSalesEntry?.snapshotStartSeq ?? 0
                   const overlayGrantsFullText = Boolean(
-                    overlay?.businessMetaLayer?.canReadFullText === true
+                    overlay?.businessMetaLayer?.isMutationCommit === true
+                    && overlay.businessMetaLayer.canReadFullText === true
                     && overlay.businessMetaLayer.seq > listSeq,
                   )
                   const canRead = item.viewerAccess?.canReadFullText !== false || overlayGrantsFullText
@@ -1937,16 +1991,16 @@ export default function MerchantSupportPage() {
           {/* Pagination Footer */}
           {channel === 'after_sales' && data && pages > 1 && (
             <div className="shrink-0 px-3 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex justify-center items-center gap-3 text-xs">
-              <button type="button" className="btn-secondary btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
-              <span className="tabular-nums text-[var(--color-text-muted)]">{page} / {pages}</span>
-              <button type="button" className="btn-secondary btn-sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>下一页</button>
+              <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`} disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
+              <span className={`tabular-nums ${CHAT_MUTED_TEXT_CLASS}`}>{page} / {pages}</span>
+              <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`} disabled={page >= pages} onClick={() => setPage(page + 1)}>下一页</button>
             </div>
           )}
           {channel === 'pre_sales' && preSalesData && preSalesPages > 1 && (
             <div className="shrink-0 px-3 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex justify-center items-center gap-3 text-xs">
-              <button type="button" className="btn-secondary btn-sm" disabled={preSalesPage <= 1} onClick={() => setPreSalesPage(preSalesPage - 1)}>上一页</button>
-              <span className="tabular-nums text-[var(--color-text-muted)]">{preSalesPage} / {preSalesPages}</span>
-              <button type="button" className="btn-secondary btn-sm" disabled={preSalesPage >= preSalesPages} onClick={() => setPreSalesPage(preSalesPage + 1)}>下一页</button>
+              <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`} disabled={preSalesPage <= 1} onClick={() => setPreSalesPage(preSalesPage - 1)}>上一页</button>
+              <span className={`tabular-nums ${CHAT_MUTED_TEXT_CLASS}`}>{preSalesPage} / {preSalesPages}</span>
+              <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`} disabled={preSalesPage >= preSalesPages} onClick={() => setPreSalesPage(preSalesPage + 1)}>下一页</button>
             </div>
           )}
         </aside>
@@ -1976,6 +2030,7 @@ export default function MerchantSupportPage() {
               occluded={staffOpen || leaveOpen}
               isDesktopWorkbench={isDesktopWorkbench}
               isWideWorkbench={isWideWorkbench}
+              crossChannelWaitingAlert={crossChannelWaitingAlertInfo}
               allocateSyncSeq={allocateSyncSeq}
               observedRowWatermark={observedAfterSalesWatermark}
               onThreadProjection={handleAfterSalesProjection}
@@ -1999,6 +2054,7 @@ export default function MerchantSupportPage() {
               occluded={staffOpen || leaveOpen}
               isDesktopWorkbench={isDesktopWorkbench}
               isWideWorkbench={isWideWorkbench}
+              crossChannelWaitingAlert={crossChannelWaitingAlertInfo}
               allocateSyncSeq={allocateSyncSeq}
               observedRowWatermark={observedPreSalesWatermark}
               onThreadProjection={handlePreSalesProjection}
@@ -2014,13 +2070,13 @@ export default function MerchantSupportPage() {
               aria-label="商家接待台空状态"
               data-testid="merchant-workbench-empty"
             >
-              <div className="w-14 h-14 rounded-2xl bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] text-[var(--color-primary)] flex items-center justify-center mb-4">
+              <div className="w-14 h-14 rounded-2xl bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] text-[var(--color-chat-action)] flex items-center justify-center mb-4">
                 <Headset className="w-7 h-7" aria-hidden="true" />
               </div>
               <h2 className="font-heading text-lg font-bold text-[var(--color-text)]">
                 选择一个会话开始接待
               </h2>
-              <p className="mt-2 max-w-sm text-sm text-[var(--color-text-muted)] leading-relaxed">
+              <p className={`mt-2 max-w-sm text-sm ${CHAT_MUTED_TEXT_CLASS} leading-relaxed`}>
                 从左侧列表选择任意订单售后或售前咨询即可查看对话、商品/订单上下文并及时回复。未打开会话前不会自动标记已读。
               </p>
               {(afterSalesWaitingHuman > 0 || preSalesWaitingHuman > 0) && (
@@ -2028,7 +2084,7 @@ export default function MerchantSupportPage() {
                   {afterSalesWaitingHuman > 0 && (
                     <button
                       type="button"
-                      className="btn-primary btn-sm"
+                      className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer`}
                       onClick={() => jumpToWaitingHuman('after_sales')}
                     >
                       查看订单售后待人工（{formatBadgeCount(afterSalesWaitingHuman)}）
@@ -2037,7 +2093,7 @@ export default function MerchantSupportPage() {
                   {preSalesWaitingHuman > 0 && (
                     <button
                       type="button"
-                      className="btn-primary btn-sm"
+                      className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer`}
                       onClick={() => jumpToWaitingHuman('pre_sales')}
                     >
                       查看售前咨询待人工（{formatBadgeCount(preSalesWaitingHuman)}）
@@ -2143,7 +2199,7 @@ function StaffSheet({
         <MerchantCsSharedReadControl open={open} onPolicyChanged={onPolicyChanged} />
 
         {!canManageStaff ? (
-          <p className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs text-[var(--color-text-muted)]">
+          <p className={`rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
             店铺当前为只读状态，不可管理客服成员或发送邀请；你仍可在上方查看历史审计或关闭同店共享只读模式。
           </p>
         ) : loading && !data ? (
@@ -2167,12 +2223,12 @@ function StaffSheet({
               <div
                 role="alert"
                 data-testid="merchant-staff-refresh-error"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[var(--color-danger-bg)] px-3 py-2 text-xs text-[var(--color-danger)]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-3 py-2 text-xs text-[var(--color-danger-text)]"
               >
                 <span>刷新失败：{error}（当前显示上次加载结果）</span>
                 <button
                   type="button"
-                  className="btn-secondary btn-sm text-xs"
+                  className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`}
                   disabled={loading}
                   onClick={() => void load()}
                 >
@@ -2185,7 +2241,7 @@ function StaffSheet({
                 <h3 className="font-semibold text-[var(--color-text)]">在职客服（{data.staff.length}/{data.limit}）</h3>
                 <button
                   type="button"
-                  className="btn-primary btn-sm"
+                  className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50`}
                   disabled={!canInvite || busy || data.staff.length >= data.limit}
                   onClick={() => void run(async () => {
                     const invite = await createStaffInvite()
@@ -2195,18 +2251,18 @@ function StaffSheet({
                   生成邀请链接
                 </button>
               </div>
-              {!canInvite && <p className="text-xs text-[var(--color-text-muted)]">店铺当前不能发送邀请。恢复营业后需重新发送，在职客服可继续处理已有会话。</p>}
+              {!canInvite && <p className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}>店铺当前不能发送邀请。恢复营业后需重新发送，在职客服可继续处理已有会话。</p>}
               {link && canInvite && (
                 <div className="rounded-xl border border-[var(--color-border)] p-3 flex flex-col gap-2" data-testid="merchant-staff-invite-link">
-                  <p className="text-xs text-[var(--color-text-muted)]">链接 24 小时内有效、只能使用一次，只会显示这一次。</p>
+                  <p className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}>链接 24 小时内有效、只能使用一次，只会显示这一次。</p>
                   <code className="break-all text-xs">{link}</code>
-                  <button type="button" className="btn-secondary btn-sm self-start" onClick={async () => showToast((await copyToClipboard(link)) ? '已复制' : '复制失败，请手动复制', 'info')}>
+                  <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs self-start cursor-pointer`} onClick={async () => showToast((await copyToClipboard(link)) ? '已复制' : '复制失败，请手动复制', 'info')}>
                     复制链接
                   </button>
                 </div>
               )}
               {data.staff.length === 0 ? (
-                <p className="text-[var(--color-text-muted)]">还没有客服。</p>
+                <p className={CHAT_MUTED_TEXT_CLASS}>还没有客服。</p>
               ) : (
                 <ul className="divide-y divide-[var(--color-border)]">
                   {data.staff.map((s) => {
@@ -2216,7 +2272,7 @@ function StaffSheet({
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <span className="break-all">
                             {s.user.nickname ?? s.user.email}
-                            <span className="text-xs text-[var(--color-text-muted)]"> · {s.user.email} · {formatTime(s.createdAt)} 加入</span>
+                            <span className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}> · {s.user.email} · {formatTime(s.createdAt)} 加入</span>
                           </span>
                           {livePresence && (
                             <MerchantMemberPresenceBadge

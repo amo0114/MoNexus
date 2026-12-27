@@ -19,3 +19,10 @@ export type MerchantThreadRevocationReason =
   | 'claim_required'
   | 'not_found'
   | 'release_conflict'
+
+export interface CrossChannelWaitingAlertInfo {
+  targetChannel: 'after_sales' | 'pre_sales'
+  targetLabel: string
+  count: number
+  onJump: () => void
+}

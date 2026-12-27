@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import { ArrowLeft, Headset, Package, PanelRight, User, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft, ArrowRight, Headset, Package, PanelRight, User, X } from 'lucide-react'
 import {
   claimMemberTicket,
   fetchMemberAttachment,
@@ -27,6 +27,7 @@ import { useMerchantReadReceiptDwell } from '../../hooks/useMerchantReadReceiptD
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
+import { formatBadgeCount } from '../../utils/orderAttention'
 import ConfirmDialog from '../ui/ConfirmDialog'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
@@ -34,6 +35,12 @@ import SideSheet from '../ui/SideSheet'
 import { Skeleton } from '../ui/Skeleton'
 import ReplyComposer from '../support/ReplyComposer'
 import TicketThread, { memberThread } from '../support/TicketThread'
+import {
+  CHAT_MUTED_TEXT_CLASS,
+  CHAT_PRIMARY_ACTION_BUTTON_CLASS,
+  CHAT_SECONDARY_ACTION_BUTTON_CLASS,
+  CHAT_TONAL_ACTION_BUTTON_CLASS,
+} from '../support/chatStyles'
 import {
   formatOptimisticPreviewText,
   shouldVisuallyHideOptimisticMessage,
@@ -61,6 +68,7 @@ import {
   resolveAfterSalesViewerAccess,
 } from './merchantCsAccess'
 import type {
+  CrossChannelWaitingAlertInfo,
   MerchantRowWatermark,
   MerchantThreadRevocationReason,
   MerchantThreadScopeSnapshot,
@@ -192,6 +200,7 @@ export interface MerchantAfterSalesPaneProps {
   occluded?: boolean
   isDesktopWorkbench?: boolean
   isWideWorkbench?: boolean
+  crossChannelWaitingAlert?: CrossChannelWaitingAlertInfo | null
   allocateSyncSeq?: () => number
   observedRowWatermark?: MerchantRowWatermark | null
   onThreadProjection?: (
@@ -226,6 +235,7 @@ export default function MerchantAfterSalesPane({
   occluded = false,
   isDesktopWorkbench = false,
   isWideWorkbench = false,
+  crossChannelWaitingAlert = null,
   allocateSyncSeq = defaultAllocateSyncSeq,
   observedRowWatermark = null,
   onThreadProjection,
@@ -308,7 +318,8 @@ export default function MerchantAfterSalesPane({
   const fetchSeqRef = useRef(0)
   const lastCommittedFetchSeqRef = useRef(0)
   const lastReceiptConfigSeqRef = useRef(0)
-  const lastAuthorizedSyncSeqRef = useRef(0)
+  /** Commit seq of the latest authorizing mutation (e.g. claim/takeover); ordinary GETs NEVER update this (P0-02). */
+  const lastAuthorizingMutationCommitSeqRef = useRef(0)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
@@ -377,7 +388,7 @@ export default function MerchantAfterSalesPane({
     membersLoadedScopeRef.current = null
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
-    lastAuthorizedSyncSeqRef.current = 0
+    lastAuthorizingMutationCommitSeqRef.current = 0
     lastHandledRowSignatureRef.current = null
     latestTicketSnapshotRef.current = null
     ticketRef.current = null
@@ -469,7 +480,7 @@ export default function MerchantAfterSalesPane({
     membersLoadedScopeRef.current = null
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
-    lastAuthorizedSyncSeqRef.current = 0
+    lastAuthorizingMutationCommitSeqRef.current = 0
     lastHandledRowSignatureRef.current = null
     lastReadSentRef.current = 0
     latestTicketSnapshotRef.current = null
@@ -540,6 +551,37 @@ export default function MerchantAfterSalesPane({
     }
     return false
   }, [purgeConversationSheetCache])
+
+  // P0-01: when an in-flight GET / personal /read / public receipt / reply settles AFTER switching
+  // away from A (or closing/reopening A), still propagate target-level 403/404 or shop revocation
+  // to the parent controller so A's cached list preview is immediately purged without disturbing B.
+  const notifyLateErrorIfSameShop = useCallback((
+    err: unknown,
+    targetNo: string,
+    reqScopeSnapshot: MerchantThreadScopeSnapshot,
+    reqAccessGen: number,
+  ) => {
+    if (
+      accessGenRef.current !== reqAccessGen
+      || getAuthSessionScopeKey(useAuthStore.getState()) !== reqScopeSnapshot.sessionKey
+      || activeMerchantIdRef.current !== reqScopeSnapshot.merchantId
+      || activeTenureKeyRef.current !== reqScopeSnapshot.dutyTenureKey
+    ) {
+      return
+    }
+    if (isShopRevocationError(err)) {
+      onAccessDeniedRef.current(getApiErrorMessage(err, '无法进入店铺工作台'))
+      return
+    }
+    const status = getApiErrorStatus(err)
+    if (isClaimRequiredError(err) || status === 404) {
+      onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+        reason: isClaimRequiredError(err) ? 'claim_required' : 'not_found',
+        closeIfActive: false,
+      })
+      onChangedRef.current()
+    }
+  }, [accessGenRef])
 
   const commitTicketSnapshot = useCallback((
     targetNo: string,
@@ -621,8 +663,15 @@ export default function MerchantAfterSalesPane({
       syncResult.acceptedBusinessState && opts.isMutation
         ? allocateSyncSeqRef.current()
         : opts.syncStartSeq
-    if (canProjectText && businessSeq > lastAuthorizedSyncSeqRef.current) {
-      lastAuthorizedSyncSeqRef.current = businessSeq
+    // P0-02: ONLY authoritatively accepted mutations (e.g. claim/takeover) can supersede a
+    // pre-commit list downgrade; ordinary detail GETs NEVER grant downgrade immunity.
+    if (
+      opts.isMutation
+      && syncResult.acceptedBusinessState
+      && canProjectText
+      && businessSeq > lastAuthorizingMutationCommitSeqRef.current
+    ) {
+      lastAuthorizingMutationCommitSeqRef.current = businessSeq
     }
     onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, {
       ...(latestPreview
@@ -697,12 +746,13 @@ export default function MerchantAfterSalesPane({
         || activeMerchantIdRef.current !== reqScopeSnapshot.merchantId
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqScopeSnapshot.sessionKey
       ) {
+        notifyLateErrorIfSameShop(err, targetNo, reqScopeSnapshot, reqAccessGen)
         return
       }
       if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return
       if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
     })
-  }, [accessGenRef, liveBulkAuthGenRef, handleTerminalAccessError])
+  }, [accessGenRef, liveBulkAuthGenRef, handleTerminalAccessError, notifyLateErrorIfSameShop])
 
   const receiptEffectiveAtMs = useMemo(() => {
     const raw = ticket?.receiptEffectiveAt
@@ -799,6 +849,7 @@ export default function MerchantAfterSalesPane({
         || activeMerchantIdRef.current !== reqScopeSnapshot.merchantId
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqScopeSnapshot.sessionKey
       ) {
+        notifyLateErrorIfSameShop(err, targetNo, reqScopeSnapshot, reqAccessGen)
         return 'fatal' as const
       }
       if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) {
@@ -806,7 +857,7 @@ export default function MerchantAfterSalesPane({
       }
       return 'retryable' as const
     }
-  }, [accessGenRef, liveBulkAuthGenRef, handleTerminalAccessError])
+  }, [accessGenRef, liveBulkAuthGenRef, handleTerminalAccessError, notifyLateErrorIfSameShop])
 
   const canRunPublicReceiptDwell = Boolean(
     ticketNo
@@ -983,11 +1034,11 @@ export default function MerchantAfterSalesPane({
     } catch (err) {
       if (!stillCurrent()) {
         if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+        notifyLateErrorIfSameShop(err, targetNo, reqScopeSnapshot, reqAccessGen)
         return
       }
       if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return
-      if (!background || ticketRef.current === null) {
-        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+      if (!background) {
         setErrorState({
           scope: activeScopeRef.current ?? '',
           ticketNo: targetNo,
@@ -997,7 +1048,20 @@ export default function MerchantAfterSalesPane({
           notFound: false,
         })
       } else {
+        // P1-04: even while initial foreground GET is pending (`ticketRef.current === null`),
+        // release background single-flight and drain any coalesced trailing refresh.
+        const hasTrailing = pendingBgSyncRef.current
         releaseBgAndRunTrailing()
+        if (ticketRef.current === null && !hasTrailing) {
+          setErrorState({
+            scope: activeScopeRef.current ?? '',
+            ticketNo: targetNo,
+            sessionKey: reqScopeSnapshot.sessionKey,
+            merchantId: reqScopeSnapshot.merchantId,
+            message: getApiErrorMessage(err, '会话加载失败'),
+            notFound: false,
+          })
+        }
       }
     }
   }, [
@@ -1007,6 +1071,7 @@ export default function MerchantAfterSalesPane({
     liveStrictConfirmGenRef,
     commitTicketSnapshot,
     handleTerminalAccessError,
+    notifyLateErrorIfSameShop,
     reportReadIfVisible,
     self.merchantId,
     self.dutyTenureKey,
@@ -1035,7 +1100,7 @@ export default function MerchantAfterSalesPane({
     if (!current || current.ticketNo !== ticketNo) return
 
     if (!observedRowWatermark.canReadFullText) {
-      if (observedRowWatermark.snapshotStartSeq >= lastAuthorizedSyncSeqRef.current) {
+      if (lastAuthorizingMutationCommitSeqRef.current <= observedRowWatermark.snapshotStartSeq) {
         purgeConversationSheetCache()
         void loadDetail({ background: false })
       }
@@ -1074,7 +1139,7 @@ export default function MerchantAfterSalesPane({
     membersLoadedScopeRef.current = null
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
-    lastAuthorizedSyncSeqRef.current = 0
+    lastAuthorizingMutationCommitSeqRef.current = 0
     lastHandledRowSignatureRef.current = null
     latestTicketSnapshotRef.current = null
     ticketRef.current = null
@@ -1240,7 +1305,11 @@ export default function MerchantAfterSalesPane({
           onDutyChanged?.()
         }
         showToast(getApiErrorMessage(err, failure), 'error')
-      } else if (sameShopScope() && (isReleaseConflict || isClaimRequiredError(err) || status === 404)) {
+      } else if (sameShopScope() && (isReleaseConflict || isClaimRequiredError(err) || status === 404 || isShopRevocationError(err))) {
+        if (isShopRevocationError(err)) {
+          onAccessDeniedRef.current(getApiErrorMessage(err, '无法进入店铺工作台'))
+          return false
+        }
         // P0-02: target-scoped late revocation cleanup for A even after switching to B or closing pane.
         onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
           reason: isReleaseConflict ? 'release_conflict' : isClaimRequiredError(err) ? 'claim_required' : 'not_found',
@@ -1327,8 +1396,9 @@ export default function MerchantAfterSalesPane({
     }))
     if (viewerAccess?.canReadFullText) {
       const basePreview = formatOptimisticPreviewText(body, files.length)
-      onThreadProjection?.(targetNo, reqScopeSnapshot, {
+      onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, {
         optimisticMessage: {
+          clientId,
           lastMessage: {
             id: 0,
             kind: 'message',
@@ -1359,7 +1429,7 @@ export default function MerchantAfterSalesPane({
           scope: reqScope,
           items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
         }))
-        onThreadProjection?.(targetNo, reqScopeSnapshot, { optimisticMessage: null })
+        onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
         keptOpen = applyTicketMutationResult(
           targetNo,
           updated,
@@ -1379,11 +1449,42 @@ export default function MerchantAfterSalesPane({
           replyIntent.current.reset()
           scrollThreadToBottom()
         }
-      } else if (isRedactedTicketActionResponse(updated) && sameShopScope()) {
-        onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
-          reason: 'redacted_after_action',
-          closeIfActive: false,
-        })
+      } else if (sameShopScope()) {
+        if (isRedactedTicketActionResponse(updated)) {
+          onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+            reason: 'redacted_after_action',
+            closeIfActive: false,
+          })
+        } else {
+          // P1-02: post-switch 2xx MUST clear this send's optimistic preview (and project the confirmed
+          // message if readable) so newer server messages on A are never masked by stale optimistic text.
+          const canProjectText = updated.viewerAccess?.canReadFullText !== false
+          const latestPreview = canProjectText ? buildAfterSalesLastMessagePreview(updated) : null
+          const commitSeq = allocateSyncSeqRef.current()
+          onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, {
+            clearOptimisticClientId: clientId,
+            ...(latestPreview
+              ? {
+                  authoritativeMessage: {
+                    messageId: latestPreview.id,
+                    lastMessage: latestPreview,
+                    activityAt: updated.lastActivityAt,
+                    seq: commitSeq,
+                  },
+                }
+              : {}),
+            businessMeta: {
+              seq: commitSeq,
+              isMutationCommit: true,
+              status: updated.status,
+              receptionStatus: updated.receptionStatus,
+              claimedBy: updated.claimedBy ?? null,
+              assignee: updated.assignee,
+              closedAt: updated.closedAt,
+              canReadFullText: canProjectText,
+            },
+          })
+        }
       }
       if (sameShopScope()) {
         onChangedRef.current()
@@ -1395,7 +1496,7 @@ export default function MerchantAfterSalesPane({
           scope: reqScope,
           items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
         }))
-        onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { optimisticMessage: null })
+        onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
         if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return false
         if (isAlreadyClaimedError(err) && self.memberRole === 'owner' && !takeover) {
           void loadDetail({ background: true })
@@ -1407,7 +1508,9 @@ export default function MerchantAfterSalesPane({
         }
         showToast(getApiErrorMessage(err, '发送失败'), 'error')
       } else if (sameShopScope()) {
-        onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { optimisticMessage: null })
+        onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
+        // P0-01: late reply 403/404 or shop revocation after switching away MUST still scrub A.
+        notifyLateErrorIfSameShop(err, targetNo, reqScopeSnapshot, reqAccessGen)
       }
       return false
     }
@@ -1427,37 +1530,37 @@ export default function MerchantAfterSalesPane({
   )
 
   const contextCardContent = visibleTicket ? (
-    <div className="flex flex-col gap-4 text-sm">
+    <div className="flex flex-col gap-3 text-sm">
       <section className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 space-y-2">
         <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--color-text)]">
-          <User className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+          <User className="w-3.5 h-3.5 text-[var(--color-chat-action)] shrink-0" aria-hidden="true" />
           买家与接待信息
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-          <dt className="text-[var(--color-text-muted)]">工单编号</dt>
+          <dt className={CHAT_MUTED_TEXT_CLASS}>工单编号</dt>
           <dd className="font-mono text-[var(--color-text)] break-all">{visibleTicket.ticketNo}</dd>
-          <dt className="text-[var(--color-text-muted)]">分类</dt>
+          <dt className={CHAT_MUTED_TEXT_CLASS}>分类</dt>
           <dd className="text-[var(--color-text)]">{categoryLabel(visibleTicket.category)}</dd>
-          <dt className="text-[var(--color-text-muted)]">买家</dt>
+          <dt className={CHAT_MUTED_TEXT_CLASS}>买家</dt>
           <dd className="text-[var(--color-text)] break-all">
             {visibleTicket.buyer.nickname ? `${visibleTicket.buyer.nickname} · ` : ''}{visibleTicket.buyer.email}
           </dd>
           {visibleTicket.receptionStatus && (
             <>
-              <dt className="text-[var(--color-text-muted)]">接待状态</dt>
+              <dt className={CHAT_MUTED_TEXT_CLASS}>接待状态</dt>
               <dd className="text-[var(--color-text)]">
                 {RECEPTION_STATUS_LABELS[visibleTicket.receptionStatus]}
                 {visibleTicket.claimedBy ? ` · ${visibleTicket.claimedBy.nickname ?? `客服 #${visibleTicket.claimedBy.id}`}` : ''}
               </dd>
             </>
           )}
-          <dt className="text-[var(--color-text-muted)]">处理人</dt>
+          <dt className={CHAT_MUTED_TEXT_CLASS}>处理人</dt>
           <dd className="text-[var(--color-text)]">{visibleTicket.assignee?.nickname ?? '未分派'}</dd>
-          <dt className="text-[var(--color-text-muted)]">创建时间</dt>
+          <dt className={CHAT_MUTED_TEXT_CLASS}>创建时间</dt>
           <dd className="text-[var(--color-text)]">{formatTime(visibleTicket.createdAt)}</dd>
           {visibleTicket.escalatedAt && (
             <>
-              <dt className="text-[var(--color-text-muted)]">平台介入</dt>
+              <dt className={CHAT_MUTED_TEXT_CLASS}>平台介入</dt>
               <dd className="text-[var(--color-warning-text)] font-medium">
                 {formatTime(visibleTicket.escalatedAt)} 起，结案由平台处理
               </dd>
@@ -1465,7 +1568,7 @@ export default function MerchantAfterSalesPane({
           )}
           {visibleTicket.overdue && (
             <>
-              <dt className="text-[var(--color-chat-muted)]">SLA 提醒</dt>
+              <dt className={CHAT_MUTED_TEXT_CLASS}>SLA 提醒</dt>
               <dd className="text-[var(--color-danger-text)] font-semibold">超过 24 小时未回复</dd>
             </>
           )}
@@ -1475,31 +1578,31 @@ export default function MerchantAfterSalesPane({
       {visibleTicket.order && (
         <section className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 space-y-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--color-text)]">
-            <Package className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+            <Package className="w-3.5 h-3.5 text-[var(--color-chat-action)] shrink-0" aria-hidden="true" />
             关联订单上下文
           </div>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-            <dt className="text-[var(--color-text-muted)]">订单号</dt>
+            <dt className={CHAT_MUTED_TEXT_CLASS}>订单号</dt>
             <dd className="font-mono text-[var(--color-text)] break-all">
               {visibleTicket.order.orderNo ?? `#${visibleTicket.order.id}`}
             </dd>
             {visibleTicket.order.productNameSnapshot && (
               <>
-                <dt className="text-[var(--color-text-muted)]">商品</dt>
+                <dt className={CHAT_MUTED_TEXT_CLASS}>商品</dt>
                 <dd className="text-[var(--color-text)] break-words font-medium">
                   {visibleTicket.order.productNameSnapshot}
                 </dd>
               </>
             )}
-            <dt className="text-[var(--color-text-muted)]">规格</dt>
+            <dt className={CHAT_MUTED_TEXT_CLASS}>规格</dt>
             <dd className="text-[var(--color-text)]">{visibleTicket.order.offerNameSnapshot ?? '默认规格'}</dd>
-            <dt className="text-[var(--color-chat-muted)]">金额</dt>
+            <dt className={CHAT_MUTED_TEXT_CLASS}>金额</dt>
             <dd className="text-[var(--color-points)] font-bold tabular-nums">
               {visibleTicket.order.price.toLocaleString('zh-CN')} 积分
             </dd>
-            <dt className="text-[var(--color-text-muted)]">订单状态</dt>
+            <dt className={CHAT_MUTED_TEXT_CLASS}>订单状态</dt>
             <dd className="text-[var(--color-text)]">{visibleTicket.order.status}</dd>
-            <dt className="text-[var(--color-text-muted)]">下单时间</dt>
+            <dt className={CHAT_MUTED_TEXT_CLASS}>下单时间</dt>
             <dd className="text-[var(--color-text)]">{formatTime(visibleTicket.order.createdAt)}</dd>
           </dl>
         </section>
@@ -1527,7 +1630,7 @@ export default function MerchantAfterSalesPane({
           aria-label="订单售后会话详情"
         >
           {/* Header */}
-          <header className="shrink-0 px-3.5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2">
+          <header className={`shrink-0 ${isDesktopWorkbench ? 'px-3 py-2' : 'px-4 py-3'} border-b border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2`}>
             <div className="flex items-center gap-2 min-w-0 flex-1">
               {!isDesktopWorkbench && (
                 <button
@@ -1546,7 +1649,7 @@ export default function MerchantAfterSalesPane({
                   {visibleTicket?.order?.productNameSnapshot ?? visibleTicket?.subject ?? '订单会话'}
                 </h2>
                 {visibleTicket && (
-                  <p className="text-xs text-[var(--color-text-muted)] truncate">
+                  <p className={`text-xs ${CHAT_MUTED_TEXT_CLASS} truncate`}>
                     {visibleTicket.ticketNo} · {categoryLabel(visibleTicket.category)} · 买家 {visibleTicket.buyer.nickname ?? visibleTicket.buyer.email}
                   </p>
                 )}
@@ -1572,7 +1675,7 @@ export default function MerchantAfterSalesPane({
                   onClick={() => setContextDrawerOpen(!contextDrawerOpen)}
                   aria-expanded={contextDrawerOpen}
                   data-testid="merchant-workbench-context-toggle"
-                  className="btn-secondary btn-sm inline-flex items-center gap-1 !py-1 !px-2 text-xs"
+                  className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg inline-flex items-center gap-1 py-1 px-2 text-xs cursor-pointer`}
                 >
                   <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">订单与信息</span>
@@ -1584,12 +1687,38 @@ export default function MerchantAfterSalesPane({
                 disabled={busy}
                 aria-label="关闭"
                 title="关闭会话"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer disabled:opacity-50"
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg ${CHAT_MUTED_TEXT_CLASS} hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer disabled:opacity-50`}
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </header>
+
+          {/* P1-06: Mobile full-screen drill-down keeps cross-channel waiting-human alert visible & clickable */}
+          {!isDesktopWorkbench && crossChannelWaitingAlert && crossChannelWaitingAlert.count > 0 && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="merchant-cross-channel-waiting-alert"
+              className="shrink-0 border-b border-[color-mix(in_srgb,var(--color-warning-text)_30%,transparent)] bg-[var(--color-warning-bg)] text-[var(--color-warning-text)] px-3 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {crossChannelWaitingAlert.targetLabel}有 {formatBadgeCount(crossChannelWaitingAlert.count)} 条未认领待人工会话
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={crossChannelWaitingAlert.onJump}
+                data-testid="merchant-cross-channel-jump"
+                className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg inline-flex items-center gap-1 shrink-0 py-1 px-2.5 text-xs font-semibold cursor-pointer`}
+              >
+                <span>立即前往{crossChannelWaitingAlert.targetLabel}</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
           {/* Body */}
           {error ? (
@@ -1626,8 +1755,8 @@ export default function MerchantAfterSalesPane({
           ) : (
             <>
               {/* Compact Metadata + Reception Bar */}
-              <div className="shrink-0 px-3.5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col gap-2">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-muted)]">
+              <div className={`shrink-0 ${isDesktopWorkbench ? 'px-3 py-1.5 gap-1' : 'px-4 py-2.5 gap-2'} border-b border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col`}>
+                <div className={`flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
                   {ticket.receptionStatus && (
                     <span data-testid="merchant-ticket-reception" className="text-[var(--color-text)] font-medium">
                       {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
@@ -1726,7 +1855,7 @@ export default function MerchantAfterSalesPane({
                           </select>
                         )}
                         {viewerAccess.canEscalate && (
-                          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void act(() => memberEscalate(ticket.ticketNo), '申请失败')}>
+                          <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`} disabled={busy} onClick={() => void act(() => memberEscalate(ticket.ticketNo), '申请失败')}>
                             申请平台介入
                           </button>
                         )}
@@ -1742,7 +1871,7 @@ export default function MerchantAfterSalesPane({
                 onScroll={handleThreadScroll}
                 className={
                   isDesktopWorkbench
-                    ? 'flex-1 basis-0 min-h-[160px] overflow-y-auto overscroll-contain bg-[var(--color-background)] p-3.5 sm:p-4'
+                    ? 'flex-1 basis-0 min-h-[84px] overflow-y-auto overscroll-contain bg-[var(--color-background)] p-3 sm:p-3.5'
                     : 'max-h-[min(52dvh,420px)] overflow-y-auto bg-[var(--color-background)] p-3.5'
                 }
                 data-testid="merchant-support-message-list"
@@ -1761,7 +1890,7 @@ export default function MerchantAfterSalesPane({
 
               {/* Pinned Composer & Resolution Controls */}
               {canShowFooterControls && (
-                <div className="shrink-0 flex flex-col gap-3 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5">
+                <div className="shrink-0 flex flex-col gap-1.5 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
                   {canReplyOrNote && (
                     <ReplyComposer
                       key={`${sheetScope}:composer:${composerResetGen}`}
@@ -1771,7 +1900,7 @@ export default function MerchantAfterSalesPane({
                       compact={isDesktopWorkbench}
                       clearWhileSending
                       extra={(
-                        <label className="inline-flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer">
+                        <label className="inline-flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer text-[var(--color-text)]">
                           <input
                             type="checkbox"
                             checked={effectiveInternal}
@@ -1786,16 +1915,21 @@ export default function MerchantAfterSalesPane({
                   {(viewerAccess?.canResolve || viewerAccess?.canClose) && (
                     <div className="flex flex-wrap items-center gap-2">
                       {viewerAccess?.canResolve && (
-                        <button type="button" className="btn-tonal btn-sm" disabled={busy} onClick={() => void act(() => memberResolve(ticket.ticketNo), '操作失败')}>
+                        <button
+                          type="button"
+                          className={`${CHAT_TONAL_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`}
+                          disabled={busy}
+                          onClick={() => void act(() => memberResolve(ticket.ticketNo), '操作失败')}
+                        >
                           标记已解决
                         </button>
                       )}
                       {viewerAccess?.canClose && (
                         <>
-                          <input className="input flex-1 min-w-[160px] !py-1.5 text-xs sm:text-sm" placeholder="关闭原因（买家不可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
+                          <input className="input flex-1 min-w-[140px] !py-1 text-xs" placeholder="关闭原因（买家不可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
                           <button
                             type="button"
-                            className="btn-secondary btn-sm"
+                            className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50`}
                             disabled={busy || !closeReason.trim()}
                             onClick={async () => { if (await act(() => memberClose(ticket.ticketNo, closeReason.trim()), '关闭失败')) setCloseReason('') }}
                           >

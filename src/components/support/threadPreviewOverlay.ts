@@ -23,6 +23,8 @@
 export interface OverlayMessageLayer<TLastMessage> {
   messageId: number | null
   optimistic: boolean
+  /** Unique send attempt ID so out-of-order/post-switch completions only clear their own optimistic preview (`P1-02`). */
+  clientId?: string
   lastMessage: TLastMessage
   activityAt: string
   seq: number
@@ -66,10 +68,13 @@ export interface ThreadPreviewProjectionUpdate<TLastMessage> {
   } | null
   /** Set or clear (`null`) the active optimistic outgoing message preview. */
   optimisticMessage?: {
+    clientId?: string
     lastMessage: TLastMessage
     activityAt: string
     seq: number
   } | null
+  /** Clear the active optimistic preview ONLY when its `clientId` matches (`P1-02` post-switch safe cleanup). */
+  clearOptimisticClientId?: string
   businessMeta?: OverlayBusinessMetaLayer | null
   receiptMeta?: OverlayReceiptMetaLayer | null
 }
@@ -110,11 +115,17 @@ export function mergeThreadPreviewOverlay<TLastMessage>(
       base.optimisticMessageLayer = {
         messageId: null,
         optimistic: true,
+        ...(update.optimisticMessage.clientId !== undefined ? { clientId: update.optimisticMessage.clientId } : {}),
         lastMessage: update.optimisticMessage.lastMessage,
         activityAt: update.optimisticMessage.activityAt,
         seq: update.optimisticMessage.seq,
       }
     }
+  } else if (
+    update.clearOptimisticClientId !== undefined
+    && base.optimisticMessageLayer?.clientId === update.clearOptimisticClientId
+  ) {
+    base.optimisticMessageLayer = null
   }
 
   if (update.businessMeta !== undefined && update.businessMeta !== null) {

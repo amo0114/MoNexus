@@ -1289,8 +1289,10 @@ export default function PreSalesChatPanel({
   useEffect(() => {
     if (!conversationNo) return
     if (localOutgoing && localOutgoing.status === 'sending') {
+      const optClientId = `presales-local:${conversationNo}:${localOutgoing.clientId}:${localOutgoing.createdAt}`
       publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
         optimisticMessage: {
+          clientId: optClientId,
           lastMessage: {
             id: 0,
             kind: 'message',
@@ -1304,11 +1306,15 @@ export default function PreSalesChatPanel({
           seq: allocateSyncSeq(),
         },
       })
-    } else {
-      publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
-        optimisticMessage: null,
-      })
+      return () => {
+        publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
+          clearOptimisticClientId: optClientId,
+        })
+      }
     }
+    publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
+      optimisticMessage: null,
+    })
   }, [conversationNo, currentSessionKey, localOutgoing, allocateSyncSeq, publishThreadProjection])
 
   // P2-01 + P2-R2-01: advance /read ONLY after message list DOM is mounted, near inner bottom,

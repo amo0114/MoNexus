@@ -208,17 +208,52 @@ export async function listForMember(member: MerchantMember, query: z.infer<typeo
         sharedReadEnabled: csConfig.staffSharedReadEnabled,
       }),
     ])
+    const serializedItems: ReturnType<typeof serializeItem>[] = []
+    let droppedUndiscoverable = 0
+    for (const t of items) {
+      const initialAccess = evaluateAfterSalesAccess(actor, t, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
+      const summary = summaryMap.get(t.id)
+      const liveAuth = summary?.liveAuth
+      if (!liveAuth) {
+        droppedUndiscoverable += 1
+        continue
+      }
+      const liveRow: Row = {
+        ...t,
+        status: liveAuth.status,
+        receptionStatus: liveAuth.receptionStatus,
+        claimedByUserId: liveAuth.claimedByUserId,
+        claimedBy: liveAuth.claimedByUserId === t.claimedByUserId ? t.claimedBy : null,
+        assigneeUserId: liveAuth.assigneeUserId,
+        assigneeStaffId: liveAuth.assigneeStaffId,
+        assignee: liveAuth.assigneeUserId === t.assigneeUserId ? t.assignee : null,
+        assignmentEpoch: liveAuth.assignmentEpoch,
+        lastHandledByUserId: liveAuth.lastHandledByUserId,
+        lastHandledStaffId: liveAuth.lastHandledStaffId,
+        claimEpoch: liveAuth.claimEpoch,
+        escalatedAt: liveAuth.escalatedAt,
+      }
+      // P0-04: evaluate viewerAccess strictly from the same MVCC snapshot as the LATERAL preview.
+      const liveAccess = evaluateAfterSalesAccess(actor, liveRow, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
+      if (!liveAccess.canDiscover) {
+        droppedUndiscoverable += 1
+        continue
+      }
+      const effectiveViewerAccess =
+        !initialAccess.viewerAccess.canReadFullText && liveAccess.viewerAccess.canReadFullText
+          ? initialAccess.viewerAccess
+          : liveAccess.viewerAccess
+      const lastMessage =
+        effectiveViewerAccess.canReadFullText && summary.authorized
+          ? summary.lastMessage
+          : null
+      serializedItems.push(
+        serializeItem(liveRow, dbNow, unreadMap.get(t.id) ?? 0, effectiveViewerAccess, lastMessage),
+      )
+    }
     return {
-      items: items.map((t) => {
-        const access = evaluateAfterSalesAccess(actor, t, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
-        const summary = summaryMap.get(t.id)
-        const lastMessage =
-          access.viewerAccess.canReadFullText && summary?.authorized
-            ? summary.lastMessage
-            : null
-        return serializeItem(t, dbNow, unreadMap.get(t.id) ?? 0, access.viewerAccess, lastMessage)
-      }),
-      total,
+      items: serializedItems,
+      total: Math.max(serializedItems.length, total - droppedUndiscoverable),
       page,
       pageSize,
     }

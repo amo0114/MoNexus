@@ -118,7 +118,46 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
     await expect(buyerPage.getByTestId('support-ticket-page')).toContainText(merchantReplyText, { timeout: 12_000 })
     await expect(buyerPage.getByTestId('support-im-list')).toContainText(merchantReplyText, { timeout: 12_000 })
 
-    // 3. Verify all 7 viewports have ZERO horizontal overflow & correct column breakpoints on /merchant-support
+    // 3. Patch unread-summary so cross-channel waiting-human alert is ALSO visible alongside team presence + CS status strip,
+    //    then verify ALL 7 viewports have ZERO horizontal overflow, real button hit-test reachability (elementFromPoint),
+    //    and clickable cross-channel alert on BOTH desktop (1024/1280/1440) AND mobile (360/375/390/768) while thread is open!
+    await merchantPage.route('**/api/merchant-support/unread-summary', async (route) => {
+      const real = await route.fetch()
+      const base = (await real.json()) as Record<string, unknown>
+      await route.fulfill({
+        status: real.status(),
+        json: {
+          ...base,
+          preSalesWaitingHuman: 2,
+          totalWaitingHuman: Math.max(2, Number(base.afterSalesWaitingHuman ?? 0) + 2),
+        },
+      })
+    })
+    await merchantPage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(merchantPage.getByTestId('merchant-cross-channel-jump')).toBeVisible()
+
+    async function assertHittableInViewport(
+      page: Page,
+      locator: ReturnType<Page['locator']>,
+      label: string,
+    ) {
+      await expect(locator, `${label}: visible`).toBeVisible()
+      const hit = await locator.evaluate((el) => {
+        const rect = el.getBoundingClientRect()
+        const cx = rect.left + rect.width / 2
+        const cy = rect.top + rect.height / 2
+        const topEl = document.elementFromPoint(cx, cy)
+        return {
+          inViewport: rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight + 1 && rect.left >= 0 && rect.right <= window.innerWidth + 1,
+          rectBottom: Math.round(rect.bottom),
+          vh: window.innerHeight,
+          hittable: Boolean(topEl && (topEl === el || el.contains(topEl) || topEl.contains(el))),
+        }
+      })
+      expect(hit.inViewport, `${label}: inside viewport (bottom=${hit.rectBottom}, vh=${hit.vh})`).toBe(true)
+      expect(hit.hittable, `${label}: elementFromPoint hit`).toBe(true)
+    }
+
     for (const vp of SEVEN_VIEWPORTS) {
       await merchantPage.setViewportSize({ width: vp.width, height: vp.height })
       await expect(merchantPage.getByTestId('merchant-workbench-layout')).toHaveAttribute(
@@ -126,6 +165,12 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
         vp.expectedCols,
       )
       await assertZeroHorizontalOverflow(merchantPage, `merchant-support-open-${vp.name}`)
+      // P1-06: cross-channel waiting-human alert & jump button MUST be hittable on EVERY viewport (including mobile <1024px)
+      await assertHittableInViewport(
+        merchantPage,
+        merchantPage.getByTestId('merchant-cross-channel-jump'),
+        `cross-channel-jump-${vp.name}`,
+      )
       if (vp.expectedCols === '3') {
         await expect(merchantPage.getByTestId('merchant-workbench-context-rail')).toBeVisible()
       } else {
@@ -133,6 +178,19 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
       }
       if (vp.expectedCols === '1') {
         await expect(merchantPage.getByTestId('merchant-workbench-back')).toBeVisible()
+      } else {
+        // P1-05: on 1024x768, 1280x800, 1440x900 with ALL top strips + cross-channel alert active,
+        // reply button AND resolve button MUST stay unclipped and hittable inside viewport!
+        await assertHittableInViewport(
+          merchantPage,
+          sheet.getByRole('button', { name: '回复买家' }),
+          `reply-btn-${vp.name}`,
+        )
+        await assertHittableInViewport(
+          merchantPage,
+          sheet.getByRole('button', { name: '标记已解决' }),
+          `resolve-btn-${vp.name}`,
+        )
       }
     }
 

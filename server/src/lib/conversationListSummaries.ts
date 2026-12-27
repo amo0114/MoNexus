@@ -36,9 +36,32 @@ export type MerchantSupportLastMessagePreview = {
 
 export type MerchantPreSalesLastMessagePreview = PreSalesLastMessagePreview
 
-export type MerchantAuthorizedListSummary<TMessage> = {
+export type MerchantSupportLiveAuthSnapshot = {
+  status: string
+  receptionStatus: string
+  claimedByUserId: number | null
+  assigneeUserId: number | null
+  assigneeStaffId: number | null
+  assignmentEpoch: number
+  lastHandledByUserId: number | null
+  lastHandledStaffId: number | null
+  claimEpoch: number
+  escalatedAt: Date | null
+}
+
+export type MerchantPreSalesLiveAuthSnapshot = {
+  status: string
+  receptionStatus: string
+  claimedByUserId: number | null
+  lastHandledByUserId: number | null
+  lastHandledStaffId: number | null
+  claimEpoch: number
+}
+
+export type MerchantAuthorizedListSummary<TMessage, TLiveAuth = undefined> = {
   authorized: boolean
   lastMessage: TMessage | null
+  liveAuth?: TLiveAuth
 }
 
 export type ConversationListSummary<TMessage> = {
@@ -432,6 +455,17 @@ export type MerchantSummaryActor = {
 type RawMerchantSupportLatestRow = {
   ticketId: number
   requesterUserId: number
+  authorized: boolean
+  status: string
+  receptionStatus: string
+  claimedByUserId: number | null
+  assigneeUserId: number | null
+  assigneeStaffId: number | null
+  assignmentEpoch: number
+  lastHandledByUserId: number | null
+  lastHandledStaffId: number | null
+  claimEpoch: number
+  escalatedAt: Date | null
   id: number | null
   kind: string | null
   visibility: string | null
@@ -444,10 +478,11 @@ type RawMerchantSupportLatestRow = {
 }
 
 /**
- * Single-statement MVCC-consistent merchant after-sales latest-message query (`P0-01`).
+ * Single-statement MVCC-consistent merchant after-sales latest-message & live-auth query (`P0-01` + `P0-04`).
  * Evaluates exact `canReadFullText` authorization predicates on `SupportTicket` in the
- * SAME PostgreSQL statement snapshot as the `LEFT JOIN LATERAL` latest message read,
- * eliminating any takeover/release/reassignment TOCTOU window under `READ COMMITTED`.
+ * SAME PostgreSQL statement snapshot as the `LEFT JOIN LATERAL` latest message read AND
+ * returns the live authorization columns so list serialization can never pair a denied preview
+ * with stale `viewerAccess.canReadFullText: true`.
  */
 export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
   ids: number[]
@@ -469,6 +504,17 @@ export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
     SELECT
       t."id" AS "ticketId",
       t."requesterUserId" AS "requesterUserId",
+      (${authPredicate}) AS "authorized",
+      t."status" AS "status",
+      t."receptionStatus" AS "receptionStatus",
+      t."claimedByUserId" AS "claimedByUserId",
+      t."assigneeUserId" AS "assigneeUserId",
+      t."assigneeStaffId" AS "assigneeStaffId",
+      t."assignmentEpoch" AS "assignmentEpoch",
+      t."lastHandledByUserId" AS "lastHandledByUserId",
+      t."lastHandledStaffId" AS "lastHandledStaffId",
+      t."claimEpoch" AS "claimEpoch",
+      (t."escalatedAt" AT TIME ZONE 'UTC') AS "escalatedAt",
       m."id" AS "id",
       m."kind" AS "kind",
       m."visibility" AS "visibility",
@@ -487,7 +533,6 @@ export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
       AND t."merchantId" = ${input.actor.merchantId}
       AND t."channel" = 'merchant'
       AND t."requesterUserId" <> ${input.actor.userId}
-      AND ${authPredicate}
     LEFT JOIN LATERAL (
       SELECT
         sm."id",
@@ -501,6 +546,7 @@ export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
       FROM "SupportTicketMessage" sm
       WHERE sm."ticketId" = t."id"
         AND sm."visibility" IN ('public', 'merchant_internal')
+        AND ${authPredicate}
       ORDER BY sm."id" DESC
       LIMIT 1
     ) m ON TRUE
@@ -508,8 +554,8 @@ export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
 }
 
 /**
- * Batch-load latest merchant-visible message previews strictly for rows where the actor
- * holds live `canReadFullText` in the exact same SQL MVCC snapshot (zero N+1, zero TOCTOU).
+ * Batch-load latest merchant-visible message previews & same-snapshot live auth state strictly
+ * for rows where the actor holds live `canReadFullText` in the exact same SQL MVCC snapshot.
  */
 export async function loadSupportMerchantListSummariesBatch(
   db: ReadDb,
@@ -518,8 +564,11 @@ export async function loadSupportMerchantListSummariesBatch(
     actor: MerchantSummaryActor
     sharedReadEnabled: boolean
   },
-): Promise<Map<number, MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview>>> {
-  const result = new Map<number, MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview>>()
+): Promise<Map<number, MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview, MerchantSupportLiveAuthSnapshot>>> {
+  const result = new Map<
+    number,
+    MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview, MerchantSupportLiveAuthSnapshot>
+  >()
   const ids: number[] = []
   for (const id of input.ticketIds) {
     if (Number.isSafeInteger(id) && id > 0 && !result.has(id)) {
@@ -539,8 +588,21 @@ export async function loadSupportMerchantListSummariesBatch(
 
   for (const row of rows) {
     const ticketId = Number(row.ticketId)
-    if (row.id === null || row.createdAt === null) {
-      result.set(ticketId, { authorized: true, lastMessage: null })
+    const authorized = Boolean(row.authorized)
+    const liveAuth: MerchantSupportLiveAuthSnapshot = {
+      status: row.status,
+      receptionStatus: row.receptionStatus,
+      claimedByUserId: row.claimedByUserId !== null ? Number(row.claimedByUserId) : null,
+      assigneeUserId: row.assigneeUserId !== null ? Number(row.assigneeUserId) : null,
+      assigneeStaffId: row.assigneeStaffId !== null ? Number(row.assigneeStaffId) : null,
+      assignmentEpoch: Number(row.assignmentEpoch),
+      lastHandledByUserId: row.lastHandledByUserId !== null ? Number(row.lastHandledByUserId) : null,
+      lastHandledStaffId: row.lastHandledStaffId !== null ? Number(row.lastHandledStaffId) : null,
+      claimEpoch: Number(row.claimEpoch),
+      escalatedAt: row.escalatedAt ? (row.escalatedAt instanceof Date ? row.escalatedAt : new Date(row.escalatedAt)) : null,
+    }
+    if (!authorized || row.id === null || row.createdAt === null) {
+      result.set(ticketId, { authorized, lastMessage: null, liveAuth })
       continue
     }
     const kind: MerchantSupportLastMessagePreview['kind'] = row.kind === 'event' ? 'event' : 'message'
@@ -570,6 +632,7 @@ export async function loadSupportMerchantListSummariesBatch(
 
     result.set(ticketId, {
       authorized: true,
+      liveAuth,
       lastMessage: {
         id: Number(row.id),
         kind,
@@ -588,6 +651,13 @@ export async function loadSupportMerchantListSummariesBatch(
 
 type RawMerchantPreSalesLatestRow = {
   conversationId: number
+  authorized: boolean
+  status: string
+  receptionStatus: string
+  claimedByUserId: number | null
+  lastHandledByUserId: number | null
+  lastHandledStaffId: number | null
+  claimEpoch: number
   id: number | null
   kind: string | null
   authorRole: string | null
@@ -598,10 +668,10 @@ type RawMerchantPreSalesLatestRow = {
 }
 
 /**
- * Single-statement MVCC-consistent merchant pre-sales latest-message query (`P0-01`).
+ * Single-statement MVCC-consistent merchant pre-sales latest-message & live-auth query (`P0-01` + `P0-04`).
  * Evaluates exact `canReadFullText` authorization predicates on `PreSalesConversation`
  * (including `logicallyClosedGroupIds`) in the SAME PostgreSQL statement snapshot as
- * the `LEFT JOIN LATERAL` latest message read.
+ * the `LEFT JOIN LATERAL` latest message read AND returns live authorization columns.
  */
 export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
   ids: number[]
@@ -626,6 +696,13 @@ export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
   return Prisma.sql`
     SELECT
       c."id" AS "conversationId",
+      (${authPredicate}) AS "authorized",
+      c."status" AS "status",
+      c."receptionStatus" AS "receptionStatus",
+      c."claimedByUserId" AS "claimedByUserId",
+      c."lastHandledByUserId" AS "lastHandledByUserId",
+      c."lastHandledStaffId" AS "lastHandledStaffId",
+      c."claimEpoch" AS "claimEpoch",
       m."id" AS "id",
       m."kind" AS "kind",
       m."authorRole" AS "authorRole",
@@ -638,7 +715,6 @@ export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
       ON c."id" = req."conversationId"
       AND c."merchantId" = ${input.actor.merchantId}
       AND c."buyerUserId" <> ${input.actor.userId}
-      AND ${authPredicate}
     LEFT JOIN LATERAL (
       SELECT
         pm."id",
@@ -650,6 +726,7 @@ export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
         pm."contextProductIdSnapshot"
       FROM "PreSalesMessage" pm
       WHERE pm."conversationId" = c."id"
+        AND ${authPredicate}
       ORDER BY pm."id" DESC
       LIMIT 1
     ) m ON TRUE
@@ -658,8 +735,8 @@ export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
 }
 
 /**
- * Batch-load latest pre-sales message previews strictly for rows where the actor holds
- * live `canReadFullText` in the exact same SQL MVCC snapshot (zero N+1, zero TOCTOU).
+ * Batch-load latest pre-sales message previews & same-snapshot live auth state strictly
+ * for rows where the actor holds live `canReadFullText` in the exact same SQL MVCC snapshot.
  */
 export async function loadPreSalesMerchantListSummariesBatch(
   db: ReadDb,
@@ -669,8 +746,11 @@ export async function loadPreSalesMerchantListSummariesBatch(
     sharedReadEnabled: boolean
     logicallyClosedGroupIds: readonly number[]
   },
-): Promise<Map<number, MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview>>> {
-  const result = new Map<number, MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview>>()
+): Promise<Map<number, MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview, MerchantPreSalesLiveAuthSnapshot>>> {
+  const result = new Map<
+    number,
+    MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview, MerchantPreSalesLiveAuthSnapshot>
+  >()
   const ids: number[] = []
   for (const id of input.conversationIds) {
     if (Number.isSafeInteger(id) && id > 0 && !result.has(id)) {
@@ -691,8 +771,17 @@ export async function loadPreSalesMerchantListSummariesBatch(
 
   for (const row of rows) {
     const conversationId = Number(row.conversationId)
-    if (row.id === null || row.createdAt === null) {
-      result.set(conversationId, { authorized: true, lastMessage: null })
+    const authorized = Boolean(row.authorized)
+    const liveAuth: MerchantPreSalesLiveAuthSnapshot = {
+      status: row.status,
+      receptionStatus: row.receptionStatus,
+      claimedByUserId: row.claimedByUserId !== null ? Number(row.claimedByUserId) : null,
+      lastHandledByUserId: row.lastHandledByUserId !== null ? Number(row.lastHandledByUserId) : null,
+      lastHandledStaffId: row.lastHandledStaffId !== null ? Number(row.lastHandledStaffId) : null,
+      claimEpoch: Number(row.claimEpoch),
+    }
+    if (!authorized || row.id === null || row.createdAt === null) {
+      result.set(conversationId, { authorized, lastMessage: null, liveAuth })
       continue
     }
     const kind: MerchantPreSalesLastMessagePreview['kind'] =
@@ -717,6 +806,7 @@ export async function loadPreSalesMerchantListSummariesBatch(
 
     result.set(conversationId, {
       authorized: true,
+      liveAuth,
       lastMessage: {
         id: Number(row.id),
         kind,

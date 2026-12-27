@@ -15,6 +15,7 @@ import { useAuthStore } from '../stores/authStore'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { getAuthSessionContext, matchesAuthSessionContext } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
+import { MerchantSupportEntryLink } from '../components/support/SupportEntryLinks'
 import { showCompletionActivity } from '../lib/completionFeedback'
 import MerchantApplicationStatus from '../components/merchant/MerchantApplicationStatus'
 import UiSpotIcon from '../components/ui/UiSpotIcon'
@@ -244,9 +245,12 @@ function MerchantApplyContent() {
               >
                 {leaving ? '退出中…' : '退出当前店铺客服团队'}
               </button>
-              <Link to="/merchant-support" className="btn-secondary inline-flex min-h-[44px] items-center px-6">
-                前往商家接待台
-              </Link>
+              <MerchantSupportEntryLink
+                variant="card-action"
+                label="前往商家接待台"
+                allowServerConfirmedStaff
+                className="px-6 text-sm"
+              />
             </div>
           ) : verify ? (
             <Link to="/profile?tab=settings" className="btn-primary inline-flex min-h-[44px] items-center px-6">

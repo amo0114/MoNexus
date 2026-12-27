@@ -190,28 +190,63 @@ export async function listMerchantPreSales(
       }),
     ])
 
-    return {
-      items: rows.map((conv) => {
-        const logical = allLogicalStates.get(conv.servicePeriodGroupId)
-        const access = evaluatePreSalesAccess(actor, conv, {
-          sharedReadEnabled: csConfig.staffSharedReadEnabled,
-          logicalClosed: !logical || logical.logicalStatus === 'closed',
-        })
-        const summary = summaryMap.get(conv.id)
-        const lastMessage =
-          access.viewerAccess.canReadFullText && summary?.authorized
-            ? summary.lastMessage
-            : null
-        return serializeMerchantListItem(
-          conv,
+    const serializedItems: ReturnType<typeof serializeMerchantListItem>[] = []
+    let droppedUndiscoverable = 0
+    for (const conv of rows) {
+      const logical = allLogicalStates.get(conv.servicePeriodGroupId)
+      const logicalClosed = !logical || logical.logicalStatus === 'closed'
+      const initialAccess = evaluatePreSalesAccess(actor, conv, {
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+        logicalClosed,
+      })
+      const summary = summaryMap.get(conv.id)
+      const liveAuth = summary?.liveAuth
+      if (!liveAuth) {
+        droppedUndiscoverable += 1
+        continue
+      }
+      const liveConv: PreSalesConversationRow = {
+        ...conv,
+        status: liveAuth.status,
+        receptionStatus: liveAuth.receptionStatus,
+        claimedByUserId: liveAuth.claimedByUserId,
+        claimedBy: liveAuth.claimedByUserId === conv.claimedByUserId ? conv.claimedBy : null,
+        lastHandledByUserId: liveAuth.lastHandledByUserId,
+        lastHandledStaffId: liveAuth.lastHandledStaffId,
+        claimEpoch: liveAuth.claimEpoch,
+      }
+      // P0-04: evaluate viewerAccess strictly from the same MVCC snapshot as the LATERAL preview.
+      const liveAccess = evaluatePreSalesAccess(actor, liveConv, {
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+        logicalClosed,
+      })
+      if (!liveAccess.canDiscover) {
+        droppedUndiscoverable += 1
+        continue
+      }
+      const effectiveViewerAccess =
+        !initialAccess.viewerAccess.canReadFullText && liveAccess.viewerAccess.canReadFullText
+          ? initialAccess.viewerAccess
+          : liveAccess.viewerAccess
+      const lastMessage =
+        effectiveViewerAccess.canReadFullText && summary.authorized
+          ? summary.lastMessage
+          : null
+      serializedItems.push(
+        serializeMerchantListItem(
+          liveConv,
           logical,
           csConfig.serviceHoursText,
           unreadMap.get(conv.id) ?? 0,
-          access.viewerAccess,
+          effectiveViewerAccess,
           lastMessage,
-        )
-      }),
-      total,
+        ),
+      )
+    }
+
+    return {
+      items: serializedItems,
+      total: Math.max(serializedItems.length, total - droppedUndiscoverable),
       page,
       pageSize,
     }

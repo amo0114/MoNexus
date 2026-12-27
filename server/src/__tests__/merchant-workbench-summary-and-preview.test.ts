@@ -355,8 +355,10 @@ describe('Merchant workbench unread-summary waitingHuman + MVCC-consistent lastM
     tkSpy.mockRestore()
     expect(injectedTkTakeover).toBe(true)
     expect(tkRawCalls).toBeGreaterThan(0)
+    // P0-04: after strict-mode owner takeover, row is no longer discoverable -> dropped completely
+    // (never emitted with stale viewerAccess.canReadFullText: true).
     const raceTkRow = raceTkRes.body.items.find((x: { ticketNo: string }) => x.ticketNo === tkNo)
-    expect(raceTkRow.lastMessage).toBeNull()
+    expect(raceTkRow).toBeUndefined()
 
     // 4. Controlled TOCTOU race on PRE-SALES:
     //    Inject owner force-takeover + sensitive post-takeover reply AFTER findMany (S1) but
@@ -401,7 +403,206 @@ describe('Merchant workbench unread-summary waitingHuman + MVCC-consistent lastM
     const racePsRes = await api.get('/api/merchant-support/pre-sales?view=active').set(staff.h).expect(200)
     psSpy.mockRestore()
     expect(injectedPsTakeover).toBe(true)
+    // P0-04: after strict-mode owner takeover, row is dropped (never stale canReadFullText: true).
     const racePsRow = racePsRes.body.items.find((x: { conversationNo: string }) => x.conversationNo === psNo)
-    expect(racePsRow.lastMessage).toBeNull()
+    expect(racePsRow).toBeUndefined()
+  })
+
+  it('P0-04 + P1-01: tightens viewerAccess on concurrent release & reassign, excludes platform internal notes over merchant_internal, and reads atomic dual-channel summary across bulk release', async () => {
+    const admin = await verifiedSession('wb-p004-admin@test.local', 'admin')
+    const shop = await createVerifiedShop('wb-p004-owner@test.local', '并发收紧与原子摘要店')
+    const staff1 = await addShopStaff(shop.h, 'wb-p004-staff1@test.local')
+    const staff2 = await addShopStaff(shop.h, 'wb-p004-staff2@test.local')
+    const buyer = await verifiedSession('wb-p004-buyer@test.local')
+
+    await provisionPreSalesShop(shop.merchant.id, shop.user.id, admin.user.id)
+    const { orderId: orderId1 } = await createMerchantOrder(buyer.user.id, shop.merchant.id, 'P004A')
+    const { orderId: orderId2 } = await createMerchantOrder(buyer.user.id, shop.merchant.id, 'P004B')
+
+    await api.put('/api/merchant-support/duty-status').set(staff1.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.put('/api/merchant-support/duty-status').set(staff2.h).send({ dutyStatus: 'active' }).expect(200)
+
+    const tk1Res = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p004-tk1-${randomUUID()}`)
+      .field('orderId', String(orderId1))
+      .field('category', 'delivery')
+      .field('body', '释放竞态初始售后消息')
+      .expect(201)
+    const tk1No = tk1Res.body.ticketNo as string
+
+    const tk2Res = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p004-tk2-${randomUUID()}`)
+      .field('orderId', String(orderId2))
+      .field('category', 'delivery')
+      .field('body', '重分派竞态初始售后消息')
+      .expect(201)
+    const tk2No = tk2Res.body.ticketNo as string
+
+    const psRes = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p004-ps-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: shop.merchant.id, body: '释放竞态初始售前消息' })
+      .expect(201)
+    const psNo = psRes.body.conversationNo as string
+
+    // 1. Competing visibility preview: merchant_internal followed by newer platform `internal` note ->
+    //    merchant list MUST show `[店内备注] ...` and NEVER leak platform `internal` body!
+    await api.post(`/api/merchant-support/tickets/${tk1No}/claim`).set(staff1.h).send({}).expect(200)
+    await api
+      .post(`/api/merchant-support/tickets/${tk1No}/messages`)
+      .set(staff1.h)
+      .set('Idempotency-Key', `p004-mi-${randomUUID()}`)
+      .field('body', '本店内部备注正文')
+      .field('internal', 'true')
+      .expect(200)
+    const tk1Db = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: tk1No }, select: { id: true } })
+    await prisma.supportTicketMessage.create({
+      data: {
+        ticketId: tk1Db.id,
+        kind: 'message',
+        visibility: 'internal',
+        authorRole: 'admin',
+        authorUserId: admin.user.id,
+        senderType: 'human',
+        body: '平台绝密风控备注不可泄露给商家',
+      },
+    })
+    const visCheck = await api.get('/api/merchant-support/tickets?view=active').set(staff1.h).expect(200)
+    const visRow = visCheck.body.items.find((x: { ticketNo: string }) => x.ticketNo === tk1No)
+    expect(visRow.lastMessage).toMatchObject({
+      visibility: 'merchant_internal',
+      preview: '[店内备注] 本店内部备注正文',
+    })
+    expect(JSON.stringify(visCheck.body)).not.toContain('平台绝密风控备注不可泄露给商家')
+
+    // 2. Concurrent RELEASE between findMany (S1) and LATERAL (S2) on AFTER-SALES:
+    //    Row remains discoverable as `claimable`, MUST tighten viewerAccess.canReadFullText=false AND lastMessage=null!
+    const origTx = prisma.$transaction.bind(prisma)
+    let injectedRelease = false
+    const releaseSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedRelease) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                const sqlObj = args[0] as { strings?: readonly string[] } | undefined
+                const joined = sqlObj?.strings ? sqlObj.strings.join(' ') : ''
+                if (!injectedRelease && joined.includes('SupportTicketMessage')) {
+                  injectedRelease = true
+                  await api.post(`/api/merchant-support/tickets/${tk1No}/release`).set(staff1.h).send({}).expect(200)
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const releaseRaceRes = await api.get('/api/merchant-support/tickets?view=active').set(staff1.h).expect(200)
+    releaseSpy.mockRestore()
+    expect(injectedRelease).toBe(true)
+    const releasedRow = releaseRaceRes.body.items.find((x: { ticketNo: string }) => x.ticketNo === tk1No)
+    expect(releasedRow).toBeDefined()
+    expect(releasedRow.viewerAccess.canReadFullText).toBe(false)
+    expect(releasedRow.viewerAccess.mode).toBe('claimable')
+    expect(releasedRow.receptionStatus).toBe('waiting_human')
+    expect(releasedRow.claimedBy).toBeNull()
+    expect(releasedRow.lastMessage).toBeNull()
+
+    // 3. Concurrent REASSIGN AWAY between findMany (S1) and LATERAL (S2) on AFTER-SALES:
+    //    Assign tk2 to staff1 (unclaimed) -> owner reassigns tk2 to staff2 mid-flight ->
+    //    staff1 MUST see tightened viewerAccess.canReadFullText=false AND lastMessage=null!
+    await api
+      .post(`/api/merchant-support/tickets/${tk2No}/assign`)
+      .set(shop.h)
+      .send({ assigneeUserId: staff1.user.id })
+      .expect(200)
+    let injectedReassign = false
+    const reassignSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedReassign) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                const sqlObj = args[0] as { strings?: readonly string[] } | undefined
+                const joined = sqlObj?.strings ? sqlObj.strings.join(' ') : ''
+                if (!injectedReassign && joined.includes('SupportTicketMessage')) {
+                  injectedReassign = true
+                  await api
+                    .post(`/api/merchant-support/tickets/${tk2No}/assign`)
+                    .set(shop.h)
+                    .send({ assigneeUserId: staff2.user.id })
+                    .expect(200)
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const reassignRaceRes = await api.get('/api/merchant-support/tickets?view=active').set(staff1.h).expect(200)
+    reassignSpy.mockRestore()
+    expect(injectedReassign).toBe(true)
+    const reassignedRow = reassignRaceRes.body.items.find((x: { ticketNo: string }) => x.ticketNo === tk2No)
+    expect(reassignedRow).toBeDefined()
+    expect(reassignedRow.viewerAccess.canReadFullText).toBe(false)
+    expect(reassignedRow.viewerAccess.mode).toBe('claimable')
+    expect(reassignedRow.lastMessage).toBeNull()
+
+    // 4. P1-01: Single-statement MVCC atomic summary across concurrent dual-channel bulk release:
+    //    staff1 claims BOTH psNo and tk1No (and tk2No is claimed by staff2 so waiting_human is 0 on both channels).
+    await api.post(`/api/merchant-support/tickets/${tk1No}/claim`).set(staff1.h).send({}).expect(200)
+    await api.post(`/api/merchant-support/pre-sales/${psNo}/claim`).set(staff1.h).send({}).expect(200)
+    await api.post(`/api/merchant-support/tickets/${tk2No}/claim`).set(staff2.h).send({}).expect(200)
+
+    const preBulk = await api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200)
+    expect(preBulk.body.preSalesWaitingHuman).toBe(0)
+    expect(preBulk.body.afterSalesWaitingHuman).toBe(0)
+
+    // Run owner summary concurrently with staff1's atomic dual-channel bulk_release (going offline with releaseActiveClaims=true)
+    const staff1Self = await api.get('/api/merchant-support/self').set(staff1.h).expect(200)
+    const [summaryRes, offlineRes] = await Promise.all([
+      api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200),
+      api
+        .put('/api/merchant-support/duty-status')
+        .set(staff1.h)
+        .send({
+          dutyStatus: 'offline',
+          releaseActiveClaims: true,
+          expectedVersion: staff1Self.body.dutyStatusVersion,
+          expectedTenureKey: staff1Self.body.dutyTenureKey,
+        })
+        .expect(200),
+    ])
+    expect(offlineRes.body.releasedPreSalesCount).toBe(1)
+    expect(offlineRes.body.releasedAfterSalesCount).toBe(1)
+    // Snapshot MUST be either pre-release (0, 0) or post-release (1, 1) — NEVER torn (0, 1) or (1, 0)!
+    expect(summaryRes.body.preSalesWaitingHuman).toBe(summaryRes.body.afterSalesWaitingHuman)
+    expect([0, 1]).toContain(summaryRes.body.preSalesWaitingHuman)
+
+    const postBulk = await api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200)
+    expect(postBulk.body.preSalesWaitingHuman).toBe(1)
+    expect(postBulk.body.afterSalesWaitingHuman).toBe(1)
+    expect(postBulk.body.totalWaitingHuman).toBe(2)
   })
 })

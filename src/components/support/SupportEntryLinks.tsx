@@ -7,6 +7,7 @@ import type { AuthUser } from '../../types/merchant'
 import type { MerchantUnreadSummary } from '../../types/support'
 import { formatBadgeCount } from '../../utils/orderAttention'
 import CountBadge from '../ui/CountBadge'
+import { CHAT_PRIMARY_ACTION_BUTTON_CLASS, CHAT_SECONDARY_ACTION_BUTTON_CLASS } from './chatStyles'
 
 export const BUYER_SUPPORT_ENTRY_LABEL = '我的咨询'
 export const MERCHANT_SUPPORT_ENTRY_LABEL = '商家接待台'
@@ -112,7 +113,7 @@ export function BuyerSupportEntryLink({
         }}
         data-testid="drawer-support"
       >
-        <Headset className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" aria-hidden="true" />
+        <Headset className="w-4 h-4 shrink-0 text-[var(--color-chat-muted)]" aria-hidden="true" />
         <span className="truncate">{BUYER_SUPPORT_ENTRY_LABEL}</span>
         {supportUnreadCount > 0 && (
           <span
@@ -153,12 +154,18 @@ export function MerchantSupportEntryLink({
   user: explicitUser,
   onNavigate,
   tone = 'secondary',
+  label,
+  allowServerConfirmedStaff = false,
   className,
 }: {
   variant: 'navbar-pill' | 'drawer-row' | 'hover-card-row' | 'card-action'
   user?: AuthUser | null
   onNavigate?: () => void
   tone?: 'primary' | 'secondary'
+  /** Optional explicit visible label override for action buttons (e.g. "前往商家接待台"). */
+  label?: string
+  /** Set ONLY when a live server eligibility response confirmed active staff status ahead of local user refresh (still blocks admin & banned). */
+  allowServerConfirmedStaff?: boolean
   className?: string
 }) {
   const navigate = useNavigate()
@@ -167,12 +174,19 @@ export function MerchantSupportEntryLink({
   const user = explicitUser !== undefined ? explicitUser : storeUser
   const merchantSummary = useAppStore((s) => s.merchantSupportSummary)
 
-  if (!hasMerchantSupportEntry(user)) return null
+  const canRender = hasMerchantSupportEntry(user) || Boolean(
+    allowServerConfirmedStaff
+    && user
+    && user.role !== 'admin'
+    && user.accountStatus !== 'banned',
+  )
+  if (!canRender) return null
 
   const badge = getMerchantSupportBadgeInfo(merchantSummary)
   const isActive = location.pathname === '/merchant-support' || location.pathname.startsWith('/merchant-support/')
-  const rowLabel = getMerchantSupportEntryLabel(user, { includeShopName: variant === 'drawer-row' || variant === 'hover-card-row' })
-  const ariaLabel = `${MERCHANT_SUPPORT_ENTRY_LABEL}${badge.ariaSuffix}`
+  const rowLabel = label ?? getMerchantSupportEntryLabel(user, { includeShopName: variant === 'drawer-row' || variant === 'hover-card-row' })
+  const displayLabel = label ?? MERCHANT_SUPPORT_ENTRY_LABEL
+  const ariaLabel = `${displayLabel}${badge.ariaSuffix}`
 
   if (variant === 'navbar-pill') {
     return (
@@ -255,8 +269,8 @@ export function MerchantSupportEntryLink({
   }
 
   const baseToneClass = tone === 'primary'
-    ? 'btn-primary text-xs px-4 py-2 inline-flex min-h-[44px] items-center gap-1.5'
-    : 'btn-secondary text-xs px-4 py-2 inline-flex min-h-[44px] items-center gap-1.5'
+    ? `${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-xl text-xs px-4 py-2 inline-flex min-h-[44px] items-center gap-1.5`
+    : `${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-xl text-xs px-4 py-2 inline-flex min-h-[44px] items-center gap-1.5`
   return (
     <Link
       to="/merchant-support"
@@ -266,7 +280,7 @@ export function MerchantSupportEntryLink({
       className={className ? `${baseToneClass} ${className}` : baseToneClass}
     >
       <MessagesSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
-      <span>{MERCHANT_SUPPORT_ENTRY_LABEL}</span>
+      <span>{displayLabel}</span>
       {badge.count > 0 && (
         <CountBadge
           count={badge.count}

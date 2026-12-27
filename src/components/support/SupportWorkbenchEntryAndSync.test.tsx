@@ -1400,36 +1400,19 @@ describe('Support workbench entry RBAC, full-screen layout, auto-routing, and 3-
     }
 
     const replyDeferred = makeDeferred<typeof initialTicket>()
-    supportApi.listSupportInbox
-      .mockResolvedValueOnce({
-        items: [baseRow],
-        hasMore: false,
-        nextCursor: null,
-        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
-      })
-      .mockResolvedValue({
-        items: [
-          {
-            ...baseRow,
-            lastVisibleActivityAt: '2026-12-27T01:05:00Z',
-            lastMessage: {
-              id: 11,
-              kind: 'message',
-              author: 'merchant',
-              senderType: 'human',
-              preview: '？？？',
-              hasAttachments: false,
-              createdAt: '2026-12-27T01:05:00Z',
-            },
-            readByCounterparty: null,
-          },
-        ],
-        hasMore: false,
-        nextCursor: null,
-        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
-      })
+    // Initial mount + markTicketRead post-mount refresh both observe msg #10 cleanly.
+    supportApi.listSupportInbox.mockResolvedValue({
+      items: [baseRow],
+      hasMore: false,
+      nextCursor: null,
+      unreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
+    })
 
+    // First background detail GET returns stale snapshot (still only initial message #10),
+    // while list GET returns msg #11 ("？？？") -> proves activeRowWatermark itself triggers
+    // an EXTRA incremental pull (3rd getMyTicket call) that brings in "？？？" (non-false-positive!).
     supportApi.getMyTicket
+      .mockResolvedValueOnce(initialTicket)
       .mockResolvedValueOnce(initialTicket)
       .mockResolvedValueOnce({
         ...initialTicket,
@@ -1461,13 +1444,37 @@ describe('Support workbench entry RBAC, full-screen layout, auto-routing, and 3-
     )
 
     expect(await within(await screen.findByTestId('support-ticket-page')).findByText('初始消息')).toBeInTheDocument()
+    expect(supportApi.getMyTicket).toHaveBeenCalledTimes(1)
 
-    // Trigger list refresh -> rail observes msg #11 ("？？？") -> detail immediately pulls incremental & renders "？？？"!
+    // Now simulate merchant sending msg #11 ("？？？"): inbox list sees #11 while cs.buyer's
+    // direct detail GET (#2) returns stale #10; activeRowWatermark MUST trigger GET #3!
+    supportApi.listSupportInbox.mockResolvedValue({
+      items: [
+        {
+          ...baseRow,
+          lastVisibleActivityAt: '2026-12-27T01:05:00Z',
+          lastMessage: {
+            id: 11,
+            kind: 'message',
+            author: 'merchant',
+            senderType: 'human',
+            preview: '？？？',
+            hasAttachments: false,
+            createdAt: '2026-12-27T01:05:00Z',
+          },
+          readByCounterparty: null,
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+      unreadSummary: { preSalesUnread: 0, afterSalesUnread: 1, platformTicketUnread: 0, totalUnread: 1 },
+    })
     await act(async () => {
       getInvalidationScheduler().publishNow('cs.buyer')
     })
     expect(await within(screen.getByTestId('support-im-list')).findByText('？？？')).toBeInTheDocument()
     expect(await within(screen.getByTestId('support-ticket-page')).findByText('？？？')).toBeInTheDocument()
+    expect(supportApi.getMyTicket).toHaveBeenCalledTimes(3)
 
     // Buyer sends new message -> optimistic bubble appears in detail AND rail preview immediately updates while POST is in-flight!
     fireEvent.change(screen.getByLabelText('回复内容'), { target: { value: '乐观新消息测试' } })

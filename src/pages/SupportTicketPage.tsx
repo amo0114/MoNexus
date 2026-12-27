@@ -942,6 +942,7 @@ export default function SupportTicketPage() {
     }))
     publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
       optimisticMessage: {
+        clientId,
         lastMessage: {
           id: 0,
           kind: 'message',
@@ -960,7 +961,39 @@ export default function SupportTicketPage() {
       const updated = submittedAiDisclosureVersion !== undefined
         ? await replyToTicket(reqTicketNo, body, files, key, { aiDisclosureVersion: submittedAiDisclosureVersion })
         : await replyToTicket(reqTicketNo, body, files, key)
-      if (!ownsTicket()) return false
+      const stillSameSession =
+        getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        && !isWorkspaceRevoked(reqSessionKey)
+      if (!ownsTicket()) {
+        // P1-02: even after switching away from ticket A, clear THIS send's optimistic preview
+        // (and project the confirmed message) so newer messages on A are never permanently masked.
+        if (stillSameSession) {
+          const latestPreview = buildTicketLastMessagePreview(updated)
+          const commitSeq = allocateSyncSeq()
+          publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+            clearOptimisticClientId: clientId,
+            ...(latestPreview
+              ? {
+                  authoritativeMessage: {
+                    messageId: latestPreview.id,
+                    lastMessage: latestPreview,
+                    activityAt: updated.lastVisibleActivityAt ?? updated.lastActivityAt,
+                    seq: commitSeq,
+                  },
+                }
+              : {}),
+            businessMeta: {
+              seq: commitSeq,
+              isMutationCommit: true,
+              status: updated.status,
+              receptionStatus: updated.receptionStatus,
+              closedAt: updated.closedAt,
+            },
+          })
+          notifyThreadMutated()
+        }
+        return false
+      }
       setOptimisticState((prev) => ({
         ticketNo: reqTicketNo,
         sessionKey: reqSessionKey,
@@ -970,7 +1003,7 @@ export default function SupportTicketPage() {
             : [],
       }))
       publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
-        optimisticMessage: null,
+        clearOptimisticClientId: clientId,
       })
       const mergedForRead = commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, {
         seq,
@@ -983,6 +1016,9 @@ export default function SupportTicketPage() {
       notifyThreadMutated()
       return true
     } catch (err) {
+      const stillSameSession =
+        getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        && !isWorkspaceRevoked(reqSessionKey)
       if (ownsTicket()) {
         setOptimisticState((prev) => ({
           ticketNo: reqTicketNo,
@@ -993,7 +1029,7 @@ export default function SupportTicketPage() {
               : [],
         }))
         publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
-          optimisticMessage: null,
+          clearOptimisticClientId: clientId,
         })
         const status = (err as { response?: { status?: number } })?.response?.status
         const code = getApiErrorCode(err)
@@ -1009,6 +1045,10 @@ export default function SupportTicketPage() {
           return false
         }
         showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
+      } else if (stillSameSession) {
+        publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+          clearOptimisticClientId: clientId,
+        })
       }
       return false
     }

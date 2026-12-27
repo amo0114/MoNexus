@@ -3,8 +3,9 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { Loader2, UserPlus } from 'lucide-react'
 import { joinShop } from '../api/merchantSupport'
 import { fetchMeWithRoleHealing } from '../api/auth'
-import { merchantStaffJoinBlocker } from '../auth/merchantAccess'
+import { hasMerchantSupportEntry, merchantStaffJoinBlocker } from '../auth/merchantAccess'
 import { getApiErrorMessage } from '../api/error'
+import { MerchantSupportEntryLink } from '../components/support/SupportEntryLinks'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
@@ -23,7 +24,7 @@ export default function MerchantSupportJoinPage() {
   const sessionScope = useAuthStore(getAuthSessionScopeKey)
   const user = useAuthStore(s => s.user)
   const memberBlocker = merchantStaffJoinBlocker(user)
-  const stillStaff = Boolean(memberBlocker && user?.merchantStaff)
+  const canOpenMerchantSupport = Boolean(memberBlocker && hasMerchantSupportEntry(user))
 
   const urlToken = params.get('token')
   const handoffId = typeof (location.state as { inviteHandoffId?: unknown } | null)?.inviteHandoffId === 'string'
@@ -161,9 +162,17 @@ export default function MerchantSupportJoinPage() {
                 {rechecking ? '检查中…' : '重新检查资格'}
               </button>
             )}
-            <Link to={stillStaff ? '/merchant-support' : '/'} className="btn-secondary btn-sm">
-              {stillStaff ? '前往商家接待台' : '返回首页'}
-            </Link>
+            {canOpenMerchantSupport ? (
+              <MerchantSupportEntryLink
+                variant="card-action"
+                label="前往商家接待台"
+                className="!min-h-0 !py-1.5 !px-3"
+              />
+            ) : (
+              <Link to="/" className="btn-secondary btn-sm">
+                返回首页
+              </Link>
+            )}
           </div>
         </>
       ) : (

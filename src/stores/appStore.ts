@@ -278,6 +278,8 @@ interface AppState {
   merchantSupportSummary: MerchantUnreadSummary | null
   merchantSupportSummaryStatus: MerchantSupportSummaryStatus
   merchantSupportSummaryScope: MerchantSupportSummaryScope | null
+  merchantSupportSummaryForbiddenScope: MerchantSupportSummaryScope | null
+  merchantSupportSummaryForbiddenReason: string | null
   merchantSupportSummaryEpoch: number
   /** Confirm authoritative `(sessionKey, merchantId, dutyTenureKey)` from `/merchant-support/self` and align summary state. */
   confirmMerchantSupportScope: (scope: {
@@ -507,6 +509,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   merchantSupportSummary: null,
   merchantSupportSummaryStatus: 'idle',
   merchantSupportSummaryScope: null,
+  merchantSupportSummaryForbiddenScope: null,
+  merchantSupportSummaryForbiddenReason: null,
   merchantSupportSummaryEpoch: 0,
   setActiveTab: (tab) => set({ activeTab: tab }),
   setNotificationStreamState: (state) => set({ notificationStreamState: state }),
@@ -1093,6 +1097,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         merchantSupportSummary: null,
         merchantSupportSummaryStatus: 'idle',
         merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
         merchantSupportSummaryEpoch: merchantSummaryAccessEpoch,
       })
     } else {
@@ -1138,6 +1144,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         merchantSupportSummary: null,
         merchantSupportSummaryStatus: 'loading',
         merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
         merchantSupportSummaryEpoch: merchantSummaryAccessEpoch,
       })
       await get().refreshMerchantSupportSummary({
@@ -1211,6 +1219,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         merchantSupportSummary: null,
         merchantSupportSummaryStatus: 'idle',
         merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
         merchantSupportSummaryEpoch: nextEpoch,
       })
       return
@@ -1338,6 +1348,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
             merchantId: effectiveMerchantId,
             dutyTenureKey: effectiveTenureKey,
           },
+          merchantSupportSummaryForbiddenScope: null,
+          merchantSupportSummaryForbiddenReason: null,
           merchantSupportSummaryEpoch: currentEpoch,
         })
       } catch (err) {
@@ -1367,11 +1379,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
             mismatchNeedsRefresh = true
             return
           }
+          const rawErrMessage = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
+          const forbiddenReason = typeof rawErrMessage === 'string' && rawErrMessage.trim()
+            ? rawErrMessage.trim()
+            : '无法进入店铺工作台'
           merchantSummaryAppliedSeq = seq
           set({
             merchantSupportSummary: null,
             merchantSupportSummaryStatus: 'forbidden',
             merchantSupportSummaryScope: null,
+            merchantSupportSummaryForbiddenScope: {
+              sessionKey: scope,
+              merchantId: confirmed?.merchantId ?? opts?.expectedScope?.merchantId ?? null,
+              dutyTenureKey: confirmed?.dutyTenureKey ?? opts?.expectedScope?.dutyTenureKey ?? null,
+            },
+            merchantSupportSummaryForbiddenReason: forbiddenReason,
             merchantSupportSummaryEpoch: currentEpoch,
           })
         } else if (get().merchantSupportSummaryStatus !== 'ready') {
@@ -1437,6 +1459,8 @@ useAuthStore.subscribe((authState) => {
         merchantSupportSummary: null,
         merchantSupportSummaryStatus: 'idle',
         merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
         merchantSupportSummaryEpoch: nextEpoch,
       })
     }
@@ -1471,6 +1495,8 @@ useAuthStore.subscribe((authState) => {
     merchantSupportSummary: null,
     merchantSupportSummaryStatus: 'idle',
     merchantSupportSummaryScope: null,
+    merchantSupportSummaryForbiddenScope: null,
+    merchantSupportSummaryForbiddenReason: null,
     merchantSupportSummaryEpoch: nextMerchantSummaryEpoch,
     pointsHistoryOpen: authState.user ? state.pointsHistoryOpen : false,
     checkinModalOpen: false,
@@ -1523,6 +1549,8 @@ registerIdentityScopedMetadataCleanup(() => {
     merchantSupportSummary: null,
     merchantSupportSummaryStatus: 'idle',
     merchantSupportSummaryScope: null,
+    merchantSupportSummaryForbiddenScope: null,
+    merchantSupportSummaryForbiddenReason: null,
     merchantSupportSummaryEpoch: nextMerchantSummaryEpoch,
   }))
 })

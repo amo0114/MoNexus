@@ -115,8 +115,23 @@ interface ScopedInboxState {
   snapshotRefreshEpoch: number
   /** Shared workspace sync sequence captured before fetching page 1 of this snapshot (P1-03). */
   snapshotStartSeq: number
+  /** Per-row display freshness sequence captured before the specific page request that returned each row (P1-03). */
+  rowSnapshotSeqByRoute: Readonly<Record<string, number>>
   /** True when a later page or external summary commit exceeded page 1's unread count (top-of-list arrival missed by page 1, R14-02 / R17-01). */
   snapshotHasUnfetchedTopArrival?: boolean
+}
+
+function stampRowSnapshotSeqs(
+  base: Readonly<Record<string, number>>,
+  items: readonly UnifiedInboxItem[],
+  seq: number,
+): Record<string, number> {
+  const next: Record<string, number> = { ...base }
+  for (const item of items) {
+    const key = normalizeWorkspaceRouteKey(item.routePath)
+    next[key] = Math.max(next[key] ?? 0, seq)
+  }
+  return next
 }
 
 interface ObservedSnapshotPeak {
@@ -1360,10 +1375,11 @@ export default function SupportInboxPanel({
         syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
         reportInboxRecovered(reqSessionKey)
+        const fgVisibleItems = filterOutRevokedItems(fgFirstPage.items, reqSessionKey)
         const nextInboxState: ScopedInboxState = {
           sessionKey: reqSessionKey,
           queryKey: reqQueryKey,
-          items: filterOutRevokedItems(fgFirstPage.items, reqSessionKey),
+          items: fgVisibleItems,
           nextCursor: fgFirstPage.nextCursor,
           hasMore: fgFirstPage.hasMore,
           loadedPages: 1,
@@ -1373,6 +1389,7 @@ export default function SupportInboxPanel({
           snapshotCommitVersion: getSupportUnreadCommitVersion(),
           snapshotRefreshEpoch: refreshEpochRef.current,
           snapshotStartSeq: fgSnapshotStartSeq,
+          rowSnapshotSeqByRoute: stampRowSnapshotSeqs({}, fgVisibleItems, fgSnapshotStartSeq),
           snapshotHasUnfetchedTopArrival: fgHasUnfetchedTopArrival,
         }
         inboxStateRef.current = nextInboxState
@@ -1416,6 +1433,7 @@ export default function SupportInboxPanel({
 
       // Background reconciliation (R1-03, R1-04, R2-02..05, R3-01..03, R4-01..02):
       let combinedItems = firstPage.items.slice()
+      let combinedRowSnapshotSeqs = stampRowSnapshotSeqs({}, firstPage.items, bgSnapshotStartSeq)
       let combinedNextCursor = firstPage.nextCursor
       let combinedHasMore = firstPage.hasMore
       let combinedSummary = firstPage.unreadSummary
@@ -1508,6 +1526,7 @@ export default function SupportInboxPanel({
         pagePeakBeforeRequest = batchPeakUnread
         pageStartUnreadToken = beginSupportUnreadRequest()
         unreadToken = pageStartUnreadToken
+        const pageSnapshotStartSeq = allocateSyncSeq()
         const nextPage: UnifiedInboxResponse = await listSupportInbox({
           channel,
           status,
@@ -1537,6 +1556,7 @@ export default function SupportInboxPanel({
 
         const beforeLen = combinedItems.length
         combinedItems = appendInboxPage(combinedItems, nextPage.items)
+        combinedRowSnapshotSeqs = stampRowSnapshotSeqs(combinedRowSnapshotSeqs, nextPage.items, pageSnapshotStartSeq)
         combinedNextCursor = nextPage.nextCursor
         combinedHasMore = nextPage.hasMore
         combinedSummary = nextPage.unreadSummary
@@ -1668,6 +1688,7 @@ export default function SupportInboxPanel({
         snapshotCommitVersion: getSupportUnreadCommitVersion(),
         snapshotRefreshEpoch: refreshEpochRef.current,
         snapshotStartSeq: bgSnapshotStartSeq,
+        rowSnapshotSeqByRoute: { ...prevLatest.rowSnapshotSeqByRoute, ...combinedRowSnapshotSeqs },
         snapshotHasUnfetchedTopArrival: hasUnfetchedTopArrival,
       }
       inboxStateRef.current = nextInboxState
@@ -1799,6 +1820,7 @@ export default function SupportInboxPanel({
       ? mergePeakUnreadSummary(storeBaselineBeforePage, observedPeakBeforePage)
       : storeBaselineBeforePage
     const unreadToken = beginSupportUnreadRequest()
+    const loadMoreSnapshotStartSeq = allocateSyncSeq()
 
     let shouldRefetchFresh = false
     let reconcileMinPages = 0
@@ -1939,6 +1961,7 @@ export default function SupportInboxPanel({
               snapshotCommitVersion: nextCommitVersion,
               snapshotRefreshEpoch: prev.snapshotRefreshEpoch,
               snapshotStartSeq: prev.snapshotStartSeq,
+              rowSnapshotSeqByRoute: stampRowSnapshotSeqs(prev.rowSnapshotSeqByRoute, next.items, loadMoreSnapshotStartSeq),
               snapshotHasUnfetchedTopArrival: prev.snapshotHasUnfetchedTopArrival || manualHasUnfetchedTopArrival,
             }
             inboxStateRef.current = nextState
@@ -2040,6 +2063,7 @@ export default function SupportInboxPanel({
     status,
     unreadOnly,
     debouncedQuery,
+    allocateSyncSeq,
     beginSupportUnreadRequest,
     doesSnapshotNeedTopReconcile,
     evictOnAccessError,
@@ -2345,6 +2369,7 @@ export default function SupportInboxPanel({
     if (!isRail || !activeRoutePath || !activeInbox) return
     const matched = activeInbox.items.find((item) => matchesActiveRoutePath(activeRoutePath, item.routePath))
     if (!matched) return
+    const matchedRouteKey = normalizeWorkspaceRouteKey(matched.routePath)
     notifyActiveRowObserved({
       sessionKey: activeInbox.sessionKey,
       routePath: matched.routePath,
@@ -2353,7 +2378,7 @@ export default function SupportInboxPanel({
       status: matched.status,
       receptionStatus: matched.receptionStatus,
       readByCounterparty: matched.readByCounterparty,
-      snapshotStartSeq: activeInbox.snapshotStartSeq,
+      snapshotStartSeq: activeInbox.rowSnapshotSeqByRoute[matchedRouteKey] ?? activeInbox.snapshotStartSeq,
     })
   }, [isRail, activeRoutePath, activeInbox, notifyActiveRowObserved])
 
@@ -2584,7 +2609,9 @@ export default function SupportInboxPanel({
             >
               {activeInbox.items.map((item) => {
                 const isMerchantChannel = item.channel === 'pre_sales' || item.channel === 'after_sales'
-                const overlay = previewOverlays[normalizeWorkspaceRouteKey(item.routePath)]
+                const routeKey = normalizeWorkspaceRouteKey(item.routePath)
+                const overlay = previewOverlays[routeKey]
+                const rowSnapshotStartSeq = activeInbox.rowSnapshotSeqByRoute[routeKey] ?? activeInbox.snapshotStartSeq
                 const applied = applyThreadPreviewOverlay(
                   {
                     lastMessage: item.lastMessage,
@@ -2596,7 +2623,7 @@ export default function SupportInboxPanel({
                     readByCounterparty: item.readByCounterparty,
                   },
                   overlay,
-                  activeInbox.snapshotStartSeq,
+                  rowSnapshotStartSeq,
                   currentSessionKey,
                 )
                 const displayItem: UnifiedInboxItem = applied.hasActiveOverlay
