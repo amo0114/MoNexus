@@ -322,6 +322,7 @@ export default function MerchantPreSalesSheet({
   /** Commit seq of the latest authorizing mutation (e.g. claim/takeover); ordinary GETs NEVER update this (P0-02). */
   const lastAuthorizingMutationCommitSeqRef = useRef(0)
   const lastFgStartSeqRef = useRef(0)
+  const activeFgTargetRevocationGenRef = useRef<number | null>(null)
   const lastConsumedDowngradeKeyRef = useRef<string | null>(null)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
   const openGenRef = useRef(0)
@@ -391,6 +392,7 @@ export default function MerchantPreSalesSheet({
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
     lastFgStartSeqRef.current = 0
+    activeFgTargetRevocationGenRef.current = null
     lastConsumedDowngradeKeyRef.current = null
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
@@ -475,6 +477,7 @@ export default function MerchantPreSalesSheet({
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
     lastFgStartSeqRef.current = 0
+    activeFgTargetRevocationGenRef.current = null
     lastHandledRowSignatureRef.current = null
     lastReadSentRef.current = 0
     latestDetailSnapshotRef.current = null
@@ -735,18 +738,21 @@ export default function MerchantPreSalesSheet({
     reqOpenGen: number = openGenRef.current,
     reqAccessGen: number = accessGenRef.current,
     reqBulkAuthGen: number = liveBulkAuthGenRef.current,
+    reqTargetRevocationGen: number = getTargetRevocationGenRef.current?.(targetNo) ?? 0,
   ) => {
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqScopeSnapshot.sessionKey) return
     if (activeMerchantIdRef.current !== reqScopeSnapshot.merchantId) return
     if (liveBulkAuthGenRef.current !== reqBulkAuthGen) return
+    if ((getTargetRevocationGenRef.current?.(targetNo) ?? 0) !== reqTargetRevocationGen) return
     lastReadSentRef.current = maxId
     void markMerchantPreSalesRead(targetNo, maxId).catch((err) => {
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
         || liveBulkAuthGenRef.current !== reqBulkAuthGen
+        || (getTargetRevocationGenRef.current?.(targetNo) ?? 0) !== reqTargetRevocationGen
         || openGenRef.current !== reqOpenGen
         || activeNoRef.current !== targetNo
         || activeMerchantIdRef.current !== reqScopeSnapshot.merchantId
@@ -804,6 +810,7 @@ export default function MerchantPreSalesSheet({
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
     const reqBulkAuthGen = liveBulkAuthGenRef.current
+    const reqTargetRevocationGen = getTargetRevocationGenRef.current?.(targetNo) ?? 0
     const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
       sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
       merchantId: activeMerchantIdRef.current,
@@ -824,12 +831,15 @@ export default function MerchantPreSalesSheet({
         mountedRef.current
         && accessGenRef.current === reqAccessGen
         && liveBulkAuthGenRef.current === reqBulkAuthGen
+        && (getTargetRevocationGenRef.current?.(targetNo) ?? 0) === reqTargetRevocationGen
         && openGenRef.current === reqOpenGen
         && activeNoRef.current === targetNo
         && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
         && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
       ) {
         lastReadSentRef.current = Math.max(lastReadSentRef.current, readCursorId)
+      } else {
+        return 'fatal' as const
       }
       if (
         res
@@ -844,6 +854,7 @@ export default function MerchantPreSalesSheet({
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
         || liveBulkAuthGenRef.current !== reqBulkAuthGen
+        || (getTargetRevocationGenRef.current?.(targetNo) ?? 0) !== reqTargetRevocationGen
         || openGenRef.current !== reqOpenGen
         || activeNoRef.current !== targetNo
         || activeMerchantIdRef.current !== reqScopeSnapshot.merchantId
@@ -938,12 +949,14 @@ export default function MerchantPreSalesSheet({
     const syncStartSeq = allocateSyncSeqRef.current()
     if (!background) {
       lastFgStartSeqRef.current = syncStartSeq
+      activeFgTargetRevocationGenRef.current = reqTargetRevocationGen
     }
 
     const stillCurrent = () =>
       mountedRef.current
       && accessGenRef.current === reqAccessGen
       && liveBulkAuthGenRef.current === reqBulkAuthGen
+      && (getTargetRevocationGenRef.current?.(targetNo) ?? 0) === reqTargetRevocationGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
       && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
@@ -960,6 +973,7 @@ export default function MerchantPreSalesSheet({
         && mountedRef.current
         && accessGenRef.current === reqAccessGen
         && liveBulkAuthGenRef.current === reqBulkAuthGen
+        && (getTargetRevocationGenRef.current?.(targetNo) ?? 0) === reqTargetRevocationGen
         && openGenRef.current === reqOpenGen
         && activeNoRef.current === targetNo
         && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
@@ -1006,7 +1020,15 @@ export default function MerchantPreSalesSheet({
         },
       })
       setErrorState(null)
-      reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqScopeSnapshot, reqOpenGen, reqAccessGen, reqBulkAuthGen)
+      reportReadIfVisible(
+        targetNo,
+        maxMessageIdOf(merged.messages),
+        reqScopeSnapshot,
+        reqOpenGen,
+        reqAccessGen,
+        reqBulkAuthGen,
+        reqTargetRevocationGen,
+      )
       releaseBgAndRunTrailing()
     } catch (err) {
       if (!stillCurrent()) {
@@ -1064,6 +1086,7 @@ export default function MerchantPreSalesSheet({
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
     lastFgStartSeqRef.current = 0
+    activeFgTargetRevocationGenRef.current = null
     lastConsumedDowngradeKeyRef.current = null
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
@@ -1119,8 +1142,12 @@ export default function MerchantPreSalesSheet({
       const currentLoaded = Boolean(detailRef.current && detailRef.current.conversationNo === conversationNo)
       const fgPredatesDowngrade =
         lastFgStartSeqRef.current > 0 && lastFgStartSeqRef.current <= observedRowWatermark.snapshotStartSeq
+      const liveTargetRevocationGen = getTargetRevocationGenRef.current?.(conversationNo) ?? 0
+      const fgPredatesRevocationGen =
+        activeFgTargetRevocationGenRef.current !== null
+        && activeFgTargetRevocationGenRef.current !== liveTargetRevocationGen
       lastConsumedDowngradeKeyRef.current = downgradeKey
-      if (currentLoaded || fgPredatesDowngrade) {
+      if (currentLoaded || fgPredatesDowngrade || fgPredatesRevocationGen) {
         purgeConversationSheetCache()
         onChangedRef.current()
         void loadDetail({ background: false })
@@ -1206,7 +1233,15 @@ export default function MerchantPreSalesSheet({
       },
     })
     setErrorState(null)
-    reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqScopeSnapshot, reqOpenGen, reqAccessGen, reqBulkAuthGen)
+    reportReadIfVisible(
+      targetNo,
+      maxMessageIdOf(merged.messages),
+      reqScopeSnapshot,
+      reqOpenGen,
+      reqAccessGen,
+      reqBulkAuthGen,
+      reqTargetRevocationGen,
+    )
     return true
   }, [commitDetailSnapshot, liveStrictConfirmGenRef, purgeConversationSheetCache, reportReadIfVisible, showToast])
 
@@ -1232,13 +1267,16 @@ export default function MerchantPreSalesSheet({
     const sameShopScope = () =>
       accessGenRef.current === reqAccessGen
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
-    const owns = () =>
+    const stillShowingTarget = () =>
       mountedRef.current
       && sameShopScope()
       && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
-      && liveBulkAuthGenRef.current === reqBulkAuthGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
+    const owns = () =>
+      stillShowingTarget()
+      && liveBulkAuthGenRef.current === reqBulkAuthGen
+      && (getTargetRevocationGenRef.current?.(targetNo) ?? 0) === reqTargetRevocationGen
     setBusy(true)
     try {
       const updated = await action()
@@ -1314,7 +1352,7 @@ export default function MerchantPreSalesSheet({
       }
       return false
     } finally {
-      if (owns()) setBusy(false)
+      if (stillShowingTarget()) setBusy(false)
     }
   }
 
@@ -1352,13 +1390,16 @@ export default function MerchantPreSalesSheet({
     const sameShopScope = () =>
       accessGenRef.current === reqAccessGen
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
-    const owns = () =>
+    const stillShowingTarget = () =>
       mountedRef.current
       && sameShopScope()
       && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
-      && liveBulkAuthGenRef.current === reqBulkAuthGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
+    const owns = () =>
+      stillShowingTarget()
+      && liveBulkAuthGenRef.current === reqBulkAuthGen
+      && (getTargetRevocationGenRef.current?.(targetNo) ?? 0) === reqTargetRevocationGen
 
     const key = replyIntentRef.current.for({
       openGen: reqOpenGen,
@@ -1435,6 +1476,12 @@ export default function MerchantPreSalesSheet({
           scrollThreadToBottom()
         }
       } else if (sameShopScope()) {
+        if (stillShowingTarget()) {
+          setOptimisticState((prev) => ({
+            scope: reqScope,
+            items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
+          }))
+        }
         if (isRedactedPreSalesActionResponse(updated)) {
           onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
             reason: 'redacted_after_action',
@@ -1506,12 +1553,18 @@ export default function MerchantPreSalesSheet({
         }
         showToast(getApiErrorMessage(err, '发送回复失败'), 'error')
       } else if (sameShopScope()) {
+        if (stillShowingTarget()) {
+          setOptimisticState((prev) => ({
+            scope: reqScope,
+            items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
+          }))
+        }
         onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
         // P0-01: late reply 403/404 or shop revocation after switching away MUST still scrub A.
         notifyLateErrorIfSameShop(err, targetNo, reqScopeSnapshot, reqAccessGen)
       }
     } finally {
-      if (owns()) setSending(false)
+      if (stillShowingTarget()) setSending(false)
     }
   }
 

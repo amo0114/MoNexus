@@ -126,7 +126,7 @@ export default function MerchantSupportPage() {
   const merchantSupportSummaryForbiddenScope = useAppStore((s) => s.merchantSupportSummaryForbiddenScope)
   const merchantSupportSummaryForbiddenReason = useAppStore((s) => s.merchantSupportSummaryForbiddenReason)
   const confirmMerchantSupportScope = useAppStore((s) => s.confirmMerchantSupportScope)
-  const getMerchantSupportSummarySeq = useAppStore((s) => s.getMerchantSupportSummarySeq)
+  const getMerchantSupportForbiddenGen = useAppStore((s) => s.getMerchantSupportForbiddenGen)
   const refreshMerchantSupportSummary = useAppStore((s) => s.refreshMerchantSupportSummary)
   const invalidateMerchantSupportSummary = useAppStore((s) => s.invalidateMerchantSupportSummary)
 
@@ -164,6 +164,28 @@ export default function MerchantSupportPage() {
     ),
   )
   const unread = summaryMatchesSelf ? merchantSupportSummary : null
+  // P0-02: detect authoritative summary 200 confirming a DIFFERENT shop or duty tenure in the same session.
+  // Even when `/self`, list, and detail refreshes are transiently offline, old shop protected content MUST be evicted immediately.
+  const summaryConfirmedDifferentScope = Boolean(
+    self
+    && effectiveSessionKey
+    && merchantSupportSummaryStatus === 'ready'
+    && merchantSupportSummaryScope
+    && merchantSupportSummaryScope.sessionKey === effectiveSessionKey
+    && (
+      (merchantSupportSummaryScope.merchantId !== null && merchantSupportSummaryScope.merchantId !== self.merchantId)
+      || (
+        Boolean(self.dutyTenureKey)
+        && merchantSupportSummaryScope.dutyTenureKey !== null
+        && merchantSupportSummaryScope.dutyTenureKey !== self.dutyTenureKey
+      )
+    ),
+  )
+  const confirmedSummaryScopeKey =
+    merchantSupportSummaryStatus === 'ready' && merchantSupportSummaryScope
+      ? `${merchantSupportSummaryScope.sessionKey}:${merchantSupportSummaryScope.merchantId ?? ''}:${merchantSupportSummaryScope.dutyTenureKey ?? ''}`
+      : null
+  const scopeTransitionAttemptRef = useRef<{ targetSummaryScopeKey: string; count: number } | null>(null)
   // P0-03: detect current-scope authoritative 403/404 summary revocation strictly matching active (session, merchantId, dutyTenureKey).
   const currentScopeSummaryForbidden = Boolean(
     self
@@ -697,6 +719,25 @@ export default function MerchantSupportPage() {
     }
   }, [bumpTargetRevocationGen, isCurrentScope, setOpenNo, setOpenPreSalesNo])
 
+  const resetChannelFiltersAndAutoRoute = useCallback(() => {
+    activeFilterRef.current = { view: 'active', page: 1 }
+    activePreSalesFilterRef.current = { view: 'active', page: 1 }
+    setView('active')
+    setPage(1)
+    setPreSalesView('active')
+    setPreSalesPage(1)
+    userNavGenRef.current = 0
+    setAutoRouteDoneScope(null)
+    const liveParams = paramsRef.current
+    const hasExplicitUrl =
+      Boolean(liveParams.get('channel'))
+      || Boolean(liveParams.get('ticket'))
+      || Boolean(liveParams.get('preSales'))
+    if (!hasExplicitUrl) {
+      setMemoryChannel('after_sales')
+    }
+  }, [])
+
   // E5 / P1-R2-01: immediately clear all cached list/detail/member/overlay data on 403/404 revocation.
   const evictRevokedView = useCallback((message: string) => {
     const activeSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
@@ -717,6 +758,9 @@ export default function MerchantSupportPage() {
     activePreSalesRequestsRef.current.clear()
     preSalesHasSharedReadonlyRef.current = false
     selfRef.current = null
+    scopeTransitionAttemptRef.current = null
+    afterSalesOverlaysRef.current = {}
+    preSalesOverlaysRef.current = {}
     setBulkAuthGen(bulkAuthGenRef.current)
     setSelfState(null)
     setCsSummaryState(null)
@@ -729,10 +773,11 @@ export default function MerchantSupportPage() {
     setRevokedThreadGens({})
     setStaffOpen(false)
     setLeaveOpen(false)
+    resetChannelFiltersAndAutoRoute()
     invalidateMerchantSupportSummary({ clearSummary: true })
     clearOpenSheetsRef.current()
     setFatalState({ sessionKey: activeSessionKey, message, retryable: false })
-  }, [invalidateMerchantSupportSummary])
+  }, [invalidateMerchantSupportSummary, resetChannelFiltersAndAutoRoute])
 
   const loadCsSummary = useCallback(() => {
     const reqMerchantId = selfRef.current?.merchantId ?? null
@@ -758,7 +803,12 @@ export default function MerchantSupportPage() {
     const reqId = ++selfRequestRef.current
     const reqAccessGen = accessGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
-    const reqSummarySeq = getMerchantSupportSummarySeq()
+    // P1-01: snapshot whether `forbidden` was ALREADY observed when `/self` started, plus its exact gen.
+    // A foreground `/self` started BEFORE summary 403 commits captures `null` and can never swallow that 403.
+    const reqStartedWithForbiddenGen =
+      useAppStore.getState().merchantSupportSummaryStatus === 'forbidden'
+        ? getMerchantSupportForbiddenGen()
+        : null
     const background = opts?.background === true
     if (!background) setFatalState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     try {
@@ -804,6 +854,8 @@ export default function MerchantSupportPage() {
         setErrorState(null)
         setPreSalesDataState(null)
         setPreSalesErrorState(null)
+        afterSalesOverlaysRef.current = {}
+        preSalesOverlaysRef.current = {}
         setAfterSalesOverlays({})
         setPreSalesOverlays({})
         if (merchantChanged || tenureChanged) {
@@ -812,6 +864,7 @@ export default function MerchantSupportPage() {
           setRevokedThreadGens({})
           setStaffOpen(false)
           setLeaveOpen(false)
+          resetChannelFiltersAndAutoRoute()
           if (openNoRef.current || openPreSalesNoRef.current) {
             setStaleSheetGuard({
               merchantId: next.merchantId,
@@ -852,6 +905,13 @@ export default function MerchantSupportPage() {
         setStrictPolicyConfirmGen(strictPolicyConfirmGenRef.current)
       }
       selfRef.current = next
+      const nextSelfSummaryKey = `${reqSessionKey ?? (useAuthStore.getState().user ? `user:${useAuthStore.getState().user!.id}` : '')}:${next.merchantId}:${next.dutyTenureKey ?? ''}`
+      if (
+        scopeTransitionAttemptRef.current
+        && scopeTransitionAttemptRef.current.targetSummaryScopeKey === nextSelfSummaryKey
+      ) {
+        scopeTransitionAttemptRef.current = null
+      }
       // P0-03 + F2: synchronously confirm scope BEFORE `setSelfState`:
       // - Different tenure / re-hire clears historical `forbidden` and triggers fresh summary fetch.
       // - Same-tenure background `/self` NEVER bumps `confirmedSeq` and NEVER swallows an active summary 403.
@@ -864,7 +924,7 @@ export default function MerchantSupportPage() {
             dutyTenureKey: next.dutyTenureKey ?? null,
           },
           {
-            startedAtSummarySeq: reqSummarySeq,
+            startedWithForbiddenGen: reqStartedWithForbiddenGen,
             allowSameScopeRecovery: !background,
           },
         )
@@ -930,7 +990,63 @@ export default function MerchantSupportPage() {
         })
       }
     }
-  }, [evictRevokedView, confirmMerchantSupportScope, getMerchantSupportSummarySeq])
+  }, [evictRevokedView, confirmMerchantSupportScope, getMerchantSupportForbiddenGen, resetChannelFiltersAndAutoRoute])
+
+  // P0-02: when the summary coordinator confirms a DIFFERENT shop or duty tenure in the same session,
+  // synchronously purge all old-shop requests, cached lists, open chat/attachments/dwell, overlays,
+  // and dual-channel filters/pages (while preserving the valid new-scope summary) and force fresh `/self` verification.
+  const evictForScopeTransition = useCallback((targetSummaryScopeKey: string | null) => {
+    const activeSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    accessGenRef.current += 1
+    bulkAuthGenRef.current += 1
+    targetRevocationGensRef.current = {}
+    selfRequestRef.current += 1
+    listFilterGenRef.current += 1
+    listRequestRef.current += 1
+    foregroundListRequestRef.current += 1
+    committedListSeqRef.current = 0
+    activeListRequestsRef.current.clear()
+    dataHasSharedReadonlyRef.current = false
+    preSalesFilterGenRef.current += 1
+    preSalesReqRef.current += 1
+    preSalesForegroundReqRef.current += 1
+    preSalesCommittedSeqRef.current = 0
+    activePreSalesRequestsRef.current.clear()
+    preSalesHasSharedReadonlyRef.current = false
+    selfRef.current = null
+    afterSalesOverlaysRef.current = {}
+    preSalesOverlaysRef.current = {}
+    setBulkAuthGen(bulkAuthGenRef.current)
+    setSelfState(null)
+    setCsSummaryState(null)
+    setDataState(null)
+    setErrorState(null)
+    setPreSalesDataState(null)
+    setPreSalesErrorState(null)
+    setAfterSalesOverlays({})
+    setPreSalesOverlays({})
+    setRevokedThreadGens({})
+    setStaffOpen(false)
+    setLeaveOpen(false)
+    resetChannelFiltersAndAutoRoute()
+    clearOpenSheetsRef.current()
+    if (
+      targetSummaryScopeKey
+      && scopeTransitionAttemptRef.current?.targetSummaryScopeKey === targetSummaryScopeKey
+      && scopeTransitionAttemptRef.current.count >= 1
+    ) {
+      setFatalState({
+        sessionKey: activeSessionKey,
+        message: '店铺任职状态已变更，请点击重试重新核验身份',
+        retryable: true,
+      })
+      return
+    }
+    if (targetSummaryScopeKey) {
+      scopeTransitionAttemptRef.current = { targetSummaryScopeKey, count: 1 }
+    }
+    void loadSelf({ background: false })
+  }, [loadSelf, resetChannelFiltersAndAutoRoute])
 
   useEffect(() => {
     const sessionChanged = prevSessionKeyRef.current !== currentSessionKey
@@ -952,6 +1068,9 @@ export default function MerchantSupportPage() {
     activePreSalesRequestsRef.current.clear()
     preSalesHasSharedReadonlyRef.current = false
     selfRef.current = null
+    scopeTransitionAttemptRef.current = null
+    afterSalesOverlaysRef.current = {}
+    preSalesOverlaysRef.current = {}
     setBulkAuthGen(bulkAuthGenRef.current)
     setSelfState(null)
     setFatalState(null)
@@ -965,6 +1084,7 @@ export default function MerchantSupportPage() {
     setRevokedThreadGens({})
     setStaffOpen(false)
     setLeaveOpen(false)
+    resetChannelFiltersAndAutoRoute()
     if (sessionChanged) {
       clearOpenSheetsRef.current()
     }
@@ -973,7 +1093,7 @@ export default function MerchantSupportPage() {
       accessGenRef.current += 1
       selfRequestRef.current += 1
     }
-  }, [loadSelf, currentSessionKey])
+  }, [loadSelf, currentSessionKey, resetChannelFiltersAndAutoRoute])
 
   const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqMerchantId = selfRef.current?.merchantId ?? null
@@ -1288,6 +1408,8 @@ export default function MerchantSupportPage() {
       preSalesForegroundReqRef.current += 1
       preSalesCommittedSeqRef.current = 0
       activePreSalesRequestsRef.current.clear()
+      afterSalesOverlaysRef.current = {}
+      preSalesOverlaysRef.current = {}
       setAfterSalesOverlays({})
       setPreSalesOverlays({})
       setDataState(null)
@@ -1355,7 +1477,7 @@ export default function MerchantSupportPage() {
     triggerHeartbeat: triggerPresenceHeartbeat,
   } = useMerchantCsPresence({
     self,
-    enabled: Boolean(self) && !fatal,
+    enabled: Boolean(self) && !fatal && !summaryConfirmedDifferentScope && !currentScopeSummaryForbidden,
     onAccessDenied: evictRevokedView,
     onTenureConflict: () => {
       void loadSelf({ background: true })
@@ -1368,6 +1490,13 @@ export default function MerchantSupportPage() {
     if (!currentScopeSummaryForbidden) return
     evictRevokedView(merchantSupportSummaryForbiddenReason ?? '无法进入店铺工作台')
   }, [currentScopeSummaryForbidden, merchantSupportSummaryForbiddenReason, evictRevokedView])
+
+  // P0-02: immediately evict old shop/tenure workbench data when summary 200 confirms a new shop or tenure
+  // (even when `/self`, list, and detail refreshes fail transiently).
+  useEffect(() => {
+    if (!summaryConfirmedDifferentScope) return
+    evictForScopeTransition(confirmedSummaryScopeKey)
+  }, [summaryConfirmedDifferentScope, confirmedSummaryScopeKey, evictForScopeTransition])
 
   // Confirm authoritative `(sessionKey, merchantId, dutyTenureKey)` with the appStore summary coordinator
   // whenever `/self` identifies a shop/tenure (never fires a duplicate GET if already ready or in-flight).
@@ -1536,7 +1665,7 @@ export default function MerchantSupportPage() {
       </div>,
     )
   }
-  if (!self) {
+  if (!self || summaryConfirmedDifferentScope || currentScopeSummaryForbidden) {
     return wrapContent(<div className={showMerchantShell ? undefined : 'max-w-5xl mx-auto w-full'}><TableSkeleton /></div>)
   }
 

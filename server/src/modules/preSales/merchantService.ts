@@ -146,6 +146,9 @@ export async function listMerchantPreSales(
       const liveConv: PreSalesConversationRow = {
         ...hydrated,
         status: liveAuth.status,
+        closeReason: liveAuth.closeReason,
+        sourceProductId: liveAuth.sourceProductId,
+        sourceProduct: liveAuth.sourceProduct,
         receptionStatus: liveAuth.receptionStatus,
         claimedByUserId: liveAuth.claimedByUserId,
         claimedBy: liveAuth.claimedByUserId !== null

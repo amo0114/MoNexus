@@ -565,6 +565,34 @@ export default function SupportTicketPage() {
     }
   }, [clearThreadProjection, notifyThreadAccessRevoked])
 
+  // P1-04: when an in-flight request (reply / action / detail / read) settles with 401/403/404
+  // AFTER switching away to another ticket in the same non-revoked session, still scrub the original
+  // ticket's cached rail row & preview while preserving EMAIL_VERIFICATION_REQUIRED write guards.
+  const notifyLateThreadRevocation = useCallback((
+    reqTicketNo: string,
+    reqSessionKey: string | null,
+    err: unknown,
+    opts?: { allowEmailVerification?: boolean },
+  ) => {
+    if (!reqTicketNo) return
+    if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
+    if (isWorkspaceRevoked(reqSessionKey)) return
+    const status = (err as { response?: { status?: number } })?.response?.status
+    const code = getApiErrorCode(err)
+    if (
+      status === 401
+      || status === 404
+      || (status === 403 && (!opts?.allowEmailVerification || code !== 'EMAIL_VERIFICATION_REQUIRED'))
+    ) {
+      clearThreadProjection(`/support/${reqTicketNo}`, reqSessionKey)
+      notifyThreadAccessRevoked(`/support/${reqTicketNo}`, {
+        sessionKey: reqSessionKey,
+        status,
+        message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+      })
+    }
+  }, [clearThreadProjection, isWorkspaceRevoked, notifyThreadAccessRevoked])
+
   // P1-02: If the desktop inbox itself received 401/403/404 for the current session, synchronously
   // evict the active ticket and close any open context drawer so no stale cache survives.
   useEffect(() => {
@@ -617,9 +645,11 @@ export default function SupportTicketPage() {
             status,
             getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
           )
+        } else {
+          notifyLateThreadRevocation(targetNo, reqSessionKey, err)
         }
       })
-  }, [evictTicketOnAccessError, isWorkspaceRevoked, notifyThreadMutated, refreshSupportUnread])
+  }, [evictTicketOnAccessError, isWorkspaceRevoked, notifyLateThreadRevocation, notifyThreadMutated, refreshSupportUnread])
 
   // P1-03: Once an occluding drawer/modal closes, re-evaluate read advancement for the visible thread.
   const prevModalOpenRef = useRef(modalOpen)
@@ -733,6 +763,7 @@ export default function SupportTicketPage() {
         || (!background && fgGen !== fgLoadGenRef.current)
       ) {
         if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+        notifyLateThreadRevocation(reqTicketNo, reqSessionKey, err)
         return
       }
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -757,7 +788,7 @@ export default function SupportTicketPage() {
         releaseBgAndRunTrailing()
       }
     }
-  }, [ticketNo, allocateSyncSeq, advanceReadCursor, commitTicketSnapshot, evictTicketOnAccessError, isWorkspaceRevoked, notifyThreadAuthorized])
+  }, [ticketNo, allocateSyncSeq, advanceReadCursor, commitTicketSnapshot, evictTicketOnAccessError, isWorkspaceRevoked, notifyLateThreadRevocation, notifyThreadAuthorized])
   loadRef.current = load
 
   const handleBuyerSync = useCallback(() => {
@@ -1049,6 +1080,7 @@ export default function SupportTicketPage() {
         publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
           clearOptimisticClientId: clientId,
         })
+        notifyLateThreadRevocation(reqTicketNo, reqSessionKey, err, { allowEmailVerification: true })
       }
       return false
     }
@@ -1093,6 +1125,8 @@ export default function SupportTicketPage() {
         }
         showToast(getApiErrorMessage(err, failure), 'error')
         void load()
+      } else {
+        notifyLateThreadRevocation(reqTicketNo, reqSessionKey, err, { allowEmailVerification: true })
       }
     } finally {
       if (ownsTicket()) setBusy(false)

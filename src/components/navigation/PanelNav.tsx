@@ -209,7 +209,7 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
             <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)]">
               {drawerTitle}
             </DialogPrimitive.Title>
-            <DialogPrimitive.Description className="text-xs text-[var(--color-text-muted)] mt-0.5">
+            <DialogPrimitive.Description className="text-xs text-[var(--color-chat-muted)] mt-0.5">
               {drawerDescription}
             </DialogPrimitive.Description>
           </div>
@@ -221,7 +221,7 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
               onClick={() => {
                 if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
               }}
-              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
+              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-chat-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" aria-hidden="true" />
             </button>
@@ -232,7 +232,7 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
         <nav aria-label={drawerNavAriaLabel} className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-5">
           {groups.map((group) => (
             <div key={group.id} className="space-y-2">
-              <div className="text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider px-1">
+              <div className="text-xs font-bold text-[var(--color-chat-muted)] uppercase tracking-wider px-1">
                 {group.title}
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -251,8 +251,8 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
                       }}
                       className={`flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium transition-colors cursor-pointer text-left ${
                         isActive
-                          ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] font-bold shadow-sm'
-                          : 'bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)]'
+                          ? 'bg-[var(--color-chat-mine-bg)] text-[var(--color-chat-mine-text)] font-bold shadow-sm'
+                          : 'bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))]'
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -654,29 +654,29 @@ export default function PanelNav<T extends string = string>({
               data-testid={`${testIdPrefix}-mobile-nav-trigger`}
               className={`w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 ${
                 navPresentation === 'drawer' ? 'py-1.5 min-h-[44px] lg:min-h-[38px]' : 'py-2 min-h-[44px]'
-              } rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium shadow-xs hover:border-[var(--color-primary-tint-strong)] active:scale-[0.99] transition cursor-pointer text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary-hover)]`}
+              } rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium shadow-xs hover:border-[var(--color-primary-tint-strong)] active:scale-[0.99] transition cursor-pointer text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-chat-action)]`}
             >
               <div className="flex items-center gap-1.5 min-w-0 flex-1 basis-[150px]">
-                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-primary-hover)] shrink-0" aria-hidden="true" />}
+                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-chat-action)] shrink-0" aria-hidden="true" />}
                 <span className="min-w-0 flex flex-wrap items-baseline gap-x-1 gap-y-0.5 leading-snug">
                   {breadcrumbPrefix && (
-                    <span className="text-xs text-[var(--color-text-muted)] max-w-full truncate">{breadcrumbPrefix}</span>
+                    <span className="text-xs text-[var(--color-chat-muted)] max-w-full truncate">{breadcrumbPrefix}</span>
                   )}
                   {breadcrumbPrefix && breadcrumbCurrent && (
-                    <span className="text-xs text-[var(--color-text-muted)] opacity-60 shrink-0" aria-hidden="true">/</span>
+                    <span className="text-xs text-[var(--color-chat-muted)] shrink-0" aria-hidden="true">/</span>
                   )}
                   {breadcrumbCurrent && (
                     <span className="text-[13px] font-medium text-[var(--color-text)] break-words">{breadcrumbCurrent}</span>
                   )}
                 </span>
               </div>
-              <div className="flex items-center gap-1 text-xs text-[var(--color-primary-hover)] font-semibold shrink-0 ml-auto">
+              <div className="flex items-center gap-1 text-xs text-[var(--color-chat-action)] font-semibold shrink-0 ml-auto">
                 {hasPending && (
                   <>
                     <span
                       aria-hidden="true"
                       data-testid={`${testIdPrefix}-mobile-nav-pending-dot`}
-                      className="h-2 w-2 rounded-full bg-[var(--color-danger)] shrink-0"
+                      className="h-2 w-2 rounded-full bg-[var(--color-danger-badge-bg)] shrink-0"
                     />
                     <span className="sr-only">有待处理事项</span>
                   </>

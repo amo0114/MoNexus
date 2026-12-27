@@ -281,8 +281,8 @@ interface AppState {
   merchantSupportSummaryForbiddenScope: MerchantSupportSummaryScope | null
   merchantSupportSummaryForbiddenReason: string | null
   merchantSupportSummaryEpoch: number
-  /** Current monotonic request sequence of the merchant summary coordinator (F2). */
-  getMerchantSupportSummarySeq: () => number
+  /** Current monotonic forbidden verdict generation of the merchant summary coordinator (P1-01). */
+  getMerchantSupportForbiddenGen: () => number
   /** Confirm authoritative `(sessionKey, merchantId, dutyTenureKey)` from `/merchant-support/self` and align summary state. */
   confirmMerchantSupportScope: (
     scope: {
@@ -291,7 +291,8 @@ interface AppState {
       dutyTenureKey: string | null
     },
     opts?: {
-      startedAtSummarySeq?: number
+      /** Forbidden generation already observed when `/self` started (`null` if store was not `forbidden`). */
+      startedWithForbiddenGen?: number | null
       allowSameScopeRecovery?: boolean
     },
   ) => Promise<void>
@@ -339,7 +340,7 @@ let supportUnreadTrailingScope: string | null = null
 let merchantSummaryAccessEpoch = 0
 let merchantSummaryRequestSeq = 0
 let merchantSummaryAppliedSeq = 0
-let merchantSummaryForbiddenSeq = 0
+let merchantSummaryForbiddenGen = 0
 let merchantSummaryConfirmedScope: {
   sessionKey: string
   merchantId: number
@@ -377,7 +378,7 @@ function resetMerchantSummaryModuleState(): number {
   merchantSummaryAccessEpoch += 1
   merchantSummaryRequestSeq += 1
   merchantSummaryAppliedSeq = merchantSummaryRequestSeq
-  merchantSummaryForbiddenSeq = 0
+  merchantSummaryForbiddenGen += 1
   merchantSummaryConfirmedScope = null
   merchantSummaryInFlight = null
   merchantSummaryTrailing = null
@@ -1102,7 +1103,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
     merchantSummaryInFlight = null
     merchantSummaryTrailing = null
     if (clearSummary) {
-      merchantSummaryForbiddenSeq = 0
       merchantSummaryConfirmedScope = null
       set({
         merchantSupportSummary: null,
@@ -1117,7 +1117,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  getMerchantSupportSummarySeq: () => merchantSummaryRequestSeq,
+  getMerchantSupportForbiddenGen: () => merchantSummaryForbiddenGen,
 
   confirmMerchantSupportScope: async (scope, opts) => {
     const authState = useAuthStore.getState()
@@ -1150,16 +1150,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
       || (forbiddenScope.merchantId !== null && forbiddenScope.merchantId !== scope.merchantId)
       || (nextTenure !== null && forbiddenScope.dutyTenureKey !== null && forbiddenScope.dutyTenureKey !== nextTenure)
     )
+    // P1-01: same-scope recovery requires BOTH a foreground `/self` AND that `/self` started
+    // AFTER the exact current `forbidden` verdict was already observed (`startedWithForbiddenGen === merchantSummaryForbiddenGen`).
+    // A foreground `/self` started BEFORE summary 403 committed has `startedWithForbiddenGen = null`
+    // (or an older gen) and MUST NOT swallow the newly confirmed 403!
     const canRecoverSameScopeForbidden = storeStatus === 'forbidden'
       && !forbiddenBelongsToDifferentScope
       && opts?.allowSameScopeRecovery === true
-      && (opts.startedAtSummarySeq === undefined || opts.startedAtSummarySeq >= merchantSummaryForbiddenSeq)
+      && opts.startedWithForbiddenGen !== undefined
+      && opts.startedWithForbiddenGen !== null
+      && opts.startedWithForbiddenGen === merchantSummaryForbiddenGen
 
     if (confirmedChanged || cachedMismatched || forbiddenBelongsToDifferentScope || canRecoverSameScopeForbidden) {
       merchantSummaryAccessEpoch += 1
       merchantSummaryRequestSeq += 1
       merchantSummaryAppliedSeq = merchantSummaryRequestSeq
-      merchantSummaryForbiddenSeq = 0
       merchantSummaryInFlight = null
       merchantSummaryTrailing = null
       merchantSummaryConfirmedScope = {
@@ -1422,7 +1427,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
             ? rawErrMessage.trim()
             : '无法进入店铺工作台'
           merchantSummaryAppliedSeq = seq
-          merchantSummaryForbiddenSeq = seq
+          merchantSummaryForbiddenGen += 1
           set({
             merchantSupportSummary: null,
             merchantSupportSummaryStatus: 'forbidden',
@@ -1435,7 +1440,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
             merchantSupportSummaryForbiddenReason: forbiddenReason,
             merchantSupportSummaryEpoch: currentEpoch,
           })
-        } else if (get().merchantSupportSummaryStatus !== 'ready') {
+        } else if (
+          get().merchantSupportSummaryStatus !== 'ready'
+          && get().merchantSupportSummaryStatus !== 'forbidden'
+        ) {
           set({
             merchantSupportSummaryStatus: 'error',
             merchantSupportSummaryEpoch: currentEpoch,

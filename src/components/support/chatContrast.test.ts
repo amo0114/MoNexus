@@ -262,6 +262,30 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
     expect(countBadgeSource).toContain('bg-[var(--color-danger-badge-bg)]')
     expect(countBadgeSource).toContain('text-[var(--color-danger-badge-text)]')
 
+    // P1-05: PanelNav drawer mode (used by MerchantShell navPresentation="drawer" on /merchant-support)
+    // must use AA-verified chat tokens across trigger breadcrumb, trigger action, drawer headings, and active item.
+    const panelNavSource = fs.readFileSync(path.join(ROOT_DIR, 'src/components/navigation/PanelNav.tsx'), 'utf8')
+    const drawerSurfaceIdx = panelNavSource.indexOf('PanelNavDrawerSurface = forwardRef')
+    const drawerSurfaceEndIdx = panelNavSource.indexOf('PanelNavDrawerSurface.displayName')
+    const triggerSectionIdx = panelNavSource.indexOf('data-testid={`${testIdPrefix}-mobile-nav-trigger`}')
+    const triggerSectionEndIdx = panelNavSource.indexOf('<PanelNavDrawerSurface', triggerSectionIdx)
+    expect(drawerSurfaceIdx).toBeGreaterThan(-1)
+    expect(drawerSurfaceEndIdx).toBeGreaterThan(drawerSurfaceIdx)
+    expect(triggerSectionIdx).toBeGreaterThan(-1)
+    expect(triggerSectionEndIdx).toBeGreaterThan(triggerSectionIdx)
+    const panelNavDrawerAndTrigger =
+      panelNavSource.slice(drawerSurfaceIdx, drawerSurfaceEndIdx)
+      + '\n'
+      + panelNavSource.slice(triggerSectionIdx, triggerSectionEndIdx)
+    expect(panelNavDrawerAndTrigger).not.toMatch(/text-\[var\(--color-text-muted\)\]/)
+    expect(panelNavDrawerAndTrigger).not.toMatch(/text-\[var\(--color-primary-hover\)\]/)
+    expect(panelNavDrawerAndTrigger).not.toMatch(/bg-\[var\(--color-primary\)\]\s+text-\[var\(--color-on-primary\)\]/)
+    expect(panelNavDrawerAndTrigger).not.toMatch(/bg-\[var\(--color-danger\)\]/)
+    expect(panelNavDrawerAndTrigger).toContain('text-[var(--color-chat-action)]')
+    expect(panelNavDrawerAndTrigger).toContain('text-[var(--color-chat-muted)]')
+    expect(panelNavDrawerAndTrigger).toContain('bg-[var(--color-chat-mine-bg)] text-[var(--color-chat-mine-text)]')
+    expect(panelNavDrawerAndTrigger).toContain('bg-[var(--color-danger-badge-bg)]')
+
     const extraPairs: Array<{ label: string; fg: string; bg: string }> = [
       { label: 'chat primary button resting (send / switch product)', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg)' },
       { label: 'chat primary button hover (send / switch product)', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg-hover)' },
@@ -300,6 +324,13 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
       { label: 'shared entry CountBadge numeric pill', fg: 'var(--color-danger-badge-text)', bg: 'var(--color-danger-badge-bg)' },
       { label: 'input placeholder on surface', fg: 'var(--color-chat-muted)', bg: 'var(--color-surface)' },
       { label: 'input placeholder on background', fg: 'var(--color-chat-muted)', bg: 'var(--color-background)' },
+      // P1-05: PanelNav drawer-mode trigger & drawer surface foreground/background combinations
+      { label: 'PanelNav trigger breadcrumb prefix on surface', fg: 'var(--color-chat-muted)', bg: 'var(--color-surface)' },
+      { label: 'PanelNav trigger action label/icon on surface', fg: 'var(--color-chat-action)', bg: 'var(--color-surface)' },
+      { label: 'PanelNav drawer description & group title on surface', fg: 'var(--color-chat-muted)', bg: 'var(--color-surface)' },
+      { label: 'PanelNav drawer active item', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg)' },
+      { label: 'PanelNav drawer inactive item resting', fg: 'var(--color-text)', bg: 'var(--color-background)' },
+      { label: 'PanelNav drawer inactive item hover', fg: 'var(--color-text)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
     ]
 
     for (const [groupName, map] of [

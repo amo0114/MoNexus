@@ -993,10 +993,16 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
       setupDefaultMocks()
     }
 
-    // 3) After-sales: reply POST started BEFORE `bulk_release` (duty offline with releaseActiveClaims=true) ->
-    //    late reply 2xx arrives AFTER bulk_release -> MUST NOT resurrect protected text (`reqBulkAuthGen` mismatch)!
+    // 3) P1-06 (mutation-proof): reply POST started on T-BULKA BEFORE `bulk_release` -> switch to T-BULKB ->
+    //    trigger `bulk_release` while post-bulk list & detail refreshes STAY SUSPENDED (so `targetRevocationGen`
+    //    for T-BULKA remains 0!) -> resolve late replyA 2xx BEFORE post-bulk list resolves -> THEN resolve
+    //    post-bulk list with `canReadFullText: false, lastMessage: null`.
+    //    Because `targetRevocationGen` is unchanged (0), ONLY `bulkAuthGen` blocks replyA's `isMutationCommit`
+    //    projection from poisoning the overlay and surviving `postBulkList`!
     {
       const replyA = makeDeferred<MemberTicket>()
+      const postBulkList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      const postBulkDetail = makeDeferred<MemberTicket>()
       merchantApi.getMemberSelf.mockResolvedValue(makeStaffSelf())
       merchantApi.getMerchantUnreadSummary.mockResolvedValue({
         merchantId: 10, dutyTenureKey: 'm:10:staff:19',
@@ -1015,24 +1021,14 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
           page: 1,
           pageSize: 20,
         })
-        .mockResolvedValueOnce({
-          items: [
-            makeAfterSalesRow('T-BULKA', null, 101, false),
-            makeAfterSalesRow('T-BULKB', null, 102, false),
-          ],
-          total: 2,
-          page: 1,
-          pageSize: 20,
-        })
+        .mockReturnValueOnce(postBulkList.promise)
         .mockRejectedValue(new Error('list offline'))
-      let bulkATicketCalls = 0
+      let bulkBTicketCalls = 0
       merchantApi.getMemberTicket.mockImplementation(async (no: string) => {
-        if (no === 'T-BULKA') {
-          bulkATicketCalls += 1
-          if (bulkATicketCalls === 1) return makeAfterSalesTicket('T-BULKA', 'BULK前初始正文', 101)
-          throw { response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } } }
-        }
-        return makeAfterSalesTicket('T-BULKB', 'BULK前B正文', 102)
+        if (no === 'T-BULKA') return makeAfterSalesTicket('T-BULKA', 'BULK前初始正文', 101)
+        bulkBTicketCalls += 1
+        if (bulkBTicketCalls === 1) return makeAfterSalesTicket('T-BULKB', 'BULK前B正文', 102)
+        return postBulkDetail.promise
       })
       merchantApi.memberReply.mockReturnValueOnce(replyA.promise)
       merchantApi.updateDutyStatus.mockResolvedValueOnce({
@@ -1054,16 +1050,37 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
       fireEvent.change(within(sheet).getByLabelText('回复内容'), { target: { value: 'BULK迟到回复正文' } })
       fireEvent.click(within(sheet).getByRole('button', { name: '回复买家' }))
 
-      // Go offline with bulk release while replyA is still in flight
+      // Switch to T-BULKB so replyA will take the post-switch projection branch (where targetRevocationGen is STILL 0!)
+      fireEvent.click(screen.getAllByTestId('merchant-support-row')[1])
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('BULK前B正文')).toBeInTheDocument()
+
+      // Go offline with bulk release while replyA is still in flight; postBulkList & postBulkDetail stay SUSPENDED!
       fireEvent.click(screen.getByTestId('merchant-duty-offline'))
       const dialog = await screen.findByTestId('merchant-duty-offline-dialog')
       fireEvent.click(within(dialog).getByTestId('merchant-duty-offline-confirm'))
-      await waitFor(() => expect(screen.queryByText('BULK迟到回复正文')).toBeNull())
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+      expect(screen.queryByText('BULK迟到回复正文')).toBeNull()
+      expect(screen.queryByText('BULK前B正文')).toBeNull()
 
-      // Late 2xx arrives AFTER bulk_release -> reqBulkAuthGen mismatch MUST reject projection!
+      // Late 2xx for T-BULKA arrives BEFORE postBulkList resolves (targetRevocationGen === 0, ONLY bulkAuthGen bumped!).
       await act(async () => {
         replyA.resolve(makeAfterSalesTicket('T-BULKA', 'BULK迟到回复正文', 106))
       })
+      // Now resolve postBulkList (`canReadFullText: false, lastMessage: null`). If `bulkStale` failed to block replyA,
+      // replyA's poisoned `isMutationCommit` overlay would survive postBulkList and display `BULK迟到回复正文`!
+      await act(async () => {
+        postBulkList.resolve({
+          items: [
+            makeAfterSalesRow('T-BULKA', null, 101, false),
+            makeAfterSalesRow('T-BULKB', null, 102, false),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      const rows = await screen.findAllByTestId('merchant-support-row')
+      expect(rows[0]).toHaveTextContent('认领后可看全文')
       expect(screen.queryByText('BULK迟到回复正文')).toBeNull()
       expect(screen.queryByText('BULK前初始正文')).toBeNull()
       v.unmount()
@@ -1859,5 +1876,612 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
     )
     expect(screen.getByTestId('card-merchant-support')).toHaveAttribute('aria-label', '前往商家接待台，有 3 个待人工，1 条未读')
     expect(screen.getByTestId('card-merchant-support-badge')).toHaveTextContent('3')
+  })
+
+  it('R3 P0-01: after list downgrade while foreground detail GET is still in flight, stale detail 200 NEVER restores full text or triggers /read on BOTH channels', async () => {
+    // 1) After-sales: list has readable A -> start background list refresh -> click A (fg detail GET suspended) ->
+    //    list resolves `canReadFullText: false` -> old fg detail GET resolves 200 with full text -> MUST be discarded!
+    {
+      const bgList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      const staleDetailGet = makeDeferred<MemberTicket>()
+      const reauthDetailGet = makeDeferred<MemberTicket>()
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({ items: [makeAfterSalesRow('T-R3-01', '旧列表预览', 101, true)], total: 1, page: 1, pageSize: 20 })
+        .mockReturnValueOnce(bgList.promise)
+        .mockRejectedValue(new Error('list offline'))
+      merchantApi.getMemberTicket
+        .mockReturnValueOnce(staleDetailGet.promise)
+        .mockReturnValueOnce(reauthDetailGet.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const row = await screen.findByTestId('merchant-support-row')
+      expect(row).toHaveTextContent('旧列表预览')
+
+      // Start background list refresh BEFORE clicking A
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+
+      // Click A -> starts fg detail GET AFTER bgList started (so fgPredatesDowngrade === false, currentLoaded === false!)
+      fireEvent.click(row)
+      await waitFor(() => expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(1))
+
+      // bgList resolves with `canReadFullText: false` -> bumps targetRevocationGen & triggers fresh re-auth GET #2!
+      await act(async () => {
+        bgList.resolve({ items: [makeAfterSalesRow('T-R3-01', null, 101, false)], total: 1, page: 1, pageSize: 20 })
+      })
+      await waitFor(() => expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(2))
+
+      // Stale detail GET #1 resolves with 200 full text -> MUST NOT render full text or trigger /read!
+      await act(async () => {
+        staleDetailGet.resolve(makeAfterSalesTicket('T-R3-01', '售后已撤权敏感正文', 101))
+      })
+      expect(screen.queryByText('售后已撤权敏感正文')).toBeNull()
+      expect(merchantApi.markMemberTicketRead).not.toHaveBeenCalled()
+
+      // Fresh re-auth GET #2 returns 403 CLAIM_REQUIRED -> clean claimable state
+      await act(async () => {
+        reauthDetailGet.reject({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+      })
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+      expect(screen.queryByText('售后已撤权敏感正文')).toBeNull()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Pre-sales: identical ordering -> stale fg detail GET 200 MUST NOT render full text or call /read!
+    {
+      const bgList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      const staleDetailGet = makeDeferred<PreSalesMerchantDetail>()
+      const reauthDetailGet = makeDeferred<PreSalesMerchantDetail>()
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({ items: [makePreSalesRow('PS-R3-01', '旧售前列表预览', 201, true)], total: 1, page: 1, pageSize: 20 })
+        .mockReturnValueOnce(bgList.promise)
+        .mockRejectedValue(new Error('list offline'))
+      preSalesApi.getMerchantPreSales
+        .mockReturnValueOnce(staleDetailGet.promise)
+        .mockReturnValueOnce(reauthDetailGet.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const row = await screen.findByTestId('merchant-pre-sales-row')
+      expect(row).toHaveTextContent('旧售前列表预览')
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2))
+
+      fireEvent.click(row)
+      await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        bgList.resolve({ items: [makePreSalesRow('PS-R3-01', null, 201, false)], total: 1, page: 1, pageSize: 20 })
+      })
+      await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2))
+
+      await act(async () => {
+        staleDetailGet.resolve(makePreSalesDetail('PS-R3-01', '售前已撤权敏感正文', 201))
+      })
+      expect(screen.queryByText('售前已撤权敏感正文')).toBeNull()
+      expect(preSalesApi.markMerchantPreSalesRead).not.toHaveBeenCalled()
+
+      await act(async () => {
+        reauthDetailGet.reject({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+      })
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+      expect(screen.queryByText('售前已撤权敏感正文')).toBeNull()
+      v.unmount()
+    }
+  })
+
+  it('R3 P0-02: when summary 200 confirms a new shop or tenure while /self, list, and detail fail offline, old shop full text is immediately evicted', async () => {
+    merchantApi.getMemberSelf
+      .mockResolvedValueOnce(makeStaffSelf({ merchantId: 10, merchantName: '旧店铺10', dutyTenureKey: 'm:10:staff:19' }))
+      .mockRejectedValue(new Error('/self network offline'))
+    merchantApi.getMerchantUnreadSummary
+      .mockResolvedValueOnce({
+        merchantId: 10,
+        dutyTenureKey: 'm:10:staff:19',
+        preSalesUnread: 0,
+        afterSalesUnread: 1,
+        totalUnread: 1,
+        preSalesWaitingHuman: 0,
+        afterSalesWaitingHuman: 0,
+        totalWaitingHuman: 0,
+      })
+      .mockResolvedValue({
+        merchantId: 11,
+        dutyTenureKey: 'm:11:staff:99',
+        preSalesUnread: 0,
+        afterSalesUnread: 1,
+        totalUnread: 1,
+        preSalesWaitingHuman: 0,
+        afterSalesWaitingHuman: 1,
+        totalWaitingHuman: 1,
+      })
+    merchantApi.listMemberTickets
+      .mockResolvedValueOnce({ items: [makeAfterSalesRow('T-SHOP10', '店铺10绝密会话正文', 101, true)], total: 1, page: 1, pageSize: 20 })
+      .mockRejectedValue(new Error('list network offline'))
+    merchantApi.getMemberTicket
+      .mockResolvedValueOnce(makeAfterSalesTicket('T-SHOP10', '店铺10绝密会话正文', 101))
+      .mockRejectedValue(new Error('detail network offline'))
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support?ticket=T-SHOP10']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+    expect(await within(await screen.findByTestId('merchant-support-sheet')).findByText('店铺10绝密会话正文')).toBeInTheDocument()
+
+    // Same login session switches to shop 11: summary 200 confirms shop 11 while /self, list, detail fail offline!
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+
+    // Shop 10's protected text & sheet MUST be evicted immediately, showing retryable error until shop 11 /self recovers!
+    await waitFor(() => {
+      expect(screen.queryByText('店铺10绝密会话正文')).toBeNull()
+      expect(screen.queryByTestId('merchant-support-sheet')).toBeNull()
+      expect(screen.getByTestId('merchant-support-fatal')).toBeInTheDocument()
+    })
+  })
+
+  it('R3 P1-01: reverse ordering — foreground /self started BEFORE summary 403 settles MUST NOT swallow forbidden on same tenure', async () => {
+    // 1) True foreground `/self` reverse ordering:
+    //    Store already confirmed same tenure -> summary S starts -> MerchantSupportPage mounts
+    //    (foreground `loadSelf({ background: false })` starts BEFORE S rejects 403!) ->
+    //    S rejects 403 -> in-flight foreground `/self` resolves 200 (same tenure) while follow-up
+    //    summary fails offline -> forbidden MUST NOT be cleared and workbench MUST show fatal!
+    {
+      const sessionKey = getAuthSessionScopeKey(useAuthStore.getState())!
+      const initialOk: MerchantUnreadSummary = {
+        merchantId: 10,
+        dutyTenureKey: 'm:10:staff:19',
+        preSalesUnread: 0,
+        afterSalesUnread: 1,
+        totalUnread: 1,
+        preSalesWaitingHuman: 0,
+        afterSalesWaitingHuman: 0,
+        totalWaitingHuman: 0,
+      }
+      const summary403 = makeDeferred<MerchantUnreadSummary>()
+      const fgSelf200 = makeDeferred<MerchantMemberSelf>()
+      merchantApi.getMerchantUnreadSummary
+        .mockResolvedValueOnce(initialOk)
+        .mockReturnValueOnce(summary403.promise)
+        .mockRejectedValue(new Error('follow-up summary offline'))
+      merchantApi.getMemberSelf.mockReturnValueOnce(fgSelf200.promise)
+
+      // Establish confirmed scope for same tenure first
+      await act(async () => {
+        await useAppStore.getState().confirmMerchantSupportScope({
+          sessionKey,
+          merchantId: 10,
+          dutyTenureKey: 'm:10:staff:19',
+        })
+      })
+      expect(useAppStore.getState().merchantSupportSummaryStatus).toBe('ready')
+
+      // Start summary request S (suspended)
+      let summaryPromise!: Promise<void>
+      await act(async () => {
+        summaryPromise = useAppStore.getState().refreshMerchantSupportSummary({ force: true })
+      })
+
+      // Mount workbench -> triggers FOREGROUND `loadSelf({ background: false })` BEFORE S rejects 403!
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-P101']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      await waitFor(() => expect(merchantApi.getMemberSelf).toHaveBeenCalledTimes(1))
+
+      // S rejects 403 FIRST -> bumps `merchantSummaryForbiddenGen` and commits `forbidden`
+      await act(async () => {
+        summary403.reject({ response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '你已不是该店客服' } } } })
+        await summaryPromise
+      })
+      expect(useAppStore.getState().merchantSupportSummaryStatus).toBe('forbidden')
+
+      // Now the in-flight foreground `/self` (started BEFORE 403) resolves 200 with SAME tenure ->
+      // MUST NOT swallow `forbidden` and MUST immediately evict to `merchant-support-fatal`!
+      await act(async () => {
+        fgSelf200.resolve(makeStaffSelf())
+      })
+      expect(await screen.findByTestId('merchant-support-fatal')).toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-support-sheet')).toBeNull()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Active workbench + manual refresh trailing summary network failure MUST NOT overwrite `forbidden` with `error`!
+    {
+      const summary403 = makeDeferred<MerchantUnreadSummary>()
+      const bgSelf200 = makeDeferred<MerchantMemberSelf>()
+      merchantApi.getMemberSelf
+        .mockResolvedValueOnce(makeStaffSelf())
+        .mockReturnValueOnce(bgSelf200.promise)
+      merchantApi.getMerchantUnreadSummary
+        .mockResolvedValueOnce({
+          merchantId: 10,
+          dutyTenureKey: 'm:10:staff:19',
+          preSalesUnread: 0,
+          afterSalesUnread: 1,
+          totalUnread: 1,
+          preSalesWaitingHuman: 0,
+          afterSalesWaitingHuman: 0,
+          totalWaitingHuman: 0,
+        })
+        .mockReturnValueOnce(summary403.promise)
+        .mockRejectedValue(new Error('trailing summary network offline'))
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({ items: [makeAfterSalesRow('T-P101B', '同任期反转时序正文', 101, true)], total: 1, page: 1, pageSize: 20 })
+        .mockRejectedValue(new Error('list offline'))
+      merchantApi.getMemberTicket
+        .mockResolvedValueOnce(makeAfterSalesTicket('T-P101B', '同任期反转时序正文', 101))
+        .mockRejectedValue(new Error('detail offline'))
+
+      render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-P101B']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await within(await screen.findByTestId('merchant-support-sheet')).findByText('同任期反转时序正文')).toBeInTheDocument()
+
+      let summaryPromise!: Promise<void>
+      await act(async () => {
+        summaryPromise = useAppStore.getState().refreshMerchantSupportSummary({ force: true })
+      })
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(merchantApi.getMemberSelf).toHaveBeenCalledTimes(2))
+
+      await act(async () => {
+        summary403.reject({ response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '你已不是该店客服' } } } })
+        await summaryPromise
+      })
+      expect(await screen.findByTestId('merchant-support-fatal')).toBeInTheDocument()
+
+      await act(async () => {
+        bgSelf200.resolve(makeStaffSelf())
+      })
+      expect(screen.getByTestId('merchant-support-fatal')).toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-support-sheet')).toBeNull()
+      expect(screen.queryByText('同任期反转时序正文')).toBeNull()
+    }
+  })
+
+  it('R3 P1-03: switching shop or tenure resets BOTH channels filters and page to 1 so shop B waiting-human item is visible', async () => {
+    // Shop A has 25 items (2 pages); Shop B has 1 waiting-human item (1 page)
+    const shopAPage1 = Array.from({ length: 20 }, (_, i) => makeAfterSalesRow(`T-A-${i + 1}`, `店铺A工单${i + 1}`, 100 + i, true))
+    const shopAPage2 = Array.from({ length: 5 }, (_, i) => makeAfterSalesRow(`T-A-${21 + i}`, `店铺A第2页工单${i + 1}`, 200 + i, true))
+    const shopBPage1 = [makeAfterSalesRow('T-B-1', '店铺B唯一待人工会话', 301, true)]
+
+    let currentShop = 10
+    let shopBSelfServed = false
+    merchantApi.getMemberSelf.mockImplementation(async () => {
+      if (currentShop === 10) {
+        return makeStaffSelf({ merchantId: 10, merchantName: '店铺A', dutyTenureKey: 'm:10:staff:19' })
+      }
+      await Promise.resolve()
+      shopBSelfServed = true
+      return makeStaffSelf({ merchantId: 11, merchantName: '店铺B', dutyTenureKey: 'm:11:staff:88' })
+    })
+    merchantApi.getMerchantUnreadSummary.mockImplementation(async () => ({
+      merchantId: currentShop,
+      dutyTenureKey: currentShop === 10 ? 'm:10:staff:19' : 'm:11:staff:88',
+      preSalesUnread: 0,
+      afterSalesUnread: 1,
+      totalUnread: 1,
+      preSalesWaitingHuman: 0,
+      afterSalesWaitingHuman: 1,
+      totalWaitingHuman: 1,
+    }))
+    const shopBRequests: Array<{ view: string; page?: number }> = []
+    merchantApi.listMemberTickets.mockImplementation(async (params: { view: string; page?: number }) => {
+      if (!shopBSelfServed) {
+        return params.page === 2
+          ? { items: shopAPage2, total: 25, page: 2, pageSize: 20 }
+          : { items: shopAPage1, total: 25, page: 1, pageSize: 20 }
+      }
+      shopBRequests.push({ view: params.view, page: params.page })
+      return params.page === 1
+        ? { items: shopBPage1, total: 1, page: 1, pageSize: 20 }
+        : { items: [], total: 1, page: params.page ?? 1, pageSize: 20 }
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('店铺A工单1')).toBeInTheDocument()
+
+    // Navigate to Page 2 in Shop A
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(await screen.findByText('店铺A第2页工单1')).toBeInTheDocument()
+
+    // Switch to Shop B within the SAME login session
+    currentShop = 11
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+
+    // Shop B MUST query page 1 (NEVER inherited page 2!) and render Shop B's waiting-human row!
+    expect(await screen.findByText('店铺B唯一待人工会话')).toBeInTheDocument()
+    expect(shopBRequests.length).toBeGreaterThanOrEqual(1)
+    expect(shopBRequests[shopBRequests.length - 1]).toEqual({ view: 'active', page: 1 })
+    expect(shopBRequests.every((r) => r.page === 1 && r.view === 'active')).toBe(true)
+  })
+
+  it('R3 P1-04: buyer after-sales post-switch late 404 scrubs revoked A preview from left rail while EMAIL_VERIFICATION_REQUIRED does not', async () => {
+    const buyer = makeStaffUser({ id: 506, role: 'user', merchantStaff: null })
+    resetStores(buyer, 'sess-r3-p104')
+
+    const makeBuyerTicket = (ticketNo: string, msgId: number, body: string): RequesterTicket => ({
+      ticketNo,
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'delivery',
+      subject: `工单-${ticketNo}`,
+      status: 'open',
+      order: null,
+      merchantName: '测试店铺',
+      merchantAvatarUrl: null,
+      createdAt: '2026-12-27T01:00:00Z',
+      lastActivityAt: '2026-12-27T01:00:00Z',
+      lastVisibleActivityAt: '2026-12-27T01:00:00Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      closeReason: null,
+      appealOutcome: null,
+      escalatedAt: null,
+      firstResponseDueAt: '2026-12-28T01:00:00Z',
+      firstRespondedAt: null,
+      receptionStatus: 'human_active',
+      unreadCount: 0,
+      messages: [
+        {
+          id: msgId,
+          kind: 'message',
+          author: 'merchant',
+          senderType: 'human',
+          body,
+          eventCode: null,
+          createdAt: '2026-12-27T01:00:00Z',
+          attachments: [],
+        },
+      ],
+    })
+
+    const replyA404 = makeDeferred<RequesterTicket>()
+    const replyAEmailGuard = makeDeferred<RequesterTicket>()
+
+    // 1) Post-switch late 404 while inbox refresh is offline -> MUST scrub A's original protected preview!
+    {
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce({
+          items: [
+            {
+              key: 'after_sales:MNTK-A',
+              channel: 'after_sales',
+              conversationNo: 'MNTK-A',
+              routePath: '/support/MNTK-A',
+              title: '测试店铺 · 售后A',
+              subtitle: '交付问题',
+              merchantName: '测试店铺',
+              merchantAvatarUrl: null,
+              status: 'open',
+              receptionStatus: 'human_active',
+              unreadCount: 0,
+              lastActivityAt: '2026-12-27T01:00:00Z',
+              lastVisibleActivityAt: '2026-12-27T01:00:00Z',
+              createdAt: '2026-12-27T00:50:00Z',
+              closedAt: null,
+              graceCloseAt: null,
+              lastMessage: {
+                id: 10,
+                kind: 'message',
+                author: 'merchant',
+                senderType: 'human',
+                preview: '售后A受保护旧预览',
+                hasAttachments: false,
+                createdAt: '2026-12-27T01:00:00Z',
+              },
+              readByCounterparty: null,
+            },
+            {
+              key: 'after_sales:MNTK-B',
+              channel: 'after_sales',
+              conversationNo: 'MNTK-B',
+              routePath: '/support/MNTK-B',
+              title: '测试店铺 · 售后B',
+              subtitle: '交付问题',
+              merchantName: '测试店铺',
+              merchantAvatarUrl: null,
+              status: 'open',
+              receptionStatus: 'human_active',
+              unreadCount: 0,
+              lastActivityAt: '2026-12-27T00:59:00Z',
+              lastVisibleActivityAt: '2026-12-27T00:59:00Z',
+              createdAt: '2026-12-27T00:40:00Z',
+              closedAt: null,
+              graceCloseAt: null,
+              lastMessage: {
+                id: 20,
+                kind: 'message',
+                author: 'merchant',
+                senderType: 'human',
+                preview: '售后B正常预览',
+                hasAttachments: false,
+                createdAt: '2026-12-27T00:59:00Z',
+              },
+              readByCounterparty: null,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
+        })
+        .mockRejectedValue(new Error('inbox refresh offline'))
+      supportApi.getMyTicket.mockImplementation(async (no: string) =>
+        no === 'MNTK-A'
+          ? makeBuyerTicket('MNTK-A', 10, '售后A受保护旧预览')
+          : makeBuyerTicket('MNTK-B', 20, '售后B正常预览'),
+      )
+      supportApi.replyToTicket.mockReturnValueOnce(replyA404.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/support/MNTK-A']}>
+          <Routes>
+            <Route element={<SupportWorkspaceLayout />}>
+              <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      const page = await screen.findByTestId('support-ticket-page')
+      expect(await within(page).findByText('售后A受保护旧预览')).toBeInTheDocument()
+      expect(await screen.findByTestId('support-im-list')).toHaveTextContent('售后A受保护旧预览')
+
+      // Send reply on MNTK-A (optimistic preview appears) -> switch to MNTK-B
+      fireEvent.change(within(page).getByLabelText('回复内容'), { target: { value: '买家A迟到回复' } })
+      fireEvent.click(within(page).getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(supportApi.replyToTicket).toHaveBeenCalledTimes(1))
+
+      fireEvent.click(screen.getAllByTestId('support-ticket-row')[1])
+      expect(await within(await screen.findByTestId('support-ticket-page')).findByText('售后B正常预览')).toBeInTheDocument()
+
+      // MNTK-A reply returns 404 while inbox refresh is offline -> MUST scrub BOTH optimistic AND original preview!
+      await act(async () => {
+        replyA404.reject({ response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '工单不存在' } } } })
+      })
+      await waitFor(() => {
+        expect(screen.queryByText('买家A迟到回复')).toBeNull()
+        expect(screen.queryByText('售后A受保护旧预览')).toBeNull()
+      })
+      expect(screen.getByTestId('support-im-list')).toHaveTextContent('售后B正常预览')
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Post-switch EMAIL_VERIFICATION_REQUIRED 403 MUST NOT scrub MNTK-A (write-only business guard)!
+    {
+      resetStores(buyer, 'sess-r3-p104-email')
+      supportApi.listSupportInbox
+        .mockResolvedValueOnce({
+          items: [
+            {
+              key: 'after_sales:MNTK-A2',
+              channel: 'after_sales',
+              conversationNo: 'MNTK-A2',
+              routePath: '/support/MNTK-A2',
+              title: '测试店铺 · 售后A2',
+              subtitle: '交付问题',
+              merchantName: '测试店铺',
+              merchantAvatarUrl: null,
+              status: 'open',
+              receptionStatus: 'human_active',
+              unreadCount: 0,
+              lastActivityAt: '2026-12-27T01:00:00Z',
+              lastVisibleActivityAt: '2026-12-27T01:00:00Z',
+              createdAt: '2026-12-27T00:50:00Z',
+              closedAt: null,
+              graceCloseAt: null,
+              lastMessage: {
+                id: 30,
+                kind: 'message',
+                author: 'merchant',
+                senderType: 'human',
+                preview: '售后A2可读保留预览',
+                hasAttachments: false,
+                createdAt: '2026-12-27T01:00:00Z',
+              },
+              readByCounterparty: null,
+            },
+            {
+              key: 'after_sales:MNTK-B2',
+              channel: 'after_sales',
+              conversationNo: 'MNTK-B2',
+              routePath: '/support/MNTK-B2',
+              title: '测试店铺 · 售后B2',
+              subtitle: '交付问题',
+              merchantName: '测试店铺',
+              merchantAvatarUrl: null,
+              status: 'open',
+              receptionStatus: 'human_active',
+              unreadCount: 0,
+              lastActivityAt: '2026-12-27T00:59:00Z',
+              lastVisibleActivityAt: '2026-12-27T00:59:00Z',
+              createdAt: '2026-12-27T00:40:00Z',
+              closedAt: null,
+              graceCloseAt: null,
+              lastMessage: {
+                id: 40,
+                kind: 'message',
+                author: 'merchant',
+                senderType: 'human',
+                preview: '售后B2预览',
+                hasAttachments: false,
+                createdAt: '2026-12-27T00:59:00Z',
+              },
+              readByCounterparty: null,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+          unreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
+        })
+        .mockRejectedValue(new Error('inbox refresh offline'))
+      supportApi.getMyTicket.mockImplementation(async (no: string) =>
+        no === 'MNTK-A2'
+          ? makeBuyerTicket('MNTK-A2', 30, '售后A2可读保留预览')
+          : makeBuyerTicket('MNTK-B2', 40, '售后B2预览'),
+      )
+      supportApi.replyToTicket.mockReturnValueOnce(replyAEmailGuard.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/support/MNTK-A2']}>
+          <Routes>
+            <Route element={<SupportWorkspaceLayout />}>
+              <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      const page = await screen.findByTestId('support-ticket-page')
+      expect(await within(page).findByText('售后A2可读保留预览')).toBeInTheDocument()
+      fireEvent.change(within(page).getByLabelText('回复内容'), { target: { value: '未验证邮箱草稿' } })
+      fireEvent.click(within(page).getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(supportApi.replyToTicket).toHaveBeenCalledTimes(1))
+
+      fireEvent.click(screen.getAllByTestId('support-ticket-row')[1])
+      expect(await within(await screen.findByTestId('support-ticket-page')).findByText('售后B2预览')).toBeInTheDocument()
+
+      await act(async () => {
+        replyAEmailGuard.reject({
+          response: { status: 403, data: { error: { code: 'EMAIL_VERIFICATION_REQUIRED', message: '请先验证邮箱' } } },
+        })
+      })
+      await waitFor(() => expect(screen.queryByText('未验证邮箱草稿')).toBeNull())
+      // Original readable preview MUST remain intact!
+      expect(screen.getByTestId('support-im-list')).toHaveTextContent('售后A2可读保留预览')
+      v.unmount()
+    }
   })
 })

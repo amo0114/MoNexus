@@ -728,4 +728,84 @@ describe('Merchant workbench unread-summary waitingHuman + MVCC-consistent lastM
     expect(page2Res.body.total).toBe(21)
     expect(page2Res.body.items).toHaveLength(1)
   })
+
+  it('P1-02: pre-sales list never mixes post-query concurrent product switch or buyer close from hydration into atomic snapshot', async () => {
+    const admin = await verifiedSession('wb-p102-admin@test.local', 'admin')
+    const shop = await createVerifiedShop('wb-p102-owner@test.local', '售前原子快照一致性店铺')
+    await provisionPreSalesShop(shop.merchant.id, shop.user.id, admin.user.id)
+    const prodA = await createTestProduct('初始咨询商品A', 100, 5, ['a1'], shop.merchant.id)
+    const prodB = await createTestProduct('并发切换商品B', 200, 5, ['b1'], shop.merchant.id)
+    const buyer = await verifiedSession('wb-p102-buyer@test.local')
+
+    const created = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p102-ps-${randomUUID()}`)
+      .send({ sourceType: 'product', productId: prodA.id, body: '商品A售前初始提问' })
+      .expect(201)
+    const convNo = created.body.conversationNo as string
+
+    const origTx = prisma.$transaction.bind(prisma)
+    let injectedMutationAfterAtomicSql = false
+    const raceSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedMutationAfterAtomicSql) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                const result = await origRaw(...args)
+                const sqlObj = args[0] as { strings?: readonly string[] } | undefined
+                const joined = sqlObj?.strings ? sqlObj.strings.join(' ') : ''
+                if (!injectedMutationAfterAtomicSql && joined.includes('totalCount') && joined.includes('PreSalesMessage')) {
+                  injectedMutationAfterAtomicSql = true
+                  // Inject BOTH concurrent product switch AND buyer close AFTER atomic SQL snapshot
+                  // and BEFORE Prisma `preSalesConversation.findMany` hydration!
+                  await api
+                    .post(`/api/pre-sales/${convNo}/context-product`)
+                    .set(buyer.h)
+                    .set('Idempotency-Key', `p102-sw-${randomUUID()}`)
+                    .send({ productId: prodB.id })
+                    .expect(200)
+                  await api
+                    .post(`/api/pre-sales/${convNo}/close`)
+                    .set(buyer.h)
+                    .send({})
+                    .expect(200)
+                }
+                return result
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const listRes = await api.get('/api/merchant-support/pre-sales?view=active').set(shop.h).expect(200)
+    raceSpy.mockRestore()
+    expect(injectedMutationAfterAtomicSql).toBe(true)
+
+    const row = listRes.body.items.find((x: { conversationNo: string }) => x.conversationNo === convNo)
+    expect(row).toBeDefined()
+    // Every mutable field MUST strictly match the atomic snapshot (open, no closeReason, prodA, original preview):
+    expect(row.status).toBe('open')
+    expect(row.storedStatus).toBe('open')
+    expect(row.closeReason).toBeNull()
+    expect(row.closedAt).toBeNull()
+    expect(row.sourceProduct).toMatchObject({ id: prodA.id, name: '初始咨询商品A', price: 100 })
+    expect(row.lastMessage?.preview).toBe('商品A售前初始提问')
+
+    // Subsequent closed query observes the committed post-mutation state cleanly
+    const closedRes = await api.get('/api/merchant-support/pre-sales?view=closed').set(shop.h).expect(200)
+    const closedRow = closedRes.body.items.find((x: { conversationNo: string }) => x.conversationNo === convNo)
+    expect(closedRow).toBeDefined()
+    expect(closedRow.status).toBe('closed')
+    expect(closedRow.closeReason).toBe('buyer_closed')
+    expect(closedRow.sourceProduct).toMatchObject({ id: prodB.id, name: '并发切换商品B', price: 200 })
+  })
 })

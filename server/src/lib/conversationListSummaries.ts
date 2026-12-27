@@ -59,6 +59,16 @@ export type MerchantSupportLiveAuthSnapshot = {
 
 export type MerchantPreSalesLiveAuthSnapshot = {
   status: string
+  closeReason: string | null
+  sourceProductId: number | null
+  sourceProduct: {
+    id: number
+    name: string
+    imageUrl: string | null
+    price: number
+    status: string
+    archivedAt: Date | null
+  } | null
   receptionStatus: string
   claimedByUserId: number | null
   claimedByNickname: string | null
@@ -781,6 +791,13 @@ type RawMerchantPreSalesAtomicPageRow = {
   conversationId: number | null
   authorized: boolean
   status: string | null
+  closeReason: string | null
+  sourceProductId: number | null
+  sourceProductName: string | null
+  sourceProductImageUrl: string | null
+  sourceProductPrice: number | null
+  sourceProductStatus: string | null
+  sourceProductArchivedAt: Date | null
   receptionStatus: string | null
   claimedByUserId: number | null
   claimedByNickname: string | null
@@ -891,6 +908,13 @@ export function buildPreSalesMerchantAtomicListPageQuery(input: {
       c."id" AS "conversationId",
       CASE WHEN c."id" IS NULL THEN FALSE ELSE (${authPredicate}) END AS "authorized",
       c."status" AS "status",
+      c."closeReason" AS "closeReason",
+      c."sourceProductId" AS "sourceProductId",
+      sp."name" AS "sourceProductName",
+      sp."imageUrl" AS "sourceProductImageUrl",
+      sp."price" AS "sourceProductPrice",
+      sp."status" AS "sourceProductStatus",
+      (sp."archivedAt" AT TIME ZONE 'UTC') AS "sourceProductArchivedAt",
       c."receptionStatus" AS "receptionStatus",
       c."claimedByUserId" AS "claimedByUserId",
       cb."nickname" AS "claimedByNickname",
@@ -912,6 +936,7 @@ export function buildPreSalesMerchantAtomicListPageQuery(input: {
     FROM total_cte tc
     LEFT JOIN paged c ON TRUE
     LEFT JOIN "User" cb ON cb."id" = c."claimedByUserId"
+    LEFT JOIN "Product" sp ON sp."id" = c."sourceProductId"
     LEFT JOIN LATERAL (
       SELECT
         pm."id",
@@ -955,8 +980,22 @@ export async function loadPreSalesMerchantListPageAtomic(
     }
     const conversationId = Number(row.conversationId)
     const authorized = Boolean(row.authorized)
+    const sourceProductId = row.sourceProductId !== null ? Number(row.sourceProductId) : null
     const liveAuth: MerchantPreSalesLiveAuthSnapshot = {
       status: row.status,
+      closeReason: row.closeReason ?? null,
+      sourceProductId,
+      sourceProduct:
+        sourceProductId !== null && row.sourceProductName !== null && row.sourceProductPrice !== null && row.sourceProductStatus !== null
+          ? {
+              id: sourceProductId,
+              name: row.sourceProductName,
+              imageUrl: row.sourceProductImageUrl ?? null,
+              price: Number(row.sourceProductPrice),
+              status: row.sourceProductStatus,
+              archivedAt: toOptionalDate(row.sourceProductArchivedAt),
+            }
+          : null,
       receptionStatus: row.receptionStatus,
       claimedByUserId: row.claimedByUserId !== null ? Number(row.claimedByUserId) : null,
       claimedByNickname: row.claimedByNickname ?? null,

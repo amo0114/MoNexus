@@ -452,6 +452,11 @@ describe('Support workbench entry RBAC, full-screen layout, auto-routing, and 3-
     expect(notificationsApi.getUnreadCount).toHaveBeenCalledTimes(1)
 
     // Re-hire scope confirmation: old tenure 403 arrives late -> MUST NOT clobber new tenure summary!
+    // Server `/self` now reflects the re-hired tenure `m:10:staff:2`.
+    merchantApi.getMemberSelf.mockResolvedValue({
+      ...staffSelf,
+      dutyTenureKey: 'm:10:staff:2',
+    })
     const stale403 = makeDeferred<MerchantUnreadSummary>()
     const newTenureOk = makeDeferred<MerchantUnreadSummary>()
     merchantApi.getMerchantUnreadSummary
@@ -585,6 +590,16 @@ describe('Support workbench entry RBAC, full-screen layout, auto-routing, and 3-
       dutyTenureKey: 'm:10:staff:3',
     }
     merchantApi.getMemberSelf.mockResolvedValue(staffSelf)
+    merchantApi.getMerchantUnreadSummary.mockResolvedValue({
+      merchantId: 10,
+      dutyTenureKey: 'm:10:staff:3',
+      preSalesUnread: 0,
+      afterSalesUnread: 0,
+      totalUnread: 0,
+      preSalesWaitingHuman: 0,
+      afterSalesWaitingHuman: 0,
+      totalWaitingHuman: 0,
+    })
 
     const makeAfterSalesDetail = (ticketNo: string, body: string): MemberTicket => ({
       ticketNo,
@@ -1058,6 +1073,16 @@ describe('Support workbench entry RBAC, full-screen layout, auto-routing, and 3-
       dutyStatusVersion: 1,
       dutyTenureKey: 'm:10:staff:4',
     } satisfies MerchantMemberSelf)
+    merchantApi.getMerchantUnreadSummary.mockResolvedValue({
+      merchantId: 10,
+      dutyTenureKey: 'm:10:staff:4',
+      preSalesUnread: 0,
+      afterSalesUnread: 0,
+      totalUnread: 0,
+      preSalesWaitingHuman: 0,
+      afterSalesWaitingHuman: 0,
+      totalWaitingHuman: 0,
+    })
 
     const staleListRow = {
       ticketNo: 'T-CLAIM-RACE',
@@ -1202,6 +1227,16 @@ describe('Support workbench entry RBAC, full-screen layout, auto-routing, and 3-
       dutyStatusVersion: 1,
       dutyTenureKey: 'm:10:staff:5',
     } satisfies MerchantMemberSelf)
+    merchantApi.getMerchantUnreadSummary.mockResolvedValue({
+      merchantId: 10,
+      dutyTenureKey: 'm:10:staff:5',
+      preSalesUnread: 0,
+      afterSalesUnread: 0,
+      totalUnread: 0,
+      preSalesWaitingHuman: 0,
+      afterSalesWaitingHuman: 0,
+      totalWaitingHuman: 0,
+    })
 
     const ticketFull: MemberTicket = {
       ticketNo: 'T-BULK-1',
