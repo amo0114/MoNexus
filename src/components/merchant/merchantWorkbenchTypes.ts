@@ -11,6 +11,11 @@ export interface MerchantRowWatermark {
   status: string
   receptionStatus: string
   canReadFullText: boolean
+  /**
+   * True when the parent workbench explicitly adjudicated that this unreadable list row predates
+   * an accepted explicit claim/takeover (`claimAuthorityLayer`) and was exempted (`R8 P1-01`).
+   */
+  downgradeExemptedByClaim?: boolean
   snapshotStartSeq: number
 }
 

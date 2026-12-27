@@ -315,6 +315,7 @@ export default function MerchantSupportPage() {
     view: MemberView
     page: number
     snapshotStartSeq: number
+    exemptedTargetNos: ReadonlySet<string>
     data: Page<MemberTicketSummary>
   } | null>(null)
   const [errorState, setErrorState] = useState<{
@@ -334,6 +335,7 @@ export default function MerchantSupportPage() {
     view: MerchantPreSalesView
     page: number
     snapshotStartSeq: number
+    exemptedTargetNos: ReadonlySet<string>
     data: Page<PreSalesMerchantListItem>
   } | null>(null)
   const [preSalesErrorState, setPreSalesErrorState] = useState<{
@@ -792,9 +794,13 @@ export default function MerchantSupportPage() {
                   : item.viewerAccess,
               }
             })
-        if (!changed) return prev
+        if (!changed && !prev.exemptedTargetNos.has(targetNo)) return prev
+        const nextExempted = prev.exemptedTargetNos.has(targetNo)
+          ? new Set([...prev.exemptedTargetNos].filter((no) => no !== targetNo))
+          : prev.exemptedTargetNos
         const nextEntry = {
           ...prev,
+          exemptedTargetNos: nextExempted,
           data: {
             ...prev.data,
             items,
@@ -846,9 +852,13 @@ export default function MerchantSupportPage() {
                   : item.viewerAccess,
               }
             })
-        if (!changed) return prev
+        if (!changed && !prev.exemptedTargetNos.has(targetNo)) return prev
+        const nextExempted = prev.exemptedTargetNos.has(targetNo)
+          ? new Set([...prev.exemptedTargetNos].filter((no) => no !== targetNo))
+          : prev.exemptedTargetNos
         const nextEntry = {
           ...prev,
+          exemptedTargetNos: nextExempted,
           data: {
             ...prev.data,
             items,
@@ -1333,6 +1343,7 @@ export default function MerchantSupportPage() {
       //    unreadable evidence, while deduplicating identical repeated `claimable` polls.
       const downgradedTickets: string[] = []
       const ticketsNeedingRevocationBump = new Set<string>()
+      const exemptedByClaimTickets = new Set<string>()
       const sanitizedItems: MemberTicketSummary[] = []
       let removedCount = 0
       let scrubbedStaleRevokedItem = false
@@ -1398,7 +1409,10 @@ export default function MerchantSupportPage() {
             && claimActivityMs > 0
             && claimActivityMs < prevEntry.unreadableActivityMs
           )
-        if (exemptByRecentClaim) continue
+        if (exemptByRecentClaim) {
+          exemptedByClaimTickets.add(item.ticketNo)
+          continue
+        }
 
         downgradedTickets.push(item.ticketNo)
         if (scrubbedThisItem) {
@@ -1466,6 +1480,7 @@ export default function MerchantSupportPage() {
         view: reqView,
         page: reqPage,
         snapshotStartSeq,
+        exemptedTargetNos: exemptedByClaimTickets,
         data: effectiveNext,
       }
       dataStateRef.current = nextDataEntry
@@ -1578,6 +1593,7 @@ export default function MerchantSupportPage() {
       // R4 P0-01/P1-01/P1-02 + R5 P0-01/P1-01: exact symmetric rule for pre-sales merchant list.
       const downgradedConvs: string[] = []
       const convsNeedingRevocationBump = new Set<string>()
+      const exemptedByClaimConvs = new Set<string>()
       const sanitizedItems: PreSalesMerchantListItem[] = []
       let removedCount = 0
       let scrubbedStaleRevokedItem = false
@@ -1641,7 +1657,10 @@ export default function MerchantSupportPage() {
             && claimActivityMs > 0
             && claimActivityMs < prevEntry.unreadableActivityMs
           )
-        if (exemptByRecentClaim) continue
+        if (exemptByRecentClaim) {
+          exemptedByClaimConvs.add(item.conversationNo)
+          continue
+        }
 
         downgradedConvs.push(item.conversationNo)
         if (scrubbedThisItem) {
@@ -1707,6 +1726,7 @@ export default function MerchantSupportPage() {
         view: reqView,
         page: reqPage,
         snapshotStartSeq,
+        exemptedTargetNos: exemptedByClaimConvs,
         data: effectiveNext,
       }
       preSalesDataStateRef.current = nextPreSalesEntry
@@ -1948,35 +1968,45 @@ export default function MerchantSupportPage() {
   }, [self, channel, awaitingAutoRoute, loadPreSales])
 
   // Derive verified server row watermark for the active thread (list -> detail immediate sync bridge).
+  const openAfterSalesHasClaimAuth = Boolean(effectiveOpenNo && afterSalesOverlays[effectiveOpenNo]?.claimAuthorityLayer)
   const observedAfterSalesWatermark = useMemo<MerchantRowWatermark | null>(() => {
     if (!effectiveOpenNo || !dataEntry) return null
     const row = dataEntry.data.items.find((t) => t.ticketNo === effectiveOpenNo)
     if (!row) return null
+    const canReadFullText = row.viewerAccess?.canReadFullText !== false
     return {
       targetNo: row.ticketNo,
       lastMessageId: row.lastMessage?.id ?? null,
       lastActivityAt: row.lastActivityAt,
       status: row.status,
       receptionStatus: row.receptionStatus ?? '',
-      canReadFullText: row.viewerAccess?.canReadFullText !== false,
+      canReadFullText,
+      downgradeExemptedByClaim: Boolean(
+        !canReadFullText && dataEntry.exemptedTargetNos.has(row.ticketNo) && openAfterSalesHasClaimAuth,
+      ),
       snapshotStartSeq: dataEntry.snapshotStartSeq,
     }
-  }, [effectiveOpenNo, dataEntry])
+  }, [effectiveOpenNo, dataEntry, openAfterSalesHasClaimAuth])
 
+  const openPreSalesHasClaimAuth = Boolean(effectiveOpenPreSalesNo && preSalesOverlays[effectiveOpenPreSalesNo]?.claimAuthorityLayer)
   const observedPreSalesWatermark = useMemo<MerchantRowWatermark | null>(() => {
     if (!effectiveOpenPreSalesNo || !preSalesEntry) return null
     const row = preSalesEntry.data.items.find((c) => c.conversationNo === effectiveOpenPreSalesNo)
     if (!row) return null
+    const canReadFullText = row.viewerAccess?.canReadFullText !== false
     return {
       targetNo: row.conversationNo,
       lastMessageId: row.lastMessage?.id ?? null,
       lastActivityAt: row.lastActivityAt,
       status: row.status,
       receptionStatus: row.receptionStatus,
-      canReadFullText: row.viewerAccess?.canReadFullText !== false,
+      canReadFullText,
+      downgradeExemptedByClaim: Boolean(
+        !canReadFullText && preSalesEntry.exemptedTargetNos.has(row.conversationNo) && openPreSalesHasClaimAuth,
+      ),
       snapshotStartSeq: preSalesEntry.snapshotStartSeq,
     }
-  }, [effectiveOpenPreSalesNo, preSalesEntry])
+  }, [effectiveOpenPreSalesNo, preSalesEntry, openPreSalesHasClaimAuth])
 
   const handleAfterSalesTargetRevoked = useCallback(
     (

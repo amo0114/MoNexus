@@ -4227,4 +4227,201 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
       v.unmount()
     }
   })
+
+  it('R8 P1-01: after claim + A->B->A return + unsent draft, late pre-claim list L preserves detail & draft with 0 extra GETs (even same msgId / offline re-auth), while newer real revocation still purges on BOTH channels', async () => {
+    // 1) After-sales: A -> pending pre-claim list L -> claim A -> switch B -> return A (same msgId 101) -> type draft -> L lands late (follow-up GET would fail offline!) -> then newer 00:12 real revocation purges!
+    {
+      const preClaimListL = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      const postClaimList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({
+          items: [
+            { ...makeAfterSalesRow('T-R8-A', null, 101, false), lastActivityAt: '2026-12-27T00:10:00Z' },
+            makeAfterSalesRow('T-R8-B', '正常售后B', 201, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(preClaimListL.promise)
+        .mockReturnValueOnce(postClaimList.promise)
+        .mockResolvedValueOnce({
+          items: [
+            { ...makeAfterSalesRow('T-R8-A', null, 101, false), lastActivityAt: '2026-12-27T00:12:00Z' },
+            makeAfterSalesRow('T-R8-B', '正常售后B', 201, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+
+      let aGetCount = 0
+      merchantApi.getMemberTicket.mockImplementation(async (no: string) => {
+        if (no === 'T-R8-B') return makeAfterSalesTicket('T-R8-B', '正常售后B', 201)
+        aGetCount += 1
+        if (aGetCount === 1) {
+          throw { response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } } }
+        }
+        if (aGetCount === 2) {
+          return {
+            ...makeAfterSalesTicket('T-R8-A', '认领后返回A的售后正文', 101),
+            lastActivityAt: '2026-12-27T00:11:00Z',
+          }
+        }
+        throw { response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } } }
+      })
+      merchantApi.claimMemberTicket.mockResolvedValueOnce({
+        ...makeAfterSalesTicket('T-R8-A', '认领后返回A的售后正文', 101),
+        lastActivityAt: '2026-12-27T00:11:00Z',
+      })
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R8-A']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+      expect(await screen.findAllByTestId('merchant-support-row')).toHaveLength(2)
+
+      // Start pre-claim list refresh L (stays pending across claim & A->B->A!)
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+
+      // Claim A -> post-claim list stays pending
+      fireEvent.click(screen.getByTestId('merchant-ticket-claim-required-submit'))
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('认领后返回A的售后正文')).toBeInTheDocument()
+
+      // Switch to B, then return to A (resets pane-local lastAuthorizingMutationCommitSeqRef!)
+      fireEvent.click(screen.getAllByTestId('merchant-support-row')[1])
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('正常售后B')).toBeInTheDocument()
+      fireEvent.click(screen.getAllByTestId('merchant-support-row')[0])
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('认领后返回A的售后正文')).toBeInTheDocument()
+      expect(aGetCount).toBe(2)
+
+      // Type unsent draft into A's composer
+      const draftBox = within(screen.getByTestId('merchant-support-sheet')).getByPlaceholderText('买家会收到通知') as HTMLTextAreaElement
+      fireEvent.change(draftBox, { target: { value: 'Unsent draft' } })
+      expect(draftBox.value).toBe('Unsent draft')
+
+      // Pre-claim list L lands late with stale claimable A (00:10) -> MUST NOT purge detail, MUST NOT fire extra GET, MUST keep draft!
+      await act(async () => {
+        preClaimListL.resolve({
+          items: [
+            { ...makeAfterSalesRow('T-R8-A', null, 101, false), lastActivityAt: '2026-12-27T00:10:00Z' },
+            makeAfterSalesRow('T-R8-B', '正常售后B', 201, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      expect(aGetCount).toBe(2)
+      expect(within(screen.getByTestId('merchant-support-sheet')).getByText('认领后返回A的售后正文')).toBeInTheDocument()
+      expect((within(screen.getByTestId('merchant-support-sheet')).getByPlaceholderText('买家会收到通知') as HTMLTextAreaElement).value).toBe('Unsent draft')
+      expect(screen.getAllByTestId('merchant-support-row')[0]).toHaveTextContent('认领后返回A的售后正文')
+
+      // Now a genuinely newer real revocation (00:12 > 00:11) arrives -> MUST immediately purge detail & trigger re-auth GET #3!
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(4))
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+      expect(screen.queryByText('认领后返回A的售后正文')).toBeNull()
+      expect(aGetCount).toBe(3)
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Pre-sales: exact symmetric A -> pending L -> claim A -> B -> A (same msgId 201) -> unsent draft -> late L preserves detail & draft -> newer 00:12 real revocation purges!
+    {
+      const preClaimListL = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      const postClaimList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({
+          items: [
+            { ...makePreSalesRow('PS-R8-A', null, 201, false), lastActivityAt: '2026-12-27T00:10:00Z' },
+            makePreSalesRow('PS-R8-B', '正常售前B', 301, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(preClaimListL.promise)
+        .mockReturnValueOnce(postClaimList.promise)
+        .mockResolvedValueOnce({
+          items: [
+            { ...makePreSalesRow('PS-R8-A', null, 201, false), lastActivityAt: '2026-12-27T00:12:00Z' },
+            makePreSalesRow('PS-R8-B', '正常售前B', 301, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+
+      let aGetCount = 0
+      preSalesApi.getMerchantPreSales.mockImplementation(async (no: string) => {
+        if (no === 'PS-R8-B') return makePreSalesDetail('PS-R8-B', '正常售前B', 301)
+        aGetCount += 1
+        if (aGetCount === 1) {
+          throw { response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } } }
+        }
+        if (aGetCount === 2) {
+          return {
+            ...makePreSalesDetail('PS-R8-A', '认领后返回A的售前正文', 201),
+            lastActivityAt: '2026-12-27T00:11:00Z',
+          }
+        }
+        throw { response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } } }
+      })
+      preSalesApi.claimMerchantPreSales.mockResolvedValueOnce({
+        ...makePreSalesDetail('PS-R8-A', '认领后返回A的售前正文', 201),
+        lastActivityAt: '2026-12-27T00:11:00Z',
+      })
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R8-A']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+      expect(await screen.findAllByTestId('merchant-pre-sales-row')).toHaveLength(2)
+
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2))
+
+      fireEvent.click(screen.getByTestId('merchant-pre-sales-claim-required-submit'))
+      expect(await within(screen.getByTestId('merchant-pre-sales-sheet')).findByText('认领后返回A的售前正文')).toBeInTheDocument()
+
+      fireEvent.click(screen.getAllByTestId('merchant-pre-sales-row')[1])
+      expect(await within(screen.getByTestId('merchant-pre-sales-sheet')).findByText('正常售前B')).toBeInTheDocument()
+      fireEvent.click(screen.getAllByTestId('merchant-pre-sales-row')[0])
+      expect(await within(screen.getByTestId('merchant-pre-sales-sheet')).findByText('认领后返回A的售前正文')).toBeInTheDocument()
+      expect(aGetCount).toBe(2)
+
+      const draftBox = within(screen.getByTestId('merchant-pre-sales-sheet')).getByLabelText('回复买家内容') as HTMLTextAreaElement
+      fireEvent.change(draftBox, { target: { value: 'Unsent draft' } })
+      expect(draftBox.value).toBe('Unsent draft')
+
+      await act(async () => {
+        preClaimListL.resolve({
+          items: [
+            { ...makePreSalesRow('PS-R8-A', null, 201, false), lastActivityAt: '2026-12-27T00:10:00Z' },
+            makePreSalesRow('PS-R8-B', '正常售前B', 301, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      expect(aGetCount).toBe(2)
+      expect(within(screen.getByTestId('merchant-pre-sales-sheet')).getByText('认领后返回A的售前正文')).toBeInTheDocument()
+      expect((within(screen.getByTestId('merchant-pre-sales-sheet')).getByLabelText('回复买家内容') as HTMLTextAreaElement).value).toBe('Unsent draft')
+      expect(screen.getAllByTestId('merchant-pre-sales-row')[0]).toHaveTextContent('认领后返回A的售前正文')
+
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(4))
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+      expect(screen.queryByText('认领后返回A的售前正文')).toBeNull()
+      expect(aGetCount).toBe(3)
+      v.unmount()
+    }
+  })
 })

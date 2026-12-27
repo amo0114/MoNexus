@@ -1366,11 +1366,14 @@ export default function MerchantAfterSalesPane({
       if (lastConsumedDowngradeKeyRef.current === downgradeKey) return
       const wmActivityMs = Date.parse(observedRowWatermark.lastActivityAt) || 0
       const exemptByRecentClaim =
-        lastAuthorizingMutationCommitSeqRef.current > observedRowWatermark.snapshotStartSeq
-        && !(
-          wmActivityMs > 0
-          && lastAuthorizingMutationActivityMsRef.current > 0
-          && wmActivityMs > lastAuthorizingMutationActivityMsRef.current
+        observedRowWatermark.downgradeExemptedByClaim === true
+        || (
+          lastAuthorizingMutationCommitSeqRef.current > observedRowWatermark.snapshotStartSeq
+          && !(
+            wmActivityMs > 0
+            && lastAuthorizingMutationActivityMsRef.current > 0
+            && wmActivityMs > lastAuthorizingMutationActivityMsRef.current
+          )
         )
       if (exemptByRecentClaim) {
         lastConsumedDowngradeKeyRef.current = downgradeKey
