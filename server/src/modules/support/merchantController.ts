@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { sendAttachment, validateImages } from './attachments.js'
 import { requestKey, ticketNo } from './controller.js'
 import * as csDutyState from './csDutyState.js'
+import * as csPresenceService from './csPresenceService.js'
 import * as csTeamPolicy from './csTeamPolicy.js'
 import * as members from './merchantMembers.js'
 import * as readState from './readState.js'
@@ -42,6 +43,18 @@ export const self = handle(async (_req, res) => {
 
 export const updateDutyStatus = handle(async (req, res) => {
   res.json(await csDutyState.updateMemberDutyStatus(member(res), req.body))
+})
+
+export const presenceHeartbeat = handle(async (req, res) => {
+  res.json(await csPresenceService.heartbeatMerchantPresence(member(res), req.user?.sid, req.body))
+})
+
+export const presenceRelease = handle(async (req, res) => {
+  res.json(await csPresenceService.releaseMerchantPresence(member(res), req.user?.sid, req.body))
+})
+
+export const presence = handle(async (_req, res) => {
+  res.json(await csPresenceService.getMerchantPresenceView(member(res)))
 })
 
 export const teamSettings = handle(async (_req, res) => {

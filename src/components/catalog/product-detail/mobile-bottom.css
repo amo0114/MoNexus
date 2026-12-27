@@ -141,6 +141,11 @@
     color: var(--color-primary);
     border: 1px solid var(--color-primary-border-subtle);
   }
+  .pm-bottom-cs-presence-badge {
+    padding: 1px 4px;
+    font-size: 9px;
+    line-height: 1.1;
+  }
   .pm-bottom-summary {
     flex: 1;
     min-width: 0;

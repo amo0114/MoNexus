@@ -21,6 +21,7 @@ import {
   lockPreSalesWriteIdempotency,
   readDbClockTimestamp,
 } from '../../lib/csLocks.js'
+import { readBuyerShopCsStatus } from '../../lib/csPresenceSync.js'
 import { badRequest, conflict, forbidden, HttpError, notFound, tooManyRequests } from '../../lib/httpError.js'
 import { csPreSalesEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
@@ -239,6 +240,8 @@ export async function getPreSalesEntry(
     && (activePeriod.activeEntitlement?.remainingReplies ?? 0) >= 1,
   )
 
+  const shopCsStatus = await readBuyerShopCsStatus(merchant.id)
+
   if (!authUser) {
     return {
       available: true,
@@ -251,6 +254,7 @@ export async function getPreSalesEntry(
       requiresEmailVerification: false,
       canStart: false,
       existingConversationNo: null,
+      shopCsStatus,
     }
   }
 
@@ -290,6 +294,7 @@ export async function getPreSalesEntry(
     canStart: !isAdmin && !isShopParticipant && !requiresEmailVerification,
     existingConversationNo: existing?.conversationNo ?? null,
     existingSourceProductId: existing?.sourceProductId ?? null,
+    shopCsStatus,
   }
 }
 
@@ -440,6 +445,8 @@ export async function getBuyerConversation(
     && (logicalState.activeEntitlement?.remainingReplies ?? 0) >= 1,
   )
 
+  const shopCsStatus = await readBuyerShopCsStatus(conv.merchantId)
+
   return serializeBuyerDetail(
     conv,
     messages,
@@ -448,6 +455,7 @@ export async function getBuyerConversation(
     unreadMap.get(conv.id) ?? 0,
     aiEnabled,
     peerReadReceipt,
+    shopCsStatus,
   )
 }
 

@@ -28,6 +28,8 @@ import {
   merchantDutyStatusSchema,
   merchantListQuerySchema,
   merchantMarkReadSchema,
+  merchantPresenceHeartbeatSchema,
+  merchantPresenceReleaseSchema,
   merchantReplySchema,
   merchantResolveSchema,
   merchantSharedReadSchema,
@@ -84,6 +86,9 @@ memberRouter.post('/join', validate({ body: joinStaffSchema }), merchantControll
 memberRouter.post('/leave', requireMerchantMember('any'), merchantController.leave)
 memberRouter.get('/self', read, merchantController.self)
 memberRouter.put('/duty-status', read, validate({ body: merchantDutyStatusSchema }), merchantController.updateDutyStatus)
+memberRouter.post('/presence/heartbeat', read, validate({ body: merchantPresenceHeartbeatSchema }), merchantController.presenceHeartbeat)
+memberRouter.post('/presence/release', requireMerchantMember('any'), validate({ body: merchantPresenceReleaseSchema }), merchantController.presenceRelease)
+memberRouter.get('/presence', read, merchantController.presence)
 memberRouter.get('/settings', ownerRead, merchantController.teamSettings)
 memberRouter.put('/settings/shared-read', ownerRead, validate({ body: merchantSharedReadSchema }), merchantController.updateSharedRead)
 memberRouter.get('/unread-summary', read, merchantController.unreadSummary)

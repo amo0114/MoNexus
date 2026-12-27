@@ -647,6 +647,14 @@ const envSchema = z.object({
   AI_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(50_000).default(40_000),
   // add-paid-customer-service-v1 (S2): process-level hard kill-switch above DB AiRuntimeConfig.
   AI_OUTBOUND_HARD_DISABLED: booleanEnvSchema.default(false),
+
+  // --- add-multi-cs-presence-p2: Redis multi-device CS presence timings.
+  // Strict integer validation (no silent clamp); 2 * heartbeatInterval <= leaseTtl.
+  CS_PRESENCE_LEASE_TTL_MS: integerEnvSchema(15_000, 300_000, 120_000),
+  CS_PRESENCE_HEARTBEAT_INTERVAL_MS: integerEnvSchema(5_000, 120_000, 45_000),
+  CS_PRESENCE_SWEEP_INTERVAL_MS: integerEnvSchema(5_000, 120_000, 15_000),
+  CS_PRESENCE_MAX_LEASES_PER_MEMBER: integerEnvSchema(1, 32, 8),
+  CS_PRESENCE_MERCHANT_SYNC_COOLDOWN_MS: integerEnvSchema(0, 60_000, 5_000),
 })
 
 const parsed = envSchema.safeParse(process.env)
@@ -660,6 +668,10 @@ if (!parsed.success) {
 }
 
 const env = parsed.data
+if (env.CS_PRESENCE_HEARTBEAT_INTERVAL_MS * 2 > env.CS_PRESENCE_LEASE_TTL_MS) {
+  console.error('[Config] CS_PRESENCE_HEARTBEAT_INTERVAL_MS * 2 must be <= CS_PRESENCE_LEASE_TTL_MS')
+  process.exit(1)
+}
 const mfaEncryptionKey = parseMfaEncryptionKey(env.MFA_ENCRYPTION_KEY)
 const historyKey = env.HISTORY_TOKEN_KEY ? Buffer.from(env.HISTORY_TOKEN_KEY, 'hex') : undefined
 const historyCacheEndpoint = (value: string) => {
@@ -1341,6 +1353,13 @@ export const config = {
     maxBufferBytes: env.NOTIFICATION_REALTIME_MAX_BUFFER_BYTES,
     connectRateLimitMax: env.NOTIFICATION_REALTIME_CONNECT_RATE_LIMIT_MAX,
     shutdownGraceMs: env.NOTIFICATION_REALTIME_SHUTDOWN_GRACE_MS,
+  },
+  csPresence: {
+    leaseTtlMs: env.CS_PRESENCE_LEASE_TTL_MS,
+    heartbeatIntervalMs: env.CS_PRESENCE_HEARTBEAT_INTERVAL_MS,
+    sweepIntervalMs: env.CS_PRESENCE_SWEEP_INTERVAL_MS,
+    maxLeasesPerMember: env.CS_PRESENCE_MAX_LEASES_PER_MEMBER,
+    merchantSyncCooldownMs: env.CS_PRESENCE_MERCHANT_SYNC_COOLDOWN_MS,
   },
   // SPEC-CHAT-BOT-001: undefined secret ⇒ bot channel disabled (503).
   trafficReset: { grantsEnabled: env.TRAFFIC_RESET_GRANT_ENABLED, requestsEnabled: env.TRAFFIC_RESET_REQUESTS_ENABLED,

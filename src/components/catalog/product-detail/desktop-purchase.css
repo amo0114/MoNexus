@@ -368,8 +368,8 @@
     border-radius: 8px;
   }
   .pd-actions .pd-cs-btn {
-    width: 116px;
     min-width: 116px;
+    width: auto;
     padding: 0 10px;
     gap: 6px;
     color: var(--color-primary);

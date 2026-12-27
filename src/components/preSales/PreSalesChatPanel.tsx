@@ -61,6 +61,7 @@ import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiD
 import ConversationAvatar from '../support/ConversationAvatar'
 import ProductContextCard, { ProductSwitchTimelineEvent } from '../support/ProductContextCard'
 import QuickPromptChipsBar from '../support/QuickPromptChipsBar'
+import ShopCsPresenceBadge from '../support/ShopCsPresenceBadge'
 import SupportBackLink from '../support/SupportBackLink'
 import type { SupportReturnTarget } from '../../utils/supportReturnNavigation'
 import {
@@ -95,7 +96,7 @@ import { Skeleton } from '../ui/Skeleton'
 import { PreSalesServiceInfoDialog } from './PreSalesContextRail'
 import type { PreSalesCandidateProduct } from '../../hooks/usePreSalesEntry'
 import type { WorkspaceAccessRevocation } from '../support/SupportWorkspaceContext'
-import type { PreSalesBuyerDetail, PreSalesBuyerMessage } from '../../types/support'
+import type { BuyerShopCsStatus, PreSalesBuyerDetail, PreSalesBuyerMessage } from '../../types/support'
 
 const PRE_SALES_BODY_MAX = 2000
 const PRE_SALES_MOBILE_COUNTER_THRESHOLD = 1500
@@ -193,6 +194,7 @@ function mergePreSalesDetail(
       merged: {
         ...prev,
         peerReadReceipt: nextReceipt,
+        shopCsStatus: prev.shopCsStatus !== undefined ? prev.shopCsStatus : incoming.shopCsStatus,
         ...(preserveClosed
           ? {
               status: incoming.status,
@@ -222,6 +224,7 @@ function mergePreSalesDetail(
     merged: {
       ...incoming,
       peerReadReceipt,
+      shopCsStatus: incoming.shopCsStatus !== undefined ? incoming.shopCsStatus : prev.shopCsStatus,
       ...(keepPrevClosed
         ? {
             status: prev.status,
@@ -324,6 +327,7 @@ export interface PreSalesChatPanelProps {
   initialAiEnabled?: boolean
   initialAiDisclosureVersion?: string | null
   initialServiceHoursText?: string | null
+  initialShopCsStatus?: BuyerShopCsStatus | null
   requiresEmailVerification?: boolean
   canStart?: boolean
   /** Mobile `<768px` full-screen immersive presentation (AppBar absorbs back + overflow menu). */
@@ -378,6 +382,7 @@ export default function PreSalesChatPanel({
   initialAiEnabled = false,
   initialAiDisclosureVersion = null,
   initialServiceHoursText = null,
+  initialShopCsStatus = null,
   requiresEmailVerification = false,
   canStart = true,
   mobileImmersive = false,
@@ -1173,6 +1178,7 @@ export default function PreSalesChatPanel({
   const effectiveMerchantId = detail?.merchantId ?? merchantId
   const effectiveMerchantName = detail?.merchantName ?? merchantName ?? '店铺售前咨询'
   const effectiveAiEnabled = detail ? detail.aiEnabled : initialAiEnabled
+  const effectiveShopCsStatus = detail?.shopCsStatus ?? initialShopCsStatus ?? null
   const effectiveDisclosureVersion = detail ? (detail.aiDisclosureVersion ?? null) : initialAiDisclosureVersion
   const effectiveServiceHoursText = detail ? detail.serviceHoursText : initialServiceHoursText
   const candidateDisclosureVersion = resolveSubmittedAiDisclosureVersion(
@@ -3020,6 +3026,12 @@ export default function PreSalesChatPanel({
                       {PRE_SALES_STATUS_LABELS[detail.status]}
                     </span>
                   )}
+                  <ShopCsPresenceBadge
+                    shopCsStatus={effectiveShopCsStatus}
+                    aiEnabled={effectiveAiEnabled}
+                    variant="compact"
+                    className="shrink-0"
+                  />
                 </div>
               ) : (
                 <>
@@ -3048,6 +3060,12 @@ export default function PreSalesChatPanel({
                         {PRE_SALES_STATUS_LABELS[detail.status]}
                       </span>
                     )}
+                    <ShopCsPresenceBadge
+                      shopCsStatus={effectiveShopCsStatus}
+                      aiEnabled={effectiveAiEnabled}
+                      variant="compact"
+                      className="shrink-0"
+                    />
                     <button
                       type="button"
                       onClick={() => setServiceInfoOpen(true)}
@@ -3165,6 +3183,11 @@ export default function PreSalesChatPanel({
                     )}
                   </>
                 )}
+                <ShopCsPresenceBadge
+                  shopCsStatus={effectiveShopCsStatus}
+                  aiEnabled={effectiveAiEnabled}
+                  variant="pill"
+                />
               </div>
               <button
                 type="button"

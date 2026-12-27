@@ -357,7 +357,9 @@ export async function __resetCacheForTests() {
   // 情形；连接/命令错误照常上抛，不会掩盖 Redis 真实故障。
   if (!client?.keys) return
 
-  const keys = await runRedisCommandWithTimeout('keys', c => c.keys!(`${cacheKeyPrefix()}:*`))
+  const cacheKeys = await runRedisCommandWithTimeout('keys', c => c.keys!(`${cacheKeyPrefix()}:*`))
+  const presenceKeysList = await runRedisCommandWithTimeout('keys', c => c.keys!(`${config.cacheKeyPrefix}:{cs:presence:v1}:*`))
+  const keys = [...new Set([...cacheKeys, ...presenceKeysList])]
   if (keys.length > 0) {
     await runRedisCommandWithTimeout('del', c => c.del(...keys))
   }

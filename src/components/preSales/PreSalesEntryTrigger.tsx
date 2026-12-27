@@ -1,6 +1,7 @@
 import { MessageCircle } from 'lucide-react'
 import { usePreSalesEntry, type SharedPreSalesEntryController } from '../../hooks/usePreSalesEntry'
 import type { PreSalesProductBrief } from '../../types/support'
+import ShopCsPresenceBadge from '../support/ShopCsPresenceBadge'
 import { Skeleton } from '../ui/Skeleton'
 
 export interface PreSalesEntryTriggerProps {
@@ -75,8 +76,15 @@ export default function PreSalesEntryTrigger({
           <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{label}</span>
         </span>
-        <span className="text-xs font-normal text-[var(--color-text-muted)]">
-          {active.aiEnabled ? 'AI + 人工客服' : '店铺人工客服'}
+        <span className="inline-flex items-center gap-2 shrink-0">
+          <ShopCsPresenceBadge
+            shopCsStatus={active.shopCsStatus}
+            aiEnabled={active.aiEnabled}
+            variant="compact"
+          />
+          <span className="text-xs font-normal text-[var(--color-text-muted)]">
+            {active.aiEnabled ? 'AI + 人工客服' : '店铺人工客服'}
+          </span>
         </span>
       </button>
     )
@@ -87,10 +95,15 @@ export default function PreSalesEntryTrigger({
       type="button"
       onClick={active.openPreSales}
       data-testid="presales-entry-button"
-      className={`btn-secondary btn-sm inline-flex items-center justify-center gap-1.5 min-h-[40px] w-[132px] whitespace-nowrap ${className}`}
+      className={`btn-secondary btn-sm inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[132px] px-3 whitespace-nowrap ${className}`}
     >
       <MessageCircle className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
       <span>{label}</span>
+      <ShopCsPresenceBadge
+        shopCsStatus={active.shopCsStatus}
+        aiEnabled={active.aiEnabled}
+        variant="compact"
+      />
     </button>
   )
 }

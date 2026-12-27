@@ -5,6 +5,7 @@ import type {
 } from '../../lib/conversationListSummaries.js'
 import type { PeerReadReceipt } from '../../lib/conversationReadState.js'
 import type { ViewerAccess } from '../../lib/csAccessPolicy.js'
+import type { BuyerShopCsStatus } from '../../lib/csPresenceSync.js'
 import { maskEmail } from '../../lib/email.js'
 import type { LogicalPeriodGroupState } from '../customerServiceBilling/index.js'
 import { CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION } from '../legal/documents.js'
@@ -148,6 +149,7 @@ export function serializeBuyerDetail(
   unreadCount: number,
   aiEnabled: boolean,
   peerReadReceipt: PeerReadReceipt | null = null,
+  shopCsStatus?: BuyerShopCsStatus,
 ) {
   return {
     ...serializeBuyerListItem(conv, logicalState, serviceHoursText, unreadCount),
@@ -155,6 +157,7 @@ export function serializeBuyerDetail(
     aiDisclosureVersion: aiEnabled ? CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION : null,
     buyerMessageEpoch: conv.buyerMessageEpoch,
     peerReadReceipt,
+    ...(shopCsStatus !== undefined ? { shopCsStatus } : {}),
     messages: messages.map((m) => serializeBuyerMessage(conv, m)),
   }
 }

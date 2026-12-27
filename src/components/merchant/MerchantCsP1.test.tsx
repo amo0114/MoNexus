@@ -32,6 +32,38 @@ const api = vi.hoisted(() => ({
   updateDutyStatus: vi.fn(),
   getMerchantTeamSettings: vi.fn(),
   updateMerchantSharedRead: vi.fn(),
+  heartbeatMerchantPresence: vi.fn().mockImplementation(async (input: { leaseId: string; expectedTenureKey: string }) => ({
+    ok: false,
+    presenceMode: 'disabled',
+    leaseId: input.leaseId,
+    dutyTenureKey: input.expectedTenureKey,
+    activeLeaseCount: null,
+    leaseExpiresAt: null,
+    leaseTtlMs: 120000,
+    heartbeatIntervalMs: 45000,
+    shopPresence: {
+      presenceMode: 'disabled',
+      asOf: '2026-12-26T00:00:00Z',
+      leaseTtlMs: 120000,
+      heartbeatIntervalMs: 45000,
+      shopStatus: 'unknown',
+      summary: { totalMembers: 0, onlineActiveCount: null, onlinePausedCount: null, disconnectedActiveCount: null, connectedCount: null },
+      self: { userId: 7, dutyStatus: 'active', dutyTenureKey: input.expectedTenureKey, isConnected: null, activeLeaseCount: null, presenceState: 'unknown' },
+      members: [],
+    },
+  })),
+  releaseMerchantPresence: vi.fn().mockResolvedValue({ ok: true, presenceMode: 'disabled', released: false }),
+  releaseMerchantPresenceKeepalive: vi.fn().mockReturnValue(false),
+  getMerchantPresence: vi.fn().mockResolvedValue({
+    presenceMode: 'disabled',
+    asOf: '2026-12-26T00:00:00Z',
+    leaseTtlMs: 120000,
+    heartbeatIntervalMs: 45000,
+    shopStatus: 'unknown',
+    summary: { totalMembers: 0, onlineActiveCount: null, onlinePausedCount: null, disconnectedActiveCount: null, connectedCount: null },
+    self: { userId: 7, dutyStatus: 'active', dutyTenureKey: 'm:1:owner', isConnected: null, activeLeaseCount: null, presenceState: 'unknown' },
+    members: [],
+  }),
 }))
 vi.mock('../../api/merchantSupport', () => api)
 

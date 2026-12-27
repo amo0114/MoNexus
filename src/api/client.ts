@@ -16,6 +16,7 @@ import {
   accessTokenMatchesSession,
   AuthSessionChangedError,
   getAuthSessionContext,
+  getAuthSessionScopeKey,
   hasUnexpiredAccessToken,
   matchesAuthSessionContext,
   type AuthSessionContext,
@@ -172,5 +173,37 @@ api.interceptors.response.use(
     return Promise.reject(error)
   }
 )
+
+/**
+ * Sends a fire-and-forget authenticated JSON POST with `keepalive: true` (e.g. on `pagehide`).
+ * Strictly verifies that the live auth store still matches `expectedSessionKey` and uses the
+ * captured token rather than borrowing a newly logged-in account's token.
+ */
+export function sendAuthedKeepalivePost(
+  path: string,
+  body: Record<string, unknown>,
+  expectedSessionKey: string | null,
+  capturedToken: string | null,
+): boolean {
+  if (!expectedSessionKey || !capturedToken) return false
+  if (getAuthSessionScopeKey(useAuthStore.getState()) !== expectedSessionKey) return false
+  if (typeof fetch !== 'function') return false
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+  try {
+    void fetch(`/api${normalizedPath}`, {
+      method: 'POST',
+      credentials: 'include',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${capturedToken}`,
+      },
+      body: JSON.stringify(body),
+    }).catch(() => undefined)
+    return true
+  } catch {
+    return false
+  }
+}
 
 export default api
