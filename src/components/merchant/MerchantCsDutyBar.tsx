@@ -5,6 +5,7 @@ import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
 import { useAppStore } from '../../stores/appStore'
 import type { CsDutyStatus, DutyStatusUpdateResult, MerchantMemberSelf } from '../../types/support'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
+import { CHAT_MUTED_TEXT_CLASS, CHAT_PRIMARY_ACTION_BUTTON_CLASS, CHAT_SECONDARY_ACTION_BUTTON_CLASS } from '../support/chatStyles'
 import { CS_DUTY_STATUS_LABELS, CS_DUTY_STATUS_TONES } from './merchantCsAccess'
 
 export interface MerchantCsDutyBarProps {
@@ -76,22 +77,22 @@ export default function MerchantCsDutyBar({
   return (
     <>
       <div
-        className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+        className="min-w-0 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 text-xs"
         data-testid="merchant-cs-duty-bar"
       >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[var(--color-text-muted)]">我的接待状态：</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={CHAT_MUTED_TEXT_CLASS}>我的接待状态：</span>
           <span
-            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-semibold ${CS_DUTY_STATUS_TONES[dutyStatus]}`}
+            className={`inline-flex items-center rounded-full border px-2 py-0.5 font-semibold ${CS_DUTY_STATUS_TONES[dutyStatus]}`}
             data-testid="merchant-cs-duty-badge"
           >
             {CS_DUTY_STATUS_LABELS[dutyStatus]}
           </span>
           <span
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium ${
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
               sharedReadEnabled
-                ? 'border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)] bg-[var(--color-primary-tint)] text-[var(--color-primary)]'
-                : 'border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-muted)]'
+                ? 'border-[color-mix(in_srgb,var(--color-primary)_28%,transparent)] bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] text-[var(--color-chat-action)]'
+                : `border-[var(--color-border)] bg-[var(--color-background)] ${CHAT_MUTED_TEXT_CLASS}`
             }`}
             data-testid="merchant-cs-policy-mode-badge"
           >
@@ -112,7 +113,7 @@ export default function MerchantCsDutyBar({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            className={dutyStatus === 'active' ? 'btn-primary btn-sm text-xs inline-flex items-center gap-1' : 'btn-secondary btn-sm text-xs inline-flex items-center gap-1'}
+            className={`${dutyStatus === 'active' ? CHAT_PRIMARY_ACTION_BUTTON_CLASS : CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
             disabled={busy || !self.canWrite || dutyStatus === 'active'}
             data-testid="merchant-duty-start"
             onClick={() => void submitDutyChange('active', false)}
@@ -122,7 +123,7 @@ export default function MerchantCsDutyBar({
           </button>
           <button
             type="button"
-            className={dutyStatus === 'paused' ? 'btn-primary btn-sm text-xs inline-flex items-center gap-1' : 'btn-secondary btn-sm text-xs inline-flex items-center gap-1'}
+            className={`${dutyStatus === 'paused' ? CHAT_PRIMARY_ACTION_BUTTON_CLASS : CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
             disabled={busy || dutyStatus === 'paused'}
             data-testid="merchant-duty-pause"
             onClick={() => void submitDutyChange('paused', false)}
@@ -132,7 +133,7 @@ export default function MerchantCsDutyBar({
           </button>
           <button
             type="button"
-            className="btn-secondary btn-sm text-xs inline-flex items-center gap-1"
+            className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
             disabled={busy || (!self.canWrite && dutyStatus === 'offline')}
             data-testid="merchant-duty-offline"
             onClick={() => {
@@ -164,7 +165,7 @@ export default function MerchantCsDutyBar({
                 />
                 <span>
                   <span className="font-medium text-[var(--color-text)] block">同时释放我当前接待中的全部会话</span>
-                  <span className="text-xs text-[var(--color-text-muted)]">
+                  <span className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
                     释放后售前与售后会话将回到待人工队列，严格模式下你将不再查看已释放会话全文。
                   </span>
                 </span>
@@ -173,7 +174,7 @@ export default function MerchantCsDutyBar({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                className="btn-secondary btn-sm"
+                className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50`}
                 disabled={busy}
                 onClick={() => setOfflineModalOpen(false)}
               >
@@ -181,7 +182,7 @@ export default function MerchantCsDutyBar({
               </button>
               <button
                 type="button"
-                className="btn-primary btn-sm"
+                className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50`}
                 disabled={busy}
                 data-testid="merchant-duty-offline-confirm"
                 onClick={() => void submitDutyChange('offline', self.canWrite && releaseClaims)}

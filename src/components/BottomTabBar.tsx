@@ -34,7 +34,7 @@ interface TabItem {
  */
 export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const user = useAuthStore((s) => s.user)
   const setPointsHistoryOpen = useAppStore((s) => s.setPointsHistoryOpen)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
@@ -79,7 +79,7 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
   useEffect(() => () => setTabbarHidden(false), [setTabbarHidden])
 
   // Product detail buy bar and full-screen conversation / composer routes own the bottom edge.
-  if (getMobileBottomTabBarMode(pathname) === 'hidden') return null
+  if (getMobileBottomTabBarMode(pathname, search) === 'hidden') return null
 
   const isMerchant = hasMerchantCapability(user, 'history.read')
   const isAdmin = user?.role === 'admin'

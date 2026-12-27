@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react'
 import { Eye, Lock, PlayCircle, UserCheck, UserMinus } from 'lucide-react'
 import type { MerchantMemberSelf, ViewerAccess } from '../../types/support'
+import {
+  CHAT_MUTED_TEXT_CLASS,
+  CHAT_PRIMARY_ACTION_BUTTON_CLASS,
+  CHAT_SECONDARY_ACTION_BUTTON_CLASS,
+} from '../support/chatStyles'
 import { VIEWER_ACCESS_MODE_LABELS } from './merchantCsAccess'
 
 export interface MerchantCsReceptionBarProps {
@@ -43,20 +48,20 @@ export function MerchantCsReceptionBar({
     || Boolean(extraActions)
 
   return (
-    <div className="flex flex-col gap-2.5" data-testid={`${testPrefix}-reception-bar`}>
+    <div className="flex flex-col gap-1.5" data-testid={`${testPrefix}-reception-bar`}>
       {isBystanderReadOnly && (
         <div
           role="status"
-          className="rounded-xl border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[var(--color-primary-tint)] px-3 py-2 text-xs text-[var(--color-text)] flex items-start gap-2"
+          className="rounded-xl border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] px-3 py-1.5 text-xs text-[var(--color-text)] flex items-start gap-2"
           data-testid={`${testPrefix}-bystander-banner`}
         >
-          <Eye className="w-4 h-4 text-[var(--color-primary)] shrink-0 mt-0.5" aria-hidden="true" />
+          <Eye className="w-4 h-4 text-[var(--color-chat-action)] shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-0.5">
             <p className="font-semibold">
               {VIEWER_ACCESS_MODE_LABELS[viewerAccess.mode]}
               {claimedBy ? ` · 当前由 ${claimedBy.nickname ?? `客服 #${claimedBy.id}`} 接待中` : ''}
             </p>
-            <p className="text-[var(--color-text-muted)]">
+            <p className={CHAT_MUTED_TEXT_CLASS}>
               旁观浏览仅用于查看全文，不能直接替他人回复或关闭，且不会触发买家侧「商家已读」。
               {viewerAccess.canTakeover ? '如需亲自接手，请点击「强制接管」。' : ''}
             </p>
@@ -65,28 +70,28 @@ export function MerchantCsReceptionBar({
       )}
 
       {hasActions && (
-        <div className="flex flex-wrap items-center gap-2 text-sm border-y border-[var(--color-border)] py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs border-t border-[var(--color-border)] pt-1.5">
           {viewerAccess.canClaim && isDutyInactive && onActivateAndClaim ? (
             <button
               type="button"
-              className="btn-primary btn-sm inline-flex items-center gap-1"
+              className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
               disabled={busy}
               data-testid={`${testPrefix}-claim`}
               data-activate-duty="true"
               onClick={onActivateAndClaim}
             >
-              <PlayCircle className="w-4 h-4" aria-hidden="true" />
+              <PlayCircle className="w-3.5 h-3.5" aria-hidden="true" />
               开始接待并认领
             </button>
           ) : viewerAccess.canClaim && onClaim ? (
             <button
               type="button"
-              className={channel === 'pre_sales' ? 'btn-primary btn-sm inline-flex items-center gap-1' : 'btn-secondary btn-sm inline-flex items-center gap-1'}
+              className={`${channel === 'pre_sales' ? CHAT_PRIMARY_ACTION_BUTTON_CLASS : CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
               disabled={busy}
               data-testid={`${testPrefix}-claim`}
               onClick={onClaim}
             >
-              <UserCheck className="w-4 h-4" aria-hidden="true" />
+              <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
               认领接待
             </button>
           ) : null}
@@ -94,12 +99,12 @@ export function MerchantCsReceptionBar({
           {viewerAccess.canRelease && onRelease && (
             <button
               type="button"
-              className="btn-secondary btn-sm inline-flex items-center gap-1"
+              className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
               disabled={busy}
               data-testid={`${testPrefix}-release`}
               onClick={onRelease}
             >
-              <UserMinus className="w-4 h-4" aria-hidden="true" />
+              <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
               释放接待
             </button>
           )}
@@ -107,18 +112,18 @@ export function MerchantCsReceptionBar({
           {viewerAccess.canTakeover && onTakeover && (
             <button
               type="button"
-              className="btn-secondary btn-sm inline-flex items-center gap-1"
+              className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
               disabled={busy}
               data-testid={`${testPrefix}-takeover`}
               onClick={onTakeover}
             >
-              <UserCheck className="w-4 h-4" aria-hidden="true" />
+              <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
               强制接管
             </button>
           )}
 
           {!viewerAccess.canTakeover && !viewerAccess.canRelease && claimedBy && !viewerAccess.canReplyPublic && (
-            <span className="text-xs text-[var(--color-text-muted)]">
+            <span className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
               当前由 {claimedBy.nickname ?? `客服 #${claimedBy.id}`} 接待中
             </span>
           )}
@@ -160,12 +165,12 @@ export function StrictModeClaimRequiredCard({
       className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 flex flex-col items-center text-center gap-3 my-4"
       data-testid={`${testPrefix}-claim-required`}
     >
-      <div className="rounded-full bg-[var(--color-primary-tint)] p-3 text-[var(--color-primary)]">
+      <div className="rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] p-3 text-[var(--color-chat-action)]">
         <Lock className="w-5 h-5" aria-hidden="true" />
       </div>
       <div className="space-y-1">
         <h3 className="text-base font-semibold text-[var(--color-text)]">请先认领会话后再查看全文</h3>
-        <p className="text-sm text-[var(--color-text-muted)]">{message}</p>
+        <p className={`text-sm ${CHAT_MUTED_TEXT_CLASS}`}>{message}</p>
         {isDutyInactive && self.canWrite && (
           <p className="text-xs text-[var(--color-warning-text)]">
             你当前处于非接待状态，点击下方按钮将自动切换为「接待中」并认领该会话。
@@ -177,7 +182,7 @@ export function StrictModeClaimRequiredCard({
           isDutyInactive ? (
             <button
               type="button"
-              className="btn-primary btn-sm inline-flex items-center gap-1"
+              className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
               disabled={busy}
               data-testid={`${testPrefix}-claim-required-activate`}
               onClick={onActivateAndClaim}
@@ -188,7 +193,7 @@ export function StrictModeClaimRequiredCard({
           ) : (
             <button
               type="button"
-              className="btn-primary btn-sm inline-flex items-center gap-1"
+              className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50`}
               disabled={busy}
               data-testid={`${testPrefix}-claim-required-submit`}
               onClick={onClaim}
@@ -198,9 +203,9 @@ export function StrictModeClaimRequiredCard({
             </button>
           )
         ) : (
-          <p className="text-xs text-[var(--color-text-muted)]">店铺当前状态不可认领新会话。</p>
+          <p className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}>店铺当前状态不可认领新会话。</p>
         )}
-        <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={onBack}>
+        <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50`} disabled={busy} onClick={onBack}>
           返回列表
         </button>
       </div>

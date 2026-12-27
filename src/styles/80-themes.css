@@ -40,6 +40,8 @@
   --color-danger-bg: #FFF0ED;
   --color-danger-border: #FFD2CA;
   --color-danger-text: #C53B2B;
+  --color-danger-badge-bg: #C53B2B;   /* white on #C53B2B = 5.32:1 AA */
+  --color-danger-badge-text: #FFFFFF;
   --color-success-bg: #F0FAF0;
   --color-success-border: #C8E6C8;
   --color-success-text: #2D6A2D;
@@ -122,6 +124,8 @@
   --color-danger-bg: #F7EAEF;
   --color-danger-border: #E8BCCD;
   --color-danger-text: #861B3B;
+  --color-danger-badge-bg: #A62B4D;   /* white on #A62B4D = 6.83:1 AA */
+  --color-danger-badge-text: #FFFFFF;
   --color-success-bg: #EDF4EF;
   --color-success-border: #BCD4C4;
   --color-success-text: #244C37;

@@ -2861,7 +2861,9 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
     await page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await expect(page.getByText('R2-01 商家售前抽屉新消息 #13：外层主动上滑查看头部时不得强制拉回。')).toBeAttached()
+    await expect(
+      page.getByTestId('merchant-presales-message-list').getByText('R2-01 商家售前抽屉新消息 #13：外层主动上滑查看头部时不得强制拉回。'),
+    ).toBeAttached()
     await page.waitForTimeout(100)
     const merchantPreSalesYieldTop = await page.evaluate(() => {
       const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
@@ -2894,10 +2896,10 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
     expect(afterSheetSmallUp.distFromBottom, 'R1-01 SideSheet: did NOT yank back to bottom').toBeGreaterThanOrEqual(120)
 
     // 8. R2-01 remaining 3 shared-hook surfaces: Merchant After-sales, Admin Ticket, and Ban Appeal!
-    // 8a. Merchant After-sales SideSheet (667x375 -> wheel outer UP to 0 -> resize 375->355 -> stays at 0)
-    await page.setViewportSize({ width: 667, height: 375 })
+    // 8a. Merchant After-sales mobile workbench (568x260 where outer must align down -> wheel outer UP to 0 -> resize 260->240 -> stays at 0)
+    await page.setViewportSize({ width: 568, height: 260 })
     await page.evaluate(() => {
-      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(375, 0)
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(260, 0)
     })
     await page.goto(`/merchant-support?ticket=${ticketNo}`)
     await expect(page.getByTestId('merchant-support-message-list')).toBeVisible()
@@ -2915,16 +2917,16 @@ test('mobile chat composer single-line placeholder & zero-flash initial bottom s
       const list = document.querySelector('[data-testid="merchant-support-message-list"]') as HTMLElement
       return list.parentElement!.parentElement!.scrollTop
     })).toBeLessThanOrEqual(2)
-    await page.setViewportSize({ width: 667, height: 355 })
+    await page.setViewportSize({ width: 568, height: 240 })
     await page.evaluate(() => {
-      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(355, 0)
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(240, 0)
     })
     await page.waitForTimeout(100)
     const msYieldTop = await page.evaluate(() => {
       const list = document.querySelector('[data-testid="merchant-support-message-list"]') as HTMLElement
       return list.parentElement!.parentElement!.scrollTop
     })
-    expect(msYieldTop, 'R2-01 Merchant After-sales: outer scroll-up stays at 0 across 375->355 resize').toBeLessThanOrEqual(2)
+    expect(msYieldTop, 'R2-01 Merchant After-sales: outer scroll-up stays at 0 across 260->240 resize').toBeLessThanOrEqual(2)
 
     // 8b. Admin Support SideSheet (667x375 -> wheel outer UP to 0 -> resize 375->355 -> stays at 0)
     await page.setViewportSize({ width: 667, height: 375 })
@@ -3706,13 +3708,13 @@ test('Phase 1 PR 3: real 2D dwell/occlusion merchant read receipts, buyer single
     await expect(page.locator('body')).not.toContainText(/未读|✓✓/)
 
     await page.goto(`/support/${ticketNo}`)
-    await expect(page.getByText('售后买家最新消息')).toBeVisible()
+    await expect(page.getByTestId('support-message-list').getByText('售后买家最新消息')).toBeVisible()
     await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveCount(1)
     await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveText('商家已读')
     await expect(page.locator('body')).not.toContainText(/未读|✓✓/)
 
     await page.goto(`/support/${platformTicketNo}`)
-    await expect(page.getByText('平台工单消息')).toBeVisible()
+    await expect(page.getByTestId('support-message-list').getByText('平台工单消息')).toBeVisible()
     await expect(page.getByTestId('cs-read-receipt-watermark')).toHaveCount(0)
 
     // 4. `/support` compact 2-line IM list rows: default `all`, avatar, single status prefix, single-line height, unread vs 已读
@@ -13100,7 +13102,7 @@ test('Phase 2 PR 6 R2: short-screen desktop reachability with important announce
         const anchorEl = document.querySelector('[data-inbox-key="support:807"]')
         const cardTop = railCard?.getBoundingClientRect().top ?? 0
         const railTop = railScroller?.getBoundingClientRect().top ?? 0
-        const tabs = Array.from(document.querySelectorAll('[role="tablist"][aria-label="客服消息频道"] [role="tab"]'))
+        const tabs = Array.from(document.querySelectorAll('[role="tablist"][aria-label="我的咨询频道"] [role="tab"]'))
         const clippedTabCount = tabs.filter((tab) => {
           const label = tab.querySelector('span')
           return Boolean(label && label.scrollWidth > label.clientWidth + 1)

@@ -4,10 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   Coins,
-  Headset,
   Loader2,
   LogOut,
-  MessagesSquare,
   RefreshCw,
   User,
 } from 'lucide-react'
@@ -15,6 +13,7 @@ import UserAvatar from './ui/UserAvatar'
 import RegistryPill from './ui/RegistryPill'
 import PointCoin from './ui/PointCoin'
 import NexuDotIcon from './ui/NexuDotIcon'
+import { BuyerSupportEntryLink, MerchantSupportEntryLink } from './support/SupportEntryLinks'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { useCheckin } from '../hooks/useCheckin'
@@ -1261,29 +1260,9 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                   <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-55" />
                 </Link>
 
-                <Link
-                  to="/support"
-                  onClick={() => closeCard()}
-                  data-testid="hover-card-row-support"
-                  className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
-                >
-                  <Headset className="w-4 h-4 shrink-0 opacity-70" />
-                  <span>我的工单</span>
-                  <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-55" />
-                </Link>
+                <BuyerSupportEntryLink variant="hover-card-row" onNavigate={() => closeCard()} />
 
-                {user.merchantStaff && (
-                  <Link
-                    to="/merchant-support"
-                    onClick={() => closeCard()}
-                    data-testid="hover-card-row-merchant-support"
-                    className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
-                  >
-                    <MessagesSquare className="w-4 h-4 shrink-0 opacity-70" />
-                    <span>店铺客服 · {user.merchantStaff.merchantName}</span>
-                    <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-55" />
-                  </Link>
-                )}
+                <MerchantSupportEntryLink variant="hover-card-row" user={user} onNavigate={() => closeCard()} />
 
                 <button
                   type="button"

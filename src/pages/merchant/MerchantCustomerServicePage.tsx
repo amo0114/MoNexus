@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { BookOpen, CreditCard, MessagesSquare, Sparkles } from 'lucide-react'
+import { BookOpen, CreditCard, Sparkles } from 'lucide-react'
 import { isMerchantReadOnly } from '../../auth/merchantAccess'
 import { useAuthStore } from '../../stores/authStore'
+import { MerchantSupportEntryLink } from '../../components/support/SupportEntryLinks'
 import MerchantCsBillingTab from '../../components/merchant/MerchantCsBillingTab'
 import MerchantCsKnowledgeTab from '../../components/merchant/MerchantCsKnowledgeTab'
 
@@ -33,9 +33,11 @@ export default function MerchantCustomerServicePage() {
             管理店铺售前咨询与 AI 补位客服套餐、额度健康状态、知识库预览发布与频道开关。
           </p>
         </div>
-        <Link to="/merchant-support" className="btn-secondary btn-sm inline-flex items-center gap-1.5">
-          <MessagesSquare className="w-4 h-4" aria-hidden="true" />前往客服工作台
-        </Link>
+        <MerchantSupportEntryLink
+          variant="card-action"
+          label="前往商家接待台"
+          className="!min-h-0 !py-1.5 !px-3"
+        />
       </div>
 
       {!readOnly && (

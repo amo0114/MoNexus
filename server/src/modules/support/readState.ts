@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import {
   countPreSalesUnreadByConversationIds,
   countSupportUnreadByTicketIds,
@@ -7,6 +7,7 @@ import {
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
 import {
+  buildDutyTenureKey,
   evaluateAfterSalesAccess,
   isValidPublicReceiptEpoch,
 } from '../../lib/csAccessPolicy.js'
@@ -31,7 +32,6 @@ import { readPeriodGroupLogicalStatesBatch } from '../customerServiceBilling/ind
 import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
 import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
 import { assertActiveMerchantMemberReadInTx, type MerchantMember } from './merchantMembers.js'
-import { afterSalesDiscoverableWhere } from './merchantTickets.js'
 
 export async function markRequesterTicketRead(
   userId: number,
@@ -296,50 +296,153 @@ export async function getRequesterUnreadSummary(userId: number) {
   }
 }
 
+type RawMerchantSummaryCountsRow = {
+  preSalesUnread: bigint
+  afterSalesUnread: bigint
+  preSalesWaitingHuman: bigint
+  afterSalesWaitingHuman: bigint
+}
+
 /**
- * Shared Prisma filter matching `evaluatePreSalesAccess(...).canDiscover` for unread summary
- * (keeps `support` acyclic — never imports `preSales`).
+ * Single-statement MVCC-atomic merchant summary query (`P1-01`).
+ * Computes discoverable pre-sales & after-sales unread counts and waiting-human counts
+ * in ONE PostgreSQL statement snapshot so a concurrent dual-channel bulk release or
+ * takeover can never produce a torn cross-channel combination under `READ COMMITTED`.
  */
-function preSalesDiscoverableWhereForSummary(
-  member: Pick<MerchantMember, 'merchantId' | 'userId' | 'memberRole' | 'staffId'>,
-  sharedReadEnabled: boolean,
-  logicallyClosedGroupIds: readonly number[],
-): Prisma.PreSalesConversationWhereInput {
-  const base: Prisma.PreSalesConversationWhereInput = {
-    merchantId: member.merchantId,
-    buyerUserId: { not: member.userId },
-  }
-  if (member.memberRole === 'owner' || sharedReadEnabled) {
-    return base
-  }
-  const staffBranches: Prisma.PreSalesConversationWhereInput[] = [
-    { receptionStatus: 'human_active', claimedByUserId: member.userId },
-    {
-      status: { in: ['open', 'grace'] },
-      ...(logicallyClosedGroupIds.length > 0
-        ? { servicePeriodGroupId: { notIn: [...logicallyClosedGroupIds] } }
-        : {}),
-      OR: [{ receptionStatus: { not: 'human_active' } }, { claimedByUserId: null }],
-    },
-  ]
-  if (member.staffId !== null) {
-    staffBranches.push({
-      OR: [
-        { status: 'closed' },
-        ...(logicallyClosedGroupIds.length > 0
-          ? [{ servicePeriodGroupId: { in: [...logicallyClosedGroupIds] } }]
-          : []),
-      ],
-      lastHandledByUserId: member.userId,
-      lastHandledStaffId: member.staffId,
-    })
-  }
-  return { AND: [base, { OR: staffBranches }] }
+export function buildMerchantSummaryCountsQuery(input: {
+  actor: Pick<MerchantMember, 'merchantId' | 'userId' | 'memberRole' | 'staffId'>
+  sharedReadEnabled: boolean
+  logicallyClosedGroupIds: readonly number[]
+}): Prisma.Sql {
+  const isOwnerOrShared = input.actor.memberRole === 'owner' || input.sharedReadEnabled
+  const closedGroups = [...input.logicallyClosedGroupIds]
+  const hasClosedGroups = closedGroups.length > 0
+
+  const preSalesNotLogicallyClosed = hasClosedGroups
+    ? Prisma.sql`NOT (c."servicePeriodGroupId" = ANY(${closedGroups}::int[]))`
+    : Prisma.sql`TRUE`
+
+  const preSalesTerminal = hasClosedGroups
+    ? Prisma.sql`(c."status" = 'closed' OR c."servicePeriodGroupId" = ANY(${closedGroups}::int[]))`
+    : Prisma.sql`c."status" = 'closed'`
+
+  const preSalesDiscoverablePredicate = isOwnerOrShared
+    ? Prisma.sql`TRUE`
+    : input.actor.staffId !== null
+      ? Prisma.sql`(
+          (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${input.actor.userId})
+          OR (
+            c."status" IN ('open', 'grace')
+            AND ${preSalesNotLogicallyClosed}
+            AND (c."receptionStatus" <> 'human_active' OR c."claimedByUserId" IS NULL)
+          )
+          OR (
+            ${preSalesTerminal}
+            AND c."lastHandledByUserId" = ${input.actor.userId}
+            AND c."lastHandledStaffId" = ${input.actor.staffId}
+          )
+        )`
+      : Prisma.sql`(
+          (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${input.actor.userId})
+          OR (
+            c."status" IN ('open', 'grace')
+            AND ${preSalesNotLogicallyClosed}
+            AND (c."receptionStatus" <> 'human_active' OR c."claimedByUserId" IS NULL)
+          )
+        )`
+
+  const afterSalesDiscoverablePredicate = isOwnerOrShared
+    ? Prisma.sql`TRUE`
+    : input.actor.staffId !== null
+      ? Prisma.sql`(
+          (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${input.actor.userId})
+          OR (
+            t."status" IN ('open', 'waiting_requester')
+            AND (t."receptionStatus" <> 'human_active' OR t."claimedByUserId" IS NULL)
+          )
+          OR (t."assigneeUserId" = ${input.actor.userId} AND t."assigneeStaffId" = ${input.actor.staffId})
+          OR (
+            t."status" IN ('resolved', 'closed')
+            AND t."lastHandledByUserId" = ${input.actor.userId}
+            AND t."lastHandledStaffId" = ${input.actor.staffId}
+          )
+        )`
+      : Prisma.sql`(
+          (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${input.actor.userId})
+          OR (
+            t."status" IN ('open', 'waiting_requester')
+            AND (t."receptionStatus" <> 'human_active' OR t."claimedByUserId" IS NULL)
+          )
+        )`
+
+  return Prisma.sql`
+    WITH ps_disc AS (
+      SELECT c."id", c."status", c."receptionStatus", c."servicePeriodGroupId"
+      FROM "PreSalesConversation" c
+      WHERE c."merchantId" = ${input.actor.merchantId}
+        AND c."buyerUserId" <> ${input.actor.userId}
+        AND ${preSalesDiscoverablePredicate}
+    ),
+    as_disc AS (
+      SELECT t."id", t."status", t."receptionStatus"
+      FROM "SupportTicket" t
+      WHERE t."merchantId" = ${input.actor.merchantId}
+        AND t."channel" = 'merchant'
+        AND t."requesterUserId" <> ${input.actor.userId}
+        AND ${afterSalesDiscoverablePredicate}
+    )
+    SELECT
+      COALESCE((
+        SELECT COUNT(*)::bigint
+        FROM ps_disc c
+        INNER JOIN "PreSalesMessage" m
+          ON m."conversationId" = c."id"
+          AND m."kind" = 'message'
+          AND m."authorRole" = 'buyer'
+        LEFT JOIN "ConversationReadState" r
+          ON r."principalUserId" = ${input.actor.userId}
+          AND r."participantRole" = 'merchant'
+          AND r."conversationType" = 'pre_sales'
+          AND r."conversationId" = c."id"
+        WHERE m."id" > COALESCE(r."lastReadMessageId", 0)
+      ), 0::bigint) AS "preSalesUnread",
+      COALESCE((
+        SELECT COUNT(*)::bigint
+        FROM as_disc t
+        INNER JOIN "SupportTicketMessage" m
+          ON m."ticketId" = t."id"
+          AND m."kind" = 'message'
+          AND (
+            (m."visibility" = 'public' AND m."authorRole" IN ('user', 'admin'))
+            OR (m."visibility" = 'merchant_internal' AND m."authorUserId" IS DISTINCT FROM ${input.actor.userId})
+          )
+        LEFT JOIN "ConversationReadState" r
+          ON r."principalUserId" = ${input.actor.userId}
+          AND r."participantRole" = 'merchant'
+          AND r."conversationType" = 'support'
+          AND r."conversationId" = t."id"
+        WHERE m."id" > COALESCE(r."lastReadMessageId", 0)
+      ), 0::bigint) AS "afterSalesUnread",
+      COALESCE((
+        SELECT COUNT(*)::bigint
+        FROM ps_disc c
+        WHERE c."status" IN ('open', 'grace')
+          AND ${preSalesNotLogicallyClosed}
+          AND c."receptionStatus" = 'waiting_human'
+      ), 0::bigint) AS "preSalesWaitingHuman",
+      COALESCE((
+        SELECT COUNT(*)::bigint
+        FROM as_disc t
+        WHERE t."status" IN ('open', 'waiting_requester')
+          AND t."receptionStatus" = 'waiting_human'
+      ), 0::bigint) AS "afterSalesWaitingHuman"
+  `
 }
 
 /**
  * Merchant member unread summary strictly linearized with revocation / shared-read toggle (Slot 3.5 SH)
- * and aligned with `canDiscover` (including pre-sales logical grace expiry) across both channels.
+ * and aligned with `canDiscover` (including pre-sales logical grace expiry) across both channels in a
+ * single MVCC statement snapshot (`P1-01`).
  */
 export async function getMerchantUnreadSummary(member: MerchantMember) {
   return prisma.$transaction(async (tx) => {
@@ -347,17 +450,17 @@ export async function getMerchantUnreadSummary(member: MerchantMember) {
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
     const actor = await assertActiveMerchantMemberReadInTx(tx, member)
-    const [csConfig, dbNow] = await Promise.all([
+    const [csConfig, dbNow, candidateGroups] = await Promise.all([
       readMerchantCsConfig(tx, member.merchantId, { lockShare: true }),
       readDbClockTimestamp(tx),
+      tx.customerServicePeriodGroup.findMany({
+        where: { merchantId: actor.merchantId },
+        select: { id: true },
+      }),
     ])
 
     let logicallyClosedGroupIds: number[] = []
-    if (actor.memberRole !== 'owner' && !csConfig.staffSharedReadEnabled) {
-      const candidateGroups = await tx.customerServicePeriodGroup.findMany({
-        where: { merchantId: actor.merchantId },
-        select: { id: true },
-      })
+    if (candidateGroups.length > 0) {
       const logicalMap = await readPeriodGroupLogicalStatesBatch(
         tx,
         candidateGroups.map((g) => g.id),
@@ -368,32 +471,28 @@ export async function getMerchantUnreadSummary(member: MerchantMember) {
         .map(([groupId]) => groupId)
     }
 
-    const [preSalesRows, ticketRows] = await Promise.all([
-      tx.preSalesConversation.findMany({
-        where: preSalesDiscoverableWhereForSummary(actor, csConfig.staffSharedReadEnabled, logicallyClosedGroupIds),
-        select: { id: true },
+    const rows = await tx.$queryRaw<RawMerchantSummaryCountsRow[]>(
+      buildMerchantSummaryCountsQuery({
+        actor,
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+        logicallyClosedGroupIds,
       }),
-      tx.supportTicket.findMany({
-        where: afterSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled),
-        select: { id: true },
-      }),
-    ])
-
-    const [preSalesMap, supportMap] = await Promise.all([
-      countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', preSalesRows.map((r) => r.id)),
-      countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', ticketRows.map((r) => r.id)),
-    ])
-
-    let preSalesUnread = 0
-    for (const count of preSalesMap.values()) preSalesUnread += count
-
-    let afterSalesUnread = 0
-    for (const count of supportMap.values()) afterSalesUnread += count
+    )
+    const counts = rows[0]
+    const preSalesUnread = Number(counts?.preSalesUnread ?? 0)
+    const afterSalesUnread = Number(counts?.afterSalesUnread ?? 0)
+    const preSalesWaitingHuman = Number(counts?.preSalesWaitingHuman ?? 0)
+    const afterSalesWaitingHuman = Number(counts?.afterSalesWaitingHuman ?? 0)
 
     return {
+      merchantId: actor.merchantId,
+      dutyTenureKey: buildDutyTenureKey(actor),
       preSalesUnread,
       afterSalesUnread,
       totalUnread: preSalesUnread + afterSalesUnread,
+      preSalesWaitingHuman,
+      afterSalesWaitingHuman,
+      totalWaitingHuman: preSalesWaitingHuman + afterSalesWaitingHuman,
     }
   })
 }

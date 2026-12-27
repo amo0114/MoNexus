@@ -47,7 +47,15 @@ import {
   SupportTicketContextRail,
   TicketEscalationBar,
 } from '../components/support/SupportTicketContextRail'
-import { useSupportWorkspace } from '../components/support/SupportWorkspaceContext'
+import {
+  matchesWorkspaceRoutePath,
+  useSupportWorkspace,
+} from '../components/support/SupportWorkspaceContext'
+import {
+  formatOptimisticPreviewText,
+  shouldVisuallyHideOptimisticMessage,
+  type OptimisticOutgoingMessage,
+} from '../components/support/optimisticOutgoing'
 import {
   RECEPTION_STATUS_LABELS,
   RECEPTION_STATUS_TONE,
@@ -56,7 +64,48 @@ import {
   categoryLabel,
   formatTime,
 } from '../components/support/supportLabels'
-import type { PeerReadReceipt, RequesterTicket } from '../types/support'
+import type { PeerReadReceipt, RequesterTicket, SupportLastMessagePreview } from '../types/support'
+
+function buildTicketLastMessagePreview(ticket: RequesterTicket): SupportLastMessagePreview | null {
+  if (!ticket.messages || ticket.messages.length === 0) return null
+  const latest = ticket.messages[ticket.messages.length - 1]
+  if (!latest) return null
+  return {
+    id: latest.id,
+    kind: latest.kind,
+    author: latest.author,
+    senderType: latest.senderType ?? (latest.author === 'system' ? 'system' : 'human'),
+    preview: formatOptimisticPreviewText(latest.body, latest.attachments.length),
+    hasAttachments: latest.attachments.length > 0,
+    createdAt: latest.createdAt,
+  }
+}
+
+function deriveTicketReadByCounterparty(ticket: RequesterTicket): {
+  value: boolean | null
+  forMessageId: number | null
+} | null {
+  if (ticket.channel !== 'merchant') return null
+  const latest = ticket.messages.length > 0 ? ticket.messages[ticket.messages.length - 1] : null
+  if (ticket.peerReadReceipt === null) {
+    return { value: null, forMessageId: latest?.id ?? null }
+  }
+  if (ticket.peerReadReceipt === undefined) return null
+  const isEligibleBuyerMsg = Boolean(
+    latest
+    && latest.kind === 'message'
+    && latest.author === 'requester'
+    && latest.senderType !== 'ai'
+    && latest.senderType !== 'system',
+  )
+  if (!isEligibleBuyerMsg || !latest) {
+    return { value: null, forMessageId: latest?.id ?? null }
+  }
+  return {
+    value: ticket.peerReadReceipt.lastReadMessageId >= latest.id ? true : false,
+    forMessageId: latest.id,
+  }
+}
 
 /**
  * Monotonically merges an incoming `RequesterTicket` snapshot into local state:
@@ -201,6 +250,10 @@ export default function SupportTicketPage() {
     isWideDesktop,
     workspaceRevocation,
     inboxRecoverySeq,
+    activeRowWatermark,
+    allocateSyncSeq,
+    publishThreadProjection,
+    clearThreadProjection,
     isWorkspaceRevokedForSession,
     notifyThreadMutated,
     notifyThreadAccessRevoked,
@@ -266,10 +319,25 @@ export default function SupportTicketPage() {
   } | null>(null)
   const [busy, setBusy] = useState(false)
   const [withdrawOpen, setWithdrawOpen] = useState(false)
+  const [optimisticState, setOptimisticState] = useState<{
+    ticketNo: string
+    sessionKey: string | null
+    items: OptimisticOutgoingMessage[]
+  }>({ ticketNo, sessionKey: currentSessionKey, items: [] })
   const intent = useRef(new IntentKey())
-  const loadRequestRef = useRef(0)
+  const fgLoadGenRef = useRef(0)
+  const bgInFlightRef = useRef<{
+    reqId: number
+    ticketNo: string
+    sessionKey: string | null
+    visitGen: number
+  } | null>(null)
+  const pendingBgSyncRef = useRef(false)
+  const bgReqIdRef = useRef(0)
   const fetchSeqRef = useRef(0)
   const lastCommittedFetchSeqRef = useRef(0)
+  const lastCommittedReceiptSyncSeqRef = useRef(0)
+  const lastHandledRowSignatureRef = useRef<string | null>(null)
   const currentTicketNoRef = useRef(ticketNo)
   const visitGenRef = useRef(0)
   const lastReadSentRef = useRef(0)
@@ -318,7 +386,12 @@ export default function SupportTicketPage() {
     reqTicketNo: string,
     reqSessionKey: string | null,
     incoming: RequesterTicket,
-    opts: { seq: number; incremental?: boolean },
+    opts: {
+      seq: number
+      incremental?: boolean
+      workspaceSyncStartSeq?: number
+      isMutationCommit?: boolean
+    },
   ): RequesterTicket => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const syncBase =
@@ -355,12 +428,85 @@ export default function SupportTicketPage() {
         ticket: merged,
       }
     })
+
+    // Publish 3-domain display-only projection for the desktop rail (P1-02 / P1-03):
+    // - messageLayer: authoritative latest message ID
+    // - businessMetaLayer: commit-time seq for accepted mutations; requestStartSeq for GETs
+    // - receiptMetaLayer: strictly requestStartSeq (never late mutation commitSeq)
+    const requestStartSeq = opts.workspaceSyncStartSeq ?? allocateSyncSeq()
+    const mergedTicket = syncResult.merged
+    const latestPreview = buildTicketLastMessagePreview(mergedTicket)
+    const businessSeq =
+      syncResult.authoritativeHeader && opts.isMutationCommit
+        ? allocateSyncSeq()
+        : requestStartSeq
+    const derivedReceipt = syncResult.authoritativeHeader
+      ? deriveTicketReadByCounterparty(mergedTicket)
+      : null
+    if (derivedReceipt && requestStartSeq > lastCommittedReceiptSyncSeqRef.current) {
+      lastCommittedReceiptSyncSeqRef.current = requestStartSeq
+    }
+    publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+      ...(latestPreview
+        ? {
+            authoritativeMessage: {
+              messageId: latestPreview.id,
+              lastMessage: latestPreview,
+              activityAt: mergedTicket.lastVisibleActivityAt ?? mergedTicket.lastActivityAt,
+              seq: businessSeq,
+            },
+          }
+        : {}),
+      ...(syncResult.authoritativeHeader
+        ? {
+            businessMeta: {
+              seq: businessSeq,
+              isMutationCommit: Boolean(opts.isMutationCommit),
+              status: mergedTicket.status,
+              receptionStatus: mergedTicket.receptionStatus,
+              closedAt: mergedTicket.closedAt,
+            },
+          }
+        : {}),
+      ...(derivedReceipt
+        ? {
+            receiptMeta: {
+              seq: requestStartSeq,
+              readByCounterparty: derivedReceipt.value,
+              forMessageId: derivedReceipt.forMessageId,
+            },
+          }
+        : {}),
+    })
+
     return syncResult.merged
-  }, [])
+  }, [allocateSyncSeq, publishThreadProjection])
   const activeError =
     errorState && errorState.ticketNo === ticketNo && errorState.sessionKey === currentSessionKey
       ? errorState
       : null
+
+  const activeOptimisticItems = useMemo(
+    () =>
+      optimisticState.ticketNo === ticketNo && optimisticState.sessionKey === currentSessionKey
+        ? optimisticState.items
+        : [],
+    [optimisticState, ticketNo, currentSessionKey],
+  )
+  const visibleOptimisticItems = useMemo(
+    () =>
+      ticket
+        ? activeOptimisticItems.filter(
+            (opt) =>
+              !shouldVisuallyHideOptimisticMessage(
+                opt,
+                ticket.messages,
+                (m) => m.author === 'requester' && m.kind === 'message',
+              ),
+          )
+        : [],
+    [activeOptimisticItems, ticket],
+  )
 
   const {
     scrollRef: threadScrollRef,
@@ -369,13 +515,15 @@ export default function SupportTicketPage() {
     scrollToBottom: scrollThreadToBottom,
   } = useChatBottomAnchor({
     scopeKey: ticket ? `${currentSessionKey ?? 'guest'}:${ticket.ticketNo}` : null,
-    itemCount: ticket?.messages.length ?? 0,
-    lastItemKey: ticket ? maxMessageIdOf(ticket.messages) : null,
+    itemCount: (ticket?.messages.length ?? 0) + visibleOptimisticItems.length,
+    lastItemKey: visibleOptimisticItems.length > 0
+      ? visibleOptimisticItems[visibleOptimisticItems.length - 1].clientId
+      : ticket ? maxMessageIdOf(ticket.messages) : null,
     enabled: Boolean(ticket),
   })
 
   // P1-02: Unified access-eviction helper cancels in-flight requests, clears cached ticket +
-  // open context drawer / withdraw dialog, and propagates revocation to the desktop left rail.
+  // open context drawer / withdraw dialog / optimistic bubbles / projection, and propagates revocation.
   const evictTicketOnAccessError = useCallback((
     reqTicketNo: string,
     reqSessionKey: string | null,
@@ -384,14 +532,19 @@ export default function SupportTicketPage() {
     opts?: { notifyWorkspace?: boolean },
   ) => {
     visitGenRef.current += 1
-    loadRequestRef.current += 1
+    fgLoadGenRef.current += 1
+    bgInFlightRef.current = null
+    pendingBgSyncRef.current = false
     lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
+    lastCommittedReceiptSyncSeqRef.current = 0
+    lastHandledRowSignatureRef.current = null
     latestSnapshotRef.current = null
     ticketRef.current = null
     intent.current.reset()
     setBusy(false)
     setWithdrawOpen(false)
+    setOptimisticState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, items: [] })
     setContextDrawerState({ scope: `${reqSessionKey ?? 'guest'}:${reqTicketNo}`, open: false })
     setTicketState(null)
     setErrorState({
@@ -400,6 +553,9 @@ export default function SupportTicketPage() {
       kind: status === 404 ? 'not_found' : 'error',
       message,
     })
+    if (reqTicketNo) {
+      clearThreadProjection(`/support/${reqTicketNo}`, reqSessionKey)
+    }
     if (opts?.notifyWorkspace !== false && reqTicketNo) {
       notifyThreadAccessRevoked(`/support/${reqTicketNo}`, {
         sessionKey: reqSessionKey,
@@ -407,7 +563,35 @@ export default function SupportTicketPage() {
         message,
       })
     }
-  }, [notifyThreadAccessRevoked])
+  }, [clearThreadProjection, notifyThreadAccessRevoked])
+
+  // P1-04: when an in-flight request (reply / action / detail / read) settles with 401/403/404
+  // AFTER switching away to another ticket in the same non-revoked session, still scrub the original
+  // ticket's cached rail row & preview while preserving EMAIL_VERIFICATION_REQUIRED write guards.
+  const notifyLateThreadRevocation = useCallback((
+    reqTicketNo: string,
+    reqSessionKey: string | null,
+    err: unknown,
+    opts?: { allowEmailVerification?: boolean },
+  ) => {
+    if (!reqTicketNo) return
+    if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
+    if (isWorkspaceRevoked(reqSessionKey)) return
+    const status = (err as { response?: { status?: number } })?.response?.status
+    const code = getApiErrorCode(err)
+    if (
+      status === 401
+      || status === 404
+      || (status === 403 && (!opts?.allowEmailVerification || code !== 'EMAIL_VERIFICATION_REQUIRED'))
+    ) {
+      clearThreadProjection(`/support/${reqTicketNo}`, reqSessionKey)
+      notifyThreadAccessRevoked(`/support/${reqTicketNo}`, {
+        sessionKey: reqSessionKey,
+        status,
+        message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+      })
+    }
+  }, [clearThreadProjection, isWorkspaceRevoked, notifyThreadAccessRevoked])
 
   // P1-02: If the desktop inbox itself received 401/403/404 for the current session, synchronously
   // evict the active ticket and close any open context drawer so no stale cache survives.
@@ -461,9 +645,11 @@ export default function SupportTicketPage() {
             status,
             getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
           )
+        } else {
+          notifyLateThreadRevocation(targetNo, reqSessionKey, err)
         }
       })
-  }, [evictTicketOnAccessError, isWorkspaceRevoked, notifyThreadMutated, refreshSupportUnread])
+  }, [evictTicketOnAccessError, isWorkspaceRevoked, notifyLateThreadRevocation, notifyThreadMutated, refreshSupportUnread])
 
   // P1-03: Once an occluding drawer/modal closes, re-evaluate read advancement for the visible thread.
   const prevModalOpenRef = useRef(modalOpen)
@@ -475,16 +661,46 @@ export default function SupportTicketPage() {
     }
   }, [modalOpen, ticketNo, currentSessionKey, advanceReadCursor])
 
+  const loadRef = useRef<(opts?: { background?: boolean; incremental?: boolean }) => Promise<void>>(async () => {})
   const load = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     // P1-R2-01: While workspace-level inbox access is revoked for this session, never re-fetch
     // ticket details or advance `/read` until the inbox explicitly recovers.
     if (isWorkspaceRevoked(reqSessionKey)) return
-    const reqId = ++loadRequestRef.current
-    const seq = ++fetchSeqRef.current
-    const reqVisitGen = visitGenRef.current
     const background = opts?.background === true
+    const reqVisitGen = visitGenRef.current
+
+    // Single-flight background incremental sync with trailing coalescing (independent of
+    // initial foreground GET so a stalled foreground GET never blocks realtime updates).
+    if (background) {
+      const activeBg = bgInFlightRef.current
+      if (
+        activeBg
+        && activeBg.ticketNo === reqTicketNo
+        && activeBg.sessionKey === reqSessionKey
+        && activeBg.visitGen === reqVisitGen
+      ) {
+        pendingBgSyncRef.current = true
+        return
+      }
+    }
+
+    const fgGen = background ? fgLoadGenRef.current : ++fgLoadGenRef.current
+    const bgReqId = background ? ++bgReqIdRef.current : 0
+    if (background) {
+      bgInFlightRef.current = {
+        reqId: bgReqId,
+        ticketNo: reqTicketNo,
+        sessionKey: reqSessionKey,
+        visitGen: reqVisitGen,
+      }
+    } else {
+      pendingBgSyncRef.current = false
+    }
+
+    const seq = ++fetchSeqRef.current
+    const workspaceSyncStartSeq = allocateSyncSeq()
     const current = ticketRef.current
     const afterMessageId = opts?.incremental && current && current.ticketNo === reqTicketNo
       ? maxMessageIdOf(current.messages)
@@ -492,37 +708,62 @@ export default function SupportTicketPage() {
     if (!background) {
       setErrorState((prev) => (prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey ? null : prev))
     }
+
+    const owns = () =>
+      mountedRef.current
+      && visitGenRef.current === reqVisitGen
+      && currentTicketNoRef.current === reqTicketNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && !isWorkspaceRevoked(reqSessionKey)
+      && (background || fgGen === fgLoadGenRef.current)
+
+    const releaseBgAndRunTrailing = () => {
+      if (!background) return
+      if (bgInFlightRef.current?.reqId === bgReqId) {
+        bgInFlightRef.current = null
+      }
+      if (
+        pendingBgSyncRef.current
+        && mountedRef.current
+        && visitGenRef.current === reqVisitGen
+        && currentTicketNoRef.current === reqTicketNo
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        && !isWorkspaceRevoked(reqSessionKey)
+      ) {
+        pendingBgSyncRef.current = false
+        void loadRef.current({ background: true, incremental: true })
+      }
+    }
+
     try {
       const fetched = await (
         afterMessageId && afterMessageId > 0
           ? getMyTicket(reqTicketNo, { afterMessageId })
           : getMyTicket(reqTicketNo)
       )
-      if (
-        !mountedRef.current
-        || reqId !== loadRequestRef.current
-        || visitGenRef.current !== reqVisitGen
-        || currentTicketNoRef.current !== reqTicketNo
-        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
-        || isWorkspaceRevoked(reqSessionKey)
-      ) {
+      if (!owns()) {
+        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
         return
       }
       const merged = commitTicketSnapshot(reqTicketNo, reqSessionKey, fetched, {
         seq,
         incremental: Boolean(afterMessageId && afterMessageId > 0),
+        workspaceSyncStartSeq,
       })
       setErrorState(null)
       notifyThreadAuthorized(`/support/${reqTicketNo}`, reqSessionKey)
       advanceReadCursor(reqTicketNo, merged, reqSessionKey, reqVisitGen)
+      releaseBgAndRunTrailing()
     } catch (err) {
       if (
         !mountedRef.current
-        || reqId !== loadRequestRef.current
         || visitGenRef.current !== reqVisitGen
         || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+        || (!background && fgGen !== fgLoadGenRef.current)
       ) {
+        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+        notifyLateThreadRevocation(reqTicketNo, reqSessionKey, err)
         return
       }
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -543,9 +784,12 @@ export default function SupportTicketPage() {
           kind: 'error',
           message: getApiErrorMessage(err, '工单加载失败'),
         })
+      } else {
+        releaseBgAndRunTrailing()
       }
     }
-  }, [ticketNo, advanceReadCursor, commitTicketSnapshot, evictTicketOnAccessError, isWorkspaceRevoked, notifyThreadAuthorized])
+  }, [ticketNo, allocateSyncSeq, advanceReadCursor, commitTicketSnapshot, evictTicketOnAccessError, isWorkspaceRevoked, notifyLateThreadRevocation, notifyThreadAuthorized])
+  loadRef.current = load
 
   const handleBuyerSync = useCallback(() => {
     if (isWorkspaceRevoked(getAuthSessionScopeKey(useAuthStore.getState()))) return
@@ -558,14 +802,80 @@ export default function SupportTicketPage() {
     onPoll: handleBuyerSync,
   })
 
+  // List -> detail immediate sync trigger: whenever the left rail observes newer message/activity/
+  // status/receipt for this active ticket (ignoring persistent unreadCount), pull incrementally at once.
+  const hasLoadedTicket = Boolean(ticket && ticket.ticketNo === ticketNo)
+  useEffect(() => {
+    if (!activeRowWatermark || !ticketNo || !hasLoadedTicket) return
+    if (activeRowWatermark.sessionKey !== currentSessionKey) return
+    if (isWorkspaceRevoked(currentSessionKey)) return
+    if (!matchesWorkspaceRoutePath(activeRowWatermark.routePath, `/support/${ticketNo}`)) return
+    const current = ticketRef.current
+    if (!current || current.ticketNo !== ticketNo) return
+
+    const rowMsgId = activeRowWatermark.lastMessageId ?? 0
+    const curMaxId = maxMessageIdOf(current.messages)
+    const curLatest = current.messages.length > 0 ? current.messages[current.messages.length - 1] : null
+    const curLatestIsEligibleBuyerMsg = Boolean(
+      curLatest
+      && curLatest.kind === 'message'
+      && curLatest.author === 'requester'
+      && curLatest.senderType !== 'ai'
+      && curLatest.senderType !== 'system',
+    )
+    const rowActivityMs = Date.parse(activeRowWatermark.lastVisibleActivityAt) || 0
+    const curActivityMs = Date.parse(current.lastVisibleActivityAt ?? current.lastActivityAt) || 0
+    const curReceiptRead =
+      current.channel === 'merchant' && curLatestIsEligibleBuyerMsg && current.peerReadReceipt
+        ? current.peerReadReceipt.lastReadMessageId >= curMaxId
+        : null
+    const receiptDiff =
+      current.channel === 'merchant'
+      && activeRowWatermark.snapshotStartSeq > lastCommittedReceiptSyncSeqRef.current
+      && (
+        (activeRowWatermark.readByCounterparty === true && curReceiptRead !== true)
+        || (
+          curLatestIsEligibleBuyerMsg
+          && curReceiptRead === true
+          && rowMsgId === curMaxId
+          && activeRowWatermark.readByCounterparty === null
+        )
+      )
+    const rowAhead =
+      rowMsgId > curMaxId
+      || rowActivityMs > curActivityMs
+      || activeRowWatermark.status !== current.status
+      || (Boolean(activeRowWatermark.receptionStatus) && activeRowWatermark.receptionStatus !== (current.receptionStatus ?? ''))
+      || receiptDiff
+    if (!rowAhead) return
+
+    const signature = [
+      activeRowWatermark.routePath,
+      activeRowWatermark.lastMessageId ?? '',
+      activeRowWatermark.lastVisibleActivityAt,
+      activeRowWatermark.status,
+      activeRowWatermark.receptionStatus,
+      String(activeRowWatermark.readByCounterparty),
+    ].join('|')
+    if (lastHandledRowSignatureRef.current === signature) return
+    lastHandledRowSignatureRef.current = signature
+    void load({ background: true, incremental: true })
+  }, [activeRowWatermark, ticketNo, hasLoadedTicket, currentSessionKey, isWorkspaceRevoked, load])
+
   useEffect(() => {
     visitGenRef.current += 1
+    fgLoadGenRef.current += 1
+    bgInFlightRef.current = null
+    pendingBgSyncRef.current = false
     lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
+    lastCommittedReceiptSyncSeqRef.current = 0
+    lastHandledRowSignatureRef.current = null
     latestSnapshotRef.current = null
     intent.current.reset()
     setWithdrawOpen(false)
     setBusy(false)
+    setOptimisticState({ ticketNo, sessionKey: currentSessionKey, items: [] })
     setTicketState(null)
     setErrorState(null)
     if (isWorkspaceRevoked(currentSessionKey)) {
@@ -574,18 +884,22 @@ export default function SupportTicketPage() {
         ticketNo,
         currentSessionKey,
         rev?.status,
-        rev?.message ?? '无权查看客服消息列表',
+        rev?.message ?? '无权查看我的咨询列表',
         { notifyWorkspace: false },
       )
       return () => {
         visitGenRef.current += 1
-        loadRequestRef.current += 1
+        fgLoadGenRef.current += 1
+        bgInFlightRef.current = null
+        pendingBgSyncRef.current = false
       }
     }
     void load()
     return () => {
       visitGenRef.current += 1
-      loadRequestRef.current += 1
+      fgLoadGenRef.current += 1
+      bgInFlightRef.current = null
+      pendingBgSyncRef.current = false
     }
   }, [load, ticketNo, currentSessionKey, isWorkspaceRevoked, evictTicketOnAccessError])
 
@@ -623,32 +937,131 @@ export default function SupportTicketPage() {
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
     const seq = ++fetchSeqRef.current
+    const workspaceSyncStartSeq = allocateSyncSeq()
+    const priorMaxMessageId = maxMessageIdOf(ticketRef.current?.messages)
     const ownsTicket = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
       && currentTicketNoRef.current === reqTicketNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
       && !isWorkspaceRevoked(reqSessionKey)
+    const key = intent.current.for({
+      visitGen: reqVisitGen,
+      ticketNo: reqTicketNo,
+      body,
+      aiDisclosureVersion: submittedAiDisclosureVersion,
+      files: files.map((f) => [f.name, f.size, f.lastModified]),
+    })
+    const nowIso = new Date().toISOString()
+    const clientId = `ticket-opt-${seq}-${Date.now()}`
+    const optimisticItem: OptimisticOutgoingMessage = {
+      clientId,
+      idempotencyKey: key,
+      body,
+      createdAt: nowIso,
+      status: 'sending',
+      priorMaxMessageId,
+      attachmentCount: files.length,
+    }
+    setOptimisticState((prev) => ({
+      ticketNo: reqTicketNo,
+      sessionKey: reqSessionKey,
+      items:
+        prev.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey
+          ? [...prev.items, optimisticItem]
+          : [optimisticItem],
+    }))
+    publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+      optimisticMessage: {
+        clientId,
+        lastMessage: {
+          id: 0,
+          kind: 'message',
+          author: 'requester',
+          senderType: 'human',
+          preview: formatOptimisticPreviewText(body, files.length),
+          hasAttachments: files.length > 0,
+          createdAt: nowIso,
+        },
+        activityAt: nowIso,
+        seq: workspaceSyncStartSeq,
+      },
+    })
+    scrollThreadToBottom()
     try {
-      const key = intent.current.for({
-        visitGen: reqVisitGen,
-        ticketNo: reqTicketNo,
-        body,
-        aiDisclosureVersion: submittedAiDisclosureVersion,
-        files: files.map((f) => [f.name, f.size, f.lastModified]),
-      })
       const updated = submittedAiDisclosureVersion !== undefined
         ? await replyToTicket(reqTicketNo, body, files, key, { aiDisclosureVersion: submittedAiDisclosureVersion })
         : await replyToTicket(reqTicketNo, body, files, key)
-      if (!ownsTicket()) return false
-      const mergedForRead = commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, { seq })
+      const stillSameSession =
+        getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        && !isWorkspaceRevoked(reqSessionKey)
+      if (!ownsTicket()) {
+        // P1-02: even after switching away from ticket A, clear THIS send's optimistic preview
+        // (and project the confirmed message) so newer messages on A are never permanently masked.
+        if (stillSameSession) {
+          const latestPreview = buildTicketLastMessagePreview(updated)
+          const commitSeq = allocateSyncSeq()
+          publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+            clearOptimisticClientId: clientId,
+            ...(latestPreview
+              ? {
+                  authoritativeMessage: {
+                    messageId: latestPreview.id,
+                    lastMessage: latestPreview,
+                    activityAt: updated.lastVisibleActivityAt ?? updated.lastActivityAt,
+                    seq: commitSeq,
+                  },
+                }
+              : {}),
+            businessMeta: {
+              seq: commitSeq,
+              isMutationCommit: true,
+              status: updated.status,
+              receptionStatus: updated.receptionStatus,
+              closedAt: updated.closedAt,
+            },
+          })
+          notifyThreadMutated()
+        }
+        return false
+      }
+      setOptimisticState((prev) => ({
+        ticketNo: reqTicketNo,
+        sessionKey: reqSessionKey,
+        items:
+          prev.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey
+            ? prev.items.filter((item) => item.clientId !== clientId)
+            : [],
+      }))
+      publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+        clearOptimisticClientId: clientId,
+      })
+      const mergedForRead = commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, {
+        seq,
+        workspaceSyncStartSeq,
+        isMutationCommit: true,
+      })
       intent.current.reset()
       scrollThreadToBottom()
       advanceReadCursor(reqTicketNo, mergedForRead, reqSessionKey, reqVisitGen)
       notifyThreadMutated()
       return true
     } catch (err) {
+      const stillSameSession =
+        getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        && !isWorkspaceRevoked(reqSessionKey)
       if (ownsTicket()) {
+        setOptimisticState((prev) => ({
+          ticketNo: reqTicketNo,
+          sessionKey: reqSessionKey,
+          items:
+            prev.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey
+              ? prev.items.filter((item) => item.clientId !== clientId)
+              : [],
+        }))
+        publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+          clearOptimisticClientId: clientId,
+        })
         const status = (err as { response?: { status?: number } })?.response?.status
         const code = getApiErrorCode(err)
         // P2-R3-01: EMAIL_VERIFICATION_REQUIRED is a write-only business guard; GET remains readable,
@@ -663,6 +1076,11 @@ export default function SupportTicketPage() {
           return false
         }
         showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
+      } else if (stillSameSession) {
+        publishThreadProjection(`/support/${reqTicketNo}`, reqSessionKey, {
+          clearOptimisticClientId: clientId,
+        })
+        notifyLateThreadRevocation(reqTicketNo, reqSessionKey, err, { allowEmailVerification: true })
       }
       return false
     }
@@ -673,6 +1091,7 @@ export default function SupportTicketPage() {
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
     const seq = ++fetchSeqRef.current
+    const workspaceSyncStartSeq = allocateSyncSeq()
     const ownsTicket = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
@@ -683,7 +1102,11 @@ export default function SupportTicketPage() {
     try {
       const updated = await run()
       if (ownsTicket()) {
-        commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, { seq })
+        commitTicketSnapshot(reqTicketNo, reqSessionKey, updated, {
+          seq,
+          workspaceSyncStartSeq,
+          isMutationCommit: true,
+        })
         notifyThreadMutated()
         if (successMessage) showToast(successMessage, 'info')
       }
@@ -702,6 +1125,8 @@ export default function SupportTicketPage() {
         }
         showToast(getApiErrorMessage(err, failure), 'error')
         void load()
+      } else {
+        notifyLateThreadRevocation(reqTicketNo, reqSessionKey, err, { allowEmailVerification: true })
       }
     } finally {
       if (ownsTicket()) setBusy(false)
@@ -709,7 +1134,7 @@ export default function SupportTicketPage() {
   }
 
   if (activeError?.kind === 'not_found') {
-    const notFoundBackLabel = safeReturn.isSupportList ? '返回我的工单' : safeReturn.returnLabel
+    const notFoundBackLabel = safeReturn.isSupportList ? '返回我的咨询' : safeReturn.returnLabel
     return (
       <div
         className={
@@ -1001,6 +1426,7 @@ export default function SupportTicketPage() {
                 handoffBusy={busy}
                 onRequestHuman={triggerHandoff}
                 readWatermarkMessageId={readWatermarkMessageId}
+                optimisticItems={visibleOptimisticItems}
               />
             </div>
           </div>
@@ -1039,6 +1465,7 @@ export default function SupportTicketPage() {
               onSubmit={reply}
               submitLabel="发送回复"
               compact={inDesktopWorkspace}
+              clearWhileSending
             />
             {!inDesktopWorkspace && (
               <div className="flex justify-end">

@@ -24,7 +24,7 @@ export default function SupportWorkspaceEmptyState() {
   return (
     <section
       className="card flex-1 min-h-0 flex flex-col items-center justify-center text-center p-8"
-      aria-label="客服消息工作台空状态"
+      aria-label="我的咨询工作台空状态"
       data-testid="support-workspace-empty"
     >
       <div className="w-14 h-14 rounded-2xl bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] text-[var(--color-primary)] flex items-center justify-center mb-4">

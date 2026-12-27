@@ -28,6 +28,7 @@ export interface PanelNavGroup<T extends string = string> {
 }
 
 export type PanelDesktopBreakpoint = 'lg' | 'xl'
+export type PanelNavPresentation = 'sidebar' | 'drawer'
 
 export interface PanelNavProps<T extends string = string> {
   groups: readonly PanelNavGroup<T>[]
@@ -48,6 +49,8 @@ export interface PanelNavProps<T extends string = string> {
   testIdPrefix: string
   /** Viewport breakpoint where the inline trigger hides and the desktop vertical rail appears. */
   desktopBreakpoint?: PanelDesktopBreakpoint
+  /** Presentation mode: default 'sidebar' renders a desktop rail; 'drawer' keeps a compact drawer trigger across all viewports. */
+  navPresentation?: PanelNavPresentation
   /** Whether desktop sidebar groups can be collapsed/expanded. Default true. */
   collapsibleGroups?: boolean
   /** Static Tailwind width classes for the desktop sidebar rail. Default "w-56". */
@@ -90,6 +93,7 @@ interface PanelNavDrawerSurfaceProps {
   drawerTitle: string
   drawerDescription: string
   drawerNavAriaLabel: string
+  navPresentation?: PanelNavPresentation
 }
 
 const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfaceProps>(
@@ -106,6 +110,7 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
       drawerTitle,
       drawerDescription,
       drawerNavAriaLabel,
+      navPresentation = 'sidebar',
       ...rest
     },
     forwardedRef,
@@ -183,7 +188,11 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
         onCloseAutoFocus={onCloseAutoFocus}
         onAnimationStart={entranceInterrupt.handleAnimationStart}
         onAnimationEnd={entranceInterrupt.handleAnimationEnd}
-        className="max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
+        className={
+          navPresentation === 'drawer'
+            ? 'max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.25s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[92dvh] max-md:rounded-t-2xl max-md:border-t md:inset-y-0 md:left-0 md:w-80 md:max-w-[88vw] md:max-h-[100dvh] md:border-r md:rounded-none z-50 flex flex-col bg-[var(--color-background)] border-[var(--color-border)] shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]'
+            : 'max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]'
+        }
         {...rest}
       >
         <div
@@ -200,7 +209,7 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
             <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)]">
               {drawerTitle}
             </DialogPrimitive.Title>
-            <DialogPrimitive.Description className="text-xs text-[var(--color-text-muted)] mt-0.5">
+            <DialogPrimitive.Description className="text-xs text-[var(--color-chat-muted)] mt-0.5">
               {drawerDescription}
             </DialogPrimitive.Description>
           </div>
@@ -212,7 +221,7 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
               onClick={() => {
                 if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
               }}
-              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
+              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-chat-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" aria-hidden="true" />
             </button>
@@ -223,7 +232,7 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
         <nav aria-label={drawerNavAriaLabel} className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-5">
           {groups.map((group) => (
             <div key={group.id} className="space-y-2">
-              <div className="text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider px-1">
+              <div className="text-xs font-bold text-[var(--color-chat-muted)] uppercase tracking-wider px-1">
                 {group.title}
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -242,8 +251,8 @@ const PanelNavDrawerSurface = forwardRef<HTMLDivElement, PanelNavDrawerSurfacePr
                       }}
                       className={`flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium transition-colors cursor-pointer text-left ${
                         isActive
-                          ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] font-bold shadow-sm'
-                          : 'bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)]'
+                          ? 'bg-[var(--color-chat-mine-bg)] text-[var(--color-chat-mine-text)] font-bold shadow-sm'
+                          : 'bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))]'
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -311,6 +320,7 @@ export default function PanelNav<T extends string = string>({
   fallbackLabel = '选择面板',
   testIdPrefix,
   desktopBreakpoint = 'lg',
+  navPresentation = 'sidebar',
   collapsibleGroups = true,
   sidebarWidthClassName = 'w-56',
   sidebarSurface = 'plain',
@@ -627,38 +637,46 @@ export default function PanelNav<T extends string = string>({
 
   return (
     <>
-      {/* Mobile In-Flow Card Trigger (<md) / Tablet Sticky Bar (md..<desktop>) and Radix Drawer Sheet */}
+      {/* Mobile In-Flow Card Trigger (<md) / Tablet Sticky Bar (md..<desktop>) / Compact All-Viewport Trigger (drawer mode) */}
       <DialogPrimitive.Root open={mobileOpen} onOpenChange={handleOpenChange}>
-        <div className={MOBILE_WRAPPER_CLASS[desktopBreakpoint]}>
+        <div
+          className={
+            navPresentation === 'drawer'
+              ? 'shrink-0 w-full'
+              : MOBILE_WRAPPER_CLASS[desktopBreakpoint]
+          }
+        >
           <DialogPrimitive.Trigger asChild>
             <button
               ref={inlineTriggerRef}
               type="button"
               aria-label={hasPending ? `${mobileTriggerAriaLabel}（有待处理事项）` : mobileTriggerAriaLabel}
               data-testid={`${testIdPrefix}-mobile-nav-trigger`}
-              className="w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-2 min-h-[44px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium shadow-xs hover:border-[var(--color-primary-tint-strong)] active:scale-[0.99] transition cursor-pointer text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary-hover)]"
+              className={`w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 ${
+                navPresentation === 'drawer' ? 'py-1.5 min-h-[44px] lg:min-h-[38px]' : 'py-2 min-h-[44px]'
+              } rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium shadow-xs hover:border-[var(--color-primary-tint-strong)] active:scale-[0.99] transition cursor-pointer text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-chat-action)]`}
             >
               <div className="flex items-center gap-1.5 min-w-0 flex-1 basis-[150px]">
-                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-primary-hover)] shrink-0" aria-hidden="true" />}
+                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-chat-action)] shrink-0" aria-hidden="true" />}
                 <span className="min-w-0 flex flex-wrap items-baseline gap-x-1 gap-y-0.5 leading-snug">
                   {breadcrumbPrefix && (
-                    <span className="text-xs text-[var(--color-text-muted)] max-w-full truncate">{breadcrumbPrefix}</span>
+                    <span className="text-xs text-[var(--color-chat-muted)] max-w-full truncate">{breadcrumbPrefix}</span>
                   )}
                   {breadcrumbPrefix && breadcrumbCurrent && (
-                    <span className="text-xs text-[var(--color-text-muted)] opacity-60 shrink-0" aria-hidden="true">/</span>
+                    <span className="text-xs text-[var(--color-chat-muted)] shrink-0" aria-hidden="true">/</span>
                   )}
                   {breadcrumbCurrent && (
                     <span className="text-[13px] font-medium text-[var(--color-text)] break-words">{breadcrumbCurrent}</span>
                   )}
                 </span>
               </div>
-              <div className="flex items-center gap-1 text-xs text-[var(--color-primary-hover)] font-semibold shrink-0 ml-auto">
+              <div className="flex items-center gap-1 text-xs text-[var(--color-chat-action)] font-semibold shrink-0 ml-auto">
                 {hasPending && (
                   <>
                     <span
                       aria-hidden="true"
                       data-testid={`${testIdPrefix}-mobile-nav-pending-dot`}
-                      className="h-2 w-2 rounded-full bg-[var(--color-danger)] shrink-0"
+                      className="h-2 w-2 rounded-full bg-[var(--color-danger-badge-bg)] shrink-0"
                     />
                     <span className="sr-only">有待处理事项</span>
                   </>
@@ -685,11 +703,13 @@ export default function PanelNav<T extends string = string>({
             drawerTitle={drawerTitle}
             drawerDescription={drawerDescription}
             drawerNavAriaLabel={drawerNavAriaLabel}
+            navPresentation={navPresentation}
           />
         </DialogPortal>
       </DialogPrimitive.Root>
 
-      {/* Desktop Vertical Sidebar Navigation */}
+      {/* Desktop Vertical Sidebar Navigation (omitted in full-screen drawer presentation) */}
+      {navPresentation !== 'drawer' && (
       <nav
         ref={desktopNavRef}
         aria-label={navAriaLabel}
@@ -768,6 +788,7 @@ export default function PanelNav<T extends string = string>({
           )
         })}
       </nav>
+      )}
     </>
   )
 }

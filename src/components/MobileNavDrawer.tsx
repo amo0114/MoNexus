@@ -2,8 +2,8 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  Menu, X, Coins, User, ShieldCheck, Store, Clock, XCircle,
-  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck, Headset, MessagesSquare,
+  Menu, X, User, ShieldCheck, Store, Clock, XCircle,
+  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck,
 } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -15,6 +15,7 @@ import { DialogFeedbackContent, DialogOverlay, DialogPortal } from './ui/Dialog'
 import PointCoin from './ui/PointCoin'
 import NexuDotIcon from './ui/NexuDotIcon'
 import UserAvatar from './ui/UserAvatar'
+import { BuyerSupportEntryLink, MerchantSupportEntryLink } from './support/SupportEntryLinks'
 import { hasMerchantCapability, isMerchantReadOnly, merchantApplicationEntry, merchantStatus } from '../auth/merchantAccess'
 
 const ROW =
@@ -41,7 +42,6 @@ export default function MobileNavDrawer() {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
-  const supportUnreadCount = useAppStore((s) => s.supportUnreadSummary.totalUnread)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
   const showCheckinEntry = Boolean(user && user.role !== 'admin')
   const checkinState = useCheckin({ enabled: open && showCheckinEntry })
@@ -215,33 +215,9 @@ export default function MobileNavDrawer() {
             </button>
             )}
             {user && (
-            <button
-              className={`${ROW} text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)] relative`}
-              onClick={() => go('/support')}
-              data-testid="drawer-support"
-            >
-              <Headset className="w-4 h-4 text-[var(--color-text-muted)]" />
-              客服消息
-              {supportUnreadCount > 0 && (
-                <span
-                  data-testid="drawer-support-badge"
-                  className="ml-auto min-w-5 h-5 px-1.5 rounded-full bg-[var(--color-danger)] text-[10px] leading-5 font-bold text-white text-center"
-                >
-                  {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
-                </span>
-              )}
-            </button>
+              <BuyerSupportEntryLink variant="drawer-row" onNavigate={() => setOpen(false)} />
             )}
-            {user?.merchantStaff && (
-            <button
-              className={`${ROW} text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)]`}
-              onClick={() => go('/merchant-support')}
-              data-testid="drawer-merchant-support"
-            >
-              <MessagesSquare className="w-4 h-4 text-[var(--color-text-muted)]" />
-              店铺客服 · {user.merchantStaff.merchantName}
-            </button>
-            )}
+            <MerchantSupportEntryLink variant="drawer-row" onNavigate={() => setOpen(false)} />
             {user ? (
             <button
               className={`${ROW} text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)]`}

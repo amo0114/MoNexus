@@ -35,13 +35,13 @@ export interface DefaultSupportReturn {
 
 export const DEFAULT_PRESALES_RETURN: DefaultSupportReturn = {
   returnTo: '/support?tab=pre-sales',
-  returnLabel: '返回客服消息',
+  returnLabel: '返回我的咨询',
   isSupportList: true,
 }
 
 export const DEFAULT_TICKET_RETURN: DefaultSupportReturn = {
   returnTo: '/support',
-  returnLabel: '我的工单',
+  returnLabel: '我的咨询',
   isSupportList: true,
 }
 
@@ -223,7 +223,7 @@ export function resolveCanonicalSupportOrigin(
     }
   }
   if (canonicalPath === '/merchant-support') {
-    return { returnTo: '/merchant-support', returnLabel: '返回客服工作台', isSupportList: false }
+    return { returnTo: '/merchant-support', returnLabel: '返回商家接待台', isSupportList: false }
   }
   if (MERCHANT_VIEW_PARAM_ROUTES.has(canonicalPath)) {
     return { returnTo: safeProtected, returnLabel: '返回商家中心', isSupportList: false }
