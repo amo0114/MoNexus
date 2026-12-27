@@ -40,6 +40,8 @@ export interface OverlayBusinessMetaLayer {
    * a delayed reply 200 can never suppress a subsequent strict-mode revocation (`R4 P0-01`).
    */
   grantsClaimAuthority?: boolean
+  /** Target revocation generation under which an explicit claim/takeover was accepted (`R7 P1-02`). */
+  claimTargetRevocationGen?: number
   /** Server `lastActivityAt` observed on the mutation snapshot, used to ensure strictly newer list revocations win. */
   activityAt?: string
   status?: string
@@ -49,6 +51,17 @@ export interface OverlayBusinessMetaLayer {
   closedAt?: string | null
   graceCloseAt?: string | null
   canReadFullText?: boolean
+}
+
+/**
+ * Independent explicit claim/takeover credential preserved across subsequent ordinary detail GETs
+ * and replies (`R7 P1-02`). Ordinary GETs/replies update `messageLayer`/`businessMetaLayer` without
+ * either granting OR erasing `claimAuthorityLayer`; real downgrades/revocations/scope resets purge it.
+ */
+export interface OverlayClaimAuthorityLayer {
+  seq: number
+  activityAt?: string
+  targetRevocationGen?: number
 }
 
 export interface OverlayReceiptMetaLayer {
@@ -64,6 +77,7 @@ export interface ThreadPreviewOverlay<TLastMessage> {
   /** Active in-flight optimistic message layer (takes visual precedence while present). */
   optimisticMessageLayer?: OverlayMessageLayer<TLastMessage> | null
   businessMetaLayer?: OverlayBusinessMetaLayer | null
+  claimAuthorityLayer?: OverlayClaimAuthorityLayer | null
   receiptMetaLayer?: OverlayReceiptMetaLayer | null
 }
 
@@ -141,6 +155,23 @@ export function mergeThreadPreviewOverlay<TLastMessage>(
     const current = base.businessMetaLayer
     if (!current || update.businessMeta.seq >= current.seq) {
       base.businessMetaLayer = update.businessMeta
+    }
+    if (update.businessMeta.canReadFullText === false) {
+      base.claimAuthorityLayer = null
+    } else if (
+      update.businessMeta.grantsClaimAuthority === true
+      && update.businessMeta.canReadFullText === true
+    ) {
+      const currentClaim = base.claimAuthorityLayer
+      if (!currentClaim || update.businessMeta.seq >= currentClaim.seq) {
+        base.claimAuthorityLayer = {
+          seq: update.businessMeta.seq,
+          ...(update.businessMeta.activityAt !== undefined ? { activityAt: update.businessMeta.activityAt } : {}),
+          ...(update.businessMeta.claimTargetRevocationGen !== undefined
+            ? { targetRevocationGen: update.businessMeta.claimTargetRevocationGen }
+            : {}),
+        }
+      }
     }
   }
 

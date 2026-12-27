@@ -199,6 +199,7 @@ export interface MerchantAfterSalesPaneProps {
   bulkAuthGen?: number
   bulkAuthGenRef?: MutableRefObject<number>
   threadRevocationGen?: number
+  listDowngradeGen?: number
   occluded?: boolean
   isDesktopWorkbench?: boolean
   isWideWorkbench?: boolean
@@ -237,6 +238,7 @@ export default function MerchantAfterSalesPane({
   bulkAuthGen = 0,
   bulkAuthGenRef,
   threadRevocationGen = 0,
+  listDowngradeGen = 0,
   occluded = false,
   isDesktopWorkbench = false,
   isWideWorkbench = false,
@@ -287,6 +289,7 @@ export default function MerchantAfterSalesPane({
     sessionKey: string | null
     merchantId: number
     strictPolicyConfirmGen: number
+    targetRevocationGen: number
     ticket: MemberTicket
   } | null>(null)
   const [errorState, setErrorState] = useState<{
@@ -342,6 +345,9 @@ export default function MerchantAfterSalesPane({
     fgGen: number
   } | null>(null)
   const lastConsumedDowngradeKeyRef = useRef<string | null>(null)
+  const liveListDowngradeGenRef = useRef(listDowngradeGen)
+  liveListDowngradeGenRef.current = listDowngradeGen
+  const lastConsumedListDowngradeGenRef = useRef(listDowngradeGen)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
   const [claimRequiredConfirmedNavScope, setClaimRequiredConfirmedNavScope] = useState<string | null>(null)
   const lastClaimRequiredSeqRef = useRef(0)
@@ -353,6 +359,7 @@ export default function MerchantAfterSalesPane({
     ticketNo: string
     sessionKey: string | null
     merchantId: number
+    targetRevocationGen: number
     ticket: MemberTicket
   } | null>(null)
   const prevAuthRef = useRef({
@@ -427,6 +434,7 @@ export default function MerchantAfterSalesPane({
     activeFgTargetRevocationGenRef.current = null
     activeFgRecoveryRef.current = null
     lastConsumedDowngradeKeyRef.current = null
+    lastConsumedListDowngradeGenRef.current = liveListDowngradeGenRef.current
     lastHandledRowSignatureRef.current = null
     latestTicketSnapshotRef.current = null
     ticketRef.current = null
@@ -456,12 +464,16 @@ export default function MerchantAfterSalesPane({
     setContextDrawerState({ scope: sheetScope, open })
   }, [sheetScope])
 
+  const ticketRevokedByList = Boolean(
+    ticketState && listDowngradeGen > 0 && ticketState.targetRevocationGen < listDowngradeGen,
+  )
   const ticket =
     ticketNo
     && ticketState?.scope === sheetScope
     && ticketState.ticketNo === ticketNo
     && ticketState.sessionKey === currentSessionKey
     && ticketState.merchantId === self.merchantId
+    && !ticketRevokedByList
       ? ticketState.ticket
       : null
   const error =
@@ -482,6 +494,7 @@ export default function MerchantAfterSalesPane({
     && latestTicketSnapshotRef.current.ticketNo === ticketNo
     && latestTicketSnapshotRef.current.sessionKey === currentSessionKey
     && latestTicketSnapshotRef.current.merchantId === self.merchantId
+    && !(listDowngradeGen > 0 && latestTicketSnapshotRef.current.targetRevocationGen < listDowngradeGen)
       ? latestTicketSnapshotRef.current.ticket
       : ticket
 
@@ -687,11 +700,13 @@ export default function MerchantAfterSalesPane({
     ) {
       lastReceiptConfigSeqRef.current = opts.seq
     }
+    const committedTargetRevocationGen = opts.authGuard?.targetRevocationGen ?? (getTargetRevocationGenRef.current?.(targetNo) ?? 0)
     latestTicketSnapshotRef.current = {
       scope: reqScope,
       ticketNo: targetNo,
       sessionKey: reqScopeSnapshot.sessionKey,
       merchantId: reqScopeSnapshot.merchantId,
+      targetRevocationGen: committedTargetRevocationGen,
       ticket: syncResult.merged,
     }
     ticketRef.current = syncResult.merged
@@ -716,6 +731,7 @@ export default function MerchantAfterSalesPane({
         sessionKey: reqScopeSnapshot.sessionKey,
         merchantId: reqScopeSnapshot.merchantId,
         strictPolicyConfirmGen: opts.strictPolicyConfirmGen,
+        targetRevocationGen: committedTargetRevocationGen,
         ticket: merged,
       }
     })
@@ -756,6 +772,7 @@ export default function MerchantAfterSalesPane({
               seq: businessSeq,
               isMutationCommit: Boolean(opts.isMutation),
               grantsClaimAuthority: Boolean(opts.grantsClaimAuthority),
+              ...(opts.grantsClaimAuthority ? { claimTargetRevocationGen: committedTargetRevocationGen } : {}),
               activityAt: mergedTicket.lastActivityAt,
               status: mergedTicket.status,
               receptionStatus: mergedTicket.receptionStatus,
@@ -1282,6 +1299,7 @@ export default function MerchantAfterSalesPane({
     activeFgTargetRevocationGenRef.current = null
     activeFgRecoveryRef.current = null
     lastConsumedDowngradeKeyRef.current = null
+    lastConsumedListDowngradeGenRef.current = liveListDowngradeGenRef.current
     lastHandledRowSignatureRef.current = null
     latestTicketSnapshotRef.current = null
     ticketRef.current = null
@@ -1311,6 +1329,27 @@ export default function MerchantAfterSalesPane({
     setClaimRequiredConfirmedNavScope(null)
     lastClaimRequiredSeqRef.current = 0
   }, [navScope])
+
+  // R7 P0-01 + P1-01: independent per-target list downgrade consumer — fires even when a same-batch
+  // follow-up list omits the downgraded row (making `observedRowWatermark` become `null`), purging
+  // cached full-text or an invalidated foreground GET and running exactly one fresh re-auth GET.
+  useEffect(() => {
+    if (!ticketNo || listDowngradeGen <= lastConsumedListDowngradeGenRef.current) return
+    lastConsumedListDowngradeGenRef.current = listDowngradeGen
+    const hadStaleLoadedTicket = Boolean(
+      latestTicketSnapshotRef.current
+      && latestTicketSnapshotRef.current.scope === sheetScope
+      && latestTicketSnapshotRef.current.ticketNo === ticketNo
+      && latestTicketSnapshotRef.current.targetRevocationGen < listDowngradeGen,
+    )
+    const fgPredatesDowngradeGen =
+      activeFgTargetRevocationGenRef.current !== null
+      && activeFgTargetRevocationGenRef.current < listDowngradeGen
+    if (hadStaleLoadedTicket || fgPredatesDowngradeGen) {
+      purgeConversationSheetCache()
+      void loadDetail({ background: false })
+    }
+  }, [listDowngradeGen, ticketNo, sheetScope, loadDetail, purgeConversationSheetCache])
 
   // List -> detail immediate sync trigger, convergent downgrade re-auth, & claim-card recovery (R4/R5).
   const hasLoadedTicket = Boolean(ticket && ticket.ticketNo === ticketNo)
@@ -1788,6 +1827,7 @@ export default function MerchantAfterSalesPane({
               seq: commitSeq,
               isMutationCommit: true,
               grantsClaimAuthority: takeover,
+              ...(takeover ? { claimTargetRevocationGen: reqTargetRevocationGen } : {}),
               activityAt: updated.lastActivityAt,
               status: updated.status,
               receptionStatus: updated.receptionStatus,

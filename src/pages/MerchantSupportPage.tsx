@@ -353,6 +353,13 @@ export default function MerchantSupportPage() {
   const bulkAuthGenRef = useRef(0)
   const [bulkAuthGen, setBulkAuthGen] = useState(0)
   const [revokedThreadGens, setRevokedThreadGens] = useState<Record<string, number>>({})
+  /**
+   * Independent reactive per-thread list downgrade generation (`R7 P0-01`/`P1-01`).
+   * Bumped whenever a list response confirms a real downgrade for `(channel, targetNo)` so the open
+   * detail pane synchronously gates out revoked full-text and triggers re-auth even if a same-batch
+   * follow-up list omits the row (making `observedRowWatermark` become `null`).
+   */
+  const [listDowngradeGens, setListDowngradeGens] = useState<Record<string, number>>({})
   const [afterSalesOverlays, setAfterSalesOverlays] = useState<
     Record<string, ThreadPreviewOverlay<MerchantSupportLastMessagePreview>>
   >({})
@@ -918,6 +925,7 @@ export default function MerchantSupportPage() {
     setAfterSalesOverlays({})
     setPreSalesOverlays({})
     setRevokedThreadGens({})
+    setListDowngradeGens({})
     setStaffOpen(false)
     setLeaveOpen(false)
     resetChannelFiltersAndAutoRoute()
@@ -1013,6 +1021,7 @@ export default function MerchantSupportPage() {
     threadRevokedAtListReqIdRef.current = {}
           setCsSummaryState(null)
           setRevokedThreadGens({})
+    setListDowngradeGens({})
           setStaffOpen(false)
           setLeaveOpen(false)
           resetChannelFiltersAndAutoRoute()
@@ -1183,6 +1192,7 @@ export default function MerchantSupportPage() {
     setAfterSalesOverlays({})
     setPreSalesOverlays({})
     setRevokedThreadGens({})
+    setListDowngradeGens({})
     setStaffOpen(false)
     setLeaveOpen(false)
     resetChannelFiltersAndAutoRoute()
@@ -1243,6 +1253,7 @@ export default function MerchantSupportPage() {
     setAfterSalesOverlays({})
     setPreSalesOverlays({})
     setRevokedThreadGens({})
+    setListDowngradeGens({})
     setStaffOpen(false)
     setLeaveOpen(false)
     resetChannelFiltersAndAutoRoute()
@@ -1365,24 +1376,27 @@ export default function MerchantSupportPage() {
           continue
         }
         const ov = afterSalesOverlaysRef.current[item.ticketNo]
+        const claimAuth = ov?.claimAuthorityLayer
         const itemActivityMs = Date.parse(item.lastActivityAt) || 0
-        const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
-        // R6 P1-03: while stale pre-revocation list text is ALWAYS scrubbed from `item` itself,
-        // preserve an explicit claim/takeover overlay committed STRICTLY AFTER both `snapshotStartSeq`
-        // and the revocation (`revokedAtSyncSeq`) that has not been superseded by newer unreadable evidence.
+        const claimActivityMs = claimAuth?.activityAt ? (Date.parse(claimAuth.activityAt) || 0) : 0
+        const liveTargetGen = getTargetRevocationGen('after_sales', item.ticketNo)
+        // R6 P1-03 + R7 P1-02: while stale pre-revocation list text is ALWAYS scrubbed from `item` itself,
+        // preserve an explicit claim/takeover overlay (`claimAuthorityLayer`, never overwritten by ordinary
+        // detail GETs) committed STRICTLY AFTER both `snapshotStartSeq` and the revocation (`revokedAtSyncSeq`)
+        // under the current target revocation gen, and not superseded by newer unreadable evidence.
         const minAuthorizingSeq = scrubbedThisItem
           ? Math.max(snapshotStartSeq, revokedEntry?.revokedAtSyncSeq ?? 0)
           : snapshotStartSeq
         const exemptByRecentClaim =
-          ov?.businessMetaLayer?.grantsClaimAuthority === true
-          && ov.businessMetaLayer.canReadFullText === true
-          && ov.businessMetaLayer.seq > minAuthorizingSeq
-          && (scrubbedThisItem || !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs))
+          Boolean(claimAuth)
+          && claimAuth!.seq > minAuthorizingSeq
+          && (claimAuth!.targetRevocationGen === undefined || claimAuth!.targetRevocationGen === liveTargetGen)
+          && (scrubbedThisItem || !(itemActivityMs > 0 && claimActivityMs > 0 && itemActivityMs > claimActivityMs))
           && !(
             prevEntry
             && prevEntry.unreadableActivityMs > 0
-            && ovActivityMs > 0
-            && ovActivityMs < prevEntry.unreadableActivityMs
+            && claimActivityMs > 0
+            && claimActivityMs < prevEntry.unreadableActivityMs
           )
         if (exemptByRecentClaim) continue
 
@@ -1412,9 +1426,18 @@ export default function MerchantSupportPage() {
         }
       }
       if (ticketsNeedingRevocationBump.size > 0) {
+        const bumpedEntries: Array<[string, number]> = []
         for (const no of ticketsNeedingRevocationBump) {
-          bumpTargetRevocationGen('after_sales', no)
+          const nextGen = bumpTargetRevocationGen('after_sales', no)
+          bumpedEntries.push([`after_sales:${no}`, nextGen])
         }
+        setListDowngradeGens((prev) => {
+          const nextMap = { ...prev }
+          for (const [k, gen] of bumpedEntries) {
+            nextMap[k] = Math.max(nextMap[k] ?? 0, gen)
+          }
+          return nextMap
+        })
       }
       if (downgradedTickets.length > 0) {
         const downgradedSet = new Set(downgradedTickets)
@@ -1496,7 +1519,7 @@ export default function MerchantSupportPage() {
         message: getApiErrorMessage(err, '会话加载失败'),
       })
     }
-  }, [view, page, allocateSyncSeq, bumpTargetRevocationGen, evictRevokedView])
+  }, [view, page, allocateSyncSeq, bumpTargetRevocationGen, evictRevokedView, getTargetRevocationGen])
 
   const loadPreSales = useCallback(async (opts?: { background?: boolean }) => {
     const reqMerchantId = selfRef.current?.merchantId ?? null
@@ -1598,22 +1621,25 @@ export default function MerchantSupportPage() {
           continue
         }
         const ov = preSalesOverlaysRef.current[item.conversationNo]
+        const claimAuth = ov?.claimAuthorityLayer
         const itemActivityMs = Date.parse(item.lastActivityAt) || 0
-        const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
-        // R6 P1-03: preserve post-revocation explicit claim/takeover overlay while scrubbing stale pre-revocation row text.
+        const claimActivityMs = claimAuth?.activityAt ? (Date.parse(claimAuth.activityAt) || 0) : 0
+        const liveTargetGen = getTargetRevocationGen('pre_sales', item.conversationNo)
+        // R6 P1-03 + R7 P1-02: preserve post-revocation explicit claim/takeover overlay (`claimAuthorityLayer`)
+        // across ordinary detail GETs while scrubbing stale pre-revocation row text.
         const minAuthorizingSeq = scrubbedThisItem
           ? Math.max(snapshotStartSeq, revokedEntry?.revokedAtSyncSeq ?? 0)
           : snapshotStartSeq
         const exemptByRecentClaim =
-          ov?.businessMetaLayer?.grantsClaimAuthority === true
-          && ov.businessMetaLayer.canReadFullText === true
-          && ov.businessMetaLayer.seq > minAuthorizingSeq
-          && (scrubbedThisItem || !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs))
+          Boolean(claimAuth)
+          && claimAuth!.seq > minAuthorizingSeq
+          && (claimAuth!.targetRevocationGen === undefined || claimAuth!.targetRevocationGen === liveTargetGen)
+          && (scrubbedThisItem || !(itemActivityMs > 0 && claimActivityMs > 0 && itemActivityMs > claimActivityMs))
           && !(
             prevEntry
             && prevEntry.unreadableActivityMs > 0
-            && ovActivityMs > 0
-            && ovActivityMs < prevEntry.unreadableActivityMs
+            && claimActivityMs > 0
+            && claimActivityMs < prevEntry.unreadableActivityMs
           )
         if (exemptByRecentClaim) continue
 
@@ -1641,9 +1667,18 @@ export default function MerchantSupportPage() {
         }
       }
       if (convsNeedingRevocationBump.size > 0) {
+        const bumpedEntries: Array<[string, number]> = []
         for (const no of convsNeedingRevocationBump) {
-          bumpTargetRevocationGen('pre_sales', no)
+          const nextGen = bumpTargetRevocationGen('pre_sales', no)
+          bumpedEntries.push([`pre_sales:${no}`, nextGen])
         }
+        setListDowngradeGens((prev) => {
+          const nextMap = { ...prev }
+          for (const [k, gen] of bumpedEntries) {
+            nextMap[k] = Math.max(nextMap[k] ?? 0, gen)
+          }
+          return nextMap
+        })
       }
       if (downgradedConvs.length > 0) {
         const downgradedSet = new Set(downgradedConvs)
@@ -1725,7 +1760,7 @@ export default function MerchantSupportPage() {
         message: getApiErrorMessage(err, '售前咨询加载失败'),
       })
     }
-  }, [preSalesView, preSalesPage, allocateSyncSeq, bumpTargetRevocationGen, evictRevokedView])
+  }, [preSalesView, preSalesPage, allocateSyncSeq, bumpTargetRevocationGen, evictRevokedView, getTargetRevocationGen])
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -2370,14 +2405,12 @@ export default function MerchantSupportPage() {
                     const overlay = afterSalesOverlays[t.ticketNo]
                     const listSeq = dataEntry?.snapshotStartSeq ?? 0
                     const itemActivityMs = Date.parse(t.lastActivityAt) || 0
-                    const ovActivityMs = overlay?.businessMetaLayer?.activityAt
-                      ? (Date.parse(overlay.businessMetaLayer.activityAt) || 0)
-                      : 0
+                    const claimAuth = overlay?.claimAuthorityLayer
+                    const claimActivityMs = claimAuth?.activityAt ? (Date.parse(claimAuth.activityAt) || 0) : 0
                     const overlayGrantsFullText = Boolean(
-                      overlay?.businessMetaLayer?.grantsClaimAuthority === true
-                      && overlay.businessMetaLayer.canReadFullText === true
-                      && overlay.businessMetaLayer.seq > listSeq
-                      && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs),
+                      claimAuth
+                      && claimAuth.seq > listSeq
+                      && !(itemActivityMs > 0 && claimActivityMs > 0 && itemActivityMs > claimActivityMs),
                     )
                     const canRead = t.viewerAccess?.canReadFullText !== false || overlayGrantsFullText
                     const applied = canRead
@@ -2481,14 +2514,12 @@ export default function MerchantSupportPage() {
                   const overlay = preSalesOverlays[item.conversationNo]
                   const listSeq = preSalesEntry?.snapshotStartSeq ?? 0
                   const itemActivityMs = Date.parse(item.lastActivityAt) || 0
-                  const ovActivityMs = overlay?.businessMetaLayer?.activityAt
-                    ? (Date.parse(overlay.businessMetaLayer.activityAt) || 0)
-                    : 0
+                  const claimAuth = overlay?.claimAuthorityLayer
+                  const claimActivityMs = claimAuth?.activityAt ? (Date.parse(claimAuth.activityAt) || 0) : 0
                   const overlayGrantsFullText = Boolean(
-                    overlay?.businessMetaLayer?.grantsClaimAuthority === true
-                    && overlay.businessMetaLayer.canReadFullText === true
-                    && overlay.businessMetaLayer.seq > listSeq
-                    && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs),
+                    claimAuth
+                    && claimAuth.seq > listSeq
+                    && !(itemActivityMs > 0 && claimActivityMs > 0 && itemActivityMs > claimActivityMs),
                   )
                   const canRead = item.viewerAccess?.canReadFullText !== false || overlayGrantsFullText
                   const applied = canRead
@@ -2610,6 +2641,7 @@ export default function MerchantSupportPage() {
               bulkAuthGen={bulkAuthGen}
               bulkAuthGenRef={bulkAuthGenRef}
               threadRevocationGen={revokedThreadGens[`after_sales:${activeThread.targetNo}`] ?? 0}
+              listDowngradeGen={listDowngradeGens[`after_sales:${activeThread.targetNo}`] ?? 0}
               occluded={staffOpen || leaveOpen}
               isDesktopWorkbench={isDesktopWorkbench}
               isWideWorkbench={isWideWorkbench}
@@ -2636,6 +2668,7 @@ export default function MerchantSupportPage() {
               bulkAuthGen={bulkAuthGen}
               bulkAuthGenRef={bulkAuthGenRef}
               threadRevocationGen={revokedThreadGens[`pre_sales:${activeThread.targetNo}`] ?? 0}
+              listDowngradeGen={listDowngradeGens[`pre_sales:${activeThread.targetNo}`] ?? 0}
               occluded={staffOpen || leaveOpen}
               isDesktopWorkbench={isDesktopWorkbench}
               isWideWorkbench={isWideWorkbench}

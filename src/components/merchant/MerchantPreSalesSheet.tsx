@@ -206,6 +206,7 @@ export interface MerchantPreSalesSheetProps {
   bulkAuthGenRef?: MutableRefObject<number>
   /** Parent-owned per-thread revocation generation bumped when list observes `canReadFullText: false` (P0-02). */
   threadRevocationGen?: number
+  listDowngradeGen?: number
   occluded?: boolean
   isDesktopWorkbench?: boolean
   isWideWorkbench?: boolean
@@ -243,6 +244,7 @@ export default function MerchantPreSalesSheet({
   bulkAuthGen = 0,
   bulkAuthGenRef,
   threadRevocationGen = 0,
+  listDowngradeGen = 0,
   occluded = false,
   isDesktopWorkbench = false,
   isWideWorkbench = false,
@@ -293,6 +295,7 @@ export default function MerchantPreSalesSheet({
     sessionKey: string | null
     merchantId: number
     strictPolicyConfirmGen: number
+    targetRevocationGen: number
     detail: PreSalesMerchantDetail
   } | null>(null)
   const [errorState, setErrorState] = useState<{
@@ -337,6 +340,9 @@ export default function MerchantPreSalesSheet({
     fgGen: number
   } | null>(null)
   const lastConsumedDowngradeKeyRef = useRef<string | null>(null)
+  const liveListDowngradeGenRef = useRef(listDowngradeGen)
+  liveListDowngradeGenRef.current = listDowngradeGen
+  const lastConsumedListDowngradeGenRef = useRef(listDowngradeGen)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
   const [claimRequiredConfirmedNavScope, setClaimRequiredConfirmedNavScope] = useState<string | null>(null)
   const lastClaimRequiredSeqRef = useRef(0)
@@ -348,6 +354,7 @@ export default function MerchantPreSalesSheet({
     conversationNo: string
     sessionKey: string | null
     merchantId: number
+    targetRevocationGen: number
     detail: PreSalesMerchantDetail
   } | null>(null)
   const prevAuthRef = useRef({
@@ -420,6 +427,7 @@ export default function MerchantPreSalesSheet({
     activeFgTargetRevocationGenRef.current = null
     activeFgRecoveryRef.current = null
     lastConsumedDowngradeKeyRef.current = null
+    lastConsumedListDowngradeGenRef.current = liveListDowngradeGenRef.current
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
     detailRef.current = null
@@ -449,12 +457,16 @@ export default function MerchantPreSalesSheet({
     setContextDrawerState({ scope: sheetScope, open })
   }, [sheetScope])
 
+  const detailRevokedByList = Boolean(
+    detailState && listDowngradeGen > 0 && detailState.targetRevocationGen < listDowngradeGen,
+  )
   const detail =
     conversationNo
     && detailState?.scope === sheetScope
     && detailState.conversationNo === conversationNo
     && detailState.sessionKey === currentSessionKey
     && detailState.merchantId === self.merchantId
+    && !detailRevokedByList
       ? detailState.detail
       : null
   const error =
@@ -471,6 +483,7 @@ export default function MerchantPreSalesSheet({
     && latestDetailSnapshotRef.current.conversationNo === conversationNo
     && latestDetailSnapshotRef.current.sessionKey === currentSessionKey
     && latestDetailSnapshotRef.current.merchantId === self.merchantId
+    && !(listDowngradeGen > 0 && latestDetailSnapshotRef.current.targetRevocationGen < listDowngradeGen)
       ? latestDetailSnapshotRef.current.detail
       : detail
 
@@ -670,11 +683,13 @@ export default function MerchantPreSalesSheet({
     ) {
       lastReceiptConfigSeqRef.current = opts.seq
     }
+    const committedTargetRevocationGen = opts.authGuard?.targetRevocationGen ?? (getTargetRevocationGenRef.current?.(targetNo) ?? 0)
     latestDetailSnapshotRef.current = {
       scope: reqScope,
       conversationNo: targetNo,
       sessionKey: reqScopeSnapshot.sessionKey,
       merchantId: reqScopeSnapshot.merchantId,
+      targetRevocationGen: committedTargetRevocationGen,
       detail: syncResult.merged,
     }
     detailRef.current = syncResult.merged
@@ -699,6 +714,7 @@ export default function MerchantPreSalesSheet({
         sessionKey: reqScopeSnapshot.sessionKey,
         merchantId: reqScopeSnapshot.merchantId,
         strictPolicyConfirmGen: opts.strictPolicyConfirmGen,
+        targetRevocationGen: committedTargetRevocationGen,
         detail: merged,
       }
     })
@@ -742,6 +758,7 @@ export default function MerchantPreSalesSheet({
               seq: businessSeq,
               isMutationCommit: Boolean(opts.isMutation),
               grantsClaimAuthority: Boolean(opts.grantsClaimAuthority),
+              ...(opts.grantsClaimAuthority ? { claimTargetRevocationGen: committedTargetRevocationGen } : {}),
               activityAt: mergedDetail.lastActivityAt,
               status: mergedDetail.status,
               receptionStatus: mergedDetail.receptionStatus,
@@ -1220,6 +1237,7 @@ export default function MerchantPreSalesSheet({
     activeFgTargetRevocationGenRef.current = null
     activeFgRecoveryRef.current = null
     lastConsumedDowngradeKeyRef.current = null
+    lastConsumedListDowngradeGenRef.current = liveListDowngradeGenRef.current
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
     detailRef.current = null
@@ -1262,6 +1280,27 @@ export default function MerchantPreSalesSheet({
     setClaimRequiredConfirmedNavScope(null)
     lastClaimRequiredSeqRef.current = 0
   }, [navScope])
+
+  // R7 P0-01 + P1-01: independent per-target list downgrade consumer — fires even when a same-batch
+  // follow-up list omits the downgraded row (making `observedRowWatermark` become `null`), purging
+  // cached full-text or an invalidated foreground GET and running exactly one fresh re-auth GET.
+  useEffect(() => {
+    if (!conversationNo || listDowngradeGen <= lastConsumedListDowngradeGenRef.current) return
+    lastConsumedListDowngradeGenRef.current = listDowngradeGen
+    const hadStaleLoadedDetail = Boolean(
+      latestDetailSnapshotRef.current
+      && latestDetailSnapshotRef.current.scope === sheetScope
+      && latestDetailSnapshotRef.current.conversationNo === conversationNo
+      && latestDetailSnapshotRef.current.targetRevocationGen < listDowngradeGen,
+    )
+    const fgPredatesDowngradeGen =
+      activeFgTargetRevocationGenRef.current !== null
+      && activeFgTargetRevocationGenRef.current < listDowngradeGen
+    if (hadStaleLoadedDetail || fgPredatesDowngradeGen) {
+      purgeConversationSheetCache()
+      void loadDetail({ background: false })
+    }
+  }, [listDowngradeGen, conversationNo, sheetScope, loadDetail, purgeConversationSheetCache])
 
   // List -> detail immediate sync trigger, convergent downgrade re-auth, & claim-card recovery (R4/R5).
   const hasLoadedDetail = Boolean(detail && detail.conversationNo === conversationNo)
@@ -1720,6 +1759,7 @@ export default function MerchantPreSalesSheet({
               seq: commitSeq,
               isMutationCommit: true,
               grantsClaimAuthority: takeover,
+              ...(takeover ? { claimTargetRevocationGen: reqTargetRevocationGen } : {}),
               activityAt: updated.lastActivityAt,
               status: updated.status,
               receptionStatus: updated.receptionStatus,
