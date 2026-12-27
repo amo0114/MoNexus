@@ -350,6 +350,12 @@ export async function resolve(
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastHandledByUserId:
+          ticket.receptionStatus === 'human_active' && ticket.claimedByUserId !== null
+            ? ticket.claimedByUserId
+            : ticket.lastHandledByUserId,
+        lastHandledStaffId: ticket.lastHandledStaffId,
+        claimEpoch: { increment: 1 },
         clarifyConsecutive: 0,
       },
     })
@@ -383,6 +389,12 @@ export async function close(adminId: number, ticketNo: string, reason: string, k
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastHandledByUserId:
+          ticket.receptionStatus === 'human_active' && ticket.claimedByUserId !== null
+            ? ticket.claimedByUserId
+            : ticket.lastHandledByUserId,
+        lastHandledStaffId: ticket.lastHandledStaffId,
+        claimEpoch: { increment: 1 },
         clarifyConsecutive: 0,
       },
     })

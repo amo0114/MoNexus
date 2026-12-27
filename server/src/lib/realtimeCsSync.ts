@@ -87,6 +87,33 @@ export async function emitCsSyncInTx(
   }
 }
 
+export type PublishCsSyncOutcome = 'sent' | 'disabled' | 'invalid' | 'error'
+
+/**
+ * Best-effort `cs.sync` emission outside a business transaction returning a
+ * bounded terminal outcome (`sent | disabled | invalid | error`) so callers
+ * such as P2 presence sync can accurately record delivery error metrics.
+ * Never throws.
+ */
+export async function publishCsSyncBestEffortWithOutcome(
+  recipientUserId: number,
+  scope: CsSyncScope,
+  trigger = 'read_cursor',
+): Promise<PublishCsSyncOutcome> {
+  if (!config.notificationRealtime.enabled) return 'disabled'
+  if (!isPositiveSafeInteger(recipientUserId)) return 'invalid'
+  try {
+    if ((await getSystemConfigValue('notificationEnabled')) !== 1) return 'disabled'
+    const payload = serializeCsSyncPgPayload(recipientUserId, scope)
+    await prisma.$queryRaw`SELECT pg_notify(${NOTIFICATION_REALTIME_CHANNEL}, ${payload})::text AS result`
+    csSyncSignalsTotal.inc({ scope, trigger })
+    return 'sent'
+  } catch (err) {
+    logger.warn({ err, recipientUserId, scope, trigger }, 'cs.sync best-effort signal failed')
+    return 'error'
+  }
+}
+
 /**
  * Best-effort `cs.sync` emission outside a business transaction (e.g. read-cursor sync).
  * Failures are logged and never fail the caller.
@@ -96,14 +123,5 @@ export async function publishCsSyncBestEffort(
   scope: CsSyncScope,
   trigger = 'read_cursor',
 ): Promise<void> {
-  if (!config.notificationRealtime.enabled) return
-  if (!isPositiveSafeInteger(recipientUserId)) return
-  try {
-    if ((await getSystemConfigValue('notificationEnabled')) !== 1) return
-    const payload = serializeCsSyncPgPayload(recipientUserId, scope)
-    await prisma.$queryRaw`SELECT pg_notify(${NOTIFICATION_REALTIME_CHANNEL}, ${payload})::text AS result`
-    csSyncSignalsTotal.inc({ scope, trigger })
-  } catch (err) {
-    logger.warn({ err, recipientUserId, scope, trigger }, 'cs.sync best-effort signal failed')
-  }
+  await publishCsSyncBestEffortWithOutcome(recipientUserId, scope, trigger)
 }

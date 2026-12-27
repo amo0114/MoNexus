@@ -30,6 +30,9 @@ export function useNavBadgeSync(announcements: AnnouncementsState) {
   useNotificationInvalidation('notifications', () => {
     if (user) void refreshNotificationUnread()
   })
+  useNotificationInvalidation('notifications.cs_access', () => {
+    if (user) void refreshNotificationUnread({ force: true })
+  })
   // PR-3：订单红点接入实时失效总线——buyer.orders 覆盖全部状态迁移
   // （交付/拒单/仲裁/自动开通），角标不再离开 /orders 页后冻结。
   useNotificationInvalidation('buyer.orders', () => {
@@ -40,7 +43,7 @@ export function useNavBadgeSync(announcements: AnnouncementsState) {
   })
   useNotificationInvalidation('all.visible', () => {
     if (!user) return
-    void refreshNotificationUnread()
+    void refreshNotificationUnread({ force: true })
     void refreshSupportUnread()
     void announcements.reload().catch(() => {})
     // 补拉性质（ready/回前台/校准）：走 1s 间隔去重，避免与登录初始化重复。

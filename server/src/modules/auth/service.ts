@@ -12,15 +12,16 @@ import { Prisma } from '@prisma/client'
 import { isPresetAvatarUrl } from './avatarPresets.js'
 import { MediaRefResolutionError, resolveLegacyPlatformImageUrl } from '../catalog/platformMedia.js'
 import { prisma } from '../../lib/prisma.js'
+import { clearPresenceForRevokedSessions } from '../../lib/csPresenceSync.js'
 import { badRequest, notFound, sessionRevoked, sessionChanged, unauthenticated } from '../../lib/httpError.js'
 import { getRefreshTokenMaxAgeMs, getSystemConfigValue } from '../../lib/systemConfig.js'
 import {
   hasActiveRefreshSessionSuccessor,
   hasExplicitRefreshSessionTermination,
   lockUserRefreshSessionMutations,
-  revokeAllUserRefreshTokens,
+  revokeAllUserRefreshTokensInTx,
   revokeRefreshSessionByTokenHash,
-  revokeSameUserRefreshCookieSession,
+  revokeSameUserRefreshCookieSessionInTx,
   type SessionRequestMetadata,
 } from './sessionService.js'
 import { computeSessionExpiry } from './sessionPolicy.js'
@@ -129,7 +130,7 @@ export async function loginUser(
     }
 
     const now = new Date()
-    await revokeSameUserRefreshCookieSession(tx, {
+    const replaced = await revokeSameUserRefreshCookieSessionInTx(tx, {
       userId: user.id,
       tokenHash: existingRefreshToken ? hashRefreshToken(existingRefreshToken) : null,
       now,
@@ -147,13 +148,23 @@ export async function loginUser(
       now,
       network,
     )
-    return { kind: 'authenticated' as const, user, session }
+    const revokedSessionIds = [
+      ...(replaced.revokedSessionId ? [replaced.revokedSessionId] : []),
+      ...session.evictedSessionIds,
+    ]
+    return { kind: 'authenticated' as const, user, session, revokedSessionIds }
   })
 
   if (issued.kind === 'mfa_challenge') return issued
   if (issued.kind === 'banned') {
     const appeal = await issueBanAppealToken(candidate.id)
     return { kind: 'banned', appealToken: appeal?.token ?? null, appealTokenExpiresAt: appeal?.expiresAt ?? null }
+  }
+
+  if (issued.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(issued.user.id, issued.revokedSessionIds, {
+      trigger: 'login_replaced',
+    })
   }
 
   const accessToken = generateAccessToken(
@@ -207,7 +218,7 @@ async function handleRefreshReplay(
   // rather than drifting across an expiry boundary into `expired`.
   // Pass only summary metadata (no network snapshot) inside the replay tx so an
   // optional snapshot failure can never roll back core D4 replay revocation.
-  const revokedCount = await revokeAllUserRefreshTokens(
+  const { revokedCount, revokedSessionIds } = await revokeAllUserRefreshTokensInTx(
     token.userId,
     tx,
     'refresh_replay',
@@ -242,6 +253,8 @@ async function handleRefreshReplay(
   }, tx)
   return {
     kind: 'reused' as const,
+    userId: token.userId,
+    revokedSessionIds: [...new Set([token.sessionId, ...revokedSessionIds])],
     replaySnapshotTarget: {
       userId: token.userId,
       securityEventId: replayEvent.id,
@@ -391,6 +404,11 @@ export async function refreshAccessToken(
   if (result.kind === 'invalid') throw unauthenticated('Refresh Token 无效')
   if (result.kind === 'session_changed') throw sessionChanged()
   if (result.kind === 'reused') {
+    if (result.revokedSessionIds.length > 0) {
+      await clearPresenceForRevokedSessions(result.userId, result.revokedSessionIds, {
+        trigger: 'refresh_replay',
+      })
+    }
     if (network && result.replaySnapshotTarget) {
       await recordReplaySecurityEventNetworkSnapshotBestEffort({
         userId: result.replaySnapshotTarget.userId,

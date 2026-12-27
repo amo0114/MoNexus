@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import {
   countPreSalesUnreadByConversationIds,
   countSupportUnreadByTicketIds,
@@ -6,13 +7,18 @@ import {
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
 import {
+  evaluateAfterSalesAccess,
+  isValidPublicReceiptEpoch,
+} from '../../lib/csAccessPolicy.js'
+import {
   lockAccountGovernanceSharedAsc,
   lockCsReadReceiptsConfigShared,
   lockMerchantRowShared,
   lockMerchantStaffShared,
+  lockSupportTicketShared,
   readDbClockTimestamp,
 } from '../../lib/csLocks.js'
-import { notFound } from '../../lib/httpError.js'
+import { conversationClaimRequired, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import {
   emitCsSyncInTx,
@@ -21,8 +27,11 @@ import {
   type PendingCsSyncMetric,
 } from '../../lib/realtimeCsSync.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { readPeriodGroupLogicalStatesBatch } from '../customerServiceBilling/index.js'
 import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
+import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
 import { assertActiveMerchantMemberReadInTx, type MerchantMember } from './merchantMembers.js'
+import { afterSalesDiscoverableWhere } from './merchantTickets.js'
 
 export async function markRequesterTicketRead(
   userId: number,
@@ -63,27 +72,68 @@ export async function markMerchantTicketRead(
   ticketNo: string,
   requestedLastReadMessageId: number,
   requestedPublicReceiptMessageId?: number,
+  requestedPublicReceiptEpoch?: string,
 ) {
+  const pointer = await prisma.supportTicket.findFirst({
+    where: {
+      ticketNo,
+      merchantId: member.merchantId,
+      channel: 'merchant',
+      requesterUserId: { not: member.userId },
+    },
+    select: { id: true },
+  })
+  if (!pointer) throw notFound('会话不存在')
+
   const { result, pendingMetrics } = await prisma.$transaction(async (tx) => {
     const metrics: PendingCsSyncMetric[] = []
-    // Canonical shared locks (Slot 2 -> 3 -> 3.5 -> 4) serialize against kill-switch toggles
-    // and concurrent staff revocation / ban without blocking concurrent readers.
+    // Canonical shared locks (Slot 2 -> 3 -> 3.5 -> 4 -> 5 SH -> 6 SH) linearize against kill-switch,
+    // shared-read toggle, staff revocation, ban, and concurrent claim/takeover/assign without blocking
+    // concurrent authorized readers.
     await lockCsReadReceiptsConfigShared(tx)
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
-    await assertActiveMerchantMemberReadInTx(tx, member)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    await lockSupportTicketShared(tx, pointer.id)
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
 
-    const ticket = await tx.supportTicket.findFirst({
-      where: {
-        ticketNo,
-        merchantId: member.merchantId,
-        channel: 'merchant',
-        requesterUserId: { not: member.userId },
+    const ticket = await tx.supportTicket.findUnique({
+      where: { id: pointer.id },
+      select: {
+        id: true,
+        channel: true,
+        merchantId: true,
+        requesterUserId: true,
+        status: true,
+        escalatedAt: true,
+        assigneeUserId: true,
+        assigneeStaffId: true,
+        assignmentEpoch: true,
+        receptionStatus: true,
+        claimedByUserId: true,
+        lastHandledByUserId: true,
+        lastHandledStaffId: true,
+        claimEpoch: true,
       },
-      select: { id: true, requesterUserId: true },
     })
-    if (!ticket) throw notFound('会话不存在')
+    if (
+      !ticket
+      || ticket.merchantId !== actor.merchantId
+      || ticket.channel !== 'merchant'
+      || ticket.requesterUserId === actor.userId
+    ) {
+      throw notFound('会话不存在')
+    }
+
+    const access = evaluateAfterSalesAccess(actor, ticket, {
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+    })
+    // Step 3 & Step 4: strict-mode anti-enumeration and claim-before-read gate
+    if (!access.canDiscover) throw notFound('会话不存在')
+    if (!access.canReadFullText) {
+      throw conversationClaimRequired('严格模式下请先认领该售后会话后再标记已读')
+    }
 
     const dbNow = await readDbClockTimestamp(tx)
     const latestVisible = await tx.supportTicketMessage.findFirst({
@@ -93,7 +143,7 @@ export async function markMerchantTicketRead(
     })
     const clamped = Math.min(requestedLastReadMessageId, latestVisible?.id ?? 0)
     const saved = await upsertReadCursorMonotonic(tx, {
-      principalUserId: member.userId,
+      principalUserId: actor.userId,
       participantRole: 'merchant',
       conversationType: 'support',
       conversationId: ticket.id,
@@ -105,44 +155,52 @@ export async function markMerchantTicketRead(
     let publicReceiptMessageId: number | null = null
     let publicReceiptAdvanced = false
 
-    if (receiptsEnabled) {
+    // Bystander viewing NEVER advances public read receipts (returns null, 0 buyer sync).
+    // Advancing public receipts ALSO requires non-empty exact-matching `publicReceiptEpoch` (R3-P1-01/02).
+    if (receiptsEnabled && access.canEmitPublicReceipt) {
       if (
         requestedPublicReceiptMessageId !== undefined
         && requestedPublicReceiptMessageId <= saved.lastReadMessageId
       ) {
-        // Exact target match only (never clamp to latest): must be a post-cutoff requester human public message.
-        const eligibleTarget = await tx.supportTicketMessage.findFirst({
-          where: {
-            id: requestedPublicReceiptMessageId,
-            ticketId: ticket.id,
-            kind: 'message',
-            visibility: 'public',
-            authorRole: 'user',
-            senderType: 'human',
-            authorUserId: ticket.requesterUserId,
-            createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
-          },
-          select: { id: true },
-        })
-        if (eligibleTarget) {
-          const receipt = await upsertPublicReceiptMonotonic(tx, {
-            conversationType: 'support',
-            conversationId: ticket.id,
-            targetMessageId: eligibleTarget.id,
-            now: dbNow,
+        if (isValidPublicReceiptEpoch(requestedPublicReceiptEpoch, access.publicReceiptEpoch)) {
+          // Exact target match only (never clamp to latest): must be a post-cutoff requester human public message.
+          const eligibleTarget = await tx.supportTicketMessage.findFirst({
+            where: {
+              id: requestedPublicReceiptMessageId,
+              ticketId: ticket.id,
+              kind: 'message',
+              visibility: 'public',
+              authorRole: 'user',
+              senderType: 'human',
+              authorUserId: ticket.requesterUserId,
+              createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
+            },
+            select: { id: true },
           })
-          publicReceiptMessageId = receipt.lastViewedPublicMessageId > 0 ? receipt.lastViewedPublicMessageId : null
-          publicReceiptAdvanced = receipt.advanced
+          if (eligibleTarget) {
+            const receipt = await upsertPublicReceiptMonotonic(tx, {
+              conversationType: 'support',
+              conversationId: ticket.id,
+              targetMessageId: eligibleTarget.id,
+              now: dbNow,
+            })
+            publicReceiptMessageId = receipt.lastViewedPublicMessageId > 0 ? receipt.lastViewedPublicMessageId : null
+            publicReceiptAdvanced = receipt.advanced
+          } else {
+            publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'support', ticket.id)
+          }
         } else {
-          publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'support', ticket.id)
+          // Missing, empty, or stale epoch: personal cursor still updated, public receipt strictly rejected as null.
+          publicReceiptMessageId = null
         }
       } else {
-        publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'support', ticket.id)
+        // When caller did not request a public receipt update, return null rather than echoing historical watermark.
+        publicReceiptMessageId = null
       }
     }
 
     if (saved.advanced) {
-      await emitCsSyncInTx(tx, member.userId, 'merchant', 'read_cursor', { deferMetrics: metrics })
+      await emitCsSyncInTx(tx, actor.userId, 'merchant', 'read_cursor', { deferMetrics: metrics })
     }
     if (publicReceiptAdvanced) {
       await emitCsSyncInTx(tx, ticket.requesterUserId, 'buyer', 'read_receipt', { deferMetrics: metrics })
@@ -159,7 +217,7 @@ export async function markMerchantTicketRead(
     }
   })
 
-  // Record metrics strictly after transaction commit so rollbacks never inflate counters (P2-01).
+  // Record metrics strictly after transaction commit so rollbacks never inflate counters.
   recordCsSyncMetrics(pendingMetrics)
   return result
 }
@@ -239,39 +297,103 @@ export async function getRequesterUnreadSummary(userId: number) {
 }
 
 /**
- * Merchant member unread summary across shop pre-sales & after-sales conversations
- * (`GET /api/merchant-support/unread-summary`, excluding own buyer conversations, AG-01 compliant).
+ * Shared Prisma filter matching `evaluatePreSalesAccess(...).canDiscover` for unread summary
+ * (keeps `support` acyclic — never imports `preSales`).
+ */
+function preSalesDiscoverableWhereForSummary(
+  member: Pick<MerchantMember, 'merchantId' | 'userId' | 'memberRole' | 'staffId'>,
+  sharedReadEnabled: boolean,
+  logicallyClosedGroupIds: readonly number[],
+): Prisma.PreSalesConversationWhereInput {
+  const base: Prisma.PreSalesConversationWhereInput = {
+    merchantId: member.merchantId,
+    buyerUserId: { not: member.userId },
+  }
+  if (member.memberRole === 'owner' || sharedReadEnabled) {
+    return base
+  }
+  const staffBranches: Prisma.PreSalesConversationWhereInput[] = [
+    { receptionStatus: 'human_active', claimedByUserId: member.userId },
+    {
+      status: { in: ['open', 'grace'] },
+      ...(logicallyClosedGroupIds.length > 0
+        ? { servicePeriodGroupId: { notIn: [...logicallyClosedGroupIds] } }
+        : {}),
+      OR: [{ receptionStatus: { not: 'human_active' } }, { claimedByUserId: null }],
+    },
+  ]
+  if (member.staffId !== null) {
+    staffBranches.push({
+      OR: [
+        { status: 'closed' },
+        ...(logicallyClosedGroupIds.length > 0
+          ? [{ servicePeriodGroupId: { in: [...logicallyClosedGroupIds] } }]
+          : []),
+      ],
+      lastHandledByUserId: member.userId,
+      lastHandledStaffId: member.staffId,
+    })
+  }
+  return { AND: [base, { OR: staffBranches }] }
+}
+
+/**
+ * Merchant member unread summary strictly linearized with revocation / shared-read toggle (Slot 3.5 SH)
+ * and aligned with `canDiscover` (including pre-sales logical grace expiry) across both channels.
  */
 export async function getMerchantUnreadSummary(member: MerchantMember) {
-  const [preSalesRows, ticketRows] = await Promise.all([
-    prisma.preSalesConversation.findMany({
-      where: { merchantId: member.merchantId, buyerUserId: { not: member.userId } },
-      select: { id: true },
-    }),
-    prisma.supportTicket.findMany({
-      where: {
-        merchantId: member.merchantId,
-        channel: 'merchant',
-        requesterUserId: { not: member.userId },
-      },
-      select: { id: true },
-    }),
-  ])
+  return prisma.$transaction(async (tx) => {
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    const [csConfig, dbNow] = await Promise.all([
+      readMerchantCsConfig(tx, member.merchantId, { lockShare: true }),
+      readDbClockTimestamp(tx),
+    ])
 
-  const [preSalesMap, supportMap] = await Promise.all([
-    countPreSalesUnreadByConversationIds(prisma, member.userId, 'merchant', preSalesRows.map((r) => r.id)),
-    countSupportUnreadByTicketIds(prisma, member.userId, 'merchant', ticketRows.map((r) => r.id)),
-  ])
+    let logicallyClosedGroupIds: number[] = []
+    if (actor.memberRole !== 'owner' && !csConfig.staffSharedReadEnabled) {
+      const candidateGroups = await tx.customerServicePeriodGroup.findMany({
+        where: { merchantId: actor.merchantId },
+        select: { id: true },
+      })
+      const logicalMap = await readPeriodGroupLogicalStatesBatch(
+        tx,
+        candidateGroups.map((g) => g.id),
+        dbNow,
+      )
+      logicallyClosedGroupIds = [...logicalMap.entries()]
+        .filter(([, state]) => state.logicalStatus === 'closed')
+        .map(([groupId]) => groupId)
+    }
 
-  let preSalesUnread = 0
-  for (const count of preSalesMap.values()) preSalesUnread += count
+    const [preSalesRows, ticketRows] = await Promise.all([
+      tx.preSalesConversation.findMany({
+        where: preSalesDiscoverableWhereForSummary(actor, csConfig.staffSharedReadEnabled, logicallyClosedGroupIds),
+        select: { id: true },
+      }),
+      tx.supportTicket.findMany({
+        where: afterSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled),
+        select: { id: true },
+      }),
+    ])
 
-  let afterSalesUnread = 0
-  for (const count of supportMap.values()) afterSalesUnread += count
+    const [preSalesMap, supportMap] = await Promise.all([
+      countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', preSalesRows.map((r) => r.id)),
+      countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', ticketRows.map((r) => r.id)),
+    ])
 
-  return {
-    preSalesUnread,
-    afterSalesUnread,
-    totalUnread: preSalesUnread + afterSalesUnread,
-  }
+    let preSalesUnread = 0
+    for (const count of preSalesMap.values()) preSalesUnread += count
+
+    let afterSalesUnread = 0
+    for (const count of supportMap.values()) afterSalesUnread += count
+
+    return {
+      preSalesUnread,
+      afterSalesUnread,
+      totalUnread: preSalesUnread + afterSalesUnread,
+    }
+  })
 }

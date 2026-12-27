@@ -327,6 +327,7 @@ describe('M1 Astra Round 1 review fixes', () => {
       .expect(201)
     const ticketNo1 = conv1.body.ticketNo as string
     await api.post(`/api/merchant-support/tickets/${ticketNo1}/assign`).set(owner.h).send({ assigneeUserId: staffA.user.id }).expect(200)
+    await api.put('/api/merchant-support/duty-status').set(staffB.h).send({ dutyStatus: 'active' }).expect(200)
     await api.post(`/api/merchant-support/tickets/${ticketNo1}/claim`).set(staffB.h).expect(200)
     await prisma.notification.deleteMany()
     await api
@@ -789,14 +790,15 @@ describe('M1 Astra Round 1 review fixes', () => {
     const ticketNo = conv.body.ticketNo as string
     const ticketRow = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo } })
 
-    // Case 1: Post-commit staff revocation (commit succeeds -> requireFreshMerchantMemberRead returns 403)
+    // Case 1: Post-commit staff revocation (commit succeeds -> post-commit `getForMember` returns 403)
     // MUST preserve the committed attachment file so buyer & owner can still read it!
+    await api.put('/api/merchant-support/duty-status').set(staff1.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.post(`/api/merchant-support/tickets/${ticketNo}/claim`).set(staff1.h).expect(200)
     const staff1Row = await prisma.merchantStaff.findFirstOrThrow({ where: { userId: staff1.user.id, status: 'active' } })
-    const origFindFirst = prisma.merchantStaff.findFirst.bind(prisma.merchantStaff)
+    const origTicketFindFirst = prisma.supportTicket.findFirst.bind(prisma.supportTicket)
     let staff1PostCommitRevoked = false
-    const staffSpy = vi.spyOn(prisma.merchantStaff, 'findFirst').mockImplementation((async (args: Parameters<typeof prisma.merchantStaff.findFirst>[0]) => {
-      const where = args?.where as { userId?: number; status?: string } | undefined
-      if (!staff1PostCommitRevoked && where?.userId === staff1.user.id && where?.status === 'active') {
+    const staffSpy = vi.spyOn(prisma.supportTicket, 'findFirst').mockImplementation((async (args: Parameters<typeof prisma.supportTicket.findFirst>[0]) => {
+      if (!staff1PostCommitRevoked) {
         const committedMsg = await prisma.supportTicketMessage.findFirst({
           where: { ticketId: ticketRow.id, authorUserId: staff1.user.id, body: '提交后撤权带图' },
           select: { id: true },
@@ -809,8 +811,8 @@ describe('M1 Astra Round 1 review fixes', () => {
           })
         }
       }
-      return origFindFirst(args)
-    }) as typeof prisma.merchantStaff.findFirst)
+      return origTicketFindFirst(args)
+    }) as typeof prisma.supportTicket.findFirst)
 
     try {
       const res1 = await api
@@ -837,19 +839,26 @@ describe('M1 Astra Round 1 review fixes', () => {
     expect(Buffer.compare(dl1Owner.body, TINY_PNG)).toBe(0)
 
     // Release staff1's claim (Case 1 updated merchantStaff directly in DB to simulate post-commit revocation)
-    // so staff2 can legitimately reply and claim under M3a's multi-staff takeover guard (`SPEC-02`).
+    // so staff2 can legitimately claim & reply under P1 strict-mode reception ownership.
     await api.post(`/api/merchant-support/tickets/${ticketNo}/release`).set(owner.h).expect(200)
+    await api.put('/api/merchant-support/duty-status').set(staff2.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.post(`/api/merchant-support/tickets/${ticketNo}/claim`).set(staff2.h).expect(200)
 
     // Case 2: Post-commit detail read failure (`getForMember` throws) MUST preserve the committed attachment file!
-    const origTicketFind = prisma.supportTicket.findUniqueOrThrow.bind(prisma.supportTicket)
     let injectedReadError = false
-    const readSpy = vi.spyOn(prisma.supportTicket, 'findUniqueOrThrow').mockImplementation((async (args: { where?: { id?: number } }) => {
-      if (!injectedReadError && args?.where?.id === ticketRow.id) {
-        injectedReadError = true
-        throw new Error('simulated post-commit detail read failure')
+    const readSpy = vi.spyOn(prisma.supportTicket, 'findFirst').mockImplementation((async (args: Parameters<typeof prisma.supportTicket.findFirst>[0]) => {
+      if (!injectedReadError) {
+        const committedMsg = await prisma.supportTicketMessage.findFirst({
+          where: { ticketId: ticketRow.id, authorUserId: staff2.user.id, body: '提交后读取失败带图' },
+          select: { id: true },
+        })
+        if (committedMsg) {
+          injectedReadError = true
+          throw new Error('simulated post-commit detail read failure')
+        }
       }
-      return origTicketFind(args as Parameters<typeof prisma.supportTicket.findUniqueOrThrow>[0])
-    }) as unknown as typeof prisma.supportTicket.findUniqueOrThrow)
+      return origTicketFindFirst(args)
+    }) as typeof prisma.supportTicket.findFirst)
 
     try {
       const res2 = await api
@@ -875,15 +884,17 @@ describe('M1 Astra Round 1 review fixes', () => {
 
     // Case 3: Concurrent idempotent replay race with attachments -> BOTH return 200,
     // committed attachment stays readable, AND losing unreferenced duplicate blob is cleaned up!
+    // Hold Slot 4.5 EX (`merchant-cs-duty:<merchantId>:<staff2UserId>`) so both requests pass `preCheck`,
+    // upload distinct objectKeys, and deterministically block on Slot 4.5 SH inside the write transaction.
     const blobsBeforeRace = (await storage.list()).length
     const raceKey = key()
-    const staffLockKey = `merchant-staff:${merchant.id}`
+    const dutyLockKey = `merchant-cs-duty:${merchant.id}:${staff2.user.id}`
     const holder = new Client({ connectionString: process.env.DATABASE_URL })
     await holder.connect()
     try {
       const holderPid = await getBackendPid(holder)
       await holder.query('BEGIN')
-      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [staffLockKey])
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [dutyLockKey])
 
       const reqA = api
         .post(`/api/merchant-support/tickets/${ticketNo}/messages`)
@@ -900,10 +911,10 @@ describe('M1 Astra Round 1 review fixes', () => {
         .attach('files', TINY_PNG, { filename: 'race-b.png', contentType: 'image/png' })
         .then((r) => r)
 
-      // Both passed `prior`, uploaded distinct objectKeys, and are now blocked at Slot 3.5!
+      // Both passed `preCheck`, uploaded distinct objectKeys, and are now blocked at Slot 4.5!
       const raceWaiters = await waitForAdvisoryWaiters({
         holderPid,
-        advisoryKey: staffLockKey,
+        advisoryKey: dutyLockKey,
         mode: 'ShareLock',
         expectedCount: 2,
       })
@@ -935,8 +946,14 @@ describe('M1 Astra Round 1 review fixes', () => {
     const txSpy = vi.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
       const result = await (origTx as (...a: unknown[]) => Promise<unknown>)(...args)
       if (!injectedUnknownErr) {
-        injectedUnknownErr = true
-        throw new Error('Connection terminated unexpectedly after commit')
+        const committedMsg = await prisma.supportTicketMessage.findFirst({
+          where: { ticketId: ticketRow.id, authorUserId: staff2.user.id, body: '未知提交结果保守保留' },
+          select: { id: true },
+        })
+        if (committedMsg) {
+          injectedUnknownErr = true
+          throw new Error('Connection terminated unexpectedly after commit')
+        }
       }
       return result
     }) as typeof prisma.$transaction)

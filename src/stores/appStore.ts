@@ -237,7 +237,7 @@ interface AppState {
   /** SPEC-NOTIFY-001：事务消息未读数（与公告未读独立） */
   notificationUnreadCount: number
   notificationUnreadStatus: 'unknown' | 'known'
-  refreshNotificationUnread: () => Promise<void>
+  refreshNotificationUnread: (opts?: { force?: boolean }) => Promise<void>
   /** SPEC-NOTIFY-RT-001：realtime stream 状态（observability / UI glue） */
   notificationStreamState: string
   setNotificationStreamState: (state: string) => void
@@ -788,9 +788,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  refreshNotificationUnread: async () => {
+  refreshNotificationUnread: async (opts?: { force?: boolean }) => {
     // PR-3 复审 + 会话作用域单飞：同一会话并发合并为单飞+最多一次 trailing，
     // 切换用户时允许新用户立即发出请求，A 的慢响应绝不写入 B 的界面。
+    // Multi-CS P1 (P2-02): `force: true`（客服权限/认领撤权事件）立即递增请求代次作废在途旧计数并重拉。
     const authState = useAuthStore.getState()
     if (!authState.user) {
       notificationUnreadRequestSeq++
@@ -800,7 +801,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return
     }
     const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
-    if (notificationUnreadInFlightScope === scope) {
+    const force = opts?.force === true
+    if (!force && notificationUnreadInFlightScope === scope) {
       notificationUnreadTrailingScope = scope
       return
     }
@@ -815,7 +817,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         set({ notificationUnreadCount: Math.max(0, count), notificationUnreadStatus: 'known' })
       }
     } catch (err) {
-      // Feature flag off (404) or network: keep last known count quietly.
+      // Feature flag off (404) or network: keep last known count quietly; forced revocation already invalidated stale in-flight responses.
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || isAuthRefreshUncertainError(err)) {
         skipTrailingForAuthFailure = true
@@ -828,13 +830,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
         set({ notificationUnreadCount: 0, notificationUnreadStatus: 'known' })
       }
     } finally {
-      if (notificationUnreadInFlightScope === scope) {
+      if (notificationUnreadInFlightScope === scope && seq === notificationUnreadRequestSeq) {
         notificationUnreadInFlightScope = null
       }
       if (skipTrailingForAuthFailure && notificationUnreadTrailingScope === scope) {
         notificationUnreadTrailingScope = null
       }
-      if (notificationUnreadTrailingScope === scope) {
+      if (notificationUnreadTrailingScope === scope && seq === notificationUnreadRequestSeq) {
         notificationUnreadTrailingScope = null
         const latestAuth = useAuthStore.getState()
         const latestScope = latestAuth.user

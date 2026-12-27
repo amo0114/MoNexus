@@ -186,8 +186,26 @@ describe('Task 2.2 support SSE protocol, redacted projection, revocation filteri
       name: '实时测试店铺',
     })
     const { user: staff } = await createTestUser('cs-rt-staff@test.local', 'pass1234', 'user')
+    const { user: buyer } = await createTestUser('cs-rt-buyer@test.local', 'pass1234', 'user')
     const staffRow = await prisma.merchantStaff.create({
       data: { merchantId: merchant.id, userId: staff.id, invitedByUserId: owner.id },
+    })
+    const liveTicket = await prisma.supportTicket.create({
+      data: {
+        ticketNo: 'MNTK20261219-SECRET000001',
+        channel: 'merchant',
+        merchantId: merchant.id,
+        requesterUserId: buyer.id,
+        requesterRole: 'user',
+        category: 'delivery',
+        subject: '实时通知测试会话',
+        status: 'open',
+        receptionStatus: 'unclaimed',
+        firstResponseDueAt: new Date(Date.now() + 86400_000),
+        lastActivityAt: new Date(),
+        requestKey: `rt-tk-${randomUUID()}`,
+        requestHash: 'a'.repeat(64),
+      },
     })
 
     // Emit merchant & admin support notifications directly in tx.
@@ -197,7 +215,7 @@ describe('Task 2.2 support SSE protocol, redacted projection, revocation filteri
           type: 'support.conversation_created_merchant',
           recipientUserId: staff.id,
           recipientRole: 'merchant',
-          ticket: { id: 901, ticketNo: 'MNTK20261219-SECRET000001', category: 'delivery', orderId: 777, merchantId: merchant.id },
+          ticket: { id: liveTicket.id, ticketNo: liveTicket.ticketNo, category: 'delivery', orderId: 777, merchantId: merchant.id },
           messageId: 1001,
         },
         tx,
@@ -207,7 +225,7 @@ describe('Task 2.2 support SSE protocol, redacted projection, revocation filteri
           type: 'support.conversation_created_merchant',
           recipientUserId: owner.id,
           recipientRole: 'merchant',
-          ticket: { id: 901, ticketNo: 'MNTK20261219-SECRET000001', category: 'delivery', orderId: 777, merchantId: merchant.id },
+          ticket: { id: liveTicket.id, ticketNo: liveTicket.ticketNo, category: 'delivery', orderId: 777, merchantId: merchant.id },
           messageId: 1002,
         },
         tx,
@@ -217,7 +235,7 @@ describe('Task 2.2 support SSE protocol, redacted projection, revocation filteri
           type: 'support.requester_replied_admin',
           recipientUserId: operator.id,
           recipientRole: 'admin',
-          ticket: { id: 901, ticketNo: 'MNTK20261219-SECRET000001', category: 'delivery', orderId: 777, merchantId: merchant.id },
+          ticket: { id: liveTicket.id, ticketNo: liveTicket.ticketNo, category: 'delivery', orderId: 777, merchantId: merchant.id },
           messageId: 1003,
         },
         tx,
@@ -270,9 +288,11 @@ describe('Task 2.2 support SSE protocol, redacted projection, revocation filteri
           merchantName: merchant.name,
           ownerUserId: owner.id,
           memberRole: 'owner',
+          staffId: null,
           canRead: true,
           canWrite: true,
           canInviteStaff: false,
+          canManageTeamPolicy: true,
         },
         staffRow.id,
       )

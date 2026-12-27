@@ -16,4 +16,15 @@ describe('notification pagination merge', () => {
       [{ id: 3 }, { id: 2 }], [{ id: 2 }, { id: 1 }],
     )).toEqual([{ id: 3 }, { id: 2 }, { id: 1 }])
   })
+
+  it('restores descending server id order while preserving existing history entries on overlapping load-more pages', () => {
+    expect(appendUniqueNotifications(
+      [{ id: 101, status: 'read' }, { id: 99, status: 'read' }],
+      [{ id: 100, status: 'unread' }, { id: 99, status: 'unread' }],
+    )).toEqual([
+      { id: 101, status: 'read' },
+      { id: 100, status: 'unread' },
+      { id: 99, status: 'read' },
+    ])
+  })
 })

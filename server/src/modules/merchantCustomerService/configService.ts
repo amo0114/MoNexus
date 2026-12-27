@@ -128,6 +128,8 @@ export async function getMerchantCsConfigDetail(merchantId: number) {
     aiGraceDelaySec: row?.aiGraceDelaySec ?? 20,
     activeKnowledgeVersionId: row?.activeKnowledgeVersionId ?? null,
     authEpoch: row?.authEpoch ?? 1,
+    staffSharedReadEnabled: row?.staffSharedReadEnabled ?? false,
+    staffSharedReadUpdatedAt: row?.staffSharedReadUpdatedAt?.toISOString() ?? null,
     draft: {
       serviceOverview: row?.draftServiceOverview ?? '',
       serviceHoursText: row?.serviceHoursText ?? null,

@@ -8,7 +8,10 @@ import {
   DEFAULT_PRESALES_RETURN,
   prepareSupportReturnStateForPush,
 } from '../utils/supportReturnNavigation'
-import type { PreSalesEntry, PreSalesProductBrief } from '../types/support'
+import type { BuyerShopCsStatus, PreSalesEntry, PreSalesProductBrief } from '../types/support'
+
+export const PRESALES_ENTRY_PRESENCE_FRESH_MS = 180_000
+export const PRESALES_ENTRY_VISIBLE_REFRESH_MS = 60_000
 
 export interface PreSalesCandidateProduct extends PreSalesProductBrief {
   merchantId?: number | null
@@ -32,6 +35,7 @@ export interface SharedPreSalesEntryController {
   available: boolean
   aiEnabled: boolean
   resolvedConvNo: string | null
+  shopCsStatus: BuyerShopCsStatus | null
   openPreSales: () => void
   product: PreSalesProductBrief | null
 }
@@ -96,30 +100,44 @@ export function usePreSalesEntry({
     scope: string
     status: 'ready' | 'error'
     entry: PreSalesEntry | null
+    fetchedAtMs: number
+  } | null>(null)
+  const [presenceExpiredAt, setPresenceExpiredAt] = useState<{
+    scope: string
+    fetchedAtMs: number
   } | null>(null)
   const reqSeqRef = useRef(0)
+  const silentRefreshInFlightRef = useRef(false)
+  const entryStateRef = useRef(entryState)
+  entryStateRef.current = entryState
 
   useEffect(() => {
     if (!shouldProbe) {
       setEntryState(null)
+      setPresenceExpiredAt(null)
+      silentRefreshInFlightRef.current = false
       return
     }
     const seq = ++reqSeqRef.current
     const reqScope = targetKey
+    silentRefreshInFlightRef.current = false
     getPreSalesEntry({
       ...(resolvedProductId != null ? { productId: resolvedProductId } : {}),
       ...(merchantId != null ? { merchantId } : {}),
     })
       .then((res) => {
         if (seq !== reqSeqRef.current) return
-        setEntryState({ scope: reqScope, status: 'ready', entry: res })
+        setPresenceExpiredAt(null)
+        setEntryState({ scope: reqScope, status: 'ready', entry: res, fetchedAtMs: Date.now() })
       })
       .catch(() => {
         if (seq !== reqSeqRef.current) return
-        setEntryState({ scope: reqScope, status: 'error', entry: null })
+        setPresenceExpiredAt(null)
+        setEntryState({ scope: reqScope, status: 'error', entry: null, fetchedAtMs: Date.now() })
       })
     return () => {
       reqSeqRef.current += 1
+      silentRefreshInFlightRef.current = false
     }
   }, [shouldProbe, merchantId, resolvedProductId, targetKey])
 
@@ -133,6 +151,71 @@ export function usePreSalesEntry({
   const rawEntry = status === 'ready' ? matchedState?.entry ?? null : null
   const entry = rawEntry && rawEntry.available ? rawEntry : null
   const resolvedConvNo = entry?.existingConversationNo ?? null
+  const rawShopCsStatus = entry?.shopCsStatus ?? null
+  const fetchedAtMs = matchedState?.status === 'ready' ? matchedState.fetchedAtMs : null
+
+  useEffect(() => {
+    if (!shouldProbe || !rawShopCsStatus || rawShopCsStatus.presenceMode !== 'redis' || rawShopCsStatus.status === 'unknown' || fetchedAtMs === null) {
+      return
+    }
+    const remainingMs = PRESALES_ENTRY_PRESENCE_FRESH_MS - (Date.now() - fetchedAtMs)
+    if (remainingMs <= 0) {
+      setPresenceExpiredAt({ scope: targetKey, fetchedAtMs })
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setPresenceExpiredAt({ scope: targetKey, fetchedAtMs })
+    }, remainingMs)
+    return () => window.clearTimeout(timer)
+  }, [shouldProbe, rawShopCsStatus, fetchedAtMs, targetKey])
+
+  useEffect(() => {
+    if (!shouldProbe || typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      const current = entryStateRef.current
+      if (!current || current.scope !== targetKey || current.status !== 'ready') return
+      if (silentRefreshInFlightRef.current) return
+      if (Date.now() - current.fetchedAtMs < PRESALES_ENTRY_VISIBLE_REFRESH_MS) return
+      const seq = ++reqSeqRef.current
+      const reqScope = targetKey
+      silentRefreshInFlightRef.current = true
+      getPreSalesEntry({
+        ...(resolvedProductId != null ? { productId: resolvedProductId } : {}),
+        ...(merchantId != null ? { merchantId } : {}),
+      })
+        .then((res) => {
+          if (seq !== reqSeqRef.current) return
+          setPresenceExpiredAt(null)
+          setEntryState({ scope: reqScope, status: 'ready', entry: res, fetchedAtMs: Date.now() })
+        })
+        .catch(() => {
+          // Keep existing settled entry; original fetchedAtMs naturally hides stale presence after 3 min.
+        })
+        .finally(() => {
+          if (seq === reqSeqRef.current) {
+            silentRefreshInFlightRef.current = false
+          }
+        })
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [shouldProbe, merchantId, resolvedProductId, targetKey])
+
+  const isPresenceStale = Boolean(
+    fetchedAtMs !== null
+    && (
+      (presenceExpiredAt?.scope === targetKey && presenceExpiredAt.fetchedAtMs === fetchedAtMs)
+      || Date.now() - fetchedAtMs >= PRESALES_ENTRY_PRESENCE_FRESH_MS
+    ),
+  )
+  const shopCsStatus: BuyerShopCsStatus | null = rawShopCsStatus
+    ? (isPresenceStale && rawShopCsStatus.status !== 'unknown'
+        ? { status: 'unknown', presenceMode: rawShopCsStatus.presenceMode }
+        : rawShopCsStatus)
+    : null
 
   const openPreSales = useCallback(() => {
     if (!entry) return
@@ -209,6 +292,7 @@ export function usePreSalesEntry({
     available: Boolean(entry),
     aiEnabled: Boolean(entry?.aiEnabled),
     resolvedConvNo,
+    shopCsStatus,
     openPreSales,
     product,
   }

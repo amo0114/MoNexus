@@ -29,6 +29,7 @@ function Harness({
   containerRect = makeRect(0, 0, 400, 300),
   bubbleRects,
   onCommitReceipt,
+  onReceiptIgnored,
 }: {
   scopeKey: string | null
   enabled?: boolean
@@ -37,6 +38,7 @@ function Harness({
   containerRect?: DOMRect
   bubbleRects: Record<number, DOMRect>
   onCommitReceipt: (id: number) => Promise<MerchantReceiptCommitResult> | MerchantReceiptCommitResult
+  onReceiptIgnored?: (id: number) => void
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const { registerMessageElement } = useMerchantReadReceiptDwell({
@@ -46,6 +48,7 @@ function Harness({
     candidates,
     scrollContainerRef: scrollRef,
     onCommitReceipt,
+    onReceiptIgnored,
   })
 
   return (
@@ -543,5 +546,48 @@ describe('useMerchantReadReceiptDwell (Phase 1 PR 3)', () => {
     expect(onCommit).toHaveBeenCalledWith(77)
 
     plainWrapper.remove()
+  })
+
+  it('Multi-CS P1 (R2-P1-03): halts without looping on ignored outcome, invokes onReceiptIgnored once, and restarts a full 800ms dwell when scopeKey rotates to a new epoch', async () => {
+    const onCommit = vi.fn()
+      .mockResolvedValueOnce('ignored')
+      .mockResolvedValueOnce('ok')
+    const onIgnored = vi.fn()
+    const bubbleRects: Record<number, DOMRect> = { 88: makeRect(20, 80, 200, 40) }
+
+    const { rerender } = render(
+      <Harness
+        scopeKey="u1:m1:support:T-EPOCH:0:claim:7:1"
+        candidates={[{ id: 88, eligible: true }]}
+        bubbleRects={bubbleRects}
+        onCommitReceipt={onCommit}
+        onReceiptIgnored={onIgnored}
+      />,
+    )
+
+    await act(async () => { vi.advanceTimersByTime(820) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expect(onIgnored).toHaveBeenCalledTimes(1)
+    expect(onIgnored).toHaveBeenCalledWith(88)
+
+    // Must NOT loop-retry while scopeKey stays on the stale epoch
+    await act(async () => { vi.advanceTimersByTime(5000) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+
+    // Server refresh delivers a new publicReceiptEpoch -> scopeKey rotates -> full fresh 800ms dwell!
+    rerender(
+      <Harness
+        scopeKey="u1:m1:support:T-EPOCH:0:claim:7:2"
+        candidates={[{ id: 88, eligible: true }]}
+        bubbleRects={bubbleRects}
+        onCommitReceipt={onCommit}
+        onReceiptIgnored={onIgnored}
+      />,
+    )
+    await act(async () => { vi.advanceTimersByTime(750) })
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    await act(async () => { vi.advanceTimersByTime(80) })
+    expect(onCommit).toHaveBeenCalledTimes(2)
+    expect(onCommit).toHaveBeenLastCalledWith(88)
   })
 })
