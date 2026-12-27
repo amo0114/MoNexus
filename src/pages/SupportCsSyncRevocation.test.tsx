@@ -250,8 +250,9 @@ describe('P1-05 / E5 cs.sync live consumers & immediate revocation eviction', ()
       </MemoryRouter>,
     )
 
-    // Initial load shows open ticket message body in sheet.
-    expect(await screen.findByText('SENSITIVE-MERCHANT-THREAD-BODY')).toBeInTheDocument()
+    // Initial load shows open ticket message body in detail pane (and projects preview onto the left rail).
+    const detailPane = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(detailPane).findByText('SENSITIVE-MERCHANT-THREAD-BODY')).toBeInTheDocument()
 
     // Positive suspended shop cs.sync: shop suspended (owner unbanned) keeps canWrite=true & refreshes messages.
     const updatedAfterSuspended: MemberTicket = {
@@ -275,7 +276,7 @@ describe('P1-05 / E5 cs.sync live consumers & immediate revocation eviction', ()
     await act(async () => {
       getInvalidationScheduler().publishNow('cs.merchant')
     })
-    expect(await screen.findByText('SUSPENDED-MANUAL-FOLLOWUP')).toBeInTheDocument()
+    expect(await within(detailPane).findByText('SUSPENDED-MANUAL-FOLLOWUP')).toBeInTheDocument()
 
     // Revocation cs.sync (NO new bell notification): staff removed -> 403 immediately clears list & detail from DOM!
     const forbiddenErr = { response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '你不是任何店铺的成员' } } } }

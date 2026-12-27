@@ -5,13 +5,23 @@ import { getConfigRegistry } from '../api/registry'
 import { getOrderAttentionCount } from '../api/orders'
 import { getUnreadCount as fetchNotificationUnreadCount } from '../api/notifications'
 import { getSupportUnreadSummary } from '../api/support'
-import type { SupportUnreadSummary } from '../types/support'
+import { getMerchantUnreadSummary } from '../api/merchantSupport'
+import type { MerchantUnreadSummary, SupportUnreadSummary } from '../types/support'
+import { hasMerchantSupportEntry, merchantStatus } from '../auth/merchantAccess'
 import { registerIdentityScopedMetadataCleanup, useAuthStore } from './authStore'
 import { getAuthSessionScopeKey, readAccessTokenIdentity } from '../auth/sessionContext'
 import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning'
 export type PanelNavScope = 'admin' | 'merchant'
+
+export interface MerchantSupportSummaryScope {
+  sessionKey: string
+  merchantId: number | null
+  dutyTenureKey: string | null
+}
+
+export type MerchantSupportSummaryStatus = 'idle' | 'loading' | 'ready' | 'forbidden' | 'error'
 
 export interface PanelNavPendingFocus {
   scope: PanelNavScope
@@ -264,6 +274,25 @@ interface AppState {
   isSupportUnreadRefreshInFlight: (expectedSessionKey?: string | null) => boolean
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
+  /** Unified merchant workbench summary (nav badges + workbench auto-routing + cross-channel waiting-human banner). */
+  merchantSupportSummary: MerchantUnreadSummary | null
+  merchantSupportSummaryStatus: MerchantSupportSummaryStatus
+  merchantSupportSummaryScope: MerchantSupportSummaryScope | null
+  merchantSupportSummaryEpoch: number
+  /** Confirm authoritative `(sessionKey, merchantId, dutyTenureKey)` from `/merchant-support/self` and align summary state. */
+  confirmMerchantSupportScope: (scope: {
+    sessionKey: string
+    merchantId: number
+    dutyTenureKey: string | null
+  }) => Promise<void>
+  /** Invalidate in-flight merchant summary requests (and optionally purge cached counts immediately). */
+  invalidateMerchantSupportSummary: (opts?: { clearSummary?: boolean }) => void
+  /** Single-flight merchant summary refresh with same-dispatch dedupe and tenure-epoch protection (P1-05). */
+  refreshMerchantSupportSummary: (opts?: {
+    dispatchSeq?: number
+    force?: boolean
+    expectedScope?: { sessionKey: string; merchantId: number; dutyTenureKey: string | null }
+  }) => Promise<void>
 }
 
 let toastId = 0
@@ -295,6 +324,53 @@ const supportUnreadLastNonIncreasingSeq: Record<'all' | 'pre_sales' | 'after_sal
 let supportUnreadInFlightScope: string | null = null
 let supportUnreadInFlightSeq = 0
 let supportUnreadTrailingScope: string | null = null
+
+/** 商家接待台摘要协调器状态（P1-05：权威任职作用域 + 同事件 dispatchSeq 去重 + 代次防迟到 403）。 */
+let merchantSummaryAccessEpoch = 0
+let merchantSummaryRequestSeq = 0
+let merchantSummaryAppliedSeq = 0
+let merchantSummaryConfirmedScope: {
+  sessionKey: string
+  merchantId: number
+  dutyTenureKey: string | null
+  confirmedSeq: number
+} | null = null
+let merchantSummaryInFlight: {
+  epoch: number
+  sessionKey: string
+  seq: number
+  dispatchSeq: number
+  promise: Promise<void>
+} | null = null
+let merchantSummaryTrailing: {
+  epoch: number
+  sessionKey: string
+  dispatchSeq: number
+  force: boolean
+  expectedScope?: { sessionKey: string; merchantId: number; dutyTenureKey: string | null }
+} | null = null
+
+function buildMerchantEntrySignature(user: ReturnType<typeof useAuthStore.getState>['user']): string {
+  if (!user) return 'none'
+  return [
+    hasMerchantSupportEntry(user) ? '1' : '0',
+    user.role,
+    user.accountStatus ?? '',
+    merchantStatus(user) ?? '',
+    user.merchant?.id ?? '',
+    user.merchantStaff?.merchantId ?? '',
+  ].join(':')
+}
+
+function resetMerchantSummaryModuleState(): number {
+  merchantSummaryAccessEpoch += 1
+  merchantSummaryRequestSeq += 1
+  merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+  merchantSummaryConfirmedScope = null
+  merchantSummaryInFlight = null
+  merchantSummaryTrailing = null
+  return merchantSummaryAccessEpoch
+}
 
 function hasAnySupportUnreadDecrease(prev: SupportUnreadSummary, next: SupportUnreadSummary): boolean {
   return (
@@ -370,6 +446,7 @@ let previousAuthUserId = useAuthStore.getState().user?.id ?? null
 let previousAuthSessionId = getCurrentSessionId(useAuthStore.getState())
 let previousAuthEpoch = useAuthStore.getState().authEpoch
 let previousAuthSessionScopeKey = getAuthSessionScopeKey(useAuthStore.getState())
+let previousMerchantEntrySignature = buildMerchantEntrySignature(useAuthStore.getState().user)
 /** 补拉性质刷新的最小间隔：合并首次挂载时「登录初始化」与「stream ready」
     的双重触发；事件驱动（buyer.orders / 下单成功）永不节流。 */
 const ORDER_ATTENTION_IF_STALE_MIN_INTERVAL_MS = 1_000
@@ -427,6 +504,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
   notificationStreamState: 'disabled',
   supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
   supportUnreadRefreshSettledVersion: 0,
+  merchantSupportSummary: null,
+  merchantSupportSummaryStatus: 'idle',
+  merchantSupportSummaryScope: null,
+  merchantSupportSummaryEpoch: 0,
   setActiveTab: (tab) => set({ activeTab: tab }),
   setNotificationStreamState: (state) => set({ notificationStreamState: state }),
   setStoreQuery: (q) => set({ storeQuery: q }),
@@ -998,23 +1079,375 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
     }
   },
+
+  invalidateMerchantSupportSummary: (opts) => {
+    const clearSummary = opts?.clearSummary === true
+    merchantSummaryAccessEpoch += 1
+    merchantSummaryRequestSeq += 1
+    merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+    merchantSummaryInFlight = null
+    merchantSummaryTrailing = null
+    if (clearSummary) {
+      merchantSummaryConfirmedScope = null
+      set({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'idle',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryEpoch: merchantSummaryAccessEpoch,
+      })
+    } else {
+      set({ merchantSupportSummaryEpoch: merchantSummaryAccessEpoch })
+    }
+  },
+
+  confirmMerchantSupportScope: async (scope) => {
+    const authState = useAuthStore.getState()
+    if (!authState.user) return
+    const currentSessionKey = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
+    if (currentSessionKey !== scope.sessionKey) return
+
+    const nextTenure = scope.dutyTenureKey ?? null
+    const prevConfirmed = merchantSummaryConfirmedScope
+    const storeScope = get().merchantSupportSummaryScope
+    const storeStatus = get().merchantSupportSummaryStatus
+
+    const confirmedChanged = prevConfirmed !== null && (
+      prevConfirmed.sessionKey !== scope.sessionKey
+      || prevConfirmed.merchantId !== scope.merchantId
+      || (nextTenure !== null && prevConfirmed.dutyTenureKey !== null && prevConfirmed.dutyTenureKey !== nextTenure)
+    )
+    const cachedMismatched = storeScope !== null && (
+      storeScope.sessionKey !== scope.sessionKey
+      || (storeScope.merchantId !== null && storeScope.merchantId !== scope.merchantId)
+      || (nextTenure !== null && storeScope.dutyTenureKey !== null && storeScope.dutyTenureKey !== nextTenure)
+    )
+
+    if (confirmedChanged || cachedMismatched || storeStatus === 'forbidden') {
+      merchantSummaryAccessEpoch += 1
+      merchantSummaryRequestSeq += 1
+      merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+      merchantSummaryInFlight = null
+      merchantSummaryTrailing = null
+      merchantSummaryConfirmedScope = {
+        sessionKey: scope.sessionKey,
+        merchantId: scope.merchantId,
+        dutyTenureKey: nextTenure,
+        confirmedSeq: merchantSummaryRequestSeq,
+      }
+      set({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'loading',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryEpoch: merchantSummaryAccessEpoch,
+      })
+      await get().refreshMerchantSupportSummary({
+        force: true,
+        expectedScope: {
+          sessionKey: scope.sessionKey,
+          merchantId: scope.merchantId,
+          dutyTenureKey: nextTenure,
+        },
+      })
+      return
+    }
+
+    const confirmedSeq = ++merchantSummaryRequestSeq
+    merchantSummaryConfirmedScope = {
+      sessionKey: scope.sessionKey,
+      merchantId: scope.merchantId,
+      dutyTenureKey: nextTenure,
+      confirmedSeq,
+    }
+
+    if (
+      storeStatus === 'ready'
+      && storeScope?.sessionKey === scope.sessionKey
+      && (storeScope.merchantId === null || storeScope.merchantId === scope.merchantId)
+      && (nextTenure === null || storeScope.dutyTenureKey === null || storeScope.dutyTenureKey === nextTenure)
+    ) {
+      if (storeScope.merchantId !== scope.merchantId || storeScope.dutyTenureKey !== nextTenure) {
+        const currentSummary = get().merchantSupportSummary
+        set({
+          merchantSupportSummaryScope: {
+            sessionKey: scope.sessionKey,
+            merchantId: scope.merchantId,
+            dutyTenureKey: nextTenure,
+          },
+          merchantSupportSummary: currentSummary
+            ? {
+                ...currentSummary,
+                merchantId: scope.merchantId,
+                ...(nextTenure !== null ? { dutyTenureKey: nextTenure } : {}),
+              }
+            : null,
+        })
+      }
+      return
+    }
+
+    if (
+      merchantSummaryInFlight
+      && merchantSummaryInFlight.epoch === merchantSummaryAccessEpoch
+      && merchantSummaryInFlight.sessionKey === scope.sessionKey
+    ) {
+      await merchantSummaryInFlight.promise
+      return
+    }
+
+    await get().refreshMerchantSupportSummary({
+      expectedScope: {
+        sessionKey: scope.sessionKey,
+        merchantId: scope.merchantId,
+        dutyTenureKey: nextTenure,
+      },
+    })
+  },
+
+  refreshMerchantSupportSummary: async (opts) => {
+    const authState = useAuthStore.getState()
+    if (!authState.user || (!hasMerchantSupportEntry(authState.user) && !opts?.expectedScope)) {
+      const nextEpoch = resetMerchantSummaryModuleState()
+      set({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'idle',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryEpoch: nextEpoch,
+      })
+      return
+    }
+
+    const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
+    if (opts?.expectedScope && opts.expectedScope.sessionKey !== scope) return
+
+    const force = opts?.force === true
+    const dispatchSeq = opts?.dispatchSeq ?? 0
+    const currentEpoch = merchantSummaryAccessEpoch
+
+    if (
+      merchantSummaryInFlight
+      && merchantSummaryInFlight.epoch === currentEpoch
+      && merchantSummaryInFlight.sessionKey === scope
+    ) {
+      if (force || (dispatchSeq > 0 && dispatchSeq > merchantSummaryInFlight.dispatchSeq)) {
+        const prevTrailing = merchantSummaryTrailing
+        const nextDispatchSeq = Math.max(
+          dispatchSeq,
+          prevTrailing && prevTrailing.epoch === currentEpoch && prevTrailing.sessionKey === scope
+            ? prevTrailing.dispatchSeq
+            : 0,
+        )
+        merchantSummaryTrailing = {
+          epoch: currentEpoch,
+          sessionKey: scope,
+          dispatchSeq: nextDispatchSeq,
+          force: force || Boolean(prevTrailing?.force),
+          expectedScope: opts?.expectedScope ?? prevTrailing?.expectedScope,
+        }
+      }
+      await merchantSummaryInFlight.promise
+      return
+    }
+
+    const seq = ++merchantSummaryRequestSeq
+    const userId = authState.user.id
+    if (get().merchantSupportSummaryStatus === 'idle') {
+      set({ merchantSupportSummaryStatus: 'loading', merchantSupportSummaryEpoch: currentEpoch })
+    }
+
+    let skipTrailingForAuthFailure = false
+    let mismatchNeedsRefresh = false
+
+    const inFlightPromise = (async () => {
+      try {
+        const raw = await getMerchantUnreadSummary()
+        const latestAuth = useAuthStore.getState()
+        const latestScope = latestAuth.user
+          ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+          : null
+        if (
+          currentEpoch !== merchantSummaryAccessEpoch
+          || seq < merchantSummaryAppliedSeq
+          || latestAuth.user?.id !== userId
+          || latestScope !== scope
+        ) {
+          return
+        }
+
+        const serverMerchantId = typeof raw.merchantId === 'number' ? raw.merchantId : null
+        const serverTenureKey = typeof raw.dutyTenureKey === 'string' && raw.dutyTenureKey.length > 0
+          ? raw.dutyTenureKey
+          : null
+        const confirmed = merchantSummaryConfirmedScope && merchantSummaryConfirmedScope.sessionKey === scope
+          ? merchantSummaryConfirmedScope
+          : null
+
+        if (confirmed && seq < confirmed.confirmedSeq) {
+          const shopMismatch = serverMerchantId !== null && serverMerchantId !== confirmed.merchantId
+          const tenureMismatch = serverTenureKey !== null
+            && confirmed.dutyTenureKey !== null
+            && serverTenureKey !== confirmed.dutyTenureKey
+          if (shopMismatch || tenureMismatch) {
+            mismatchNeedsRefresh = true
+            return
+          }
+        }
+
+        const effectiveMerchantId = serverMerchantId ?? confirmed?.merchantId ?? opts?.expectedScope?.merchantId ?? null
+        const effectiveTenureKey = serverTenureKey ?? confirmed?.dutyTenureKey ?? opts?.expectedScope?.dutyTenureKey ?? null
+
+        if (serverMerchantId !== null && serverTenureKey !== null) {
+          if (
+            !confirmed
+            || (seq > confirmed.confirmedSeq
+              && (confirmed.merchantId !== serverMerchantId || confirmed.dutyTenureKey !== serverTenureKey))
+          ) {
+            merchantSummaryConfirmedScope = {
+              sessionKey: scope,
+              merchantId: serverMerchantId,
+              dutyTenureKey: serverTenureKey,
+              confirmedSeq: seq,
+            }
+          }
+        }
+
+        const preSalesUnread = Math.max(0, raw.preSalesUnread ?? 0)
+        const afterSalesUnread = Math.max(0, raw.afterSalesUnread ?? 0)
+        const totalUnread = Math.max(0, raw.totalUnread ?? (preSalesUnread + afterSalesUnread))
+        const preSalesWaitingHuman = Math.max(0, raw.preSalesWaitingHuman ?? 0)
+        const afterSalesWaitingHuman = Math.max(0, raw.afterSalesWaitingHuman ?? 0)
+        const totalWaitingHuman = Math.max(
+          0,
+          raw.totalWaitingHuman ?? (preSalesWaitingHuman + afterSalesWaitingHuman),
+        )
+
+        merchantSummaryAppliedSeq = seq
+        set({
+          merchantSupportSummary: {
+            ...(effectiveMerchantId !== null ? { merchantId: effectiveMerchantId } : {}),
+            ...(effectiveTenureKey !== null ? { dutyTenureKey: effectiveTenureKey } : {}),
+            preSalesUnread,
+            afterSalesUnread,
+            totalUnread,
+            preSalesWaitingHuman,
+            afterSalesWaitingHuman,
+            totalWaitingHuman,
+          },
+          merchantSupportSummaryStatus: 'ready',
+          merchantSupportSummaryScope: {
+            sessionKey: scope,
+            merchantId: effectiveMerchantId,
+            dutyTenureKey: effectiveTenureKey,
+          },
+          merchantSupportSummaryEpoch: currentEpoch,
+        })
+      } catch (err) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (status === 401 || isAuthRefreshUncertainError(err)) {
+          skipTrailingForAuthFailure = true
+        }
+        const latestAuth = useAuthStore.getState()
+        const latestScope = latestAuth.user
+          ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+          : null
+        if (
+          currentEpoch !== merchantSummaryAccessEpoch
+          || seq < merchantSummaryAppliedSeq
+          || latestAuth.user?.id !== userId
+          || latestScope !== scope
+        ) {
+          return
+        }
+        if (status === 401 || status === 403 || status === 404) {
+          const confirmed = merchantSummaryConfirmedScope && merchantSummaryConfirmedScope.sessionKey === scope
+            ? merchantSummaryConfirmedScope
+            : null
+          if (status !== 401 && confirmed && seq < confirmed.confirmedSeq) {
+            // Stale 403/404 started before `/self` confirmed live membership (e.g. re-hire race):
+            // never clobber the newly confirmed scope; re-fetch under the confirmed tenure instead.
+            mismatchNeedsRefresh = true
+            return
+          }
+          merchantSummaryAppliedSeq = seq
+          set({
+            merchantSupportSummary: null,
+            merchantSupportSummaryStatus: 'forbidden',
+            merchantSupportSummaryScope: null,
+            merchantSupportSummaryEpoch: currentEpoch,
+          })
+        } else if (get().merchantSupportSummaryStatus !== 'ready') {
+          set({
+            merchantSupportSummaryStatus: 'error',
+            merchantSupportSummaryEpoch: currentEpoch,
+          })
+        }
+      } finally {
+        if (merchantSummaryInFlight?.seq === seq) {
+          merchantSummaryInFlight = null
+        }
+        const trailing = merchantSummaryTrailing
+        const shouldRunTrailing = !skipTrailingForAuthFailure && (
+          mismatchNeedsRefresh
+          || (trailing !== null && trailing.epoch === currentEpoch && trailing.sessionKey === scope)
+        )
+        if (trailing && trailing.epoch === currentEpoch && trailing.sessionKey === scope) {
+          merchantSummaryTrailing = null
+        }
+        if (shouldRunTrailing && currentEpoch === merchantSummaryAccessEpoch) {
+          const latestAuth = useAuthStore.getState()
+          const latestScope = latestAuth.user
+            ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+            : null
+          if (latestScope === scope) {
+            void get().refreshMerchantSupportSummary({
+              dispatchSeq: trailing?.dispatchSeq,
+              force: mismatchNeedsRefresh ? true : trailing?.force,
+              expectedScope: trailing?.expectedScope ?? opts?.expectedScope,
+            })
+          }
+        }
+      }
+    })()
+
+    merchantSummaryInFlight = {
+      epoch: currentEpoch,
+      sessionKey: scope,
+      seq,
+      dispatchSeq,
+      promise: inFlightPromise,
+    }
+    await inFlightPromise
+  },
 }))
 
 useAuthStore.subscribe((authState) => {
   const nextAuthUserId = authState.user?.id ?? null
   const nextAuthSessionId = getCurrentSessionId(authState)
   const nextAuthSessionScopeKey = getAuthSessionScopeKey(authState)
+  const nextMerchantEntrySignature = buildMerchantEntrySignature(authState.user)
   const sameIdentity = previousAuthEpoch === authState.authEpoch
     && previousAuthUserId === nextAuthUserId
     && previousAuthSessionId === nextAuthSessionId
     && previousAuthSessionScopeKey === nextAuthSessionScopeKey
 
-  if (sameIdentity) return
+  if (sameIdentity) {
+    if (previousMerchantEntrySignature !== nextMerchantEntrySignature) {
+      previousMerchantEntrySignature = nextMerchantEntrySignature
+      const nextEpoch = resetMerchantSummaryModuleState()
+      useAppStore.setState({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'idle',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryEpoch: nextEpoch,
+      })
+    }
+    return
+  }
 
   previousAuthUserId = nextAuthUserId
   previousAuthSessionId = nextAuthSessionId
   previousAuthEpoch = authState.authEpoch
   previousAuthSessionScopeKey = nextAuthSessionScopeKey
+  previousMerchantEntrySignature = nextMerchantEntrySignature
   orderAttentionRequestSeq++
   orderAttentionTrailing = false
   orderAttentionLastFetchAt = 0
@@ -1027,6 +1460,7 @@ useAuthStore.subscribe((authState) => {
   supportUnreadInFlightScope = null
   supportUnreadInFlightSeq = 0
   supportUnreadTrailingScope = null
+  const nextMerchantSummaryEpoch = resetMerchantSummaryModuleState()
   useAppStore.setState((state) => ({
     orderAttentionCount: authState.user ? -1 : 0,
     notificationUnreadCount: 0,
@@ -1034,6 +1468,10 @@ useAuthStore.subscribe((authState) => {
     notificationStreamState: 'disabled',
     supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
     supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+    merchantSupportSummary: null,
+    merchantSupportSummaryStatus: 'idle',
+    merchantSupportSummaryScope: null,
+    merchantSupportSummaryEpoch: nextMerchantSummaryEpoch,
     pointsHistoryOpen: authState.user ? state.pointsHistoryOpen : false,
     checkinModalOpen: false,
     activeNavbarPopover: null,
@@ -1076,10 +1514,15 @@ registerIdentityScopedMetadataCleanup(() => {
   supportUnreadInFlightScope = null
   supportUnreadInFlightSeq = 0
   supportUnreadTrailingScope = null
+  const nextMerchantSummaryEpoch = resetMerchantSummaryModuleState()
   useAppStore.setState((state) => ({
     registry: null,
     registryStatus: 'idle',
     supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
     supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+    merchantSupportSummary: null,
+    merchantSupportSummaryStatus: 'idle',
+    merchantSupportSummaryScope: null,
+    merchantSupportSummaryEpoch: nextMerchantSummaryEpoch,
   }))
 })

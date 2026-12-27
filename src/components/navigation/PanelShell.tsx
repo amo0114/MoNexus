@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { PanelDesktopBreakpoint } from './PanelNav'
+import type { PanelDesktopBreakpoint, PanelNavPresentation } from './PanelNav'
 
 export interface PanelShellProps {
   /** Navigation element (typically PanelNav or a domain wrapper such as AdminNav / MerchantNav). */
@@ -10,6 +10,8 @@ export interface PanelShellProps {
   banner?: ReactNode
   /** Breakpoint at which layout switches from vertical stack to horizontal sidebar + content. */
   desktopBreakpoint?: PanelDesktopBreakpoint
+  /** When 'drawer', keeps a vertical full-height column layout across all viewports. */
+  navPresentation?: PanelNavPresentation
   /** Optional extra class names on the outer layout container. */
   className?: string
   /** Optional class names on the content column container. */
@@ -27,11 +29,15 @@ export default function PanelShell({
   children,
   banner,
   desktopBreakpoint = 'lg',
+  navPresentation = 'sidebar',
   className,
   contentClassName = 'flex-1 min-w-0',
 }: PanelShellProps) {
+  const baseLayout = navPresentation === 'drawer'
+    ? 'flex flex-col gap-2 w-full flex-1 min-h-0'
+    : SHELL_LAYOUT_CLASS[desktopBreakpoint]
   return (
-    <div className={className ? `${className} ${SHELL_LAYOUT_CLASS[desktopBreakpoint]}` : SHELL_LAYOUT_CLASS[desktopBreakpoint]}>
+    <div className={className ? `${className} ${baseLayout}` : baseLayout}>
       {nav}
       <div className={contentClassName}>
         {banner}

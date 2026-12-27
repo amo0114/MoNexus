@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SupportWorkspaceLayout from '../components/support/SupportWorkspaceLayout'
@@ -708,7 +708,8 @@ describe('Desktop multi-column SupportWorkspaceLayout (Phase 2 PR 6)', () => {
     act(() => {
       getInvalidationScheduler().publishNow('cs.buyer')
     })
-    expect(await screen.findByText('抽屉遮挡期间新消息 #13')).toBeInTheDocument()
+    expect(await within(screen.getByTestId('presales-chat-panel')).findByText('抽屉遮挡期间新消息 #13')).toBeInTheDocument()
+    expect(await within(screen.getByTestId('support-im-list')).findByText('抽屉遮挡期间新消息 #13')).toBeInTheDocument()
     expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
 
     // Close drawer -> modalDepth drops to 0 -> /read advances to #13 cleanly!

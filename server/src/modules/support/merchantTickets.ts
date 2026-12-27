@@ -1,4 +1,8 @@
 import { Prisma } from '@prisma/client'
+import {
+  loadSupportMerchantListSummariesBatch,
+  type MerchantSupportLastMessagePreview,
+} from '../../lib/conversationListSummaries.js'
 import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
 import {
   canForceTakeover,
@@ -123,7 +127,13 @@ export function afterSalesDiscoverableWhere(
   return { AND: [base, { OR: staffBranches }] }
 }
 
-function serializeItem(t: Row, now = new Date(), unreadCount?: number, viewerAccess?: ViewerAccess) {
+function serializeItem(
+  t: Row,
+  now = new Date(),
+  unreadCount?: number,
+  viewerAccess?: ViewerAccess,
+  lastMessage?: MerchantSupportLastMessagePreview | null,
+) {
   return {
     ticketNo: t.ticketNo,
     category: t.category,
@@ -147,6 +157,7 @@ function serializeItem(t: Row, now = new Date(), unreadCount?: number, viewerAcc
     closedAt: t.closedAt,
     ...(unreadCount !== undefined ? { unreadCount } : {}),
     ...(viewerAccess !== undefined ? { viewerAccess } : {}),
+    ...(lastMessage !== undefined ? { lastMessage } : {}),
   }
 }
 
@@ -188,11 +199,24 @@ export async function listForMember(member: MerchantMember, query: z.infer<typeo
       tx.supportTicket.count({ where }),
       readDbClockTimestamp(tx),
     ])
-    const unreadMap = await countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', items.map((t) => t.id))
+    const itemIds = items.map((t) => t.id)
+    const [unreadMap, summaryMap] = await Promise.all([
+      countSupportUnreadByTicketIds(tx, actor.userId, 'merchant', itemIds),
+      loadSupportMerchantListSummariesBatch(tx, {
+        ticketIds: itemIds,
+        actor,
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      }),
+    ])
     return {
       items: items.map((t) => {
         const access = evaluateAfterSalesAccess(actor, t, { sharedReadEnabled: csConfig.staffSharedReadEnabled })
-        return serializeItem(t, dbNow, unreadMap.get(t.id) ?? 0, access.viewerAccess)
+        const summary = summaryMap.get(t.id)
+        const lastMessage =
+          access.viewerAccess.canReadFullText && summary?.authorized
+            ? summary.lastMessage
+            : null
+        return serializeItem(t, dbNow, unreadMap.get(t.id) ?? 0, access.viewerAccess, lastMessage)
       }),
       total,
       page,

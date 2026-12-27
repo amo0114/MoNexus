@@ -23,6 +23,24 @@ export type SupportLastMessagePreview = {
   createdAt: Date
 }
 
+export type MerchantSupportLastMessagePreview = {
+  id: number
+  kind: 'message' | 'event'
+  visibility: 'public' | 'merchant_internal'
+  author: 'buyer' | 'merchant' | 'platform' | 'system'
+  senderType: 'human' | 'ai' | 'system'
+  preview: string
+  hasAttachments: boolean
+  createdAt: Date
+}
+
+export type MerchantPreSalesLastMessagePreview = PreSalesLastMessagePreview
+
+export type MerchantAuthorizedListSummary<TMessage> = {
+  authorized: boolean
+  lastMessage: TMessage | null
+}
+
 export type ConversationListSummary<TMessage> = {
   lastMessage: TMessage | null
   readByCounterparty: boolean | null
@@ -399,6 +417,316 @@ export async function loadSupportRequesterListSummariesBatch(
         entry.readByCounterparty = true
       }
     }
+  }
+
+  return result
+}
+
+export type MerchantSummaryActor = {
+  userId: number
+  merchantId: number
+  memberRole: 'owner' | 'staff'
+  staffId: number | null
+}
+
+type RawMerchantSupportLatestRow = {
+  ticketId: number
+  requesterUserId: number
+  id: number | null
+  kind: string | null
+  visibility: string | null
+  authorRole: string | null
+  authorUserId: number | null
+  senderType: string | null
+  body: string | null
+  createdAt: Date | null
+  hasAttachments: boolean | null
+}
+
+/**
+ * Single-statement MVCC-consistent merchant after-sales latest-message query (`P0-01`).
+ * Evaluates exact `canReadFullText` authorization predicates on `SupportTicket` in the
+ * SAME PostgreSQL statement snapshot as the `LEFT JOIN LATERAL` latest message read,
+ * eliminating any takeover/release/reassignment TOCTOU window under `READ COMMITTED`.
+ */
+export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
+  ids: number[]
+  actor: MerchantSummaryActor
+  sharedReadEnabled: boolean
+}): Prisma.Sql {
+  const isOwnerOrShared = input.actor.memberRole === 'owner' || input.sharedReadEnabled
+  const authPredicate = isOwnerOrShared
+    ? Prisma.sql`TRUE`
+    : input.actor.staffId !== null
+      ? Prisma.sql`(
+          (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${input.actor.userId})
+          OR (t."assigneeUserId" = ${input.actor.userId} AND t."assigneeStaffId" = ${input.actor.staffId})
+          OR (t."status" IN ('resolved', 'closed') AND t."lastHandledByUserId" = ${input.actor.userId} AND t."lastHandledStaffId" = ${input.actor.staffId})
+        )`
+      : Prisma.sql`(t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${input.actor.userId})`
+
+  return Prisma.sql`
+    SELECT
+      t."id" AS "ticketId",
+      t."requesterUserId" AS "requesterUserId",
+      m."id" AS "id",
+      m."kind" AS "kind",
+      m."visibility" AS "visibility",
+      m."authorRole" AS "authorRole",
+      m."authorUserId" AS "authorUserId",
+      m."senderType" AS "senderType",
+      m."body" AS "body",
+      (m."createdAt" AT TIME ZONE 'UTC') AS "createdAt",
+      CASE
+        WHEN m."id" IS NULL THEN NULL
+        ELSE EXISTS (SELECT 1 FROM "SupportTicketAttachment" a WHERE a."messageId" = m."id")
+      END AS "hasAttachments"
+    FROM unnest(${input.ids}::int[]) AS req("ticketId")
+    INNER JOIN "SupportTicket" t
+      ON t."id" = req."ticketId"
+      AND t."merchantId" = ${input.actor.merchantId}
+      AND t."channel" = 'merchant'
+      AND t."requesterUserId" <> ${input.actor.userId}
+      AND ${authPredicate}
+    LEFT JOIN LATERAL (
+      SELECT
+        sm."id",
+        sm."kind",
+        sm."visibility",
+        sm."authorRole",
+        sm."authorUserId",
+        sm."senderType",
+        sm."body",
+        sm."createdAt"
+      FROM "SupportTicketMessage" sm
+      WHERE sm."ticketId" = t."id"
+        AND sm."visibility" IN ('public', 'merchant_internal')
+      ORDER BY sm."id" DESC
+      LIMIT 1
+    ) m ON TRUE
+  `
+}
+
+/**
+ * Batch-load latest merchant-visible message previews strictly for rows where the actor
+ * holds live `canReadFullText` in the exact same SQL MVCC snapshot (zero N+1, zero TOCTOU).
+ */
+export async function loadSupportMerchantListSummariesBatch(
+  db: ReadDb,
+  input: {
+    ticketIds: readonly number[]
+    actor: MerchantSummaryActor
+    sharedReadEnabled: boolean
+  },
+): Promise<Map<number, MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview>>> {
+  const result = new Map<number, MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview>>()
+  const ids: number[] = []
+  for (const id of input.ticketIds) {
+    if (Number.isSafeInteger(id) && id > 0 && !result.has(id)) {
+      ids.push(id)
+      result.set(id, { authorized: false, lastMessage: null })
+    }
+  }
+  if (ids.length === 0) return result
+
+  const rows = await db.$queryRaw<RawMerchantSupportLatestRow[]>(
+    buildSupportMerchantAuthorizedLatestMessagesQuery({
+      ids,
+      actor: input.actor,
+      sharedReadEnabled: input.sharedReadEnabled,
+    }),
+  )
+
+  for (const row of rows) {
+    const ticketId = Number(row.ticketId)
+    if (row.id === null || row.createdAt === null) {
+      result.set(ticketId, { authorized: true, lastMessage: null })
+      continue
+    }
+    const kind: MerchantSupportLastMessagePreview['kind'] = row.kind === 'event' ? 'event' : 'message'
+    const visibility: MerchantSupportLastMessagePreview['visibility'] =
+      row.visibility === 'merchant_internal' ? 'merchant_internal' : 'public'
+    const author: MerchantSupportLastMessagePreview['author'] =
+      row.authorUserId === Number(row.requesterUserId)
+        ? 'buyer'
+        : row.authorRole === 'admin'
+          ? 'platform'
+          : row.authorRole === 'system'
+            ? 'system'
+            : 'merchant'
+    const senderType: MerchantSupportLastMessagePreview['senderType'] =
+      row.senderType === 'ai'
+        ? 'ai'
+        : row.senderType === 'system'
+          ? 'system'
+          : 'human'
+    const hasAttachments = Boolean(row.hasAttachments)
+    const createdAt = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt)
+    const rawPreview = formatSupportPreview(kind, row.body ?? '', hasAttachments)
+    const preview =
+      visibility === 'merchant_internal'
+        ? normalizePreviewText(rawPreview ? `[店内备注] ${rawPreview}` : '[店内备注]')
+        : rawPreview
+
+    result.set(ticketId, {
+      authorized: true,
+      lastMessage: {
+        id: Number(row.id),
+        kind,
+        visibility,
+        author,
+        senderType,
+        preview,
+        hasAttachments,
+        createdAt,
+      },
+    })
+  }
+
+  return result
+}
+
+type RawMerchantPreSalesLatestRow = {
+  conversationId: number
+  id: number | null
+  kind: string | null
+  authorRole: string | null
+  senderType: string | null
+  body: string | null
+  createdAt: Date | null
+  contextProductName: string | null
+}
+
+/**
+ * Single-statement MVCC-consistent merchant pre-sales latest-message query (`P0-01`).
+ * Evaluates exact `canReadFullText` authorization predicates on `PreSalesConversation`
+ * (including `logicallyClosedGroupIds`) in the SAME PostgreSQL statement snapshot as
+ * the `LEFT JOIN LATERAL` latest message read.
+ */
+export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
+  ids: number[]
+  actor: MerchantSummaryActor
+  sharedReadEnabled: boolean
+  logicallyClosedGroupIds: readonly number[]
+}): Prisma.Sql {
+  const isOwnerOrShared = input.actor.memberRole === 'owner' || input.sharedReadEnabled
+  const terminalClause =
+    input.logicallyClosedGroupIds.length > 0
+      ? Prisma.sql`(c."status" = 'closed' OR c."servicePeriodGroupId" = ANY(${[...input.logicallyClosedGroupIds]}::int[]))`
+      : Prisma.sql`c."status" = 'closed'`
+  const authPredicate = isOwnerOrShared
+    ? Prisma.sql`TRUE`
+    : input.actor.staffId !== null
+      ? Prisma.sql`(
+          (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${input.actor.userId})
+          OR (${terminalClause} AND c."lastHandledByUserId" = ${input.actor.userId} AND c."lastHandledStaffId" = ${input.actor.staffId})
+        )`
+      : Prisma.sql`(c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${input.actor.userId})`
+
+  return Prisma.sql`
+    SELECT
+      c."id" AS "conversationId",
+      m."id" AS "id",
+      m."kind" AS "kind",
+      m."authorRole" AS "authorRole",
+      m."senderType" AS "senderType",
+      m."body" AS "body",
+      m."createdAt" AS "createdAt",
+      p."name" AS "contextProductName"
+    FROM unnest(${input.ids}::int[]) AS req("conversationId")
+    INNER JOIN "PreSalesConversation" c
+      ON c."id" = req."conversationId"
+      AND c."merchantId" = ${input.actor.merchantId}
+      AND c."buyerUserId" <> ${input.actor.userId}
+      AND ${authPredicate}
+    LEFT JOIN LATERAL (
+      SELECT
+        pm."id",
+        pm."kind",
+        pm."authorRole",
+        pm."senderType",
+        pm."body",
+        pm."createdAt",
+        pm."contextProductIdSnapshot"
+      FROM "PreSalesMessage" pm
+      WHERE pm."conversationId" = c."id"
+      ORDER BY pm."id" DESC
+      LIMIT 1
+    ) m ON TRUE
+    LEFT JOIN "Product" p ON p."id" = m."contextProductIdSnapshot"
+  `
+}
+
+/**
+ * Batch-load latest pre-sales message previews strictly for rows where the actor holds
+ * live `canReadFullText` in the exact same SQL MVCC snapshot (zero N+1, zero TOCTOU).
+ */
+export async function loadPreSalesMerchantListSummariesBatch(
+  db: ReadDb,
+  input: {
+    conversationIds: readonly number[]
+    actor: MerchantSummaryActor
+    sharedReadEnabled: boolean
+    logicallyClosedGroupIds: readonly number[]
+  },
+): Promise<Map<number, MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview>>> {
+  const result = new Map<number, MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview>>()
+  const ids: number[] = []
+  for (const id of input.conversationIds) {
+    if (Number.isSafeInteger(id) && id > 0 && !result.has(id)) {
+      ids.push(id)
+      result.set(id, { authorized: false, lastMessage: null })
+    }
+  }
+  if (ids.length === 0) return result
+
+  const rows = await db.$queryRaw<RawMerchantPreSalesLatestRow[]>(
+    buildPreSalesMerchantAuthorizedLatestMessagesQuery({
+      ids,
+      actor: input.actor,
+      sharedReadEnabled: input.sharedReadEnabled,
+      logicallyClosedGroupIds: input.logicallyClosedGroupIds,
+    }),
+  )
+
+  for (const row of rows) {
+    const conversationId = Number(row.conversationId)
+    if (row.id === null || row.createdAt === null) {
+      result.set(conversationId, { authorized: true, lastMessage: null })
+      continue
+    }
+    const kind: MerchantPreSalesLastMessagePreview['kind'] =
+      row.kind === 'product_card'
+        ? 'product_card'
+        : row.kind === 'event'
+          ? 'event'
+          : 'message'
+    const author: MerchantPreSalesLastMessagePreview['author'] =
+      row.authorRole === 'buyer'
+        ? 'buyer'
+        : row.authorRole === 'merchant'
+          ? 'merchant'
+          : 'system'
+    const senderType: MerchantPreSalesLastMessagePreview['senderType'] =
+      row.senderType === 'ai'
+        ? 'ai'
+        : row.senderType === 'system'
+          ? 'system'
+          : 'human'
+    const createdAt = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt)
+
+    result.set(conversationId, {
+      authorized: true,
+      lastMessage: {
+        id: Number(row.id),
+        kind,
+        author,
+        senderType,
+        preview: formatPreSalesPreview(kind, row.body ?? '', row.contextProductName),
+        hasAttachments: false,
+        createdAt,
+      },
+    })
   }
 
   return result

@@ -37,7 +37,8 @@ import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
 import ImConversationRow from './ImConversationRow'
 import InboxFilterSheet from './InboxFilterSheet'
-import { matchesWorkspaceRoutePath, useSupportWorkspace } from './SupportWorkspaceContext'
+import { matchesWorkspaceRoutePath, normalizeWorkspaceRouteKey, useSupportWorkspace } from './SupportWorkspaceContext'
+import { applyThreadPreviewOverlay } from './threadPreviewOverlay'
 import {
   formatUnreadBadge,
   getUnifiedInboxStatusPrefix,
@@ -112,6 +113,8 @@ interface ScopedInboxState {
   snapshotUnreadToken: number
   snapshotCommitVersion: number
   snapshotRefreshEpoch: number
+  /** Shared workspace sync sequence captured before fetching page 1 of this snapshot (P1-03). */
+  snapshotStartSeq: number
   /** True when a later page or external summary commit exceeded page 1's unread count (top-of-list arrival missed by page 1, R14-02 / R17-01). */
   snapshotHasUnfetchedTopArrival?: boolean
 }
@@ -226,6 +229,9 @@ export default function SupportInboxPanel({
     isRoutePathRevoked: isWorkspaceRoutePathRevoked,
     notifyInboxAccessRevoked: workspaceNotifyInboxAccessRevoked,
     notifyInboxRecovered: workspaceNotifyInboxRecovered,
+    allocateSyncSeq,
+    notifyActiveRowObserved,
+    previewOverlays,
   } = useSupportWorkspace()
   const reportInboxAccessRevoked = onInboxAccessRevoked ?? workspaceNotifyInboxAccessRevoked
   const reportInboxRecovered = onInboxRecovered ?? workspaceNotifyInboxRecovered
@@ -1302,12 +1308,14 @@ export default function SupportInboxPanel({
         // snapshot was already invalidated by a newer unread summary (e.g. switching to unreadOnly
         // while the last unread item was read elsewhere and summary dropped 1 -> 0).
         let fgFirstPage: UnifiedInboxResponse | null = null
+        let fgSnapshotStartSeq = 0
         for (let fgAttempt = 0; fgAttempt <= MAX_STALE_FG_RETRIES; fgAttempt += 1) {
           if (fgAttempt > 0) {
             startCommitVersion = getSupportUnreadCommitVersion()
             startStoreSummary = useAppStore.getState().supportUnreadSummary
           }
           batchStartUnreadToken = beginSupportUnreadRequest()
+          fgSnapshotStartSeq = allocateSyncSeq()
           pageStartUnreadToken = 0
           unreadToken = batchStartUnreadToken
           batchStartSummary = null
@@ -1364,6 +1372,7 @@ export default function SupportInboxPanel({
           snapshotUnreadToken: unreadToken,
           snapshotCommitVersion: getSupportUnreadCommitVersion(),
           snapshotRefreshEpoch: refreshEpochRef.current,
+          snapshotStartSeq: fgSnapshotStartSeq,
           snapshotHasUnfetchedTopArrival: fgHasUnfetchedTopArrival,
         }
         inboxStateRef.current = nextInboxState
@@ -1376,6 +1385,7 @@ export default function SupportInboxPanel({
       }
 
       batchStartUnreadToken = beginSupportUnreadRequest()
+      const bgSnapshotStartSeq = allocateSyncSeq()
       pageStartUnreadToken = 0
       unreadToken = batchStartUnreadToken
 
@@ -1657,6 +1667,7 @@ export default function SupportInboxPanel({
         snapshotUnreadToken: unreadToken,
         snapshotCommitVersion: getSupportUnreadCommitVersion(),
         snapshotRefreshEpoch: refreshEpochRef.current,
+        snapshotStartSeq: bgSnapshotStartSeq,
         snapshotHasUnfetchedTopArrival: hasUnfetchedTopArrival,
       }
       inboxStateRef.current = nextInboxState
@@ -1675,7 +1686,7 @@ export default function SupportInboxPanel({
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'), httpStatus)
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看我的咨询列表'), httpStatus)
         return
       }
       if (!background) {
@@ -1711,6 +1722,7 @@ export default function SupportInboxPanel({
     hasSupportUnreadNonIncreasingSince,
     isSupportUnreadRefreshInFlight,
     isSupportUnreadRequestStale,
+    allocateSyncSeq,
     reportInboxRecovered,
     recordObservedPeakForSnapshot,
     recordUnresolvedManualIntent,
@@ -1926,6 +1938,7 @@ export default function SupportInboxPanel({
               snapshotUnreadToken: unreadToken,
               snapshotCommitVersion: nextCommitVersion,
               snapshotRefreshEpoch: prev.snapshotRefreshEpoch,
+              snapshotStartSeq: prev.snapshotStartSeq,
               snapshotHasUnfetchedTopArrival: prev.snapshotHasUnfetchedTopArrival || manualHasUnfetchedTopArrival,
             }
             inboxStateRef.current = nextState
@@ -1943,7 +1956,7 @@ export default function SupportInboxPanel({
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'), httpStatus)
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看我的咨询列表'), httpStatus)
         return
       }
       const latest = inboxStateRef.current
@@ -2326,11 +2339,29 @@ export default function SupportInboxPanel({
     return unreadSummary.platformTicketUnread
   }
 
+  // Publish verified server row watermark for the active thread so the center detail pane
+  // can immediately pull incremental updates whenever the left rail observes newer activity first.
+  useEffect(() => {
+    if (!isRail || !activeRoutePath || !activeInbox) return
+    const matched = activeInbox.items.find((item) => matchesActiveRoutePath(activeRoutePath, item.routePath))
+    if (!matched) return
+    notifyActiveRowObserved({
+      sessionKey: activeInbox.sessionKey,
+      routePath: matched.routePath,
+      lastMessageId: matched.lastMessage?.id ?? null,
+      lastVisibleActivityAt: matched.lastVisibleActivityAt,
+      status: matched.status,
+      receptionStatus: matched.receptionStatus,
+      readByCounterparty: matched.readByCounterparty,
+      snapshotStartSeq: activeInbox.snapshotStartSeq,
+    })
+  }, [isRail, activeRoutePath, activeInbox, notifyActiveRowObserved])
+
   const headerControls = (
     <>
       <div className={`flex items-center justify-between gap-2 ${isRail ? 'mb-2.5' : 'mb-4'}`}>
         <h1 className={`font-heading font-bold text-[var(--color-text)] flex items-center gap-2 ${isRail ? 'text-base' : 'text-xl'}`}>
-          <Headset className={`${isRail ? 'w-4 h-4' : 'w-5 h-5'} text-[var(--color-primary)]`} aria-hidden="true" />客服消息
+          <Headset className={`${isRail ? 'w-4 h-4' : 'w-5 h-5'} text-[var(--color-primary)]`} aria-hidden="true" />我的咨询
         </h1>
         <Link
           to="/support/new"
@@ -2350,7 +2381,7 @@ export default function SupportInboxPanel({
       <div
         className={isRail ? 'grid grid-cols-4 gap-1 mb-2.5' : 'flex flex-wrap gap-2 mb-3'}
         role="tablist"
-        aria-label="客服消息频道"
+        aria-label="我的咨询频道"
       >
         {CHANNEL_TABS.map((tab) => {
           const selected = channel === tab.value
@@ -2400,7 +2431,7 @@ export default function SupportInboxPanel({
             onChange={(e) => setSearchInput(e.target.value)}
             maxLength={100}
             placeholder={isRail ? '搜索店铺、商品、订单/工单号' : '搜索店铺、商品、订单号、工单号或主题'}
-            aria-label="搜索客服消息"
+            aria-label="搜索我的咨询"
             data-testid="support-inbox-search"
             className={`input w-full pl-9 pr-8 ${isRail ? '!py-1.5 text-xs' : 'text-sm'}`}
           />
@@ -2531,7 +2562,7 @@ export default function SupportInboxPanel({
               <EmptyState
                 icon={channel === 'pre_sales' ? MessageCircle : Headset}
                 spotIcon="empty-support"
-                title={hasSearchOrFilter ? '未找到匹配的会话' : channel === 'pre_sales' ? '暂无售前咨询' : '暂无客服消息'}
+                title={hasSearchOrFilter ? '未找到匹配的会话' : channel === 'pre_sales' ? '暂无售前咨询' : '暂无咨询记录'}
                 description={
                   hasSearchOrFilter
                     ? '可以尝试更换关键词或清除筛选条件。'
@@ -2553,22 +2584,49 @@ export default function SupportInboxPanel({
             >
               {activeInbox.items.map((item) => {
                 const isMerchantChannel = item.channel === 'pre_sales' || item.channel === 'after_sales'
+                const overlay = previewOverlays[normalizeWorkspaceRouteKey(item.routePath)]
+                const applied = applyThreadPreviewOverlay(
+                  {
+                    lastMessage: item.lastMessage,
+                    activityAt: item.lastVisibleActivityAt,
+                    status: item.status,
+                    receptionStatus: item.receptionStatus,
+                    closedAt: item.closedAt,
+                    graceCloseAt: item.graceCloseAt,
+                    readByCounterparty: item.readByCounterparty,
+                  },
+                  overlay,
+                  activeInbox.snapshotStartSeq,
+                  currentSessionKey,
+                )
+                const displayItem: UnifiedInboxItem = applied.hasActiveOverlay
+                  ? {
+                      ...item,
+                      lastMessage: applied.lastMessage,
+                      lastVisibleActivityAt: applied.activityAt,
+                      status: (applied.status as UnifiedInboxItem['status']) ?? item.status,
+                      receptionStatus: applied.receptionStatus ?? item.receptionStatus,
+                      closedAt: applied.closedAt !== undefined ? applied.closedAt : item.closedAt,
+                      graceCloseAt: applied.graceCloseAt !== undefined ? applied.graceCloseAt : item.graceCloseAt,
+                      readByCounterparty: applied.readByCounterparty,
+                    }
+                  : item
                 return (
                   <li key={item.key} data-inbox-key={item.key}>
                     <ImConversationRow
-                      to={item.routePath}
-                      testId={item.channel === 'pre_sales' ? 'presales-conversation-row' : 'support-ticket-row'}
+                      to={displayItem.routePath}
+                      testId={displayItem.channel === 'pre_sales' ? 'presales-conversation-row' : 'support-ticket-row'}
                       avatarKind={isMerchantChannel ? 'merchant' : 'platform'}
-                      avatarName={isMerchantChannel ? (item.merchantName || item.title) : '平台客服'}
-                      merchantAvatarUrl={isMerchantChannel ? item.merchantAvatarUrl : null}
-                      title={item.title}
-                      subtitle={item.subtitle}
-                      activityAt={item.lastVisibleActivityAt}
-                      statusPrefix={getUnifiedInboxStatusPrefix(item)}
-                      preview={resolveUnifiedInboxPreview(item)}
-                      unreadCount={item.unreadCount}
-                      showReadCue={isMerchantChannel && item.readByCounterparty === true}
-                      active={isRail && matchesActiveRoutePath(activeRoutePath, item.routePath)}
+                      avatarName={isMerchantChannel ? (displayItem.merchantName || displayItem.title) : '平台客服'}
+                      merchantAvatarUrl={isMerchantChannel ? displayItem.merchantAvatarUrl : null}
+                      title={displayItem.title}
+                      subtitle={displayItem.subtitle}
+                      activityAt={displayItem.lastVisibleActivityAt}
+                      statusPrefix={getUnifiedInboxStatusPrefix(displayItem)}
+                      preview={resolveUnifiedInboxPreview(displayItem)}
+                      unreadCount={displayItem.unreadCount}
+                      showReadCue={isMerchantChannel && displayItem.readByCounterparty === true}
+                      active={isRail && matchesActiveRoutePath(activeRoutePath, displayItem.routePath)}
                       replace={replaceThreadInRail}
                       linkState={threadNavigationState}
                     />

@@ -231,6 +231,17 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
       { label: 'disclosure full action link', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_8%,var(--color-surface))' },
       { label: 'disclosure full sensitive warning', fg: 'var(--color-warning-text)', bg: 'color-mix(in_srgb,var(--color-primary)_8%,var(--color-surface))' },
       { label: 'product switch event points', fg: 'var(--color-points)', bg: 'color-mix(in_srgb,var(--color-surface)_90%,var(--color-background))' },
+      // Merchant workbench & shared SupportEntryLinks 4-theme WCAG AA pairs
+      { label: 'merchant entry pill inactive', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
+      { label: 'merchant entry pill hover', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))' },
+      { label: 'merchant entry pill active', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg)' },
+      { label: 'merchant workbench cross-channel waiting alert', fg: 'var(--color-warning-text)', bg: 'var(--color-warning-bg)' },
+      { label: 'merchant workbench unread/danger badge', fg: 'var(--color-danger-text)', bg: 'var(--color-danger-bg)' },
+      { label: 'merchant workbench claimable cue on surface', fg: 'var(--color-chat-action)', bg: 'var(--color-surface)' },
+      { label: 'merchant workbench claimable cue on selected row', fg: 'var(--color-chat-action)', bg: 'var(--color-primary-tint)' },
+      { label: 'merchant workbench context points on background', fg: 'var(--color-points)', bg: 'var(--color-background)' },
+      { label: 'merchant workbench SLA overdue on surface', fg: 'var(--color-danger-text)', bg: 'var(--color-surface)' },
+      { label: 'merchant workbench SLA overdue on background', fg: 'var(--color-danger-text)', bg: 'var(--color-background)' },
     ]
 
     for (const [groupName, map] of [

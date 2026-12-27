@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
-import { Bot, Headset, Send, XCircle } from 'lucide-react'
+import { ArrowLeft, Bot, Headset, Loader2, Package, PanelRight, Send, User, X, XCircle } from 'lucide-react'
 import { updateDutyStatus } from '../../api/merchantSupport'
 import {
   claimMerchantPreSales,
@@ -9,7 +9,7 @@ import {
   releaseMerchantPreSales,
   replyMerchantPreSales,
 } from '../../api/preSales'
-import { getApiErrorMessage } from '../../api/error'
+import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import {
   maxMessageIdOf,
@@ -34,9 +34,16 @@ import {
   CHAT_BUBBLE_MINE_CLASS,
   CHAT_BUBBLE_THEIRS_CLASS,
   CHAT_EVENT_ROW_CLASS,
+  CHAT_MUTED_TEXT_CLASS,
+  CHAT_PRIMARY_ACTION_BUTTON_CLASS,
   CHAT_TIME_DIVIDER_CLASS,
 } from '../support/chatStyles'
 import { computeChatTimeDividers } from '../support/chatTimeline'
+import {
+  formatOptimisticPreviewText,
+  shouldVisuallyHideOptimisticMessage,
+  type OptimisticOutgoingMessage,
+} from '../support/optimisticOutgoing'
 import { ProductSwitchTimelineEvent } from '../support/ProductContextCard'
 import { isEligibleBuyerMessageForMerchantReceipt } from '../support/readReceipt'
 import {
@@ -46,6 +53,7 @@ import {
   RECEPTION_STATUS_TONE,
   formatTime,
 } from '../support/supportLabels'
+import type { ThreadPreviewProjectionUpdate } from '../support/threadPreviewOverlay'
 import {
   getApiErrorStatus,
   isAlreadyClaimedError,
@@ -57,8 +65,14 @@ import {
 } from './merchantCsAccess'
 import { MerchantCsReceptionBar, StrictModeClaimRequiredCard } from './MerchantCsReceptionBar'
 import type {
+  MerchantRowWatermark,
+  MerchantThreadRevocationReason,
+  MerchantThreadScopeSnapshot,
+} from './merchantWorkbenchTypes'
+import type {
   MerchantMemberSelf,
   MerchantPreSalesActionResponse,
+  PreSalesLastMessagePreview,
   PreSalesMerchantDetail,
   PreSalesMerchantMessage,
 } from '../../types/support'
@@ -69,6 +83,23 @@ const PRE_SALES_EVENT_LABELS: Record<string, string> = {
   released: '客服已释放接待',
   closed: '售前咨询已关闭',
   product_switched: '买家切换了咨询商品',
+}
+
+function buildPreSalesLastMessagePreview(detail: PreSalesMerchantDetail): PreSalesLastMessagePreview | null {
+  if (!detail.messages || detail.messages.length === 0) return null
+  const latest = detail.messages[detail.messages.length - 1]
+  if (!latest) return null
+  return {
+    id: latest.id,
+    kind: latest.kind,
+    author: latest.author,
+    senderType: latest.senderType,
+    preview: latest.kind === 'product_card'
+      ? `[商品] ${latest.contextProduct?.name ?? latest.body}`
+      : formatOptimisticPreviewText(latest.body, 0),
+    hasAttachments: false,
+    createdAt: latest.createdAt,
+  }
 }
 
 /**
@@ -88,9 +119,9 @@ function mergeMerchantPreSalesDetail(
     headerSupersededByOrder?: boolean
     receiptSupersededByOrder?: boolean
   } = {},
-): { merged: PreSalesMerchantDetail; authoritativeHeader: boolean } {
+): { merged: PreSalesMerchantDetail; authoritativeHeader: boolean; acceptedBusinessState: boolean } {
   if (!prev || prev.conversationNo !== incoming.conversationNo) {
-    return { merged: incoming, authoritativeHeader: true }
+    return { merged: incoming, authoritativeHeader: true, acceptedBusinessState: true }
   }
   const mergedMessages = mergeMessagesById(prev.messages, incoming.messages)
   const prevMaxId = maxMessageIdOf(prev.messages)
@@ -135,6 +166,7 @@ function mergeMerchantPreSalesDetail(
         messages: mergedMessages,
       },
       authoritativeHeader: false,
+      acceptedBusinessState: preserveClosed,
     }
   }
 
@@ -154,6 +186,7 @@ function mergeMerchantPreSalesDetail(
       messages: mergedMessages,
     },
     authoritativeHeader: !opts.headerSupersededByOrder,
+    acceptedBusinessState: true,
   }
 }
 
@@ -163,12 +196,34 @@ export interface MerchantPreSalesSheetProps {
   accessGenRef: MutableRefObject<number>
   strictPolicyConfirmGen?: number
   strictPolicyConfirmGenRef?: MutableRefObject<number>
+  /** Parent-owned bulk release authorization generation (P0-02). */
+  bulkAuthGen?: number
+  bulkAuthGenRef?: MutableRefObject<number>
+  /** Parent-owned per-thread revocation generation bumped when list observes `canReadFullText: false` (P0-02). */
+  threadRevocationGen?: number
   occluded?: boolean
+  isDesktopWorkbench?: boolean
+  isWideWorkbench?: boolean
+  allocateSyncSeq?: () => number
+  observedRowWatermark?: MerchantRowWatermark | null
+  onThreadProjection?: (
+    conversationNo: string,
+    scope: MerchantThreadScopeSnapshot,
+    update: ThreadPreviewProjectionUpdate<PreSalesLastMessagePreview>,
+  ) => void
+  onTargetThreadRevoked?: (
+    conversationNo: string,
+    scope: MerchantThreadScopeSnapshot,
+    opts: { reason: MerchantThreadRevocationReason; closeIfActive: boolean; handledByActivePane?: boolean },
+  ) => void
   onClose: () => void
   onChanged: () => void
   onDutyChanged?: () => void
   onAccessDenied: (message: string) => void
 }
+
+let fallbackPreSalesSyncSeq = 0
+const defaultAllocateSyncSeq = () => ++fallbackPreSalesSyncSeq
 
 export default function MerchantPreSalesSheet({
   self,
@@ -176,18 +231,46 @@ export default function MerchantPreSalesSheet({
   accessGenRef,
   strictPolicyConfirmGen = 0,
   strictPolicyConfirmGenRef,
+  bulkAuthGen = 0,
+  bulkAuthGenRef,
+  threadRevocationGen = 0,
   occluded = false,
+  isDesktopWorkbench = false,
+  isWideWorkbench = false,
+  allocateSyncSeq = defaultAllocateSyncSeq,
+  observedRowWatermark = null,
+  onThreadProjection,
+  onTargetThreadRevoked,
   onClose,
   onChanged,
   onDutyChanged,
   onAccessDenied,
 }: MerchantPreSalesSheetProps) {
   const showToast = useAppStore((s) => s.showToast)
+  const modalDepth = useAppStore((s) => s.modalDepth)
   const me = useAuthStore((s) => s.user)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const allocateSyncSeqRef = useRef(allocateSyncSeq)
+  allocateSyncSeqRef.current = allocateSyncSeq
+  const onThreadProjectionRef = useRef(onThreadProjection)
+  onThreadProjectionRef.current = onThreadProjection
+  const onTargetThreadRevokedRef = useRef(onTargetThreadRevoked)
+  onTargetThreadRevokedRef.current = onTargetThreadRevoked
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const onChangedRef = useRef(onChanged)
+  onChangedRef.current = onChanged
+  const onDutyChangedRef = useRef(onDutyChanged)
+  onDutyChangedRef.current = onDutyChanged
+  const onAccessDeniedRef = useRef(onAccessDenied)
+  onAccessDeniedRef.current = onAccessDenied
   const localStrictPolicyConfirmGenRef = useRef(strictPolicyConfirmGen)
   localStrictPolicyConfirmGenRef.current = strictPolicyConfirmGen
   const liveStrictConfirmGenRef = strictPolicyConfirmGenRef ?? localStrictPolicyConfirmGenRef
+  const localBulkAuthGenRef = useRef(bulkAuthGen)
+  localBulkAuthGenRef.current = bulkAuthGen
+  const liveBulkAuthGenRef = bulkAuthGenRef ?? localBulkAuthGenRef
+
   const [detailState, setDetailState] = useState<{
     scope: string
     conversationNo: string
@@ -205,18 +288,28 @@ export default function MerchantPreSalesSheet({
     notFound: boolean
     claimRequired?: boolean
   } | null>(null)
+  const [optimisticState, setOptimisticState] = useState<{
+    scope: string
+    items: OptimisticOutgoingMessage[]
+  }>({ scope: '', items: [] })
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   const [sending, setSending] = useState(false)
   const [takeoverPrompt, setTakeoverPrompt] = useState<'claim' | 'reply' | null>(null)
   const [closeOpen, setCloseOpen] = useState(false)
+  const [contextDrawerState, setContextDrawerState] = useState<{ scope: string; open: boolean }>({ scope: '', open: false })
   const [accessEpoch, setAccessEpoch] = useState(0)
 
   const replyIntentRef = useRef(new IntentKey())
-  const detailReqRef = useRef(0)
+  const fgLoadGenRef = useRef(0)
+  const bgInFlightRef = useRef<{ reqId: number; scope: string; openGen: number } | null>(null)
+  const pendingBgSyncRef = useRef(false)
+  const bgReqIdRef = useRef(0)
   const fetchSeqRef = useRef(0)
   const lastCommittedFetchSeqRef = useRef(0)
   const lastReceiptConfigSeqRef = useRef(0)
+  const lastAuthorizedSyncSeqRef = useRef(0)
+  const lastHandledRowSignatureRef = useRef<string | null>(null)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
   const latestDetailSnapshotRef = useRef<{
@@ -261,10 +354,11 @@ export default function MerchantPreSalesSheet({
   }
   const policyRevocationGen = policyRevocationGenRef.current
 
-  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${policyRevocationGen}:${conversationNo ?? ''}`
+  const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${policyRevocationGen}:${bulkAuthGen}:${threadRevocationGen}:${conversationNo ?? ''}`
   const activeScopeRef = useRef<string | null>(sheetScope)
   const activeNoRef = useRef<string | null>(conversationNo)
   const activeMerchantIdRef = useRef<number>(self.merchantId)
+  const activeTenureKeyRef = useRef<string | null>(self.dutyTenureKey ?? null)
   const detailRef = useRef<PreSalesMerchantDetail | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
@@ -273,11 +367,16 @@ export default function MerchantPreSalesSheet({
     activeScopeRef.current = sheetScope
     activeNoRef.current = conversationNo
     activeMerchantIdRef.current = self.merchantId
+    activeTenureKeyRef.current = self.dutyTenureKey ?? null
     openGenRef.current += 1
-    detailReqRef.current += 1
+    fgLoadGenRef.current += 1
+    bgInFlightRef.current = null
+    pendingBgSyncRef.current = false
     accessEpochRef.current += 1
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
+    lastAuthorizedSyncSeqRef.current = 0
+    lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
     detailRef.current = null
     lastReadSentRef.current = 0
@@ -289,9 +388,22 @@ export default function MerchantPreSalesSheet({
     return () => {
       mountedRef.current = false
       openGenRef.current += 1
-      detailReqRef.current += 1
+      fgLoadGenRef.current += 1
+      bgInFlightRef.current = null
+      pendingBgSyncRef.current = false
     }
   }, [])
+
+  // Close collapsible context drawer whenever entering wide 3-column desktop mode.
+  useEffect(() => {
+    if (isWideWorkbench) {
+      setContextDrawerState((prev) => (prev.open ? { scope: sheetScope, open: false } : prev))
+    }
+  }, [isWideWorkbench, sheetScope])
+  const contextDrawerOpen = !isWideWorkbench && contextDrawerState.scope === sheetScope && contextDrawerState.open
+  const setContextDrawerOpen = useCallback((open: boolean) => {
+    setContextDrawerState({ scope: sheetScope, open })
+  }, [sheetScope])
 
   const detail =
     conversationNo
@@ -318,21 +430,46 @@ export default function MerchantPreSalesSheet({
       ? latestDetailSnapshotRef.current.detail
       : detail
 
+  const activeOptimisticItems = useMemo(
+    () => (optimisticState.scope === sheetScope ? optimisticState.items : []),
+    [optimisticState, sheetScope],
+  )
+  const visibleOptimisticItems = useMemo(
+    () =>
+      detail
+        ? activeOptimisticItems.filter(
+            (opt) =>
+              !shouldVisuallyHideOptimisticMessage(
+                opt,
+                detail.messages,
+                (m) => m.author === 'merchant' && m.kind === 'message' && m.senderType === 'human',
+              ),
+          )
+        : [],
+    [activeOptimisticItems, detail],
+  )
+
   const purgeConversationSheetCache = useCallback(() => {
     openGenRef.current += 1
-    detailReqRef.current += 1
+    fgLoadGenRef.current += 1
+    bgInFlightRef.current = null
+    pendingBgSyncRef.current = false
     accessEpochRef.current += 1
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
+    lastAuthorizedSyncSeqRef.current = 0
+    lastHandledRowSignatureRef.current = null
     lastReadSentRef.current = 0
     latestDetailSnapshotRef.current = null
     detailRef.current = null
     replyIntentRef.current.reset()
     setAccessEpoch(accessEpochRef.current)
     setDetailState(null)
+    setOptimisticState({ scope: '', items: [] })
     setBody('')
     setTakeoverPrompt(null)
     setCloseOpen(false)
+    setContextDrawerState({ scope: '', open: false })
     setBusy(false)
     setSending(false)
   }, [])
@@ -340,17 +477,21 @@ export default function MerchantPreSalesSheet({
   const handleTerminalAccessError = useCallback((
     err: unknown,
     targetNo: string,
-    reqSessionKey: string | null,
-    reqMerchantId: number,
+    reqScopeSnapshot: MerchantThreadScopeSnapshot,
   ): boolean => {
     const status = getApiErrorStatus(err)
     if (isClaimRequiredError(err)) {
       purgeConversationSheetCache()
+      onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+        reason: 'claim_required',
+        closeIfActive: false,
+        handledByActivePane: true,
+      })
       setErrorState({
         scope: activeScopeRef.current ?? '',
         conversationNo: targetNo,
-        sessionKey: reqSessionKey,
-        merchantId: reqMerchantId,
+        sessionKey: reqScopeSnapshot.sessionKey,
+        merchantId: reqScopeSnapshot.merchantId,
         message: getApiErrorMessage(err, '严格模式下请先认领该售前会话后再查看全文'),
         notFound: false,
         claimRequired: true,
@@ -359,21 +500,26 @@ export default function MerchantPreSalesSheet({
     }
     if (isShopRevocationError(err)) {
       purgeConversationSheetCache()
-      onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+      onAccessDeniedRef.current(getApiErrorMessage(err, '无法进入店铺工作台'))
       return true
     }
     if (status === 404) {
       purgeConversationSheetCache()
+      onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+        reason: 'not_found',
+        closeIfActive: false,
+        handledByActivePane: true,
+      })
       setErrorState({
         scope: activeScopeRef.current ?? '',
         conversationNo: targetNo,
-        sessionKey: reqSessionKey,
-        merchantId: reqMerchantId,
+        sessionKey: reqScopeSnapshot.sessionKey,
+        merchantId: reqScopeSnapshot.merchantId,
         message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
         notFound: true,
         claimRequired: false,
       })
-      onChanged()
+      onChangedRef.current()
       return true
     }
     if (status === 401) {
@@ -381,14 +527,19 @@ export default function MerchantPreSalesSheet({
       return true
     }
     return false
-  }, [onAccessDenied, onChanged, purgeConversationSheetCache])
+  }, [purgeConversationSheetCache])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
-    reqSessionKey: string | null,
-    reqMerchantId: number,
+    reqScopeSnapshot: MerchantThreadScopeSnapshot,
     incoming: PreSalesMerchantDetail,
-    opts: { seq: number; strictPolicyConfirmGen: number; incremental?: boolean; isMutation?: boolean },
+    opts: {
+      seq: number
+      strictPolicyConfirmGen: number
+      syncStartSeq: number
+      incremental?: boolean
+      isMutation?: boolean
+    },
   ): PreSalesMerchantDetail => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
     const receiptSupersededByOrder = opts.seq < lastReceiptConfigSeqRef.current
@@ -397,8 +548,8 @@ export default function MerchantPreSalesSheet({
       latestDetailSnapshotRef.current
       && latestDetailSnapshotRef.current.scope === reqScope
       && latestDetailSnapshotRef.current.conversationNo === targetNo
-      && latestDetailSnapshotRef.current.sessionKey === reqSessionKey
-      && latestDetailSnapshotRef.current.merchantId === reqMerchantId
+      && latestDetailSnapshotRef.current.sessionKey === reqScopeSnapshot.sessionKey
+      && latestDetailSnapshotRef.current.merchantId === reqScopeSnapshot.merchantId
         ? latestDetailSnapshotRef.current.detail
         : null
     const syncResult = mergeMerchantPreSalesDetail(syncBase, incoming, {
@@ -420,8 +571,8 @@ export default function MerchantPreSalesSheet({
     latestDetailSnapshotRef.current = {
       scope: reqScope,
       conversationNo: targetNo,
-      sessionKey: reqSessionKey,
-      merchantId: reqMerchantId,
+      sessionKey: reqScopeSnapshot.sessionKey,
+      merchantId: reqScopeSnapshot.merchantId,
       detail: syncResult.merged,
     }
     detailRef.current = syncResult.merged
@@ -430,8 +581,8 @@ export default function MerchantPreSalesSheet({
         prev
         && prev.scope === reqScope
         && prev.conversationNo === targetNo
-        && prev.sessionKey === reqSessionKey
-        && prev.merchantId === reqMerchantId
+        && prev.sessionKey === reqScopeSnapshot.sessionKey
+        && prev.merchantId === reqScopeSnapshot.merchantId
           ? prev.detail
           : null
       const { merged } = mergeMerchantPreSalesDetail(samePrev, incoming, {
@@ -443,12 +594,63 @@ export default function MerchantPreSalesSheet({
       return {
         scope: reqScope,
         conversationNo: targetNo,
-        sessionKey: reqSessionKey,
-        merchantId: reqMerchantId,
+        sessionKey: reqScopeSnapshot.sessionKey,
+        merchantId: reqScopeSnapshot.merchantId,
         strictPolicyConfirmGen: opts.strictPolicyConfirmGen,
         detail: merged,
       }
     })
+
+    // Publish 3-domain display-only projection for the merchant list (P1-03):
+    // - messageLayer: authoritative latest message preview (only when viewerAccess allows full text)
+    // - businessMetaLayer: commit-time `commitSeq` for accepted mutations; `syncStartSeq` for GETs
+    // - receiptMetaLayer: strictly `syncStartSeq` (never late mutation commitSeq)
+    const mergedDetail = syncResult.merged
+    const canProjectText = mergedDetail.viewerAccess?.canReadFullText !== false
+    const latestPreview = canProjectText ? buildPreSalesLastMessagePreview(mergedDetail) : null
+    const businessSeq =
+      syncResult.acceptedBusinessState && opts.isMutation
+        ? allocateSyncSeqRef.current()
+        : opts.syncStartSeq
+    if (canProjectText && businessSeq > lastAuthorizedSyncSeqRef.current) {
+      lastAuthorizedSyncSeqRef.current = businessSeq
+    }
+    onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, {
+      ...(latestPreview
+        ? {
+            authoritativeMessage: {
+              messageId: latestPreview.id,
+              lastMessage: latestPreview,
+              activityAt: mergedDetail.lastVisibleActivityAt ?? mergedDetail.lastActivityAt,
+              seq: businessSeq,
+            },
+          }
+        : {}),
+      ...(syncResult.acceptedBusinessState
+        ? {
+            businessMeta: {
+              seq: businessSeq,
+              isMutationCommit: Boolean(opts.isMutation),
+              status: mergedDetail.status,
+              receptionStatus: mergedDetail.receptionStatus,
+              claimedBy: mergedDetail.claimedBy,
+              closedAt: mergedDetail.closedAt,
+              graceCloseAt: mergedDetail.graceCloseAt,
+              canReadFullText: canProjectText,
+            },
+          }
+        : {}),
+      ...(incoming.receiptEffectiveAt !== undefined && !receiptSupersededByOrder
+        ? {
+            receiptMeta: {
+              seq: opts.syncStartSeq,
+              readByCounterparty: mergedDetail.readByCounterparty ?? null,
+              forMessageId: latestPreview?.id ?? null,
+            },
+          }
+        : {}),
+    })
+
     return syncResult.merged
   }, [])
 
@@ -459,40 +661,48 @@ export default function MerchantPreSalesSheet({
     scrollToBottom: scrollThreadToBottom,
   } = useChatBottomAnchor<HTMLDivElement, HTMLOListElement>({
     scopeKey: detail ? `${me?.id ?? 'guest'}:merchant-presales:${detail.conversationNo}` : null,
-    itemCount: detail?.messages.length ?? 0,
-    lastItemKey: detail ? maxMessageIdOf(detail.messages) : null,
+    itemCount: (detail?.messages.length ?? 0) + visibleOptimisticItems.length,
+    lastItemKey: visibleOptimisticItems.length > 0
+      ? visibleOptimisticItems[visibleOptimisticItems.length - 1].clientId
+      : detail ? maxMessageIdOf(detail.messages) : null,
     enabled: Boolean(conversationNo && detail),
   })
 
   const reportReadIfVisible = useCallback((
     targetNo: string,
     maxId: number,
-    reqSessionKey: string | null = getAuthSessionScopeKey(useAuthStore.getState()),
+    reqScopeSnapshot: MerchantThreadScopeSnapshot = {
+      sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
+      merchantId: activeMerchantIdRef.current,
+      dutyTenureKey: activeTenureKeyRef.current,
+    },
     reqOpenGen: number = openGenRef.current,
     reqAccessGen: number = accessGenRef.current,
-    reqMerchantId: number = activeMerchantIdRef.current,
+    reqBulkAuthGen: number = liveBulkAuthGenRef.current,
   ) => {
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-    if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
-    if (activeMerchantIdRef.current !== reqMerchantId) return
+    if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqScopeSnapshot.sessionKey) return
+    if (activeMerchantIdRef.current !== reqScopeSnapshot.merchantId) return
+    if (liveBulkAuthGenRef.current !== reqBulkAuthGen) return
     lastReadSentRef.current = maxId
     void markMerchantPreSalesRead(targetNo, maxId).catch((err) => {
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
+        || liveBulkAuthGenRef.current !== reqBulkAuthGen
         || openGenRef.current !== reqOpenGen
         || activeNoRef.current !== targetNo
-        || activeMerchantIdRef.current !== reqMerchantId
-        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+        || activeMerchantIdRef.current !== reqScopeSnapshot.merchantId
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqScopeSnapshot.sessionKey
       ) {
         return
       }
-      // P1-02: personal /read 401/403/404 must evict the sheet & stop dwell immediately.
-      if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
+      // P1-02: personal /read 401/403/404 must evict the pane & stop dwell immediately.
+      if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return
       if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
     })
-  }, [accessGenRef, handleTerminalAccessError])
+  }, [accessGenRef, liveBulkAuthGenRef, handleTerminalAccessError])
 
   const receiptEffectiveAtMs = useMemo(() => {
     const raw = detail?.receiptEffectiveAt
@@ -536,8 +746,12 @@ export default function MerchantPreSalesSheet({
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'retryable' as const
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
-    const reqMerchantId = activeMerchantIdRef.current
-    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqBulkAuthGen = liveBulkAuthGenRef.current
+    const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
+      sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
+      merchantId: activeMerchantIdRef.current,
+      dutyTenureKey: activeTenureKeyRef.current,
+    }
     const readCursorId = Math.max(
       lastReadSentRef.current,
       maxMessageIdOf(currentDetail.messages),
@@ -552,10 +766,11 @@ export default function MerchantPreSalesSheet({
       if (
         mountedRef.current
         && accessGenRef.current === reqAccessGen
+        && liveBulkAuthGenRef.current === reqBulkAuthGen
         && openGenRef.current === reqOpenGen
         && activeNoRef.current === targetNo
-        && activeMerchantIdRef.current === reqMerchantId
-        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
       ) {
         lastReadSentRef.current = Math.max(lastReadSentRef.current, readCursorId)
       }
@@ -571,19 +786,20 @@ export default function MerchantPreSalesSheet({
       if (
         !mountedRef.current
         || accessGenRef.current !== reqAccessGen
+        || liveBulkAuthGenRef.current !== reqBulkAuthGen
         || openGenRef.current !== reqOpenGen
         || activeNoRef.current !== targetNo
-        || activeMerchantIdRef.current !== reqMerchantId
-        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+        || activeMerchantIdRef.current !== reqScopeSnapshot.merchantId
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqScopeSnapshot.sessionKey
       ) {
         return 'fatal' as const
       }
-      if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) {
+      if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) {
         return 'fatal' as const
       }
       return 'retryable' as const
     }
-  }, [accessGenRef, handleTerminalAccessError])
+  }, [accessGenRef, liveBulkAuthGenRef, handleTerminalAccessError])
 
   const canRunPublicReceiptDwell = Boolean(
     conversationNo
@@ -593,13 +809,14 @@ export default function MerchantPreSalesSheet({
     && viewerAccess.publicReceiptEpoch,
   )
 
+  // P2-01: ANY modal/drawer occlusion (`modalDepth > 0` or `contextDrawerOpen` or dialog) pauses dwell!
   const { registerMessageElement } = useMerchantReadReceiptDwell({
     scopeKey:
       detail && conversationNo && viewerAccess?.publicReceiptEpoch
         ? `${sheetScope}:presales:${accessEpoch}:${viewerAccess.publicReceiptEpoch}`
         : null,
     enabled: canRunPublicReceiptDwell,
-    blocked: occluded || takeoverPrompt !== null || closeOpen,
+    blocked: occluded || contextDrawerOpen || modalDepth > 0 || takeoverPrompt !== null || closeOpen,
     candidates: receiptCandidates,
     scrollContainerRef: threadScrollRef,
     onCommitReceipt: commitPublicReceipt,
@@ -619,18 +836,9 @@ export default function MerchantPreSalesSheet({
     return () => document.removeEventListener('visibilitychange', onVisibilityChange)
   }, [conversationNo, detail, reportReadIfVisible])
 
+  const loadDetailRef = useRef<(opts?: { background?: boolean }) => Promise<void>>(async () => {})
   const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
-    const reqId = ++detailReqRef.current
-    const seq = ++fetchSeqRef.current
-    const reqOpenGen = openGenRef.current
-    const reqAccessGen = accessGenRef.current
-    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
-    const reqMerchantId = self.merchantId
-    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
-    if (!background) {
-      setErrorState((prev) => (prev?.conversationNo === conversationNo ? null : prev))
-    }
     if (!conversationNo) {
       latestDetailSnapshotRef.current = null
       detailRef.current = null
@@ -638,14 +846,67 @@ export default function MerchantPreSalesSheet({
       return
     }
     const targetNo = conversationNo
+    const reqScope = activeScopeRef.current ?? ''
+    const reqOpenGen = openGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqBulkAuthGen = liveBulkAuthGenRef.current
+    const reqStrictConfirmGen = liveStrictConfirmGenRef.current
+    const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
+      sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
+      merchantId: self.merchantId,
+      dutyTenureKey: self.dutyTenureKey ?? null,
+    }
+
+    // Background incremental single-flight with trailing coalescing (independent of initial foreground GET).
+    if (background) {
+      const activeBg = bgInFlightRef.current
+      if (activeBg && activeBg.scope === reqScope && activeBg.openGen === reqOpenGen) {
+        pendingBgSyncRef.current = true
+        return
+      }
+    }
+
+    const fgGen = background ? fgLoadGenRef.current : ++fgLoadGenRef.current
+    const bgReqId = background ? ++bgReqIdRef.current : 0
+    if (background) {
+      bgInFlightRef.current = { reqId: bgReqId, scope: reqScope, openGen: reqOpenGen }
+    } else {
+      pendingBgSyncRef.current = false
+      setErrorState((prev) => (prev?.conversationNo === conversationNo ? null : prev))
+    }
+
+    const seq = ++fetchSeqRef.current
+    const syncStartSeq = allocateSyncSeqRef.current()
+
     const stillCurrent = () =>
       mountedRef.current
       && accessGenRef.current === reqAccessGen
-      && reqId === detailReqRef.current
+      && liveBulkAuthGenRef.current === reqBulkAuthGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
-      && activeMerchantIdRef.current === reqMerchantId
-      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
+      && (background || fgGen === fgLoadGenRef.current)
+
+    const releaseBgAndRunTrailing = () => {
+      if (!background) return
+      if (bgInFlightRef.current?.reqId === bgReqId) {
+        bgInFlightRef.current = null
+      }
+      if (
+        pendingBgSyncRef.current
+        && mountedRef.current
+        && accessGenRef.current === reqAccessGen
+        && liveBulkAuthGenRef.current === reqBulkAuthGen
+        && openGenRef.current === reqOpenGen
+        && activeNoRef.current === targetNo
+        && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
+      ) {
+        pendingBgSyncRef.current = false
+        void loadDetailRef.current({ background: true })
+      }
+    }
 
     const currentMaxId = background && detailRef.current?.conversationNo === targetNo
       ? maxMessageIdOf(detailRef.current.messages)
@@ -656,7 +917,10 @@ export default function MerchantPreSalesSheet({
         targetNo,
         currentMaxId > 0 ? { afterMessageId: currentMaxId } : undefined,
       )
-      if (!stillCurrent()) return
+      if (!stillCurrent()) {
+        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+        return
+      }
       // R4-P0: reject any in-flight `shared_readonly` pre-sales detail started before a newer `/self` strict confirmation.
       if (
         selfRef.current.memberRole !== 'owner'
@@ -664,55 +928,83 @@ export default function MerchantPreSalesSheet({
         && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
         && next.viewerAccess?.mode === 'shared_readonly'
       ) {
-        if (reqId === detailReqRef.current) {
-          void refreshDetailRef.current({ background: detailRef.current !== null })
-        }
+        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+        void refreshDetailRef.current({ background: detailRef.current !== null })
         return
       }
-      const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, next, {
+      const merged = commitDetailSnapshot(targetNo, reqScopeSnapshot, next, {
         seq,
         strictPolicyConfirmGen: reqStrictConfirmGen,
+        syncStartSeq,
         incremental: currentMaxId > 0,
       })
       setErrorState(null)
-      reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
+      reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqScopeSnapshot, reqOpenGen, reqAccessGen, reqBulkAuthGen)
+      releaseBgAndRunTrailing()
     } catch (err) {
-      if (!stillCurrent()) return
-      if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
+      if (!stillCurrent()) {
+        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+        return
+      }
+      if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return
       if (!background || detailRef.current === null) {
+        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
         setErrorState({
           scope: activeScopeRef.current ?? '',
           conversationNo: targetNo,
-          sessionKey: reqSessionKey,
-          merchantId: reqMerchantId,
+          sessionKey: reqScopeSnapshot.sessionKey,
+          merchantId: reqScopeSnapshot.merchantId,
           message: getApiErrorMessage(err, '售前咨询加载失败'),
           notFound: false,
         })
+      } else {
+        releaseBgAndRunTrailing()
       }
     }
-  }, [conversationNo, accessGenRef, liveStrictConfirmGenRef, commitDetailSnapshot, handleTerminalAccessError, reportReadIfVisible, self.merchantId])
+  }, [
+    conversationNo,
+    accessGenRef,
+    liveBulkAuthGenRef,
+    liveStrictConfirmGenRef,
+    commitDetailSnapshot,
+    handleTerminalAccessError,
+    reportReadIfVisible,
+    self.merchantId,
+    self.dutyTenureKey,
+  ])
+  loadDetailRef.current = loadDetail
 
   useEffect(() => {
     openGenRef.current += 1
+    fgLoadGenRef.current += 1
+    bgInFlightRef.current = null
+    pendingBgSyncRef.current = false
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
+    lastAuthorizedSyncSeqRef.current = 0
+    lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
     detailRef.current = null
     replyIntentRef.current.reset()
     setDetailState(null)
     setErrorState(null)
+    setOptimisticState({ scope: sheetScope, items: [] })
     setAccessEpoch(accessEpochRef.current)
     setBody('')
     setBusy(false)
     setSending(false)
     setTakeoverPrompt(null)
     setCloseOpen(false)
-    void loadDetail()
+    if (conversationNo) {
+      void loadDetail()
+    }
     return () => {
       openGenRef.current += 1
-      detailReqRef.current += 1
+      fgLoadGenRef.current += 1
+      bgInFlightRef.current = null
+      pendingBgSyncRef.current = false
     }
-  }, [loadDetail, currentSessionKey, self.merchantId, policyRevocationGen])
+  }, [loadDetail, conversationNo, currentSessionKey, self.merchantId, policyRevocationGen, bulkAuthGen, threadRevocationGen, sheetScope])
 
   const handleSync = useCallback((opts?: { background?: boolean }) => {
     if (!activeNoRef.current) return
@@ -728,26 +1020,71 @@ export default function MerchantPreSalesSheet({
     onPoll: handleSyncBg,
   })
 
+  // List -> detail immediate sync trigger & access downgrade purge (P0-02).
+  const hasLoadedDetail = Boolean(detail && detail.conversationNo === conversationNo)
+  useEffect(() => {
+    if (!observedRowWatermark || !conversationNo || !hasLoadedDetail) return
+    if (observedRowWatermark.targetNo !== conversationNo) return
+    const current = detailRef.current
+    if (!current || current.conversationNo !== conversationNo) return
+
+    if (!observedRowWatermark.canReadFullText) {
+      if (observedRowWatermark.snapshotStartSeq >= lastAuthorizedSyncSeqRef.current) {
+        purgeConversationSheetCache()
+        void loadDetail({ background: false })
+      }
+      return
+    }
+
+    const rowMsgId = observedRowWatermark.lastMessageId ?? 0
+    const curMaxId = maxMessageIdOf(current.messages)
+    const rowActivityMs = Date.parse(observedRowWatermark.lastActivityAt) || 0
+    const curActivityMs = Date.parse(current.lastActivityAt) || 0
+    const rowAhead =
+      rowMsgId > curMaxId
+      || rowActivityMs > curActivityMs
+      || observedRowWatermark.status !== current.status
+      || observedRowWatermark.receptionStatus !== current.receptionStatus
+    if (!rowAhead) return
+
+    const signature = [
+      observedRowWatermark.targetNo,
+      observedRowWatermark.lastMessageId ?? '',
+      observedRowWatermark.lastActivityAt,
+      observedRowWatermark.status,
+      observedRowWatermark.receptionStatus,
+    ].join('|')
+    if (lastHandledRowSignatureRef.current === signature) return
+    lastHandledRowSignatureRef.current = signature
+    void loadDetail({ background: true })
+  }, [observedRowWatermark, conversationNo, hasLoadedDetail, loadDetail, purgeConversationSheetCache])
+
   const applyMutationResult = useCallback((
     targetNo: string,
     updated: MerchantPreSalesActionResponse,
-    reqSessionKey: string | null,
+    reqScopeSnapshot: MerchantThreadScopeSnapshot,
     reqOpenGen: number,
     reqAccessGen: number,
-    reqMerchantId: number,
+    reqBulkAuthGen: number,
     seq: number,
+    syncStartSeq: number,
     reqStrictConfirmGen: number,
   ): boolean => {
     if (isRedactedPreSalesActionResponse(updated)) {
       // P0-03: never pass redacted_after_action through mergeMerchantPreSalesDetail / mergeMessagesById.
       purgeConversationSheetCache()
+      onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+        reason: 'redacted_after_action',
+        closeIfActive: true,
+        handledByActivePane: true,
+      })
       showToast(
         updated.action === 'released'
           ? '已释放接待，严格模式下不再保留该会话全文'
           : '操作已完成，当前已无该会话全文权限',
         'info',
       )
-      onClose()
+      onCloseRef.current()
       return false
     }
     if (
@@ -760,51 +1097,94 @@ export default function MerchantPreSalesSheet({
       void refreshDetailRef.current({ background: false })
       return false
     }
-    const merged = commitDetailSnapshot(targetNo, reqSessionKey, reqMerchantId, updated, {
+    const merged = commitDetailSnapshot(targetNo, reqScopeSnapshot, updated, {
       seq,
       strictPolicyConfirmGen: reqStrictConfirmGen,
+      syncStartSeq,
       isMutation: true,
     })
     setErrorState(null)
-    reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId)
+    reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqScopeSnapshot, reqOpenGen, reqAccessGen, reqBulkAuthGen)
     return true
-  }, [commitDetailSnapshot, liveStrictConfirmGenRef, onClose, purgeConversationSheetCache, reportReadIfVisible, showToast])
+  }, [commitDetailSnapshot, liveStrictConfirmGenRef, purgeConversationSheetCache, reportReadIfVisible, showToast])
 
-  async function runAction(action: () => Promise<MerchantPreSalesActionResponse>, failureMessage: string) {
+  async function runAction(
+    action: () => Promise<MerchantPreSalesActionResponse>,
+    failureMessage: string,
+    opts?: { isReleaseAction?: boolean },
+  ) {
     const targetNo = detail?.conversationNo ?? conversationNo
     if (!targetNo) return false
     const seq = ++fetchSeqRef.current
-    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const syncStartSeq = allocateSyncSeqRef.current()
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqBulkAuthGen = liveBulkAuthGenRef.current
     const reqStrictConfirmGen = liveStrictConfirmGenRef.current
-    const reqMerchantId = self.merchantId
+    const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
+      sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
+      merchantId: self.merchantId,
+      dutyTenureKey: self.dutyTenureKey ?? null,
+    }
+    const sameShopScope = () =>
+      accessGenRef.current === reqAccessGen
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
     const owns = () =>
       mountedRef.current
-      && accessGenRef.current === reqAccessGen
+      && sameShopScope()
+      && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
+      && liveBulkAuthGenRef.current === reqBulkAuthGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
-      && activeMerchantIdRef.current === reqMerchantId
-      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setBusy(true)
     try {
       const updated = await action()
       let keptOpen = false
       if (owns()) {
-        keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
+        keptOpen = applyMutationResult(
+          targetNo,
+          updated,
+          reqScopeSnapshot,
+          reqOpenGen,
+          reqAccessGen,
+          reqBulkAuthGen,
+          seq,
+          syncStartSeq,
+          reqStrictConfirmGen,
+        )
+      } else if (isRedactedPreSalesActionResponse(updated) && sameShopScope()) {
+        // P0-02: even if the agent already switched to conversation B or closed the pane, scrub revoked A's
+        // cached list preview & overlay without closing or disturbing B.
+        onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+          reason: 'redacted_after_action',
+          closeIfActive: false,
+        })
       }
-      if (
-        mountedRef.current
-        && accessGenRef.current === reqAccessGen
-        && activeMerchantIdRef.current === reqMerchantId
-        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
-      ) {
-        onChanged()
+      if (sameShopScope()) {
+        onChangedRef.current()
       }
       return keptOpen && owns()
     } catch (err) {
+      const status = getApiErrorStatus(err)
+      const code = getApiErrorCode(err)
+      const isReleaseConflict = Boolean(opts?.isReleaseAction && status === 409 && code === 'STATE_CONFLICT')
+
       if (owns()) {
-        if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return false
+        if (isReleaseConflict) {
+          // P0-02 (R4): release 409 STATE_CONFLICT means another tab/process already revoked
+          // claim ownership — conservatively purge cached full-text & overlay and re-auth.
+          purgeConversationSheetCache()
+          onTargetThreadRevoked?.(targetNo, reqScopeSnapshot, {
+            reason: 'release_conflict',
+            closeIfActive: false,
+            handledByActivePane: true,
+          })
+          showToast(getApiErrorMessage(err, '接待归属已变更，已为你重新核验权限'), 'warning')
+          onChanged()
+          void loadDetail({ background: false })
+          return false
+        }
+        if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return false
         if (isAlreadyClaimedError(err)) {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner') {
@@ -816,6 +1196,13 @@ export default function MerchantPreSalesSheet({
           onDutyChanged?.()
         }
         showToast(getApiErrorMessage(err, failureMessage), 'error')
+      } else if (sameShopScope() && (isReleaseConflict || isClaimRequiredError(err) || status === 404)) {
+        // P0-02: target-scoped late revocation cleanup for A even after switching to B or closing pane.
+        onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+          reason: isReleaseConflict ? 'release_conflict' : isClaimRequiredError(err) ? 'claim_required' : 'not_found',
+          closeIfActive: false,
+        })
+        onChangedRef.current()
       }
       return false
     } finally {
@@ -842,46 +1229,114 @@ export default function MerchantPreSalesSheet({
     const trimmed = body.trim()
     if (!targetNo || !trimmed || sending) return
     const seq = ++fetchSeqRef.current
-    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const syncStartSeq = allocateSyncSeqRef.current()
+    const reqScope = activeScopeRef.current ?? ''
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
+    const reqBulkAuthGen = liveBulkAuthGenRef.current
     const reqStrictConfirmGen = liveStrictConfirmGenRef.current
-    const reqMerchantId = self.merchantId
+    const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
+      sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
+      merchantId: self.merchantId,
+      dutyTenureKey: self.dutyTenureKey ?? null,
+    }
+    const sameShopScope = () =>
+      accessGenRef.current === reqAccessGen
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
     const owns = () =>
       mountedRef.current
-      && accessGenRef.current === reqAccessGen
+      && sameShopScope()
+      && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
+      && liveBulkAuthGenRef.current === reqBulkAuthGen
       && openGenRef.current === reqOpenGen
       && activeNoRef.current === targetNo
-      && activeMerchantIdRef.current === reqMerchantId
-      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+
+    const key = replyIntentRef.current.for({
+      openGen: reqOpenGen,
+      conversationNo: targetNo,
+      body: trimmed,
+      takeover,
+    })
+    const priorMaxMessageId = maxMessageIdOf(detailRef.current?.messages)
+    const nowIso = new Date().toISOString()
+    const clientId = `mps-opt-${seq}-${Date.now()}`
+    const optimisticItem: OptimisticOutgoingMessage = {
+      clientId,
+      idempotencyKey: key,
+      body: trimmed,
+      createdAt: nowIso,
+      status: 'sending',
+      priorMaxMessageId,
+    }
+
+    const submittedBody = body
     setSending(true)
-    try {
-      const key = replyIntentRef.current.for({
-        openGen: reqOpenGen,
-        conversationNo: targetNo,
-        body: trimmed,
-        takeover,
+    setBody('')
+    setOptimisticState((prev) => ({
+      scope: reqScope,
+      items: prev.scope === reqScope ? [...prev.items, optimisticItem] : [optimisticItem],
+    }))
+    if (viewerAccess?.canReadFullText) {
+      onThreadProjection?.(targetNo, reqScopeSnapshot, {
+        optimisticMessage: {
+          lastMessage: {
+            id: 0,
+            kind: 'message',
+            author: 'merchant',
+            senderType: 'human',
+            preview: formatOptimisticPreviewText(trimmed, 0),
+            hasAttachments: false,
+            createdAt: nowIso,
+          },
+          activityAt: nowIso,
+          seq: syncStartSeq,
+        },
       })
+    }
+    scrollThreadToBottom()
+
+    try {
       const updated = await replyMerchantPreSales(targetNo, { body: trimmed, takeover }, key)
       if (owns()) {
-        const keptOpen = applyMutationResult(targetNo, updated, reqSessionKey, reqOpenGen, reqAccessGen, reqMerchantId, seq, reqStrictConfirmGen)
+        setOptimisticState((prev) => ({
+          scope: reqScope,
+          items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
+        }))
+        onThreadProjection?.(targetNo, reqScopeSnapshot, { optimisticMessage: null })
+        const keptOpen = applyMutationResult(
+          targetNo,
+          updated,
+          reqScopeSnapshot,
+          reqOpenGen,
+          reqAccessGen,
+          reqBulkAuthGen,
+          seq,
+          syncStartSeq,
+          reqStrictConfirmGen,
+        )
         if (keptOpen) {
           setBody('')
           replyIntentRef.current.reset()
           scrollThreadToBottom()
         }
+      } else if (isRedactedPreSalesActionResponse(updated) && sameShopScope()) {
+        onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
+          reason: 'redacted_after_action',
+          closeIfActive: false,
+        })
       }
-      if (
-        mountedRef.current
-        && accessGenRef.current === reqAccessGen
-        && activeMerchantIdRef.current === reqMerchantId
-        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
-      ) {
-        onChanged()
+      if (sameShopScope()) {
+        onChangedRef.current()
       }
     } catch (err) {
       if (owns()) {
-        if (handleTerminalAccessError(err, targetNo, reqSessionKey, reqMerchantId)) return
+        setOptimisticState((prev) => ({
+          scope: reqScope,
+          items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
+        }))
+        onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { optimisticMessage: null })
+        if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return
+        setBody(submittedBody)
         if (isAlreadyClaimedError(err)) {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner' && !takeover) {
@@ -890,9 +1345,11 @@ export default function MerchantPreSalesSheet({
           }
         }
         if (isDutyNotActiveError(err)) {
-          onDutyChanged?.()
+          onDutyChangedRef.current?.()
         }
         showToast(getApiErrorMessage(err, '发送回复失败'), 'error')
+      } else if (sameShopScope()) {
+        onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { optimisticMessage: null })
       }
     } finally {
       if (owns()) setSending(false)
@@ -904,163 +1361,354 @@ export default function MerchantPreSalesSheet({
     void submitReply(false)
   }
 
+  if (!conversationNo) return null
+
   const canReplyPublic = Boolean(viewerAccess?.canReplyPublic)
   const timeDividers = detail ? computeChatTimeDividers(detail.messages, (m) => m.createdAt) : []
 
-  return (
-    <>
-      <SideSheet
-        open={Boolean(conversationNo)}
-        onOpenChange={(open) => { if (!open) onClose() }}
-        title={visibleDetail?.sourceProduct?.name ?? '店铺售前咨询'}
-        description={visibleDetail ? `${visibleDetail.conversationNo} · 买家 ${visibleDetail.buyer.nickname ?? visibleDetail.buyer.email}` : undefined}
-        meta={visibleDetail && (
-          <span className="inline-flex flex-wrap items-center gap-1.5">
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${PRE_SALES_STATUS_TONE[visibleDetail.status]}`}>
-              {PRE_SALES_STATUS_LABELS[visibleDetail.status]}
-            </span>
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[visibleDetail.receptionStatus]}`}>
-              {RECEPTION_STATUS_LABELS[visibleDetail.receptionStatus]}
-            </span>
-          </span>
-        )}
-        locked={busy || sending}
-        testId="merchant-pre-sales-sheet"
-      >
-        {error ? (
-          error.claimRequired ? (
-            <StrictModeClaimRequiredCard
-              channel="pre_sales"
-              self={self}
-              busy={busy}
-              message={error.message}
-              onClaim={() => {
-                if (!conversationNo) return
-                void runAction(() => claimMerchantPreSales(conversationNo), '认领失败')
-              }}
-              onActivateAndClaim={() => void activateDutyAndClaim()}
-              onBack={onClose}
-            />
-          ) : error.notFound ? (
-            <EmptyState icon={Headset} spotIcon="empty-support" title="售前咨询不存在或无权查看" description={error.message} compact />
-          ) : (
-            <ErrorState title="售前咨询加载失败" description={error.message} onRetry={() => void loadDetail()} />
-          )
-        ) : !detail || !viewerAccess?.canReadFullText ? (
-          <div className="space-y-4 py-2" role="status" aria-label="正在加载售前咨询">
-            <Skeleton className="h-4 w-3/4" />
-            <Skeleton className="h-20 w-5/6 rounded-xl" />
-            <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
-              <dt className="text-[var(--color-text-muted)]">买家</dt>
-              <dd className="break-all">
-                {detail.buyer.nickname ? `${detail.buyer.nickname} · ` : ''}{detail.buyer.email}
-              </dd>
-              <dt className="text-[var(--color-text-muted)]">咨询来源</dt>
-              <dd>
-                {detail.sourceProduct
-                  ? `${detail.sourceProduct.name}（${detail.sourceProduct.price} 积分）`
-                  : '店铺主页通用咨询'}
-              </dd>
-              <dt className="text-[var(--color-text-muted)]">当前接待</dt>
-              <dd data-testid="merchant-pre-sales-reception">
-                {RECEPTION_STATUS_LABELS[detail.receptionStatus]}
-                {detail.claimedBy ? ` · ${detail.claimedBy.nickname ?? `客服 #${detail.claimedBy.id}`}` : ''}
-              </dd>
-              {detail.status === 'grace' && detail.graceCloseAt && (
-                <>
-                  <dt className="text-[var(--color-text-muted)]">收尾截止</dt>
-                  <dd className="text-[var(--color-warning-text)]">{formatTime(detail.graceCloseAt)} 后将自动关闭</dd>
-                </>
-              )}
-            </dl>
+  const contextCardContent = visibleDetail ? (
+    <div className="flex flex-col gap-4 text-sm">
+      <section className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 space-y-2">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--color-text)]">
+          <User className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+          买家与会话信息
+        </div>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+          <dt className="text-[var(--color-text-muted)]">会话编号</dt>
+          <dd className="font-mono text-[var(--color-text)] break-all">{visibleDetail.conversationNo}</dd>
+          <dt className="text-[var(--color-text-muted)]">买家</dt>
+          <dd className="text-[var(--color-text)] break-all">
+            {visibleDetail.buyer.nickname ? `${visibleDetail.buyer.nickname} · ` : ''}{visibleDetail.buyer.email}
+          </dd>
+          <dt className="text-[var(--color-text-muted)]">当前接待</dt>
+          <dd className="text-[var(--color-text)]">
+            {RECEPTION_STATUS_LABELS[visibleDetail.receptionStatus]}
+            {visibleDetail.claimedBy ? ` · ${visibleDetail.claimedBy.nickname ?? `客服 #${visibleDetail.claimedBy.id}`}` : ''}
+          </dd>
+          <dt className="text-[var(--color-text-muted)]">创建时间</dt>
+          <dd className="text-[var(--color-text)]">{formatTime(visibleDetail.createdAt)}</dd>
+          <dt className="text-[var(--color-text-muted)]">最近活跃</dt>
+          <dd className="text-[var(--color-text)]">{formatTime(visibleDetail.lastActivityAt)}</dd>
+          {visibleDetail.status === 'grace' && visibleDetail.graceCloseAt && (
+            <>
+              <dt className="text-[var(--color-text-muted)]">收尾截止</dt>
+              <dd className="text-[var(--color-warning-text)] font-medium">{formatTime(visibleDetail.graceCloseAt)} 后自动关闭</dd>
+            </>
+          )}
+        </dl>
+      </section>
 
-            {viewerAccess && (
-              <MerchantCsReceptionBar
-                channel="pre_sales"
-                self={self}
-                viewerAccess={viewerAccess}
-                claimedBy={detail.claimedBy}
-                busy={busy}
-                onClaim={() => void runAction(() => claimMerchantPreSales(detail.conversationNo), '认领失败')}
-                onActivateAndClaim={() => void activateDutyAndClaim()}
-                onRelease={() => void runAction(() => releaseMerchantPreSales(detail.conversationNo), '释放失败')}
-                onTakeover={() => setTakeoverPrompt('claim')}
-                extraActions={viewerAccess.canClose ? (
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm inline-flex items-center gap-1 ml-auto"
-                    disabled={busy}
-                    data-testid="merchant-pre-sales-close"
-                    onClick={() => setCloseOpen(true)}
-                  >
-                    <XCircle className="w-4 h-4" aria-hidden="true" />关闭咨询
-                  </button>
-                ) : null}
+      <section className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 space-y-2">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--color-text)]">
+          <Package className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+          咨询商品上下文
+        </div>
+        {visibleDetail.sourceProduct ? (
+          <div className="flex items-start gap-2.5">
+            {visibleDetail.sourceProduct.imageUrl && (
+              <img
+                src={visibleDetail.sourceProduct.imageUrl}
+                alt={visibleDetail.sourceProduct.name}
+                className="w-12 h-12 rounded-lg object-cover border border-[var(--color-border)] shrink-0"
               />
             )}
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-xs font-semibold text-[var(--color-text)] break-words">
+                {visibleDetail.sourceProduct.name}
+              </p>
+              <p className="text-xs font-bold tabular-nums text-[var(--color-points)]">
+                {visibleDetail.sourceProduct.price.toLocaleString('zh-CN')} 积分
+              </p>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-[var(--color-text-muted)]">店铺主页通用咨询（未绑定特定商品）</p>
+        )}
+        {visibleDetail.initialProduct && visibleDetail.initialProduct.id !== visibleDetail.sourceProduct?.id && (
+          <p className="text-[11px] text-[var(--color-text-muted)] pt-1 border-t border-[var(--color-border)]">
+            初始咨询商品：{visibleDetail.initialProduct.name}
+          </p>
+        )}
+      </section>
+    </div>
+  ) : null
 
-            <div
-              ref={threadScrollRef}
-              onScroll={handleThreadScroll}
-              className="max-h-[min(48dvh,420px)] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5"
-              data-testid="merchant-presales-message-list"
-            >
-              <ol ref={threadContentRef} className="flex flex-col gap-2.5" aria-label="售前咨询记录">
-                {detail.messages.map((m, idx) => (
-                  <Fragment key={m.id}>
-                    {timeDividers[idx] && (
-                      <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
-                        <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
-                      </li>
-                    )}
-                    <PreSalesMerchantMessageItem
-                      message={m}
-                      registerBubbleRef={registerMessageElement}
-                    />
-                  </Fragment>
-                ))}
-              </ol>
+  return (
+    <>
+      <div
+        className={
+          isDesktopWorkbench
+            ? 'flex-1 min-w-0 min-h-0 flex items-stretch gap-3 w-full h-full'
+            : 'fixed inset-0 z-[44] overflow-y-auto overscroll-y-contain bg-[var(--color-background)] p-2 sm:p-3 flex flex-col'
+        }
+        data-testid="merchant-pre-sales-sheet"
+      >
+        {/* Center Chat Column */}
+        <section
+          className={
+            isDesktopWorkbench
+              ? 'card !p-0 flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden h-full'
+              : 'card !p-0 w-full flex flex-col shrink-0'
+          }
+          aria-label="售前会话详情"
+        >
+          {/* Header */}
+          <header className="shrink-0 px-3.5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {!isDesktopWorkbench && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  disabled={busy || sending}
+                  aria-label="返回列表"
+                  data-testid="merchant-workbench-back"
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text)] hover:border-[var(--color-primary-tint-strong)] cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="font-heading text-sm sm:text-base font-bold text-[var(--color-text)] truncate">
+                    {visibleDetail?.sourceProduct?.name ?? '店铺售前咨询'}
+                  </h2>
+                </div>
+                {visibleDetail && (
+                  <p className="text-xs text-[var(--color-text-muted)] truncate">
+                    {visibleDetail.conversationNo} · 买家 {visibleDetail.buyer.nickname ?? visibleDetail.buyer.email}
+                  </p>
+                )}
+              </div>
             </div>
 
-            {canReplyPublic && (
-              <form
-                onSubmit={handleFormSubmit}
-                className="flex flex-col gap-2 border-t border-[var(--color-border)] pt-4"
-                data-testid="merchant-pre-sales-reply-form"
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+              {visibleDetail && (
+                <>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${PRE_SALES_STATUS_TONE[visibleDetail.status]}`}>
+                    {PRE_SALES_STATUS_LABELS[visibleDetail.status]}
+                  </span>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[visibleDetail.receptionStatus]}`}>
+                    {RECEPTION_STATUS_LABELS[visibleDetail.receptionStatus]}
+                  </span>
+                </>
+              )}
+              {visibleDetail && !isWideWorkbench && (
+                <button
+                  type="button"
+                  onClick={() => setContextDrawerOpen(!contextDrawerOpen)}
+                  aria-expanded={contextDrawerOpen}
+                  data-testid="merchant-workbench-context-toggle"
+                  className="btn-secondary btn-sm inline-flex items-center gap-1 !py-1 !px-2 text-xs"
+                >
+                  <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">商品与信息</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={busy || sending}
+                aria-label="关闭"
+                title="关闭会话"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer disabled:opacity-50"
               >
-                <p className="text-xs text-[var(--color-text-muted)]">
-                  售前咨询仅支持纯文本回复（最多 2,000 字）{!detail.claimedBy ? '；直接回复将自动认领当前会话。' : '。'}
-                </p>
-                <textarea
-                  className="input w-full min-h-[84px]"
-                  placeholder="输入纯文本回复内容…"
-                  value={body}
-                  maxLength={2000}
-                  disabled={sending}
-                  onChange={(e) => setBody(e.target.value)}
-                  aria-label="回复买家内容"
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+
+          {/* Main Body */}
+          {error ? (
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
+              {error.claimRequired ? (
+                <StrictModeClaimRequiredCard
+                  channel="pre_sales"
+                  self={self}
+                  busy={busy}
+                  message={error.message}
+                  onClaim={() => {
+                    if (!conversationNo) return
+                    void runAction(() => claimMerchantPreSales(conversationNo), '认领失败')
+                  }}
+                  onActivateAndClaim={() => void activateDutyAndClaim()}
+                  onBack={onClose}
                 />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-[var(--color-text-muted)]">{body.length} / 2000</span>
-                  <button
-                    type="submit"
-                    className="btn-primary btn-sm inline-flex items-center gap-1"
-                    disabled={sending || !body.trim()}
-                    data-testid="merchant-pre-sales-send"
-                  >
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    {sending ? '发送中…' : '回复买家'}
-                  </button>
+              ) : error.notFound ? (
+                <EmptyState icon={Headset} spotIcon="empty-support" title="售前咨询不存在或无权查看" description={error.message} compact />
+              ) : (
+                <ErrorState title="售前咨询加载失败" description={error.message} onRetry={() => void loadDetail()} />
+              )}
+            </div>
+          ) : !detail || !viewerAccess?.canReadFullText ? (
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4" role="status" aria-label="正在加载售前咨询">
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-20 w-5/6 rounded-xl" />
+              <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
+            </div>
+          ) : (
+            <>
+              {/* Compact Metadata + Reception Bar */}
+              <div className="shrink-0 px-3.5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-muted)]">
+                  <span data-testid="merchant-pre-sales-reception" className="text-[var(--color-text)] font-medium">
+                    {RECEPTION_STATUS_LABELS[detail.receptionStatus]}
+                    {detail.claimedBy ? ` · ${detail.claimedBy.nickname ?? `客服 #${detail.claimedBy.id}`}` : ''}
+                  </span>
+                  {!isWideWorkbench && (
+                    <span className="truncate">
+                      {detail.sourceProduct
+                        ? `${detail.sourceProduct.name}（${detail.sourceProduct.price} 积分）`
+                        : '店铺主页通用咨询'}
+                    </span>
+                  )}
+                  {detail.status === 'grace' && detail.graceCloseAt && (
+                    <span className="text-[var(--color-warning-text)] font-medium">
+                      {formatTime(detail.graceCloseAt)} 后将自动关闭
+                    </span>
+                  )}
                 </div>
-              </form>
-            )}
-          </div>
+
+                {viewerAccess && (
+                  <MerchantCsReceptionBar
+                    channel="pre_sales"
+                    self={self}
+                    viewerAccess={viewerAccess}
+                    claimedBy={detail.claimedBy}
+                    busy={busy}
+                    onClaim={() => void runAction(() => claimMerchantPreSales(detail.conversationNo), '认领失败')}
+                    onActivateAndClaim={() => void activateDutyAndClaim()}
+                    onRelease={() => void runAction(() => releaseMerchantPreSales(detail.conversationNo), '释放失败', { isReleaseAction: true })}
+                    onTakeover={() => setTakeoverPrompt('claim')}
+                    extraActions={viewerAccess.canClose ? (
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm inline-flex items-center gap-1 ml-auto"
+                        disabled={busy}
+                        data-testid="merchant-pre-sales-close"
+                        onClick={() => setCloseOpen(true)}
+                      >
+                        <XCircle className="w-4 h-4" aria-hidden="true" />关闭咨询
+                      </button>
+                    ) : null}
+                  />
+                )}
+              </div>
+
+              {/* Scrollable Messages */}
+              <div
+                ref={threadScrollRef}
+                onScroll={handleThreadScroll}
+                className={
+                  isDesktopWorkbench
+                    ? 'flex-1 basis-0 min-h-[160px] overflow-y-auto overscroll-contain bg-[var(--color-background)] p-3.5 sm:p-4'
+                    : 'max-h-[min(52dvh,420px)] overflow-y-auto bg-[var(--color-background)] p-3.5'
+                }
+                data-testid="merchant-presales-message-list"
+              >
+                <ol ref={threadContentRef} className="flex flex-col gap-2.5" aria-label="售前咨询记录">
+                  {detail.messages.map((m, idx) => (
+                    <Fragment key={m.id}>
+                      {timeDividers[idx] && (
+                        <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                          <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
+                        </li>
+                      )}
+                      <PreSalesMerchantMessageItem
+                        message={m}
+                        registerBubbleRef={registerMessageElement}
+                      />
+                    </Fragment>
+                  ))}
+                  {visibleOptimisticItems.map((opt) => (
+                    <li
+                      key={opt.clientId}
+                      className="flex flex-col gap-1 max-w-[88%] self-end items-end"
+                      data-testid="support-optimistic-message"
+                      data-send-status={opt.status}
+                    >
+                      <span className="sr-only">我发送的消息</span>
+                      <div className={`${CHAT_BUBBLE_BASE_CLASS} text-sm leading-relaxed ${CHAT_BUBBLE_MINE_CLASS}`}>
+                        {opt.body}
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] leading-4 ${CHAT_MUTED_TEXT_CLASS}`}
+                        role="status"
+                        data-testid="support-optimistic-status"
+                      >
+                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                        发送中…
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              {/* Pinned Composer */}
+              {canReplyPublic && (
+                <form
+                  onSubmit={handleFormSubmit}
+                  className="shrink-0 flex flex-col gap-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5"
+                  data-testid="merchant-pre-sales-reply-form"
+                >
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    售前咨询仅支持纯文本回复（最多 2,000 字）{!detail.claimedBy ? '；直接回复将自动认领当前会话。' : '。'}
+                  </p>
+                  <textarea
+                    className="input w-full min-h-[72px] max-h-[140px]"
+                    placeholder="输入纯文本回复内容…"
+                    value={body}
+                    maxLength={2000}
+                    disabled={sending}
+                    onChange={(e) => setBody(e.target.value)}
+                    aria-label="回复买家内容"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[var(--color-text-muted)] tabular-nums">{body.length} / 2000</span>
+                    <button
+                      type="submit"
+                      className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors`}
+                      disabled={sending || !body.trim()}
+                      data-testid="merchant-pre-sales-send"
+                    >
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      {sending ? '发送中…' : '回复买家'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </>
+          )}
+        </section>
+
+        {/* Right Context Rail (>=1280px 3-column workbench) */}
+        {isWideWorkbench && visibleDetail && (
+          <aside
+            className="w-[276px] 2xl:w-[296px] shrink-0 min-h-0 card !p-0 flex flex-col overflow-hidden"
+            aria-label="商品与买家上下文"
+            data-testid="merchant-workbench-context-rail"
+          >
+            <div className="shrink-0 px-3.5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
+              <h3 className="font-heading text-xs font-bold text-[var(--color-text)]">商品与买家上下文</h3>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5">
+              {contextCardContent}
+            </div>
+          </aside>
         )}
-      </SideSheet>
+      </div>
+
+      {/* Collapsible Context Drawer (<1280px) */}
+      {!isWideWorkbench && visibleDetail && (
+        <SideSheet
+          open={contextDrawerOpen}
+          onOpenChange={setContextDrawerOpen}
+          title="商品与买家上下文"
+          description={visibleDetail.conversationNo}
+          testId="merchant-context-drawer"
+        >
+          {contextCardContent}
+        </SideSheet>
+      )}
 
       <ConfirmDialog
         open={takeoverPrompt !== null}

@@ -1,9 +1,10 @@
 import { lazy, Suspense, type ComponentProps, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid, Headset } from 'lucide-react'
+import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
-import { hasMerchantCapability, isMerchantReadOnly, merchantApplicationEntry, merchantStatus } from '../../auth/merchantAccess'
+import { hasMerchantCapability, hasMerchantSupportEntry, isMerchantReadOnly, merchantApplicationEntry, merchantStatus } from '../../auth/merchantAccess'
+import { BuyerSupportEntryLink, MerchantSupportEntryLink } from '../support/SupportEntryLinks'
 import { hasStreakDetails } from '../../api/checkin'
 import type { useCheckin } from '../../hooks/useCheckin'
 import { formatCapBpsPercent } from '../../lib/pointBuckets'
@@ -60,7 +61,8 @@ export default function NavbarActions({
   const location = useLocation()
   const user = useAuthStore((s) => s.user)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
-  const supportUnreadCount = useAppStore((s) => s.supportUnreadSummary.totalUnread)
+  const hasMerchantSupport = hasMerchantSupportEntry(user)
+  const secondaryLabelVisibility = hasMerchantSupport ? 'hidden xl:inline' : 'hidden lg:inline'
   const checkinModalOpen = useAppStore((s) => s.checkinModalOpen)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
   const panelNavScope = useAppStore((s) => s.panelNavScope)
@@ -80,7 +82,7 @@ export default function NavbarActions({
   const checkinStreak = hasStreakDetails(checkinState.status) ? checkinState.status.streak : 0
 
   return (
-    <div className={`flex items-center ${showPanelIslandTrigger ? 'gap-0.5 min-[360px]:gap-1' : 'gap-1.5'} lg:gap-3`}>
+    <div className={`flex items-center ${showPanelIslandTrigger ? 'gap-0.5 min-[360px]:gap-1' : 'gap-1.5'} ${hasMerchantSupport ? 'lg:gap-1.5 xl:gap-2.5' : 'lg:gap-3'}`}>
       {isAdminPage ? (
         <>
           <button
@@ -150,14 +152,16 @@ export default function NavbarActions({
           {hasMerchantCapability(user, 'history.read') && (
             <button
               type="button"
-              className="hidden md:flex items-center gap-1.5 px-3 py-2 bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-primary)] rounded-full cursor-pointer hover:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)] transition-colors border border-[color-mix(in_srgb,var(--color-primary)_20%,transparent)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+              className="hidden md:flex items-center gap-1.5 px-3 py-2 bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-primary)] rounded-full cursor-pointer hover:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)] transition-colors border border-[color-mix(in_srgb,var(--color-primary)_20%,transparent)] whitespace-nowrap focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
               onClick={() => navigate(isMerchantReadOnly(user) ? '/merchant/orders' : '/merchant')}
               title={isMerchantReadOnly(user) ? '历史订单' : '商家后台'}
             >
-              <Store className="w-4 h-4" />
+              <Store className="w-4 h-4 shrink-0" />
               <span className="hidden lg:inline font-bold text-xs">{isMerchantReadOnly(user) ? '历史订单' : '商家后台'}</span>
             </button>
           )}
+          {/* 商家接待台 — 店主与在职客服直达全屏多客服工作台 */}
+          <MerchantSupportEntryLink variant="navbar-pill" />
           {/* Admin Portal */}
           {user?.role === 'admin' && (
             <button
@@ -186,8 +190,8 @@ export default function NavbarActions({
                 : 'bg-[var(--color-surface)] text-[var(--color-text)] border-[var(--color-border)] hover:border-[var(--color-primary-tint-strong)]'
             }`}
           >
-            <Trophy className="w-4 h-4" />
-            <span className="hidden lg:inline font-bold text-xs">排行榜</span>
+            <Trophy className="w-4 h-4 shrink-0" />
+            <span className={`${secondaryLabelVisibility} font-bold text-xs whitespace-nowrap`}>排行榜</span>
           </button>
 
           {/* 我的订单 — 桌面主入口；进行中订单数字角标 */}
@@ -219,34 +223,8 @@ export default function NavbarActions({
             )}
           </button>
 
-          {/* 客服消息 — 全站常驻入口与总未读角标（售前 + 售后 + 平台工单） */}
-          <button
-            type="button"
-            onClick={() => navigate('/support')}
-            title="客服消息"
-            aria-label={
-              supportUnreadCount > 0
-                ? `客服消息，有 ${formatBadgeCount(supportUnreadCount)} 条未读`
-                : '客服消息'
-            }
-            aria-current={location.pathname.startsWith('/support') || location.pathname.startsWith('/pre-sales') ? 'page' : undefined}
-            data-testid="nav-support"
-            className={`hidden md:flex relative items-center gap-1.5 px-3 py-2 rounded-full cursor-pointer transition-colors border focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
-              location.pathname.startsWith('/support') || location.pathname.startsWith('/pre-sales')
-                ? 'bg-[var(--color-primary-tint)] text-[var(--color-primary)] border-[var(--color-primary-tint-strong)]'
-                : 'bg-[var(--color-surface)] text-[var(--color-text)] border-[var(--color-border)] hover:border-[var(--color-primary-tint-strong)]'
-            }`}
-          >
-            <Headset className="w-4 h-4" />
-            <span className="hidden lg:inline font-bold text-xs">客服消息</span>
-            {supportUnreadCount > 0 && (
-              <CountBadge
-                count={supportUnreadCount}
-                className="absolute -right-1 -top-1 ring-[var(--color-background)]"
-                testId="nav-support-badge"
-              />
-            )}
-          </button>
+          {/* 我的咨询 — 买家视角常驻入口与总未读角标（售前 + 售后 + 平台工单） */}
+          <BuyerSupportEntryLink variant="navbar-pill" />
 
           <AnnouncementBellButton
             unreadCount={totalBellUnread}
@@ -295,7 +273,7 @@ export default function NavbarActions({
               }`}
             >
               <CalendarCheck className="w-4 h-4 shrink-0" />
-              <span className="hidden lg:inline font-bold text-xs">
+              <span className={`${secondaryLabelVisibility} font-bold text-xs whitespace-nowrap`}>
                 {checkinClaimableCount > 0 ? '领奖' : checkinState.status?.hasCheckedIn ? '已签' : '签到'}
               </span>
               {checkinNeedsAction && (
@@ -321,8 +299,8 @@ export default function NavbarActions({
                 : 'bg-[var(--color-surface)] text-[var(--color-text)] border-[var(--color-border)] hover:border-[var(--color-primary-tint-strong)]'
             }`}
           >
-            <Wallet className="w-4 h-4" />
-            <span className="hidden lg:inline font-bold text-xs">充值</span>
+            <Wallet className="w-4 h-4 shrink-0" />
+            <span className={`${secondaryLabelVisibility} font-bold text-xs whitespace-nowrap`}>充值</span>
           </button>
 
           {/* Dual-asset badge: 通用积分 + 纽粒 (NexuDot) */}

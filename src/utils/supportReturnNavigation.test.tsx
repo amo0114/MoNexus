@@ -115,7 +115,7 @@ describe('supportReturnNavigation unit & security boundaries', () => {
     })
     expect(resolveCanonicalSupportOrigin('/merchant-support?ticket=TK-9')).toEqual({
       returnTo: '/merchant-support',
-      returnLabel: '返回客服工作台',
+      returnLabel: '返回商家接待台',
       isSupportList: false,
     })
     // Nested recharge returnTo strips account-bound xboardAccountLinkId while keeping valid offerId.
@@ -382,7 +382,7 @@ describe('supportReturnNavigation unit & security boundaries', () => {
     ).toEqual({
       entrySessionKey: session,
       returnTo: '/support?channel=pre_sales',
-      returnLabel: '我的工单',
+      returnLabel: '我的咨询',
       returnViaHistoryBack: true,
       originHistoryIdx: 1,
     })

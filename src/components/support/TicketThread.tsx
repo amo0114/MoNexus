@@ -1,6 +1,7 @@
 import { Fragment } from 'react'
-import { Bot, UserRoundCheck } from 'lucide-react'
+import { Bot, Loader2, UserRoundCheck } from 'lucide-react'
 import type { AdminMessage, MemberMessage, RequesterMessage, TicketAttachment } from '../../types/support'
+import type { OptimisticOutgoingMessage } from './optimisticOutgoing'
 import AttachmentThumb from './AttachmentThumb'
 import {
   CHAT_ACTION_LINK_CLASS,
@@ -118,6 +119,7 @@ export default function TicketThread({
   onRequestHuman,
   readWatermarkMessageId = null,
   registerMessageElement,
+  optimisticItems = [],
 }: {
   items: ThreadItem[]
   scope: 'requester' | 'admin'
@@ -131,6 +133,8 @@ export default function TicketThread({
   readWatermarkMessageId?: number | null
   /** Optional bubble DOM registration callback for merchant real-visibility read-receipt dwell tracking. */
   registerMessageElement?: (messageId: number, el: HTMLElement | null) => void
+  /** Optional local optimistic outgoing items rendered cleanly at the tail (never alters server messages or read watermarks). */
+  optimisticItems?: readonly OptimisticOutgoingMessage[]
 }) {
   const timeDividers = computeChatTimeDividers(items, (item) => item.createdAt)
 
@@ -235,6 +239,36 @@ export default function TicketThread({
                 )}
             </li>
           </Fragment>
+        )
+      })}
+      {optimisticItems.map((opt) => {
+        const tone = opt.internal ? CHAT_BUBBLE_MERCHANT_NOTE_CLASS : CHAT_BUBBLE_MINE_CLASS
+        const displayBody = opt.body.trim() ? opt.body : (opt.attachmentCount ? `[已选择 ${opt.attachmentCount} 张图片]` : '')
+        return (
+          <li
+            key={opt.clientId}
+            className="flex flex-col gap-1 max-w-[88%] self-end items-end"
+            data-testid="support-optimistic-message"
+            data-send-status={opt.status}
+          >
+            <span className="sr-only">{opt.internal ? '店内备注发送中' : '我发送的消息'}</span>
+            {opt.internal && (
+              <span className={`inline-flex items-center gap-1 text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
+                <span className="font-semibold text-[var(--color-warning-text)]">店内备注</span>
+              </span>
+            )}
+            <div className={`${CHAT_BUBBLE_BASE_CLASS} text-sm ${tone}`}>
+              {displayBody}
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 text-[11px] leading-4 ${CHAT_MUTED_TEXT_CLASS}`}
+              role="status"
+              data-testid="support-optimistic-status"
+            >
+              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+              发送中…
+            </span>
+          </li>
         )
       })}
     </ol>

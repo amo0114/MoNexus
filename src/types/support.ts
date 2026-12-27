@@ -116,6 +116,11 @@ export interface SupportLastMessagePreview {
   createdAt: string
 }
 
+export interface MerchantSupportLastMessagePreview extends Omit<SupportLastMessagePreview, 'author'> {
+  author: 'buyer' | 'requester' | 'merchant' | 'platform' | 'system'
+  visibility: 'public' | 'merchant_internal'
+}
+
 export interface PreSalesLastMessagePreview {
   id: number
   kind: 'message' | 'event' | 'product_card'
@@ -244,9 +249,14 @@ export interface UnifiedInboxResponse {
 }
 
 export interface MerchantUnreadSummary {
+  merchantId?: number
+  dutyTenureKey?: string
   preSalesUnread: number
   afterSalesUnread: number
   totalUnread: number
+  preSalesWaitingHuman?: number
+  afterSalesWaitingHuman?: number
+  totalWaitingHuman?: number
 }
 
 export interface Page<T> {
@@ -344,6 +354,7 @@ export interface MemberTicketSummary {
   claimedAt?: string | null
   claimExpiresAt?: string | null
   unreadCount?: number
+  lastMessage?: MerchantSupportLastMessagePreview | null
   viewerAccess?: ViewerAccess
 }
 

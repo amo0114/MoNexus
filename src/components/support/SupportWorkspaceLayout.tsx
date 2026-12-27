@@ -9,9 +9,14 @@ import SupportInboxPanel from './SupportInboxPanel'
 import {
   SupportWorkspaceContext,
   matchesWorkspaceRoutePath,
+  normalizeWorkspaceRouteKey,
+  type ActiveRowWatermark,
+  type BuyerPreviewOverlay,
+  type BuyerPreviewProjectionUpdate,
   type SupportWorkspaceContextValue,
   type WorkspaceAccessRevocation,
 } from './SupportWorkspaceContext'
+import { mergeThreadPreviewOverlay } from './threadPreviewOverlay'
 
 function normalizeActiveThreadRoutePath(pathname: string): string | null {
   const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
@@ -63,6 +68,16 @@ export default function SupportWorkspaceLayout() {
   const railRetryRef = useRef<(() => void) | null>(null)
   const railRevokeRowRef = useRef<((routePath: string, sessionKey: string | null) => void) | null>(null)
   const revocationSeqRef = useRef(0)
+  const syncSeqRef = useRef(0)
+  const allocateSyncSeq = useCallback(() => {
+    syncSeqRef.current += 1
+    return syncSeqRef.current
+  }, [])
+  const [activeRowWatermarkState, setActiveRowWatermarkState] = useState<ActiveRowWatermark | null>(null)
+  const [previewOverlayState, setPreviewOverlayState] = useState<{
+    sessionKey: string | null
+    byRouteKey: Record<string, BuyerPreviewOverlay>
+  }>({ sessionKey: currentSessionKey, byRouteKey: {} })
   // P1-R2-02: Session-scoped revoked thread paths live on SupportWorkspaceLayout (stays mounted
   // across `<1024px` <-> `>=1024px` resizes) so remounted inbox rails never resurrect revoked rows.
   const revokedRoutePathsRef = useRef<{ sessionKey: string | null; paths: Set<string> }>({
@@ -102,16 +117,20 @@ export default function SupportWorkspaceLayout() {
       }
       return prev
     })
+    setActiveRowWatermarkState((prev) => (prev && prev.sessionKey !== currentSessionKey ? null : prev))
+    setPreviewOverlayState((prev) => (
+      prev.sessionKey !== currentSessionKey ? { sessionKey: currentSessionKey, byRouteKey: {} } : prev
+    ))
   }, [currentSessionKey])
 
-  const workspaceRevocation =
-    workspaceAuthState.revocation && workspaceAuthState.revocation.sessionKey === currentSessionKey
-      ? workspaceAuthState.revocation
+  const activeRowWatermark =
+    activeRowWatermarkState && activeRowWatermarkState.sessionKey === currentSessionKey
+      ? activeRowWatermarkState
       : null
-  const inboxRecoverySeq =
-    workspaceAuthState.recoverySessionKey === currentSessionKey
-      ? workspaceAuthState.recoverySeq
-      : 0
+  const previewOverlays = useMemo<Readonly<Record<string, BuyerPreviewOverlay>>>(
+    () => (previewOverlayState.sessionKey === currentSessionKey ? previewOverlayState.byRouteKey : {}),
+    [previewOverlayState, currentSessionKey],
+  )
 
   const isWorkspaceRevokedForSession = useCallback((sessionKey: string | null): boolean => {
     const rev = workspaceRevocationRef.current
@@ -126,6 +145,70 @@ export default function SupportWorkspaceLayout() {
     }
     return false
   }, [])
+
+  const notifyActiveRowObserved = useCallback((watermark: ActiveRowWatermark) => {
+    const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
+    if (liveSession !== watermark.sessionKey) return
+    if (isWorkspaceRevokedForSession(watermark.sessionKey)) return
+    if (isRoutePathRevoked(watermark.routePath, watermark.sessionKey)) return
+    setActiveRowWatermarkState((prev) => {
+      if (
+        prev
+        && prev.sessionKey === watermark.sessionKey
+        && matchesWorkspaceRoutePath(prev.routePath, watermark.routePath)
+        && prev.lastMessageId === watermark.lastMessageId
+        && prev.lastVisibleActivityAt === watermark.lastVisibleActivityAt
+        && prev.status === watermark.status
+        && prev.receptionStatus === watermark.receptionStatus
+        && prev.readByCounterparty === watermark.readByCounterparty
+      ) {
+        return prev
+      }
+      return watermark
+    })
+  }, [isRoutePathRevoked, isWorkspaceRevokedForSession])
+
+  const publishThreadProjection = useCallback((
+    routePath: string,
+    sessionKey: string | null,
+    update: BuyerPreviewProjectionUpdate,
+  ) => {
+    const liveSession = getAuthSessionScopeKey(useAuthStore.getState())
+    if (liveSession !== sessionKey) return
+    if (isWorkspaceRevokedForSession(sessionKey)) return
+    if (isRoutePathRevoked(routePath, sessionKey)) return
+    const key = normalizeWorkspaceRouteKey(routePath)
+    setPreviewOverlayState((prev) => {
+      const baseMap = prev.sessionKey === sessionKey ? prev.byRouteKey : {}
+      const merged = mergeThreadPreviewOverlay(baseMap[key], sessionKey, update)
+      return {
+        sessionKey,
+        byRouteKey: {
+          ...baseMap,
+          [key]: merged,
+        },
+      }
+    })
+  }, [isRoutePathRevoked, isWorkspaceRevokedForSession])
+
+  const clearThreadProjection = useCallback((routePath: string, sessionKey: string | null) => {
+    const key = normalizeWorkspaceRouteKey(routePath)
+    setPreviewOverlayState((prev) => {
+      if (prev.sessionKey !== sessionKey || !(key in prev.byRouteKey)) return prev
+      const next = { ...prev.byRouteKey }
+      delete next[key]
+      return { sessionKey: prev.sessionKey, byRouteKey: next }
+    })
+  }, [])
+
+  const workspaceRevocation =
+    workspaceAuthState.revocation && workspaceAuthState.revocation.sessionKey === currentSessionKey
+      ? workspaceAuthState.revocation
+      : null
+  const inboxRecoverySeq =
+    workspaceAuthState.recoverySessionKey === currentSessionKey
+      ? workspaceAuthState.recoverySeq
+      : 0
 
   const notifyThreadMutated = useCallback(() => {
     railRefreshRef.current?.()
@@ -142,6 +225,18 @@ export default function SupportWorkspaceLayout() {
     } else {
       revokedRoutePathsRef.current.paths.add(routePath)
     }
+    const revokedKey = normalizeWorkspaceRouteKey(routePath)
+    setPreviewOverlayState((prev) => {
+      if (prev.sessionKey !== opts.sessionKey || !(revokedKey in prev.byRouteKey)) return prev
+      const next = { ...prev.byRouteKey }
+      delete next[revokedKey]
+      return { sessionKey: prev.sessionKey, byRouteKey: next }
+    })
+    setActiveRowWatermarkState((prev) =>
+      prev && prev.sessionKey === opts.sessionKey && matchesWorkspaceRoutePath(prev.routePath, routePath)
+        ? null
+        : prev,
+    )
     railRevokeRowRef.current?.(routePath, opts.sessionKey)
   }, [])
 
@@ -178,6 +273,8 @@ export default function SupportWorkspaceLayout() {
       message: opts.message,
     }
     workspaceRevocationRef.current = nextRevocation
+    setPreviewOverlayState({ sessionKey: opts.sessionKey, byRouteKey: {} })
+    setActiveRowWatermarkState(null)
     setWorkspaceAuthState((prev) => ({
       ...prev,
       revocation: nextRevocation,
@@ -213,6 +310,12 @@ export default function SupportWorkspaceLayout() {
     activeRoutePath,
     workspaceRevocation,
     inboxRecoverySeq,
+    activeRowWatermark,
+    previewOverlays,
+    allocateSyncSeq,
+    notifyActiveRowObserved,
+    publishThreadProjection,
+    clearThreadProjection,
     isWorkspaceRevokedForSession,
     notifyThreadMutated,
     notifyThreadAccessRevoked,
@@ -227,6 +330,12 @@ export default function SupportWorkspaceLayout() {
     activeRoutePath,
     workspaceRevocation,
     inboxRecoverySeq,
+    activeRowWatermark,
+    previewOverlays,
+    allocateSyncSeq,
+    notifyActiveRowObserved,
+    publishThreadProjection,
+    clearThreadProjection,
     isWorkspaceRevokedForSession,
     notifyThreadMutated,
     notifyThreadAccessRevoked,
@@ -247,7 +356,7 @@ export default function SupportWorkspaceLayout() {
         {inDesktopWorkspace ? (
           <aside
             className="w-[308px] xl:w-[336px] shrink-0 min-h-0 flex flex-col"
-            aria-label="客服消息列表"
+            aria-label="我的咨询列表"
             data-testid="support-workspace-rail"
           >
             <SupportInboxPanel

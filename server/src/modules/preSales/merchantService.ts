@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { loadPreSalesMerchantListSummariesBatch } from '../../lib/conversationListSummaries.js'
 import {
   countPreSalesUnreadByConversationIds,
   getPublicReceiptMessageId,
@@ -178,7 +179,16 @@ export async function listMerchantPreSales(
       tx.preSalesConversation.count({ where }),
     ])
 
-    const unreadMap = await countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', rows.map((r) => r.id))
+    const rowIds = rows.map((r) => r.id)
+    const [unreadMap, summaryMap] = await Promise.all([
+      countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', rowIds),
+      loadPreSalesMerchantListSummariesBatch(tx, {
+        conversationIds: rowIds,
+        actor,
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+        logicallyClosedGroupIds,
+      }),
+    ])
 
     return {
       items: rows.map((conv) => {
@@ -187,12 +197,18 @@ export async function listMerchantPreSales(
           sharedReadEnabled: csConfig.staffSharedReadEnabled,
           logicalClosed: !logical || logical.logicalStatus === 'closed',
         })
+        const summary = summaryMap.get(conv.id)
+        const lastMessage =
+          access.viewerAccess.canReadFullText && summary?.authorized
+            ? summary.lastMessage
+            : null
         return serializeMerchantListItem(
           conv,
           logical,
           csConfig.serviceHoursText,
           unreadMap.get(conv.id) ?? 0,
           access.viewerAccess,
+          lastMessage,
         )
       }),
       total,

@@ -245,7 +245,7 @@ function MerchantApplyContent() {
                 {leaving ? '退出中…' : '退出当前店铺客服团队'}
               </button>
               <Link to="/merchant-support" className="btn-secondary inline-flex min-h-[44px] items-center px-6">
-                前往客服工作台
+                前往商家接待台
               </Link>
             </div>
           ) : verify ? (

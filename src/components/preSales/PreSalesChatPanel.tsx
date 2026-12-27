@@ -63,6 +63,8 @@ import ProductContextCard, { ProductSwitchTimelineEvent } from '../support/Produ
 import QuickPromptChipsBar from '../support/QuickPromptChipsBar'
 import ShopCsPresenceBadge from '../support/ShopCsPresenceBadge'
 import SupportBackLink from '../support/SupportBackLink'
+import { matchesWorkspaceRoutePath, useSupportWorkspace } from '../support/SupportWorkspaceContext'
+import { formatOptimisticPreviewText } from '../support/optimisticOutgoing'
 import type { SupportReturnTarget } from '../../utils/supportReturnNavigation'
 import {
   CHAT_ACTION_LINK_CLASS,
@@ -387,7 +389,7 @@ export default function PreSalesChatPanel({
   canStart = true,
   mobileImmersive = false,
   returnTo = '/support?tab=pre-sales',
-  returnLabel = '返回客服消息',
+  returnLabel = '返回我的咨询',
   backTarget,
   initialDraft = '',
   hideInlineProductContext = false,
@@ -412,6 +414,14 @@ export default function PreSalesChatPanel({
   const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const modalOpen = useAppStore((s) => s.modalDepth > 0)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const {
+    activeRowWatermark,
+    allocateSyncSeq,
+    publishThreadProjection,
+    clearThreadProjection,
+  } = useSupportWorkspace()
+  const lastCommittedReceiptSyncSeqRef = useRef(0)
+  const lastHandledRowSignatureRef = useRef<string | null>(null)
 
   const [detailState, setDetailState] = useState<{
     conversationNo: string
@@ -758,10 +768,13 @@ export default function PreSalesChatPanel({
     setServiceInfoOpen(false)
     setDetailState(null)
     setErrorState({ conversationNo: targetNo, sessionKey, message, fatal: true })
+    if (targetNo) {
+      clearThreadProjection(`/pre-sales/${targetNo}`, sessionKey)
+    }
     if (opts?.notifyWorkspace !== false && targetNo) {
       onThreadAccessRevoked?.({ sessionKey, status: opts?.status, message })
     }
-  }, [onThreadAccessRevoked])
+  }, [clearThreadProjection, onThreadAccessRevoked])
 
   // P1-02 / P1-R2-01: Track active workspace-level revocation synchronously so subsequent
   // realtime/visibility syncs and in-flight detail loads never restore chat or advance `/read`
@@ -913,7 +926,12 @@ export default function PreSalesChatPanel({
     targetNo: string,
     reqSessionKey: string | null,
     incoming: PreSalesBuyerDetail,
-    opts?: { incremental?: boolean; fetchStartSeq?: number },
+    opts?: {
+      incremental?: boolean
+      fetchStartSeq?: number
+      workspaceSyncStartSeq?: number
+      isMutationCommit?: boolean
+    },
   ): boolean => {
     // P2-R2-05 + P1-R6-03/04: compute staleness against `detailRef.current` and unified
     // `fetchStartSeq` synchronously OUTSIDE React's functional updater so the updater stays
@@ -948,8 +966,78 @@ export default function PreSalesChatPanel({
       const { merged } = mergePreSalesDetail(prevDetail, incoming, mergeOpts)
       return { conversationNo: targetNo, sessionKey: reqSessionKey, detail: merged }
     })
+
+    // Publish 3-domain display-only projection for the desktop rail (P1-02 / P1-03).
+    const requestStartSeq = opts?.workspaceSyncStartSeq ?? allocateSyncSeq()
+    const businessAccepted = !hadNewerLocalState
+    const businessSeq = businessAccepted && opts?.isMutationCommit ? allocateSyncSeq() : requestStartSeq
+    const latestMsg = nextForRef.messages.length > 0 ? nextForRef.messages[nextForRef.messages.length - 1] : null
+    const latestPreview = latestMsg
+      ? {
+          id: latestMsg.id,
+          kind: latestMsg.kind,
+          author: latestMsg.author,
+          senderType: latestMsg.senderType,
+          preview: latestMsg.kind === 'product_card'
+            ? `[商品] ${latestMsg.contextProduct?.name ?? latestMsg.body}`
+            : formatOptimisticPreviewText(latestMsg.body, 0),
+          hasAttachments: false as const,
+          createdAt: latestMsg.createdAt,
+        }
+      : null
+    let receiptMeta: { seq: number; readByCounterparty: boolean | null; forMessageId: number | null } | undefined
+    if (businessAccepted) {
+      if (nextForRef.peerReadReceipt === null) {
+        receiptMeta = { seq: requestStartSeq, readByCounterparty: null, forMessageId: latestMsg?.id ?? null }
+      } else if (nextForRef.peerReadReceipt !== undefined) {
+        const isEligibleBuyerMsg = Boolean(
+          latestMsg
+          && latestMsg.kind === 'message'
+          && latestMsg.author === 'buyer'
+          && latestMsg.senderType !== 'ai'
+          && latestMsg.senderType !== 'system',
+        )
+        receiptMeta = {
+          seq: requestStartSeq,
+          readByCounterparty:
+            isEligibleBuyerMsg && latestMsg
+              ? (nextForRef.peerReadReceipt.lastReadMessageId >= latestMsg.id ? true : false)
+              : null,
+          forMessageId: latestMsg?.id ?? null,
+        }
+      }
+      if (receiptMeta && requestStartSeq > lastCommittedReceiptSyncSeqRef.current) {
+        lastCommittedReceiptSyncSeqRef.current = requestStartSeq
+      }
+    }
+    publishThreadProjection(`/pre-sales/${targetNo}`, reqSessionKey, {
+      ...(latestPreview
+        ? {
+            authoritativeMessage: {
+              messageId: latestPreview.id,
+              lastMessage: latestPreview,
+              activityAt: nextForRef.lastVisibleActivityAt ?? nextForRef.lastActivityAt,
+              seq: businessSeq,
+            },
+          }
+        : {}),
+      ...(businessAccepted
+        ? {
+            businessMeta: {
+              seq: businessSeq,
+              isMutationCommit: Boolean(opts?.isMutationCommit),
+              status: nextForRef.status,
+              receptionStatus: nextForRef.receptionStatus,
+              closedAt: nextForRef.closedAt,
+              graceCloseAt: nextForRef.graceCloseAt,
+            },
+          }
+        : {}),
+      ...(receiptMeta ? { receiptMeta } : {}),
+    })
+
     return hadNewerLocalState
-  }, [])
+  }, [allocateSyncSeq, publishThreadProjection])
 
   const loadDetail = useCallback(async (opts?: {
     background?: boolean
@@ -984,6 +1072,7 @@ export default function PreSalesChatPanel({
 
     const reqId = ++loadReqRef.current
     const fetchStartSeq = ++fetchSeqRef.current
+    const workspaceSyncStartSeq = allocateSyncSeq()
     inFlightLoadRef.current = {
       conversationNo: targetNo,
       sessionKey: reqSessionKey,
@@ -1021,7 +1110,11 @@ export default function PreSalesChatPanel({
       const fetched = await getBuyerPreSales(targetNo, isIncremental ? { afterMessageId } : undefined)
       clearIfOwnedLoad()
       if (!owns()) return
-      commitDetailSnapshot(targetNo, reqSessionKey, fetched, { incremental: isIncremental, fetchStartSeq })
+      commitDetailSnapshot(targetNo, reqSessionKey, fetched, {
+        incremental: isIncremental,
+        fetchStartSeq,
+        workspaceSyncStartSeq,
+      })
       setErrorState(null)
       onThreadAuthorized?.(reqSessionKey)
       const bufferedReason = pendingBgSyncReasonRef.current
@@ -1073,13 +1166,15 @@ export default function PreSalesChatPanel({
         }
       }
     }
-  }, [conversationNo, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, onThreadAuthorized])
+  }, [conversationNo, allocateSyncSeq, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, onThreadAuthorized])
 
   useEffect(() => {
+    lastCommittedReceiptSyncSeqRef.current = 0
+    lastHandledRowSignatureRef.current = null
     if (!conversationNo) return
     if (isWorkspaceRevoked(currentSessionKey)) {
       const rev = externalAccessRevocationRef.current
-      evictFatal(conversationNo, currentSessionKey, rev?.message ?? '无权查看客服消息列表', {
+      evictFatal(conversationNo, currentSessionKey, rev?.message ?? '无权查看我的咨询列表', {
         notifyWorkspace: false,
         status: rev?.status,
       })
@@ -1130,6 +1225,91 @@ export default function PreSalesChatPanel({
     enabled: Boolean(conversationNo && !activeError?.fatal && !sending),
     onPoll: triggerDegradedPoll,
   })
+
+  // List -> detail immediate sync bridge: pull incrementally whenever the left inbox rail
+  // observes newer activity/message/status/receipt on this conversation (ignores unreadCount).
+  const hasLoadedDetail = Boolean(detail && detail.conversationNo === conversationNo)
+  useEffect(() => {
+    if (!activeRowWatermark || !conversationNo || !hasLoadedDetail) return
+    if (activeRowWatermark.sessionKey !== currentSessionKey) return
+    if (isWorkspaceRevoked(currentSessionKey)) return
+    if (!matchesWorkspaceRoutePath(activeRowWatermark.routePath, `/pre-sales/${conversationNo}`)) return
+    const current = detailRef.current
+    if (!current || current.conversationNo !== conversationNo) return
+
+    const rowMsgId = activeRowWatermark.lastMessageId ?? 0
+    const curMaxId = maxMessageIdOf(current.messages)
+    const curLatest = current.messages.length > 0 ? current.messages[current.messages.length - 1] : null
+    const curLatestIsEligibleBuyerMsg = Boolean(
+      curLatest
+      && curLatest.kind === 'message'
+      && curLatest.author === 'buyer'
+      && curLatest.senderType !== 'ai'
+      && curLatest.senderType !== 'system',
+    )
+    const rowActivityMs = Date.parse(activeRowWatermark.lastVisibleActivityAt) || 0
+    const curActivityMs = Date.parse(current.lastVisibleActivityAt ?? current.lastActivityAt) || 0
+    const curReceiptRead =
+      curLatestIsEligibleBuyerMsg && current.peerReadReceipt
+        ? current.peerReadReceipt.lastReadMessageId >= curMaxId
+        : null
+    const receiptDiff =
+      activeRowWatermark.snapshotStartSeq > lastCommittedReceiptSyncSeqRef.current
+      && (
+        (activeRowWatermark.readByCounterparty === true && curReceiptRead !== true)
+        || (
+          curLatestIsEligibleBuyerMsg
+          && curReceiptRead === true
+          && rowMsgId === curMaxId
+          && activeRowWatermark.readByCounterparty === null
+        )
+      )
+    const rowAhead =
+      rowMsgId > curMaxId
+      || rowActivityMs > curActivityMs
+      || activeRowWatermark.status !== current.status
+      || (Boolean(activeRowWatermark.receptionStatus) && activeRowWatermark.receptionStatus !== current.receptionStatus)
+      || receiptDiff
+    if (!rowAhead) return
+
+    const signature = [
+      activeRowWatermark.routePath,
+      activeRowWatermark.lastMessageId ?? '',
+      activeRowWatermark.lastVisibleActivityAt,
+      activeRowWatermark.status,
+      activeRowWatermark.receptionStatus,
+      String(activeRowWatermark.readByCounterparty),
+    ].join('|')
+    if (lastHandledRowSignatureRef.current === signature) return
+    lastHandledRowSignatureRef.current = signature
+    void loadDetail({ background: true, incremental: true, source: 'realtime' })
+  }, [activeRowWatermark, conversationNo, hasLoadedDetail, currentSessionKey, isWorkspaceRevoked, loadDetail])
+
+  // Mirror in-flight optimistic bubble into the desktop inbox rail preview (display-only overlay).
+  useEffect(() => {
+    if (!conversationNo) return
+    if (localOutgoing && localOutgoing.status === 'sending') {
+      publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
+        optimisticMessage: {
+          lastMessage: {
+            id: 0,
+            kind: 'message',
+            author: 'buyer',
+            senderType: 'human',
+            preview: formatOptimisticPreviewText(localOutgoing.body, 0),
+            hasAttachments: false,
+            createdAt: localOutgoing.createdAt,
+          },
+          activityAt: localOutgoing.createdAt,
+          seq: allocateSyncSeq(),
+        },
+      })
+    } else {
+      publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
+        optimisticMessage: null,
+      })
+    }
+  }, [conversationNo, currentSessionKey, localOutgoing, allocateSyncSeq, publishThreadProjection])
 
   // P2-01 + P2-R2-01: advance /read ONLY after message list DOM is mounted, near inner bottom,
   // AND the bottom sentinel actually enters the visible browser viewport (outer scroll, inner scroll, resize, or layout shift).
@@ -1983,6 +2163,7 @@ export default function PreSalesChatPanel({
       try {
         if (pendingSend.op === 'message' && pendingSend.conversationNo) {
           const reconcileFetchSeq = ++fetchSeqRef.current
+          const reconcileSyncStartSeq = allocateSyncSeq()
           const invalidationGenBefore = invalidationGenRef.current
           const latest = await getBuyerPreSales(pendingSend.conversationNo)
           if (!owns()) return { outcome: 'failed' }
@@ -1993,6 +2174,7 @@ export default function PreSalesChatPanel({
           // realtime invalidation generation.
           const hadNewerLocalState = commitDetailSnapshot(pendingSend.conversationNo, reqSessionKey, latest, {
             fetchStartSeq: reconcileFetchSeq,
+            workspaceSyncStartSeq: reconcileSyncStartSeq,
           })
           const authoritative = detailRef.current ?? latest
           const commitSeqAfterReconcile = detailCommitSeqRef.current
@@ -2378,6 +2560,7 @@ export default function PreSalesChatPanel({
         })
         activeKey = key
         const sendFetchSeq = ++fetchSeqRef.current
+        const sendSyncStartSeq = allocateSyncSeq()
         const updated = await sendBuyerPreSalesMessage(
           targetNo,
           {
@@ -2391,7 +2574,11 @@ export default function PreSalesChatPanel({
         sendIntent.current.reset()
         setLocalOutgoing(null)
         clearDraftIfMatching(body)
-        const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: sendFetchSeq })
+        const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, {
+          fetchStartSeq: sendFetchSeq,
+          workspaceSyncStartSeq: sendSyncStartSeq,
+          isMutationCommit: true,
+        })
         if (hadNewer) triggerIncrementalSync()
         scrollThreadToBottom()
         void refreshSupportUnread()
@@ -2520,10 +2707,15 @@ export default function PreSalesChatPanel({
     try {
       const key = switchIntent.current.for({ visitGen: reqVisitGen, conversationNo: targetNo, productId: targetProductId })
       const switchFetchSeq = ++fetchSeqRef.current
+      const switchSyncStartSeq = allocateSyncSeq()
       const updated = await switchPreSalesContextProduct(targetNo, targetProductId, key)
       if (!owns()) return
       switchIntent.current.reset()
-      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: switchFetchSeq })
+      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, {
+        fetchStartSeq: switchFetchSeq,
+        workspaceSyncStartSeq: switchSyncStartSeq,
+        isMutationCommit: true,
+      })
       if (hadNewer) triggerIncrementalSync()
       onThreadActivity?.()
       showToast('已切换当前咨询商品', 'success')
@@ -2551,7 +2743,7 @@ export default function PreSalesChatPanel({
     } finally {
       if (owns()) setSwitchingProduct(false)
     }
-  }, [candidateProduct, switchingProduct, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, loadDetail, triggerIncrementalSync, onThreadActivity, showToast])
+  }, [candidateProduct, switchingProduct, allocateSyncSeq, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, loadDetail, triggerIncrementalSync, onThreadActivity, showToast])
 
   useEffect(() => {
     if (!switchProductActionRef) return
@@ -2578,9 +2770,14 @@ export default function PreSalesChatPanel({
     setHandoffBusy(true)
     try {
       const handoffFetchSeq = ++fetchSeqRef.current
+      const handoffSyncStartSeq = allocateSyncSeq()
       const updated = await handoffBuyerPreSales(targetNo)
       if (!owns()) return
-      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: handoffFetchSeq })
+      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, {
+        fetchStartSeq: handoffFetchSeq,
+        workspaceSyncStartSeq: handoffSyncStartSeq,
+        isMutationCommit: true,
+      })
       if (hadNewer) triggerIncrementalSync()
       onThreadActivity?.()
       showToast(updated.handoffApplied === false ? '当前已由人工客服接待或排队中' : '已转人工客服，请稍候', 'info')
@@ -2619,9 +2816,14 @@ export default function PreSalesChatPanel({
     setCloseOpen(false)
     try {
       const closeFetchSeq = ++fetchSeqRef.current
+      const closeSyncStartSeq = allocateSyncSeq()
       const updated = await closeBuyerPreSales(targetNo)
       if (!owns()) return
-      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: closeFetchSeq })
+      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, {
+        fetchStartSeq: closeFetchSeq,
+        workspaceSyncStartSeq: closeSyncStartSeq,
+        isMutationCommit: true,
+      })
       if (hadNewer) triggerIncrementalSync()
       onThreadActivity?.()
       showToast('售前咨询已关闭', 'success')
@@ -2680,7 +2882,7 @@ export default function PreSalesChatPanel({
               forceReplace
               className="btn-secondary btn-sm"
             >
-              返回客服消息
+              返回我的咨询
             </SupportBackLink>
           )}
         </div>
@@ -2728,7 +2930,7 @@ export default function PreSalesChatPanel({
     && localOutgoing
     && !(
       detail
-      && localOutgoing.status !== 'failed'
+      && localOutgoing.status === 'sending'
       && detail.messages.some((m) => matchesLocalOutgoingMessage(m, localOutgoing))
     ),
   )
@@ -2902,7 +3104,7 @@ export default function PreSalesChatPanel({
         } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]`}
       >
         <MessageSquare className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
-        全部客服消息
+        全部我的咨询
       </Link>
       {detail && !isClosed && (
         <button

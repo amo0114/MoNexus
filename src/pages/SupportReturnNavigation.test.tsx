@@ -805,10 +805,10 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     await screen.findByTestId('support-ticket-page')
     expect(screen.queryByTestId('support-ticket-back-link')).toBeNull()
 
-    // Shrink to mobile -> Back link is 我的工单 (/support) and replaces cleanly without returning to A.
+    // Shrink to mobile -> Back link is 我的咨询 (/support) and replaces cleanly without returning to A.
     act(() => { switchViewport('mobile') })
     const back = await screen.findByTestId('support-ticket-back-link')
-    expect(back).toHaveTextContent('我的工单')
+    expect(back).toHaveTextContent('我的咨询')
     fireEvent.click(back)
     await waitFor(() => expect(screen.getByTestId('url-probe')).toHaveTextContent('/support'))
     act(() => { window.history.back() })
@@ -1112,7 +1112,7 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     expect((window.history.state as { idx?: number } | null)?.idx).toBe(0)
     cleanup()
 
-    // Fatal 404 when entered from /product/42 -> explicit "返回客服消息" button goes to /support?tab=pre-sales (replace), NOT /product/42.
+    // Fatal 404 when entered from /product/42 -> explicit "返回我的咨询" button goes to /support?tab=pre-sales (replace), NOT /product/42.
     resetBrowserHistoryAt('/')
     preSalesApi.getBuyerPreSales.mockRejectedValueOnce({ response: { status: 404, data: { error: { message: '会话不存在' } } } })
     render(
@@ -1131,7 +1131,7 @@ describe('Support return navigation (real BrowserRouter history stack)', () => {
     fireEvent.click(screen.getByRole('link', { name: '去商品' }))
     fireEvent.click(await screen.findByTestId('presales-entry-button'))
     await screen.findByTestId('presales-chat-error')
-    fireEvent.click(screen.getByRole('link', { name: '返回客服消息' }))
+    fireEvent.click(screen.getByRole('link', { name: '返回我的咨询' }))
     await waitFor(() => expect(screen.getByTestId('url-probe')).toHaveTextContent('/support?tab=pre-sales'))
     act(() => { window.history.back() })
     await waitFor(() => expect(screen.getByTestId('url-probe')).toHaveTextContent('/product/42'))

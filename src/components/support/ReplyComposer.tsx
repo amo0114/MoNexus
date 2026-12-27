@@ -58,13 +58,15 @@ export function ImagePicker({ files, onChange, disabled }: { files: File[]; onCh
 }
 
 /** Text + images reply box shared by requester and admin views. */
-export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeholder, extra, compact = false }: {
+export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeholder, extra, compact = false, clearWhileSending = false }: {
   onSubmit: (body: string, files: File[]) => Promise<boolean>
   submitLabel?: string
   placeholder?: string
   extra?: React.ReactNode
   /** Compact density for desktop multi-column workspace so short screens keep message list & submit button visible (P1-01). */
   compact?: boolean
+  /** When true (paired with optimistic outgoing bubbles), clears draft immediately on submit and restores it if submission fails. */
+  clearWhileSending?: boolean
 }) {
   const [body, setBody] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -75,12 +77,27 @@ export default function ReplyComposer({ onSubmit, submitLabel = '发送', placeh
 
   async function submit() {
     if (!trimmed || sending) return
+    const submittedBody = body
+    const submittedFiles = files
     setSending(true)
+    if (clearWhileSending) {
+      setBody('')
+      setFiles([])
+      setFileError(null)
+    }
     try {
-      if (await onSubmit(trimmed, files)) {
+      if (await onSubmit(trimmed, submittedFiles)) {
         setBody('')
         setFiles([])
         setFileError(null)
+      } else if (clearWhileSending) {
+        setBody(submittedBody)
+        setFiles(submittedFiles)
+      }
+    } catch {
+      if (clearWhileSending) {
+        setBody(submittedBody)
+        setFiles(submittedFiles)
       }
     } finally {
       setSending(false)

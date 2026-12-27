@@ -7,6 +7,7 @@ import {
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
 import {
+  buildDutyTenureKey,
   evaluateAfterSalesAccess,
   isValidPublicReceiptEpoch,
 } from '../../lib/csAccessPolicy.js'
@@ -347,17 +348,17 @@ export async function getMerchantUnreadSummary(member: MerchantMember) {
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
     const actor = await assertActiveMerchantMemberReadInTx(tx, member)
-    const [csConfig, dbNow] = await Promise.all([
+    const [csConfig, dbNow, candidateGroups] = await Promise.all([
       readMerchantCsConfig(tx, member.merchantId, { lockShare: true }),
       readDbClockTimestamp(tx),
+      tx.customerServicePeriodGroup.findMany({
+        where: { merchantId: actor.merchantId },
+        select: { id: true },
+      }),
     ])
 
     let logicallyClosedGroupIds: number[] = []
-    if (actor.memberRole !== 'owner' && !csConfig.staffSharedReadEnabled) {
-      const candidateGroups = await tx.customerServicePeriodGroup.findMany({
-        where: { merchantId: actor.merchantId },
-        select: { id: true },
-      })
+    if (candidateGroups.length > 0) {
       const logicalMap = await readPeriodGroupLogicalStatesBatch(
         tx,
         candidateGroups.map((g) => g.id),
@@ -368,14 +369,48 @@ export async function getMerchantUnreadSummary(member: MerchantMember) {
         .map(([groupId]) => groupId)
     }
 
-    const [preSalesRows, ticketRows] = await Promise.all([
+    const preSalesDiscoverable = preSalesDiscoverableWhereForSummary(
+      actor,
+      csConfig.staffSharedReadEnabled,
+      logicallyClosedGroupIds,
+    )
+    const afterSalesDiscoverable = afterSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled)
+    const notLogicallyClosedWhere: Prisma.PreSalesConversationWhereInput =
+      logicallyClosedGroupIds.length > 0
+        ? { servicePeriodGroupId: { notIn: logicallyClosedGroupIds } }
+        : {}
+
+    const [preSalesRows, ticketRows, preSalesWaitingHuman, afterSalesWaitingHuman] = await Promise.all([
       tx.preSalesConversation.findMany({
-        where: preSalesDiscoverableWhereForSummary(actor, csConfig.staffSharedReadEnabled, logicallyClosedGroupIds),
+        where: preSalesDiscoverable,
         select: { id: true },
       }),
       tx.supportTicket.findMany({
-        where: afterSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled),
+        where: afterSalesDiscoverable,
         select: { id: true },
+      }),
+      tx.preSalesConversation.count({
+        where: {
+          AND: [
+            preSalesDiscoverable,
+            {
+              status: { in: ['open', 'grace'] },
+              ...notLogicallyClosedWhere,
+              receptionStatus: 'waiting_human',
+            },
+          ],
+        },
+      }),
+      tx.supportTicket.count({
+        where: {
+          AND: [
+            afterSalesDiscoverable,
+            {
+              status: { in: ['open', 'waiting_requester'] },
+              receptionStatus: 'waiting_human',
+            },
+          ],
+        },
       }),
     ])
 
@@ -391,9 +426,14 @@ export async function getMerchantUnreadSummary(member: MerchantMember) {
     for (const count of supportMap.values()) afterSalesUnread += count
 
     return {
+      merchantId: actor.merchantId,
+      dutyTenureKey: buildDutyTenureKey(actor),
       preSalesUnread,
       afterSalesUnread,
       totalUnread: preSalesUnread + afterSalesUnread,
+      preSalesWaitingHuman,
+      afterSalesWaitingHuman,
+      totalWaitingHuman: preSalesWaitingHuman + afterSalesWaitingHuman,
     }
   })
 }

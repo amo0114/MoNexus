@@ -162,7 +162,7 @@ export default function MerchantSupportJoinPage() {
               </button>
             )}
             <Link to={stillStaff ? '/merchant-support' : '/'} className="btn-secondary btn-sm">
-              {stillStaff ? '前往客服工作台' : '返回首页'}
+              {stillStaff ? '前往商家接待台' : '返回首页'}
             </Link>
           </div>
         </>

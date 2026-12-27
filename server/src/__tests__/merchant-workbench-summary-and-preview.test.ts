@@ -1,0 +1,407 @@
+import { randomUUID } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { config } from '../config/index.js'
+import { prisma } from '../lib/prisma.js'
+import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
+import { DeliveryMemoryStorage } from '../lib/storage/deliveryMemory.js'
+import {
+  api,
+  authHeader,
+  createTestMerchant,
+  createTestProduct,
+  createTestUser,
+  loginAs,
+} from './helpers.js'
+
+const origRealtimeEnabled = config.notificationRealtime.enabled
+
+async function setConfig(key: string, value: number) {
+  await prisma.systemConfig.upsert({
+    where: { key },
+    create: { key, value },
+    update: { value },
+  })
+}
+
+beforeEach(async () => {
+  __setDeliveryStorageForTesting(new DeliveryMemoryStorage())
+  config.notificationRealtime.enabled = true
+  await setConfig('notificationEnabled', 1)
+  await setConfig('csPreSalesMode', 2)
+  await setConfig('csReadReceiptsEnabled', 1)
+})
+
+afterEach(() => {
+  __setDeliveryStorageForTesting(null)
+  config.notificationRealtime.enabled = origRealtimeEnabled
+  vi.restoreAllMocks()
+})
+
+async function verifiedSession(email: string, role: 'user' | 'admin' = 'user', balance = 5000) {
+  const { user, password } = await createTestUser(email, 'Pass1234!', role, balance)
+  await prisma.user.update({ where: { id: user.id }, data: { emailVerified: new Date() } })
+  const { accessToken } = await loginAs(email, password)
+  return { user, token: accessToken, h: authHeader(accessToken) }
+}
+
+async function createVerifiedShop(email: string, name: string) {
+  const { user, merchant, password } = await createTestMerchant(email, 'Pass1234!', {
+    status: 'active',
+    name,
+  })
+  await prisma.user.update({ where: { id: user.id }, data: { emailVerified: new Date() } })
+  const { accessToken } = await loginAs(email, password)
+  return { user, merchant, token: accessToken, h: authHeader(accessToken) }
+}
+
+async function addShopStaff(ownerH: Record<string, string>, email: string) {
+  const staff = await verifiedSession(email)
+  const invite = await api.post('/api/merchant-support/staff/invites').set(ownerH).expect(201)
+  await api.post('/api/merchant-support/join').set(staff.h).send({ token: invite.body.token }).expect(200)
+  return staff
+}
+
+async function provisionPreSalesShop(merchantId: number, ownerUserId: number, adminUserId: number) {
+  const now = new Date()
+  const startsAt = new Date(now.getTime() - 60_000)
+  const endsAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
+  const plan = await prisma.customerServicePlan.create({
+    data: {
+      code: `WB_${randomUUID().slice(0, 8).toUpperCase()}`,
+      label: '工作台测试套餐',
+      planType: 'paid',
+      durationDays: 30,
+      includedReplies: 100,
+      pricePoints: 100,
+      createdByUserId: adminUserId,
+      updatedByUserId: adminUserId,
+    },
+  })
+  const chargeLog = await prisma.pointLog.create({
+    data: { userId: ownerUserId, type: 'out', amount: 100, balanceAfter: 4900, reason: '购买客服套餐' },
+  })
+  const po = await prisma.customerServicePurchaseOrder.create({
+    data: {
+      orderNo: `MNCS20261227-${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`,
+      merchantId,
+      buyerUserId: ownerUserId,
+      planId: plan.id,
+      planCodeSnapshot: plan.code,
+      planTypeSnapshot: 'paid',
+      planVersionSnapshot: 1,
+      durationDaysSnapshot: 30,
+      includedRepliesSnapshot: 100,
+      pricePointsSnapshot: 100,
+      status: 'completed',
+      idempotencyKey: `po-${randomUUID()}`,
+      requestPayloadHash: 'a'.repeat(64),
+      chargePointLogId: chargeLog.id,
+      chargedPoints: 100,
+    },
+  })
+  const periodGroup = await prisma.customerServicePeriodGroup.create({
+    data: { merchantId, status: 'active' },
+  })
+  const entitlement = await prisma.customerServiceEntitlement.create({
+    data: {
+      merchantId,
+      periodGroupId: periodGroup.id,
+      purchaseOrderId: po.id,
+      planType: 'paid',
+      status: 'active',
+      startsAt,
+      originalEndsAt: endsAt,
+      endsAt,
+      includedReplies: 100,
+      remainingReplies: 100,
+      usedReplies: 0,
+    },
+  })
+  const preview = await prisma.merchantCsPreviewPass.create({
+    data: {
+      merchantId,
+      draftHash: 'b'.repeat(64),
+      promptVersion: 'v1',
+      validatorVersion: 'v1',
+      previewSuiteVersion: 'v1',
+      caseResults: { ok: true },
+      allPassed: true,
+      confirmedByUserId: ownerUserId,
+      confirmedAt: now,
+    },
+  })
+  await prisma.merchantCsKnowledgeVersion.create({
+    data: {
+      merchantId,
+      versionNo: 1,
+      snapshotHash: 'b'.repeat(64),
+      serviceOverviewSnapshot: '本店提供数字商品服务',
+      serviceHoursTextSnapshot: '每日 09:00-22:00',
+      policyBoundarySnapshot: '不承诺站外退款',
+      handoffRuleSnapshot: '无法回答时转人工',
+      faqItemsSnapshot: [{ itemId: 'faq-1', question: '发货多久生效', approvedAnswer: '默认自动发货' }],
+      publishedByUserId: ownerUserId,
+      previewPassId: preview.id,
+      legalConsentVersion: '1.2',
+    },
+  })
+  await prisma.merchantCsConfig.upsert({
+    where: { merchantId },
+    create: { merchantId, preSalesEnabled: true, preSalesAiEnabled: false, afterSalesAiEnabled: false },
+    update: { preSalesEnabled: true },
+  })
+  return { periodGroup, entitlement }
+}
+
+async function createMerchantOrder(buyerUserId: number, merchantId: number, label: string) {
+  const product = await createTestProduct(`商品-${label}`, 100, 5, ['item-1'], merchantId)
+  const order = await prisma.order.create({
+    data: {
+      orderNo: `ORD-${label}-${randomUUID().slice(0, 8)}`,
+      userId: buyerUserId,
+      productId: product.id,
+      merchantId,
+      productNameSnapshot: product.name,
+      offerNameSnapshot: '默认规格',
+      price: 100,
+      status: 'paid',
+      deliveryModeSnapshot: 'manual_service',
+    },
+  })
+  return { productId: product.id, orderId: order.id }
+}
+
+describe('Merchant workbench unread-summary waitingHuman + MVCC-consistent lastMessage preview (P0-01 / P1-04 / P1-05)', () => {
+  it('returns authoritative merchantId, dutyTenureKey, and waitingHuman counts while excluding logically-expired pre-sales groups for both owner and staff', async () => {
+    const admin = await verifiedSession('wb-sum-admin@test.local', 'admin')
+    const shop = await createVerifiedShop('wb-sum-owner@test.local', '工作台摘要店铺')
+    const staff = await addShopStaff(shop.h, 'wb-sum-staff@test.local')
+    const buyer = await verifiedSession('wb-sum-buyer@test.local')
+
+    const { periodGroup, entitlement } = await provisionPreSalesShop(shop.merchant.id, shop.user.id, admin.user.id)
+    const { orderId } = await createMerchantOrder(buyer.user.id, shop.merchant.id, 'WBSUM')
+
+    // 1. Create a pre-sales conversation and request human handoff -> waiting_human = 1
+    const psRes = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `wb-ps-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: shop.merchant.id, body: '售前请转人工' })
+      .expect(201)
+    const psNo = psRes.body.conversationNo as string
+    await api.post(`/api/pre-sales/${psNo}/handoff`).set(buyer.h).expect(200)
+
+    // 2. Create an after-sales conversation and request human handoff -> waiting_human = 1
+    const tkRes = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', `wb-tk-${randomUUID()}`)
+      .field('orderId', String(orderId))
+      .field('category', 'delivery')
+      .field('body', '售后请转人工')
+      .expect(201)
+    const tkNo = tkRes.body.ticketNo as string
+    await api.post(`/api/support/tickets/${tkNo}/handoff`).set(buyer.h).expect(200)
+
+    // Check owner summary
+    const ownerSum = await api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200)
+    expect(ownerSum.body).toMatchObject({
+      merchantId: shop.merchant.id,
+      dutyTenureKey: `m:${shop.merchant.id}:owner`,
+      preSalesWaitingHuman: 1,
+      afterSalesWaitingHuman: 1,
+      totalWaitingHuman: 2,
+    })
+
+    // Check staff summary (includes staff tenure key)
+    const staffRow = await prisma.merchantStaff.findFirstOrThrow({
+      where: { merchantId: shop.merchant.id, userId: staff.user.id },
+    })
+    const staffSum = await api.get('/api/merchant-support/unread-summary').set(staff.h).expect(200)
+    expect(staffSum.body).toMatchObject({
+      merchantId: shop.merchant.id,
+      dutyTenureKey: `m:${shop.merchant.id}:staff:${staffRow.id}`,
+      preSalesWaitingHuman: 1,
+      afterSalesWaitingHuman: 1,
+      totalWaitingHuman: 2,
+    })
+
+    // Expire the pre-sales period group logically (10 days past end, BEFORE graceCloseCron marks DB closed!)
+    const expiredAt = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000)
+    const oldStartsAt = new Date(expiredAt.getTime() - 30 * 24 * 60 * 60 * 1000)
+    await prisma.customerServiceEntitlement.update({
+      where: { id: entitlement.id },
+      data: { startsAt: oldStartsAt, originalEndsAt: expiredAt, endsAt: expiredAt, endedAt: expiredAt, status: 'expired' },
+    })
+    await prisma.customerServicePeriodGroup.update({
+      where: { id: periodGroup.id },
+      data: { status: 'grace', serviceEndedAt: expiredAt, graceCloseAt: new Date(expiredAt.getTime() + 7 * 24 * 60 * 60 * 1000) },
+    })
+
+    // BOTH owner AND staff MUST observe preSalesWaitingHuman === 0 immediately!
+    const ownerAfterExpiry = await api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200)
+    expect(ownerAfterExpiry.body.preSalesWaitingHuman).toBe(0)
+    expect(ownerAfterExpiry.body.afterSalesWaitingHuman).toBe(1)
+    expect(ownerAfterExpiry.body.totalWaitingHuman).toBe(1)
+
+    const staffAfterExpiry = await api.get('/api/merchant-support/unread-summary').set(staff.h).expect(200)
+    expect(staffAfterExpiry.body.preSalesWaitingHuman).toBe(0)
+    expect(staffAfterExpiry.body.afterSalesWaitingHuman).toBe(1)
+    expect(staffAfterExpiry.body.totalWaitingHuman).toBe(1)
+  })
+
+  it('P0-01: enforces strict claimable lastMessage:null and prevents concurrent owner takeover TOCTOU leakage in BOTH after-sales and pre-sales merchant lists', async () => {
+    const admin = await verifiedSession('wb-p001-admin@test.local', 'admin')
+    const shop = await createVerifiedShop('wb-p001-owner@test.local', '并发隔离店铺')
+    const staff = await addShopStaff(shop.h, 'wb-p001-staff@test.local')
+    const buyer = await verifiedSession('wb-p001-buyer@test.local')
+
+    await provisionPreSalesShop(shop.merchant.id, shop.user.id, admin.user.id)
+    const { orderId } = await createMerchantOrder(buyer.user.id, shop.merchant.id, 'P001')
+
+    // Create one after-sales ticket and one pre-sales conversation
+    const tkRes = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p001-tk-${randomUUID()}`)
+      .field('orderId', String(orderId))
+      .field('category', 'delivery')
+      .field('body', '严格模式保密售后消息')
+      .expect(201)
+    const tkNo = tkRes.body.ticketNo as string
+
+    const psRes = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', `p001-ps-${randomUUID()}`)
+      .send({ sourceType: 'shop', merchantId: shop.merchant.id, body: '严格模式保密售前消息' })
+      .expect(201)
+    const psNo = psRes.body.conversationNo as string
+
+    // 1. Before claiming (strict mode default): staff sees claimable rows with lastMessage === null!
+    const preClaimTkList = await api.get('/api/merchant-support/tickets?view=active').set(staff.h).expect(200)
+    const preClaimTkRow = preClaimTkList.body.items.find((x: { ticketNo: string }) => x.ticketNo === tkNo)
+    expect(preClaimTkRow.viewerAccess.canReadFullText).toBe(false)
+    expect(preClaimTkRow.lastMessage).toBeNull()
+
+    const preClaimPsList = await api.get('/api/merchant-support/pre-sales?view=active').set(staff.h).expect(200)
+    const preClaimPsRow = preClaimPsList.body.items.find((x: { conversationNo: string }) => x.conversationNo === psNo)
+    expect(preClaimPsRow.viewerAccess.canReadFullText).toBe(false)
+    expect(preClaimPsRow.lastMessage).toBeNull()
+
+    // Owner sees full previews (and internal notes are prefixed with [店内备注])
+    const ownerTkList = await api.get('/api/merchant-support/tickets?view=active').set(shop.h).expect(200)
+    expect(ownerTkList.body.items.find((x: { ticketNo: string }) => x.ticketNo === tkNo).lastMessage).toMatchObject({
+      preview: '严格模式保密售后消息',
+      visibility: 'public',
+    })
+
+    // 2. Staff activates duty and claims both conversations -> now sees lastMessage!
+    await api.put('/api/merchant-support/duty-status').set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.post(`/api/merchant-support/tickets/${tkNo}/claim`).set(staff.h).send({}).expect(200)
+    await api.post(`/api/merchant-support/pre-sales/${psNo}/claim`).set(staff.h).send({}).expect(200)
+
+    const claimedTkList = await api.get('/api/merchant-support/tickets?view=active').set(staff.h).expect(200)
+    expect(claimedTkList.body.items.find((x: { ticketNo: string }) => x.ticketNo === tkNo).lastMessage?.preview).toBe(
+      '严格模式保密售后消息',
+    )
+
+    // 3. Controlled TOCTOU race on AFTER-SALES:
+    //    Inject owner force-takeover + sensitive post-takeover reply AFTER findMany (S1) but
+    //    BEFORE loadSupportMerchantListSummariesBatch (S2) runs!
+    const origTx = prisma.$transaction.bind(prisma)
+    let injectedTkTakeover = false
+    let tkRawCalls = 0
+    const tkSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedTkTakeover) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                tkRawCalls += 1
+                // Skip lock/clock raw queries until the summary LATERAL query runs after findMany
+                const sqlObj = args[0] as { strings?: readonly string[] } | undefined
+                const joined = sqlObj?.strings ? sqlObj.strings.join(' ') : ''
+                if (!injectedTkTakeover && joined.includes('SupportTicketMessage')) {
+                  injectedTkTakeover = true
+                  await api
+                    .post(`/api/merchant-support/tickets/${tkNo}/claim`)
+                    .set(shop.h)
+                    .send({ takeover: true })
+                    .expect(200)
+                  await api
+                    .post(`/api/merchant-support/tickets/${tkNo}/messages`)
+                    .set(shop.h)
+                    .set('Idempotency-Key', `post-takeover-tk-${randomUUID()}`)
+                    .field('body', '接管后绝密售后消息XXX')
+                    .field('internal', 'false')
+                    .expect(200)
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const raceTkRes = await api.get('/api/merchant-support/tickets?view=active').set(staff.h).expect(200)
+    tkSpy.mockRestore()
+    expect(injectedTkTakeover).toBe(true)
+    expect(tkRawCalls).toBeGreaterThan(0)
+    const raceTkRow = raceTkRes.body.items.find((x: { ticketNo: string }) => x.ticketNo === tkNo)
+    expect(raceTkRow.lastMessage).toBeNull()
+
+    // 4. Controlled TOCTOU race on PRE-SALES:
+    //    Inject owner force-takeover + sensitive post-takeover reply AFTER findMany (S1) but
+    //    BEFORE loadPreSalesMerchantListSummariesBatch (S2) runs!
+    let injectedPsTakeover = false
+    const psSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedPsTakeover) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                const sqlObj = args[0] as { strings?: readonly string[] } | undefined
+                const joined = sqlObj?.strings ? sqlObj.strings.join(' ') : ''
+                if (!injectedPsTakeover && joined.includes('PreSalesMessage')) {
+                  injectedPsTakeover = true
+                  await api
+                    .post(`/api/merchant-support/pre-sales/${psNo}/claim`)
+                    .set(shop.h)
+                    .send({ takeover: true })
+                    .expect(200)
+                  await api
+                    .post(`/api/merchant-support/pre-sales/${psNo}/messages`)
+                    .set(shop.h)
+                    .set('Idempotency-Key', `post-takeover-ps-${randomUUID()}`)
+                    .send({ body: '接管后绝密售前消息YYY' })
+                    .expect(200)
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const racePsRes = await api.get('/api/merchant-support/pre-sales?view=active').set(staff.h).expect(200)
+    psSpy.mockRestore()
+    expect(injectedPsTakeover).toBe(true)
+    const racePsRow = racePsRes.body.items.find((x: { conversationNo: string }) => x.conversationNo === psNo)
+    expect(racePsRow.lastMessage).toBeNull()
+  })
+})
