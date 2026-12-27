@@ -1118,7 +1118,7 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
       await waitFor(() => {
         expect(screen.queryAllByText('降权前售后正文')).toHaveLength(0)
         expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(2)
-        expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2)
+        expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(1)
       })
 
       // Re-auth GET returns 200 (user re-authorized on another device while list stays stale!) ->
@@ -1169,7 +1169,7 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
       await waitFor(() => {
         expect(screen.queryAllByText('降权前售前正文')).toHaveLength(0)
         expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2)
-        expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2)
+        expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(1)
       })
 
       await act(async () => {
@@ -2483,5 +2483,527 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
       expect(screen.getByTestId('support-im-list')).toHaveTextContent('售后A2可读保留预览')
       v.unmount()
     }
+  })
+
+  it('R4 P0-01: ordinary reply 200 arriving AFTER release NEVER exempts subsequent downgraded list on BOTH channels', async () => {
+    // 1) After-sales: staff replies -> release happens -> downgraded list starts -> reply 200 arrives first ->
+    //    downgraded list arrives while follow-up list/detail fail offline -> BOTH buyer text & reply preview MUST vanish!
+    {
+      const replyDeferred = makeDeferred<MemberTicket>()
+      const downgradedList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({
+          items: [makeAfterSalesRow('T-R4-P0', '售后买家原始绝密内容', 101, true)],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(downgradedList.promise)
+        .mockRejectedValue(new Error('list refresh offline'))
+      merchantApi.getMemberTicket
+        .mockResolvedValueOnce(makeAfterSalesTicket('T-R4-P0', '售后买家原始绝密内容', 101))
+        .mockRejectedValue(new Error('detail refresh offline'))
+      merchantApi.memberReply.mockReturnValueOnce(replyDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R4-P0']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const sheet = await screen.findByTestId('merchant-support-sheet')
+      expect(await within(sheet).findByText('售后买家原始绝密内容')).toBeInTheDocument()
+
+      // Step 1: Staff sends ordinary reply (takeover=false)
+      fireEvent.change(within(sheet).getByLabelText('回复内容'), { target: { value: '普通回复预览不应压过撤权' } })
+      fireEvent.click(within(sheet).getByRole('button', { name: '回复买家' }))
+      await waitFor(() => expect(merchantApi.memberReply).toHaveBeenCalledTimes(1))
+
+      // Step 2: Release happened on server -> downgraded list GET starts BEFORE reply 200 arrives on client
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+
+      // Step 3: Delayed reply 200 arrives FIRST (lastActivityAt 00:11) -> gets newer client commitSeq
+      const replyTicket = makeAfterSalesTicket('T-R4-P0', '售后买家原始绝密内容', 101)
+      replyTicket.lastActivityAt = '2026-12-27T00:11:00Z'
+      replyTicket.messages = [
+        ...replyTicket.messages,
+        {
+          id: 102,
+          kind: 'message',
+          visibility: 'public',
+          author: 'merchant',
+          senderType: 'human',
+          authorName: '小客服',
+          body: '普通回复预览不应压过撤权',
+          eventCode: null,
+          createdAt: '2026-12-27T00:11:00Z',
+          attachments: [],
+        },
+      ]
+      await act(async () => {
+        replyDeferred.resolve(replyTicket)
+      })
+      expect(within(sheet).getByText('普通回复预览不应压过撤权')).toBeInTheDocument()
+
+      // Step 4: Downgraded list arrives (canReadFullText:false, lastActivityAt 00:12) while follow-up calls fail offline ->
+      // MUST immediately purge BOTH buyer original text AND reply preview from detail & list!
+      const downgradedRow = makeAfterSalesRow('T-R4-P0', null, 101, false)
+      downgradedRow.lastActivityAt = '2026-12-27T00:12:00Z'
+      await act(async () => {
+        downgradedList.resolve({ items: [downgradedRow], total: 1, page: 1, pageSize: 20 })
+      })
+      await waitFor(() => {
+        expect(screen.queryByText('售后买家原始绝密内容')).toBeNull()
+        expect(screen.queryByText('普通回复预览不应压过撤权')).toBeNull()
+      })
+      expect(screen.getByTestId('merchant-support-row')).toHaveTextContent('认领后可看全文')
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Pre-sales: identical ordering -> BOTH buyer original text AND reply preview MUST vanish!
+    {
+      const replyDeferred = makeDeferred<PreSalesMerchantDetail>()
+      const downgradedList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({
+          items: [makePreSalesRow('PS-R4-P0', '售前买家原始绝密内容', 201, true)],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(downgradedList.promise)
+        .mockRejectedValue(new Error('list refresh offline'))
+      preSalesApi.getMerchantPreSales
+        .mockResolvedValueOnce(makePreSalesDetail('PS-R4-P0', '售前买家原始绝密内容', 201))
+        .mockRejectedValue(new Error('detail refresh offline'))
+      preSalesApi.replyMerchantPreSales.mockReturnValueOnce(replyDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R4-P0']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const sheet = await screen.findByTestId('merchant-pre-sales-sheet')
+      expect(await within(sheet).findByText('售前买家原始绝密内容')).toBeInTheDocument()
+
+      fireEvent.change(within(sheet).getByLabelText('回复买家内容'), { target: { value: '售前普通回复不应压过撤权' } })
+      fireEvent.click(within(sheet).getByTestId('merchant-pre-sales-send'))
+      await waitFor(() => expect(preSalesApi.replyMerchantPreSales).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2))
+
+      const replyDetail = makePreSalesDetail('PS-R4-P0', '售前买家原始绝密内容', 201)
+      replyDetail.lastActivityAt = '2026-12-27T00:11:00Z'
+      replyDetail.messages = [
+        ...replyDetail.messages,
+        {
+          id: 202,
+          kind: 'message',
+          author: 'merchant',
+          senderType: 'human',
+          authorName: '小客服',
+          body: '售前普通回复不应压过撤权',
+          eventCode: null,
+          contextProductIdSnapshot: null,
+          contextProduct: null,
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          citedKnowledgeItemIds: null,
+          createdAt: '2026-12-27T00:11:00Z',
+        },
+      ]
+      await act(async () => {
+        replyDeferred.resolve(replyDetail)
+      })
+      expect(within(sheet).getByText('售前普通回复不应压过撤权')).toBeInTheDocument()
+
+      const downgradedRow = makePreSalesRow('PS-R4-P0', null, 201, false)
+      downgradedRow.lastActivityAt = '2026-12-27T00:12:00Z'
+      await act(async () => {
+        downgradedList.resolve({ items: [downgradedRow], total: 1, page: 1, pageSize: 20 })
+      })
+      await waitFor(() => {
+        expect(screen.queryByText('售前买家原始绝密内容')).toBeNull()
+        expect(screen.queryByText('售前普通回复不应压过撤权')).toBeNull()
+      })
+      expect(screen.getByTestId('merchant-pre-sales-row')).toHaveTextContent('认领后可看全文')
+      v.unmount()
+    }
+  })
+
+  it('R4 P1-01: repeated identical downgraded list snapshots while detail re-auth is slow NEVER cause a refresh loop on BOTH channels', async () => {
+    // 1) After-sales
+    {
+      const reauthDetail = makeDeferred<MemberTicket>()
+      let listCall = 0
+      merchantApi.listMemberTickets.mockImplementation(async () => {
+        listCall += 1
+        if (listCall === 1) {
+          return { items: [makeAfterSalesRow('T-R4-LOOP', '售后初始全文', 101, true)], total: 1, page: 1, pageSize: 20 }
+        }
+        return { items: [makeAfterSalesRow('T-R4-LOOP', null, 101, false)], total: 1, page: 1, pageSize: 20 }
+      })
+      merchantApi.getMemberTicket
+        .mockResolvedValueOnce(makeAfterSalesTicket('T-R4-LOOP', '售后初始全文', 101))
+        .mockReturnValueOnce(reauthDetail.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R4-LOOP']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await within(await screen.findByTestId('merchant-support-sheet')).findByText('售后初始全文')).toBeInTheDocument()
+      expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(1)
+      expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(1)
+
+      // Trigger first downgrade via 刷新 -> detail re-auth #2 starts and stays slow;
+      // list MUST NOT self-loop!
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(2))
+      expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2)
+
+      // Even if 3 more consecutive identical `canReadFullText:false` list refreshes arrive while re-auth #2 is pending,
+      // detail GET count MUST remain strictly 2 (NO re-auth cancellation or loop)!
+      for (let i = 0; i < 3; i += 1) {
+        fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+        await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(3 + i))
+      }
+      expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(2)
+
+      // Slow re-auth #2 finally rejects 403 CLAIM_REQUIRED -> cleanly settles on claim card without loop
+      await act(async () => {
+        reauthDetail.reject({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+      })
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+      expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(2)
+      expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(5)
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Pre-sales
+    {
+      const reauthDetail = makeDeferred<PreSalesMerchantDetail>()
+      let listCall = 0
+      preSalesApi.listMerchantPreSales.mockImplementation(async () => {
+        listCall += 1
+        if (listCall === 1) {
+          return { items: [makePreSalesRow('PS-R4-LOOP', '售前初始全文', 201, true)], total: 1, page: 1, pageSize: 20 }
+        }
+        return { items: [makePreSalesRow('PS-R4-LOOP', null, 201, false)], total: 1, page: 1, pageSize: 20 }
+      })
+      preSalesApi.getMerchantPreSales
+        .mockResolvedValueOnce(makePreSalesDetail('PS-R4-LOOP', '售前初始全文', 201))
+        .mockReturnValueOnce(reauthDetail.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R4-LOOP']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await within(await screen.findByTestId('merchant-pre-sales-sheet')).findByText('售前初始全文')).toBeInTheDocument()
+      expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(1)
+
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2)
+
+      for (let i = 0; i < 3; i += 1) {
+        fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+        await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(3 + i))
+      }
+      expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        reauthDetail.reject({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+      })
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+      expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(5)
+      v.unmount()
+    }
+  })
+
+  it('R4 P1-02: claim succeeds even when background list returns repeated claimable snapshot mid-flight AND claim card recovers when list upgrades to readable on BOTH channels', async () => {
+    // 1) After-sales
+    {
+      const claimDeferred = makeDeferred<MemberTicket>()
+      const bgClaimableList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({ items: [makeAfterSalesRow('T-R4-CLAIM', null, 101, false)], total: 1, page: 1, pageSize: 20 })
+        .mockReturnValueOnce(bgClaimableList.promise)
+        .mockResolvedValue({ items: [makeAfterSalesRow('T-R4-CLAIM', '认领后可读售后正文', 101, true)], total: 1, page: 1, pageSize: 20 })
+      merchantApi.getMemberTicket
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockRejectedValueOnce(new Error('bg detail offline'))
+        .mockResolvedValue(makeAfterSalesTicket('T-R4-CLAIM', '认领后可读售后正文', 101))
+      merchantApi.claimMemberTicket.mockReturnValueOnce(claimDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R4-CLAIM']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const claimBtn = await screen.findByTestId('merchant-ticket-claim-required-submit')
+      fireEvent.click(claimBtn)
+      await waitFor(() => expect(merchantApi.claimMemberTicket).toHaveBeenCalledTimes(1))
+
+      // Background list poll resolves with repeated `canReadFullText:false` BEFORE claim POST resolves
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        bgClaimableList.resolve({ items: [makeAfterSalesRow('T-R4-CLAIM', null, 101, false)], total: 1, page: 1, pageSize: 20 })
+      })
+
+      // Claim POST resolves 200 -> MUST display full text and dismiss claim card (NEVER stay stuck on 请先认领)!
+      await act(async () => {
+        claimDeferred.resolve(makeAfterSalesTicket('T-R4-CLAIM', '认领后可读售后正文', 101))
+      })
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('认领后可读售后正文')).toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-ticket-claim-required-submit')).toBeNull()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Pre-sales (also tests claim card recovering automatically when list upgrades to `canReadFullText:true`)
+    {
+      const claimDeferred = makeDeferred<PreSalesMerchantDetail>()
+      const bgClaimableList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({ items: [makePreSalesRow('PS-R4-CLAIM', null, 201, false)], total: 1, page: 1, pageSize: 20 })
+        .mockReturnValueOnce(bgClaimableList.promise)
+        .mockResolvedValue({ items: [makePreSalesRow('PS-R4-CLAIM', '认领后可读售前正文', 201, true)], total: 1, page: 1, pageSize: 20 })
+      preSalesApi.getMerchantPreSales
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockRejectedValueOnce(new Error('bg detail offline'))
+        .mockResolvedValue(makePreSalesDetail('PS-R4-CLAIM', '认领后可读售前正文', 201))
+      preSalesApi.claimMerchantPreSales.mockReturnValueOnce(claimDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R4-CLAIM']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const claimBtn = await screen.findByTestId('merchant-pre-sales-claim-required-submit')
+      fireEvent.click(claimBtn)
+      await waitFor(() => expect(preSalesApi.claimMerchantPreSales).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        bgClaimableList.resolve({ items: [makePreSalesRow('PS-R4-CLAIM', null, 201, false)], total: 1, page: 1, pageSize: 20 })
+      })
+
+      await act(async () => {
+        claimDeferred.resolve(makePreSalesDetail('PS-R4-CLAIM', '认领后可读售前正文', 201))
+      })
+      expect(await within(screen.getByTestId('merchant-pre-sales-sheet')).findByText('认领后可读售前正文')).toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-pre-sales-claim-required-submit')).toBeNull()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 3) Claim card auto-recovery when a NEWER list snapshot upgrades `canReadFullText:true` (e.g., claimed in another tab)
+    {
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({ items: [makeAfterSalesRow('T-R4-UPGRADE', null, 101, false)], total: 1, page: 1, pageSize: 20 })
+        .mockResolvedValue({ items: [makeAfterSalesRow('T-R4-UPGRADE', '他标签页认领后自动恢复', 101, true)], total: 1, page: 1, pageSize: 20 })
+      merchantApi.getMemberTicket
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockResolvedValue(makeAfterSalesTicket('T-R4-UPGRADE', '他标签页认领后自动恢复', 101))
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R4-UPGRADE']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('他标签页认领后自动恢复')).toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-ticket-claim-required-submit')).toBeNull()
+      v.unmount()
+    }
+  })
+
+  it('R4 P1-03: buyer pre-sales post-switch late detail GET 404 scrubs revoked A preview from left rail without disturbing active B', async () => {
+    const buyer = makeStaffUser({ id: 507, role: 'user', merchantStaff: null })
+    resetStores(buyer, 'sess-r4-p103')
+
+    const makeBuyerPreSalesDetail = (no: string, msgId: number, body: string): PreSalesBuyerDetail => ({
+      conversationNo: no,
+      merchantId: 10,
+      merchantName: '测试店铺',
+      merchantAvatarUrl: null,
+      merchantStatus: 'active',
+      sourceType: 'shop',
+      initialProduct: null,
+      sourceProduct: null,
+      status: 'open',
+      storedStatus: 'open',
+      closeReason: null,
+      closedAt: null,
+      graceCloseAt: null,
+      receptionStatus: 'human_active',
+      serviceHoursText: null,
+      unreadCount: 0,
+      lastActivityAt: '2026-12-27T01:00:00Z',
+      lastVisibleActivityAt: '2026-12-27T01:00:00Z',
+      createdAt: '2026-12-27T00:50:00Z',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      buyerMessageEpoch: 1,
+      peerReadReceipt: null,
+      messages: [
+        {
+          id: msgId,
+          kind: 'message',
+          author: 'merchant',
+          senderType: 'human',
+          authorDisplayName: '测试店铺 · 客服',
+          body,
+          eventCode: null,
+          contextProductIdSnapshot: null,
+          contextProduct: null,
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          createdAt: '2026-12-27T01:00:00Z',
+        },
+      ],
+    })
+
+    const bgDetailA404 = makeDeferred<PreSalesBuyerDetail>()
+    let detailACalls = 0
+    supportApi.listSupportInbox
+      .mockResolvedValueOnce({
+        items: [
+          {
+            key: 'pre_sales:PS-R4-A',
+            channel: 'pre_sales',
+            conversationNo: 'PS-R4-A',
+            routePath: '/pre-sales/PS-R4-A',
+            title: '测试店铺 · 售前A',
+            subtitle: '售前咨询',
+            merchantId: 10,
+            merchantName: '测试店铺',
+            merchantAvatarUrl: null,
+            status: 'open',
+            receptionStatus: 'human_active',
+            unreadCount: 0,
+            lastActivityAt: '2026-12-27T01:00:00Z',
+            lastVisibleActivityAt: '2026-12-27T01:00:00Z',
+            createdAt: '2026-12-27T00:50:00Z',
+            closedAt: null,
+            graceCloseAt: null,
+            lastMessage: {
+              id: 10,
+              kind: 'message',
+              author: 'merchant',
+              senderType: 'human',
+              preview: '买家售前A绝密预览',
+              hasAttachments: false,
+              createdAt: '2026-12-27T01:00:00Z',
+            },
+            readByCounterparty: null,
+          },
+          {
+            key: 'pre_sales:PS-R4-B',
+            channel: 'pre_sales',
+            conversationNo: 'PS-R4-B',
+            routePath: '/pre-sales/PS-R4-B',
+            title: '测试店铺 · 售前B',
+            subtitle: '售前咨询',
+            merchantId: 10,
+            merchantName: '测试店铺',
+            merchantAvatarUrl: null,
+            status: 'open',
+            receptionStatus: 'human_active',
+            unreadCount: 0,
+            lastActivityAt: '2026-12-27T00:59:00Z',
+            lastVisibleActivityAt: '2026-12-27T00:59:00Z',
+            createdAt: '2026-12-27T00:40:00Z',
+            closedAt: null,
+            graceCloseAt: null,
+            lastMessage: {
+              id: 20,
+              kind: 'message',
+              author: 'merchant',
+              senderType: 'human',
+              preview: '买家售前B正常预览',
+              hasAttachments: false,
+              createdAt: '2026-12-27T00:59:00Z',
+            },
+            readByCounterparty: null,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+        unreadSummary: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
+      })
+      .mockRejectedValue(new Error('inbox refresh offline'))
+
+    preSalesApi.markBuyerPreSalesRead.mockResolvedValue({ conversationNo: 'ok', lastReadMessageId: 20, lastReadAt: '' })
+    preSalesApi.getBuyerPreSales.mockImplementation(async (no: string) => {
+      if (no === 'PS-R4-A') {
+        detailACalls += 1
+        if (detailACalls === 1) return makeBuyerPreSalesDetail('PS-R4-A', 10, '买家售前A绝密预览')
+        return bgDetailA404.promise
+      }
+      return makeBuyerPreSalesDetail('PS-R4-B', 20, '买家售前B正常预览')
+    })
+
+    const v = render(
+      <MemoryRouter initialEntries={['/pre-sales/PS-R4-A']}>
+        <Routes>
+          <Route element={<SupportWorkspaceLayout />}>
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await within(await screen.findByTestId('presales-chat-panel')).findByText('买家售前A绝密预览')).toBeInTheDocument()
+    expect(await screen.findByTestId('support-im-list')).toHaveTextContent('买家售前A绝密预览')
+
+    // Trigger incremental detail GET #2 on PS-R4-A via cs.buyer
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(detailACalls).toBe(2))
+
+    // Switch to PS-R4-B while PS-R4-A's detail GET #2 is still in flight (and inbox refresh is offline)
+    fireEvent.click(screen.getAllByTestId('presales-conversation-row')[1])
+    expect(await within(await screen.findByTestId('presales-chat-panel')).findByText('买家售前B正常预览')).toBeInTheDocument()
+
+    // PS-R4-A's detail GET #2 rejects with 404 -> MUST immediately scrub PS-R4-A preview while keeping PS-R4-B!
+    await act(async () => {
+      bgDetailA404.reject({ response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '会话不存在' } } } })
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('买家售前A绝密预览')).toBeNull()
+    })
+    expect(screen.getByTestId('support-im-list')).toHaveTextContent('买家售前B正常预览')
+    expect(within(screen.getByTestId('presales-chat-panel')).getByText('买家售前B正常预览')).toBeInTheDocument()
+    v.unmount()
   })
 })

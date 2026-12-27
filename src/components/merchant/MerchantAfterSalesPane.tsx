@@ -324,8 +324,9 @@ export default function MerchantAfterSalesPane({
   const fetchSeqRef = useRef(0)
   const lastCommittedFetchSeqRef = useRef(0)
   const lastReceiptConfigSeqRef = useRef(0)
-  /** Commit seq of the latest authorizing mutation (e.g. claim/takeover); ordinary GETs NEVER update this (P0-02). */
+  /** Commit seq & activity timestamp of the latest explicit claim/takeover acquisition (R4 P0-01). */
   const lastAuthorizingMutationCommitSeqRef = useRef(0)
+  const lastAuthorizingMutationActivityMsRef = useRef(0)
   const lastFgStartSeqRef = useRef(0)
   const activeFgTargetRevocationGenRef = useRef<number | null>(null)
   const lastConsumedDowngradeKeyRef = useRef<string | null>(null)
@@ -398,6 +399,7 @@ export default function MerchantAfterSalesPane({
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
+    lastAuthorizingMutationActivityMsRef.current = 0
     lastFgStartSeqRef.current = 0
     activeFgTargetRevocationGenRef.current = null
     lastConsumedDowngradeKeyRef.current = null
@@ -493,6 +495,7 @@ export default function MerchantAfterSalesPane({
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
+    lastAuthorizingMutationActivityMsRef.current = 0
     lastFgStartSeqRef.current = 0
     activeFgTargetRevocationGenRef.current = null
     lastHandledRowSignatureRef.current = null
@@ -607,6 +610,7 @@ export default function MerchantAfterSalesPane({
       syncStartSeq: number
       incremental?: boolean
       isMutation?: boolean
+      grantsClaimAuthority?: boolean
       authGuard?: MerchantProjectionAuthGuard
     },
   ): MemberTicket => {
@@ -678,15 +682,16 @@ export default function MerchantAfterSalesPane({
       syncResult.acceptedBusinessState && opts.isMutation
         ? allocateSyncSeqRef.current()
         : opts.syncStartSeq
-    // P0-02: ONLY authoritatively accepted mutations (e.g. claim/takeover) can supersede a
-    // pre-commit list downgrade; ordinary detail GETs NEVER grant downgrade immunity.
+    // R4 P0-01: ONLY explicit claim/takeover acquisitions (`grantsClaimAuthority === true`)
+    // can supersede a pre-commit list downgrade; ordinary replies/notes/resolves/GETs NEVER grant immunity!
     if (
-      opts.isMutation
+      opts.grantsClaimAuthority === true
       && syncResult.acceptedBusinessState
       && canProjectText
       && businessSeq > lastAuthorizingMutationCommitSeqRef.current
     ) {
       lastAuthorizingMutationCommitSeqRef.current = businessSeq
+      lastAuthorizingMutationActivityMsRef.current = Date.parse(mergedTicket.lastActivityAt) || 0
     }
     onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, {
       ...(latestPreview
@@ -704,6 +709,8 @@ export default function MerchantAfterSalesPane({
             businessMeta: {
               seq: businessSeq,
               isMutationCommit: Boolean(opts.isMutation),
+              grantsClaimAuthority: Boolean(opts.grantsClaimAuthority),
+              activityAt: mergedTicket.lastActivityAt,
               status: mergedTicket.status,
               receptionStatus: mergedTicket.receptionStatus,
               claimedBy: mergedTicket.claimedBy ?? null,
@@ -1147,6 +1154,7 @@ export default function MerchantAfterSalesPane({
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
+    lastAuthorizingMutationActivityMsRef.current = 0
     lastFgStartSeqRef.current = 0
     activeFgTargetRevocationGenRef.current = null
     lastConsumedDowngradeKeyRef.current = null
@@ -1175,8 +1183,9 @@ export default function MerchantAfterSalesPane({
     }
   }, [loadDetail, ticketNo, currentSessionKey, self.merchantId, policyRevocationGen, bulkAuthGen, threadRevocationGen, sheetScope])
 
-  // List -> detail immediate sync trigger & access downgrade purge (P0-01 + P0-02 + F3).
+  // List -> detail immediate sync trigger, convergent downgrade re-auth, & claim-card recovery (R4 P0-01/P1-01/P1-02).
   const hasLoadedTicket = Boolean(ticket && ticket.ticketNo === ticketNo)
+  const showingClaimRequiredCard = Boolean(error?.claimRequired)
   useEffect(() => {
     if (!observedRowWatermark || !ticketNo) return
     if (observedRowWatermark.targetNo !== ticketNo) return
@@ -1184,27 +1193,52 @@ export default function MerchantAfterSalesPane({
     if (!observedRowWatermark.canReadFullText) {
       const downgradeKey = `${observedRowWatermark.targetNo}:${observedRowWatermark.snapshotStartSeq}`
       if (lastConsumedDowngradeKeyRef.current === downgradeKey) return
-      if (lastAuthorizingMutationCommitSeqRef.current > observedRowWatermark.snapshotStartSeq) {
+      const wmActivityMs = Date.parse(observedRowWatermark.lastActivityAt) || 0
+      const exemptByRecentClaim =
+        lastAuthorizingMutationCommitSeqRef.current > observedRowWatermark.snapshotStartSeq
+        && !(
+          wmActivityMs > 0
+          && lastAuthorizingMutationActivityMsRef.current > 0
+          && wmActivityMs > lastAuthorizingMutationActivityMsRef.current
+        )
+      if (exemptByRecentClaim) {
         lastConsumedDowngradeKeyRef.current = downgradeKey
         return
       }
       const currentLoaded = Boolean(ticketRef.current && ticketRef.current.ticketNo === ticketNo)
-      const fgPredatesDowngrade =
-        lastFgStartSeqRef.current > 0 && lastFgStartSeqRef.current <= observedRowWatermark.snapshotStartSeq
       const liveTargetRevocationGen = getTargetRevocationGenRef.current?.(ticketNo) ?? 0
       const fgPredatesRevocationGen =
         activeFgTargetRevocationGenRef.current !== null
         && activeFgTargetRevocationGenRef.current !== liveTargetRevocationGen
       lastConsumedDowngradeKeyRef.current = downgradeKey
-      if (currentLoaded || fgPredatesDowngrade || fgPredatesRevocationGen) {
+      // R4 P1-01: never re-trigger `onChanged()` from a list-originated downgrade (prevents self-feeding
+      // list->downgrade->list loops), and only re-auth when cached full-text exists or the active
+      // foreground GET predated a real revocation-gen transition.
+      if (currentLoaded || fgPredatesRevocationGen) {
         purgeConversationSheetCache()
-        onChangedRef.current()
         void loadDetail({ background: false })
       }
       return
     }
 
-    if (!hasLoadedTicket) return
+    if (!hasLoadedTicket) {
+      // R4 P1-02: if the pane is currently showing a `claimRequired` card and a NEWER list snapshot
+      // (`snapshotStartSeq > lastFgStartSeqRef.current`) now reports `canReadFullText === true`,
+      // trigger a controlled foreground reload so the pane never stays stuck on "请先认领"
+      // (while ignoring stale pre-403 readable snapshots).
+      if (
+        showingClaimRequiredCard
+        && !busy
+        && observedRowWatermark.snapshotStartSeq > lastFgStartSeqRef.current
+      ) {
+        const recoverySig = `recover:${observedRowWatermark.targetNo}:${observedRowWatermark.snapshotStartSeq}`
+        if (lastHandledRowSignatureRef.current !== recoverySig) {
+          lastHandledRowSignatureRef.current = recoverySig
+          void loadDetail({ background: false })
+        }
+      }
+      return
+    }
     const current = ticketRef.current
     if (!current || current.ticketNo !== ticketNo) return
 
@@ -1229,7 +1263,7 @@ export default function MerchantAfterSalesPane({
     if (lastHandledRowSignatureRef.current === signature) return
     lastHandledRowSignatureRef.current = signature
     void loadDetail({ background: true })
-  }, [observedRowWatermark, ticketNo, hasLoadedTicket, loadDetail, purgeConversationSheetCache])
+  }, [observedRowWatermark, ticketNo, hasLoadedTicket, showingClaimRequiredCard, busy, loadDetail, purgeConversationSheetCache])
 
   const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
 
@@ -1244,6 +1278,7 @@ export default function MerchantAfterSalesPane({
     syncStartSeq: number,
     reqStrictConfirmGen: number,
     reqTargetRevocationGen: number,
+    grantsClaimAuthority: boolean,
   ): boolean => {
     if (isRedactedTicketActionResponse(updated)) {
       purgeConversationSheetCache()
@@ -1278,6 +1313,7 @@ export default function MerchantAfterSalesPane({
       strictPolicyConfirmGen: reqStrictConfirmGen,
       syncStartSeq,
       isMutation: true,
+      grantsClaimAuthority,
       authGuard: {
         bulkAuthGen: reqBulkAuthGen,
         targetRevocationGen: reqTargetRevocationGen,
@@ -1300,7 +1336,7 @@ export default function MerchantAfterSalesPane({
   async function act(
     run: () => Promise<MerchantTicketActionResponse>,
     failure: string,
-    opts?: { isReleaseAction?: boolean },
+    opts?: { isReleaseAction?: boolean; grantsClaimAuthority?: boolean },
   ) {
     const targetNo = ticket?.ticketNo ?? ticketNo
     if (!targetNo) return false
@@ -1345,6 +1381,7 @@ export default function MerchantAfterSalesPane({
           syncStartSeq,
           reqStrictConfirmGen,
           reqTargetRevocationGen,
+          Boolean(opts?.grantsClaimAuthority),
         )
       } else if (isRedactedTicketActionResponse(updated) && sameShopScope()) {
         // P0-02: even if the agent already switched to ticket B or closed the pane, scrub revoked A's
@@ -1353,6 +1390,14 @@ export default function MerchantAfterSalesPane({
           reason: 'redacted_after_action',
           closeIfActive: false,
         })
+      } else if (
+        opts?.grantsClaimAuthority
+        && stillShowingTarget()
+        && liveBulkAuthGenRef.current === reqBulkAuthGen
+      ) {
+        // R4 P1-02: if a claim/takeover succeeded while targetRevocationGen moved underneath it,
+        // never stay stuck on the claim card — trigger one controlled foreground re-auth!
+        void loadDetail({ background: false })
       }
       if (sameShopScope()) {
         onChangedRef.current()
@@ -1419,7 +1464,7 @@ export default function MerchantAfterSalesPane({
       })
       onDutyChanged?.()
       return claimMemberTicket(targetNo)
-    }, '开始接待并认领失败')
+    }, '开始接待并认领失败', { grantsClaimAuthority: true })
   }
 
   async function replyWithOptions(body: string, files: File[], takeover = false) {
@@ -1534,6 +1579,7 @@ export default function MerchantAfterSalesPane({
           syncStartSeq,
           reqStrictConfirmGen,
           reqTargetRevocationGen,
+          takeover,
         )
         if (keptOpen) {
           if (takeover) {
@@ -1563,6 +1609,9 @@ export default function MerchantAfterSalesPane({
         ) {
           onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
         } else {
+          if (takeover && stillShowingTarget() && liveBulkAuthGenRef.current === reqBulkAuthGen) {
+            void loadDetail({ background: false })
+          }
           // P1-02: post-switch 2xx MUST clear this send's optimistic preview (and project the confirmed
           // message if readable) so newer server messages on A are never masked by stale optimistic text.
           const canProjectText = updated.viewerAccess?.canReadFullText !== false
@@ -1583,6 +1632,8 @@ export default function MerchantAfterSalesPane({
             businessMeta: {
               seq: commitSeq,
               isMutationCommit: true,
+              grantsClaimAuthority: takeover,
+              activityAt: updated.lastActivityAt,
               status: updated.status,
               receptionStatus: updated.receptionStatus,
               claimedBy: updated.claimedBy ?? null,
@@ -1848,7 +1899,7 @@ export default function MerchantAfterSalesPane({
                   message={error.message}
                   onClaim={() => {
                     if (!ticketNo) return
-                    void act(() => claimMemberTicket(ticketNo), '认领失败')
+                    void act(() => claimMemberTicket(ticketNo), '认领失败', { grantsClaimAuthority: true })
                   }}
                   onActivateAndClaim={() => void activateDutyAndClaim()}
                   onBack={onClose}
@@ -1900,7 +1951,7 @@ export default function MerchantAfterSalesPane({
                     claimedBy={ticket.claimedBy ?? null}
                     busy={busy}
                     onClaim={typeof claimMemberTicket === 'function'
-                      ? () => void act(() => claimMemberTicket(ticket.ticketNo), '认领失败')
+                      ? () => void act(() => claimMemberTicket(ticket.ticketNo), '认领失败', { grantsClaimAuthority: true })
                       : undefined}
                     onActivateAndClaim={typeof claimMemberTicket === 'function'
                       ? () => void activateDutyAndClaim()
@@ -2105,7 +2156,7 @@ export default function MerchantAfterSalesPane({
           if (current.mode === 'reply') {
             await replyWithOptions(current.body, current.files, true)
           } else {
-            await act(() => claimMemberTicket(ticket.ticketNo, { takeover: true }), '接管失败')
+            await act(() => claimMemberTicket(ticket.ticketNo, { takeover: true }), '接管失败', { grantsClaimAuthority: true })
           }
         }}
       />

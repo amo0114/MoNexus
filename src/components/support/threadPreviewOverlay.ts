@@ -33,6 +33,15 @@ export interface OverlayMessageLayer<TLastMessage> {
 export interface OverlayBusinessMetaLayer {
   seq: number
   isMutationCommit: boolean
+  /**
+   * True ONLY for mutations that explicitly acquire claim/takeover authority
+   * (e.g. `claimMemberTicket`, `claimMerchantPreSales`, or `takeover: true`).
+   * Ordinary replies, notes, resolves, or assignments MUST keep this `false` so
+   * a delayed reply 200 can never suppress a subsequent strict-mode revocation (`R4 P0-01`).
+   */
+  grantsClaimAuthority?: boolean
+  /** Server `lastActivityAt` observed on the mutation snapshot, used to ensure strictly newer list revocations win. */
+  activityAt?: string
   status?: string
   receptionStatus?: string
   claimedBy?: { id: number; nickname: string | null } | null

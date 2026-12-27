@@ -795,6 +795,42 @@ export default function PreSalesChatPanel({
     return Boolean(rev && rev.scope === 'workspace' && rev.sessionKey === sessionKey)
   }, [isExternalWorkspaceRevoked])
 
+  // R4 P1-03: when an in-flight buyer pre-sales request (detail GET / read / reconcile / send /
+  // switch product / handoff / close) settles with 401/403/404 AFTER switching away in the same
+  // non-revoked session, still scrub the original conversation's left-rail preview while preserving
+  // `EMAIL_VERIFICATION_REQUIRED` and target-product `PRODUCT_NOT_FOUND` business exceptions.
+  const notifyLatePreSalesRevocation = useCallback((
+    targetNo: string | null | undefined,
+    reqSessionKey: string | null,
+    err: unknown,
+    opts?: { allowEmailVerification?: boolean; allowProductNotFound?: boolean; fallbackMessage?: string },
+  ) => {
+    if (!targetNo) return
+    if (getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
+    if (isWorkspaceRevoked(reqSessionKey)) return
+    const status = (err as { response?: { status?: number } })?.response?.status
+    const code = getApiErrorCode(err)
+    const message = getApiErrorMessage(
+      err,
+      opts?.fallbackMessage ?? (status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
+    )
+    const isProductNotFound = Boolean(
+      opts?.allowProductNotFound && status === 404 && (code === 'PRODUCT_NOT_FOUND' || /商品/.test(message)),
+    )
+    if (
+      status === 401
+      || (status === 404 && !isProductNotFound)
+      || (status === 403 && (!opts?.allowEmailVerification || code !== 'EMAIL_VERIFICATION_REQUIRED'))
+    ) {
+      clearThreadProjection(`/pre-sales/${targetNo}`, reqSessionKey)
+      notifyThreadAccessRevoked(`/pre-sales/${targetNo}`, {
+        sessionKey: reqSessionKey,
+        status,
+        message,
+      })
+    }
+  }, [clearThreadProjection, isWorkspaceRevoked, notifyThreadAccessRevoked])
+
   // P1-02: Propagate workspace-level inbox access revocation (401/403/404) synchronously to this panel.
   const handledExternalRevocationIdRef = useRef(0)
   useEffect(() => {
@@ -912,9 +948,11 @@ export default function PreSalesChatPanel({
             getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'),
             { status },
           )
+        } else {
+          notifyLatePreSalesRevocation(targetNo, reqSessionKey, err)
         }
       })
-  }, [evictFatal, getActiveScrollContainer, isThreadBottomActuallyVisible, isWorkspaceRevoked, onThreadActivity, refreshSupportUnread])
+  }, [evictFatal, getActiveScrollContainer, isThreadBottomActuallyVisible, isWorkspaceRevoked, notifyLatePreSalesRevocation, onThreadActivity, refreshSupportUnread])
 
   // P1-03: Re-check real 2D read visibility as soon as an occluding drawer/modal unmounts.
   const prevModalOpenRef = useRef(modalOpen)
@@ -1136,7 +1174,10 @@ export default function PreSalesChatPanel({
       }
     } catch (err) {
       clearIfOwnedLoad()
-      if (!owns()) return
+      if (!owns()) {
+        notifyLatePreSalesRevocation(targetNo, reqSessionKey, err)
+        return
+      }
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || status === 403 || status === 404) {
         pendingBgSyncReasonRef.current = 'none'
@@ -1174,7 +1215,7 @@ export default function PreSalesChatPanel({
         }
       }
     }
-  }, [conversationNo, allocateSyncSeq, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, onThreadAuthorized])
+  }, [conversationNo, allocateSyncSeq, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, notifyLatePreSalesRevocation, onThreadAuthorized])
 
   useEffect(() => {
     lastCommittedReceiptSyncSeqRef.current = 0
@@ -2318,7 +2359,12 @@ export default function PreSalesChatPanel({
         // into unified fatal eviction (clearing chat, drawer, local uncertain bubble, and left-rail row)
         // while keeping network / 5xx / EMAIL_VERIFICATION_REQUIRED on idempotent reconciliation retry.
         if (pendingSend.op === 'message' && pendingSend.conversationNo) {
-          if (!owns()) return { outcome: 'failed' }
+          if (!owns()) {
+            notifyLatePreSalesRevocation(pendingSend.conversationNo, reqSessionKey, err, {
+              allowEmailVerification: true,
+            })
+            return { outcome: 'failed' }
+          }
           const errStatus = (err as { response?: { status?: number } })?.response?.status
           const errCode = getApiErrorCode(err)
           if (
@@ -2686,13 +2732,10 @@ export default function PreSalesChatPanel({
               clearOptimisticClientId: sendOptClientId,
             })
           }
-          if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
-            notifyThreadAccessRevoked(`/pre-sales/${targetNo}`, {
-              sessionKey: reqSessionKey,
-              status,
-              message: getApiErrorMessage(err, '无法发送消息'),
-            })
-          }
+          notifyLatePreSalesRevocation(targetNo, reqSessionKey, err, {
+            allowEmailVerification: true,
+            fallbackMessage: '无法发送消息',
+          })
         }
         return
       }
@@ -2828,7 +2871,14 @@ export default function PreSalesChatPanel({
       onThreadActivity?.()
       showToast('已切换当前咨询商品', 'success')
     } catch (err) {
-      if (!owns()) return
+      if (!owns()) {
+        notifyLatePreSalesRevocation(targetNo, reqSessionKey, err, {
+          allowEmailVerification: true,
+          allowProductNotFound: true,
+          fallbackMessage: '切换商品失败，请稍后重试',
+        })
+        return
+      }
       const status = (err as { response?: { status?: number } })?.response?.status
       const code = getApiErrorCode(err)
       const message = getApiErrorMessage(err, '切换商品失败，请稍后重试')
@@ -2851,7 +2901,7 @@ export default function PreSalesChatPanel({
     } finally {
       if (owns()) setSwitchingProduct(false)
     }
-  }, [candidateProduct, switchingProduct, allocateSyncSeq, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, loadDetail, triggerIncrementalSync, onThreadActivity, showToast])
+  }, [candidateProduct, switchingProduct, allocateSyncSeq, commitDetailSnapshot, evictFatal, isWorkspaceRevoked, loadDetail, notifyLatePreSalesRevocation, triggerIncrementalSync, onThreadActivity, showToast])
 
   useEffect(() => {
     if (!switchProductActionRef) return
@@ -2890,7 +2940,12 @@ export default function PreSalesChatPanel({
       onThreadActivity?.()
       showToast(updated.handoffApplied === false ? '当前已由人工客服接待或排队中' : '已转人工客服，请稍候', 'info')
     } catch (err) {
-      if (!owns()) return
+      if (!owns()) {
+        notifyLatePreSalesRevocation(targetNo, reqSessionKey, err, {
+          allowEmailVerification: true,
+        })
+        return
+      }
       const status = (err as { response?: { status?: number } })?.response?.status
       const code = getApiErrorCode(err)
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
@@ -2936,7 +2991,12 @@ export default function PreSalesChatPanel({
       onThreadActivity?.()
       showToast('售前咨询已关闭', 'success')
     } catch (err) {
-      if (!owns()) return
+      if (!owns()) {
+        notifyLatePreSalesRevocation(targetNo, reqSessionKey, err, {
+          allowEmailVerification: true,
+        })
+        return
+      }
       const status = (err as { response?: { status?: number } })?.response?.status
       const code = getApiErrorCode(err)
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {

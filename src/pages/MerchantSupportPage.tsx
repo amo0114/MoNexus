@@ -363,6 +363,13 @@ export default function MerchantSupportPage() {
   const preSalesOverlaysRef = useRef(preSalesOverlays)
   preSalesOverlaysRef.current = preSalesOverlays
   const targetRevocationGensRef = useRef<Record<string, number>>({})
+  /**
+   * Tracks the last known full-text readability per `(channel, targetNo)` in the current scope (`R4 P1-01`/`P1-02`).
+   * Only actual transitions into `canReadFullText === false` (or wiping an active overlay) bump
+   * `targetRevocationGensRef`, preventing repeated identical `claimable` list polls from looping
+   * re-auth GETs or spuriously invalidating an in-flight `claim` POST.
+   */
+  const lastListFullTextByThreadRef = useRef<Record<string, boolean>>({})
   const getTargetRevocationGen = useCallback((targetChannel: WorkbenchChannel, targetNo: string): number => (
     targetRevocationGensRef.current[`${targetChannel}:${targetNo}`] ?? 0
   ), [])
@@ -609,6 +616,11 @@ export default function MerchantSupportPage() {
     if (!isCurrentScope(scope)) return
     const effectiveUpdate = filterGuardedProjection('after_sales', ticketNo, update, authGuard)
     if (!effectiveUpdate) return
+    if (effectiveUpdate.businessMeta?.canReadFullText === true) {
+      lastListFullTextByThreadRef.current[`after_sales:${ticketNo}`] = true
+    } else if (effectiveUpdate.businessMeta?.canReadFullText === false) {
+      lastListFullTextByThreadRef.current[`after_sales:${ticketNo}`] = false
+    }
     const nextOverlay = mergeThreadPreviewOverlay(afterSalesOverlaysRef.current[ticketNo], scope.sessionKey, effectiveUpdate)
     afterSalesOverlaysRef.current = { ...afterSalesOverlaysRef.current, [ticketNo]: nextOverlay }
     setAfterSalesOverlays((prev) => ({
@@ -626,6 +638,11 @@ export default function MerchantSupportPage() {
     if (!isCurrentScope(scope)) return
     const effectiveUpdate = filterGuardedProjection('pre_sales', conversationNo, update, authGuard)
     if (!effectiveUpdate) return
+    if (effectiveUpdate.businessMeta?.canReadFullText === true) {
+      lastListFullTextByThreadRef.current[`pre_sales:${conversationNo}`] = true
+    } else if (effectiveUpdate.businessMeta?.canReadFullText === false) {
+      lastListFullTextByThreadRef.current[`pre_sales:${conversationNo}`] = false
+    }
     const nextOverlay = mergeThreadPreviewOverlay(preSalesOverlaysRef.current[conversationNo], scope.sessionKey, effectiveUpdate)
     preSalesOverlaysRef.current = { ...preSalesOverlaysRef.current, [conversationNo]: nextOverlay }
     setPreSalesOverlays((prev) => ({
@@ -644,6 +661,7 @@ export default function MerchantSupportPage() {
     opts: { reason: MerchantThreadRevocationReason; closeIfActive: boolean; handledByActivePane?: boolean },
   ) => {
     if (!isCurrentScope(scope)) return
+    lastListFullTextByThreadRef.current[`${targetChannel}:${targetNo}`] = false
     bumpTargetRevocationGen(targetChannel, targetNo)
 
     if (targetChannel === 'after_sales') {
@@ -744,6 +762,7 @@ export default function MerchantSupportPage() {
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
     targetRevocationGensRef.current = {}
+    lastListFullTextByThreadRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -860,6 +879,7 @@ export default function MerchantSupportPage() {
         setPreSalesOverlays({})
         if (merchantChanged || tenureChanged) {
           targetRevocationGensRef.current = {}
+          lastListFullTextByThreadRef.current = {}
           setCsSummaryState(null)
           setRevokedThreadGens({})
           setStaffOpen(false)
@@ -1000,6 +1020,7 @@ export default function MerchantSupportPage() {
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
     targetRevocationGensRef.current = {}
+    lastListFullTextByThreadRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -1054,6 +1075,7 @@ export default function MerchantSupportPage() {
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
     targetRevocationGensRef.current = {}
+    lastListFullTextByThreadRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -1143,28 +1165,46 @@ export default function MerchantSupportPage() {
         return
       }
 
-      // P0-02 + P1-03: whenever a valid list response reports `canReadFullText === false`,
-      // immediately clear its overlay UNLESS a strictly newer authorizing mutation commit
-      // (`isMutationCommit === true && seq > snapshotStartSeq`) superseded it. Ordinary GETs NEVER exempt.
-      const downgradedTickets = next.items
-        .filter((item) => {
-          if (item.viewerAccess?.canReadFullText !== false) return false
-          const ov = afterSalesOverlaysRef.current[item.ticketNo]
-          if (
-            ov?.businessMetaLayer?.isMutationCommit === true
-            && ov.businessMetaLayer.canReadFullText === true
-            && ov.businessMetaLayer.seq > snapshotStartSeq
-          ) {
-            return false
-          }
-          return true
-        })
-        .map((item) => item.ticketNo)
-      if (downgradedTickets.length > 0) {
-        const downgradedSet = new Set(downgradedTickets)
-        for (const no of downgradedSet) {
+      // R4 P0-01 + P1-01 + P1-02:
+      // 1. ONLY explicit claim/takeover acquisitions (`grantsClaimAuthority === true`) whose server
+      //    activity is not strictly older than the downgraded row may exempt a pre-commit list snapshot;
+      //    ordinary replies/notes/resolves NEVER suppress a strict-mode downgrade!
+      // 2. Only bump `targetRevocationGen` when transitioning into `canReadFullText === false` (or when
+      //    an active overlay exists to scrub), so repeated identical `claimable` polls never cause a
+      //    re-auth loop (`P1-01`) or spuriously reject an in-flight `claim` POST (`P1-02`).
+      const downgradedTickets: string[] = []
+      const ticketsNeedingRevocationBump = new Set<string>()
+      for (const item of next.items) {
+        const key = `after_sales:${item.ticketNo}`
+        if (item.viewerAccess?.canReadFullText !== false) {
+          lastListFullTextByThreadRef.current[key] = true
+          continue
+        }
+        const ov = afterSalesOverlaysRef.current[item.ticketNo]
+        const itemActivityMs = Date.parse(item.lastActivityAt) || 0
+        const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
+        const exemptByRecentClaim =
+          ov?.businessMetaLayer?.grantsClaimAuthority === true
+          && ov.businessMetaLayer.canReadFullText === true
+          && ov.businessMetaLayer.seq > snapshotStartSeq
+          && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs)
+        if (exemptByRecentClaim) continue
+
+        downgradedTickets.push(item.ticketNo)
+        const prevKnownReadable = lastListFullTextByThreadRef.current[key]
+        const hasOverlay = item.ticketNo in afterSalesOverlaysRef.current
+        lastListFullTextByThreadRef.current[key] = false
+        if (prevKnownReadable !== false || hasOverlay) {
+          ticketsNeedingRevocationBump.add(item.ticketNo)
+        }
+      }
+      if (ticketsNeedingRevocationBump.size > 0) {
+        for (const no of ticketsNeedingRevocationBump) {
           bumpTargetRevocationGen('after_sales', no)
         }
+      }
+      if (downgradedTickets.length > 0) {
+        const downgradedSet = new Set(downgradedTickets)
         setAfterSalesOverlays((prev) => {
           let changed = false
           const copy = { ...prev }
@@ -1277,27 +1317,40 @@ export default function MerchantSupportPage() {
         return
       }
 
-      // P0-02 + P1-03: clear stale preview overlays when list observes `canReadFullText === false`
-      // unless superseded by a strictly newer authorizing mutation commit (`isMutationCommit && seq > snapshotStartSeq`).
-      const downgradedConvs = next.items
-        .filter((item) => {
-          if (item.viewerAccess?.canReadFullText !== false) return false
-          const ov = preSalesOverlaysRef.current[item.conversationNo]
-          if (
-            ov?.businessMetaLayer?.isMutationCommit === true
-            && ov.businessMetaLayer.canReadFullText === true
-            && ov.businessMetaLayer.seq > snapshotStartSeq
-          ) {
-            return false
-          }
-          return true
-        })
-        .map((item) => item.conversationNo)
-      if (downgradedConvs.length > 0) {
-        const downgradedSet = new Set(downgradedConvs)
-        for (const no of downgradedSet) {
+      // R4 P0-01 + P1-01 + P1-02: exact symmetric rule for pre-sales merchant list.
+      const downgradedConvs: string[] = []
+      const convsNeedingRevocationBump = new Set<string>()
+      for (const item of next.items) {
+        const key = `pre_sales:${item.conversationNo}`
+        if (item.viewerAccess?.canReadFullText !== false) {
+          lastListFullTextByThreadRef.current[key] = true
+          continue
+        }
+        const ov = preSalesOverlaysRef.current[item.conversationNo]
+        const itemActivityMs = Date.parse(item.lastActivityAt) || 0
+        const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
+        const exemptByRecentClaim =
+          ov?.businessMetaLayer?.grantsClaimAuthority === true
+          && ov.businessMetaLayer.canReadFullText === true
+          && ov.businessMetaLayer.seq > snapshotStartSeq
+          && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs)
+        if (exemptByRecentClaim) continue
+
+        downgradedConvs.push(item.conversationNo)
+        const prevKnownReadable = lastListFullTextByThreadRef.current[key]
+        const hasOverlay = item.conversationNo in preSalesOverlaysRef.current
+        lastListFullTextByThreadRef.current[key] = false
+        if (prevKnownReadable !== false || hasOverlay) {
+          convsNeedingRevocationBump.add(item.conversationNo)
+        }
+      }
+      if (convsNeedingRevocationBump.size > 0) {
+        for (const no of convsNeedingRevocationBump) {
           bumpTargetRevocationGen('pre_sales', no)
         }
+      }
+      if (downgradedConvs.length > 0) {
+        const downgradedSet = new Set(downgradedConvs)
         setPreSalesOverlays((prev) => {
           let changed = false
           const copy = { ...prev }
@@ -1399,6 +1452,7 @@ export default function MerchantSupportPage() {
       (result?.releasedAfterSalesCount ?? 0) + (result?.releasedPreSalesCount ?? 0)
     if (releasedCount > 0) {
       bulkAuthGenRef.current += 1
+      lastListFullTextByThreadRef.current = {}
       setBulkAuthGen(bulkAuthGenRef.current)
       listRequestRef.current += 1
       foregroundListRequestRef.current += 1
