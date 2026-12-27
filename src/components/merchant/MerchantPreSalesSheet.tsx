@@ -72,6 +72,7 @@ import type {
   MerchantRowWatermark,
   MerchantThreadRevocationReason,
   MerchantThreadScopeSnapshot,
+  MerchantThreadUnreadableWatermark,
 } from './merchantWorkbenchTypes'
 import type {
   MerchantMemberSelf,
@@ -211,6 +212,7 @@ export interface MerchantPreSalesSheetProps {
   crossChannelWaitingAlert?: CrossChannelWaitingAlertInfo | null
   allocateSyncSeq?: () => number
   getTargetRevocationGen?: (conversationNo: string) => number
+  getTargetUnreadableWatermark?: (conversationNo: string) => MerchantThreadUnreadableWatermark | undefined
   observedRowWatermark?: MerchantRowWatermark | null
   onThreadProjection?: (
     conversationNo: string,
@@ -247,6 +249,7 @@ export default function MerchantPreSalesSheet({
   crossChannelWaitingAlert = null,
   allocateSyncSeq = defaultAllocateSyncSeq,
   getTargetRevocationGen,
+  getTargetUnreadableWatermark,
   observedRowWatermark = null,
   onThreadProjection,
   onTargetThreadRevoked,
@@ -263,6 +266,8 @@ export default function MerchantPreSalesSheet({
   allocateSyncSeqRef.current = allocateSyncSeq
   const getTargetRevocationGenRef = useRef(getTargetRevocationGen)
   getTargetRevocationGenRef.current = getTargetRevocationGen
+  const getTargetUnreadableWatermarkRef = useRef(getTargetUnreadableWatermark)
+  getTargetUnreadableWatermarkRef.current = getTargetUnreadableWatermark
   const onThreadProjectionRef = useRef(onThreadProjection)
   onThreadProjectionRef.current = onThreadProjection
   const onTargetThreadRevokedRef = useRef(onTargetThreadRevoked)
@@ -326,6 +331,9 @@ export default function MerchantPreSalesSheet({
   const activeFgTargetRevocationGenRef = useRef<number | null>(null)
   const lastConsumedDowngradeKeyRef = useRef<string | null>(null)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
+  const [claimRequiredConfirmedNavScope, setClaimRequiredConfirmedNavScope] = useState<string | null>(null)
+  const lastClaimRequiredSeqRef = useRef(0)
+  const navGenRef = useRef(0)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
   const latestDetailSnapshotRef = useRef<{
@@ -370,7 +378,9 @@ export default function MerchantPreSalesSheet({
   }
   const policyRevocationGen = policyRevocationGenRef.current
 
+  const navScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${self.dutyTenureKey ?? ''}:${policyRevocationGen}:${bulkAuthGen}:${conversationNo ?? ''}`
   const sheetScope = `${currentSessionKey ?? 'guest'}:${self.merchantId}:${policyRevocationGen}:${bulkAuthGen}:${threadRevocationGen}:${conversationNo ?? ''}`
+  const activeNavScopeRef = useRef<string | null>(navScope)
   const activeScopeRef = useRef<string | null>(sheetScope)
   const activeNoRef = useRef<string | null>(conversationNo)
   const activeMerchantIdRef = useRef<number>(self.merchantId)
@@ -378,6 +388,12 @@ export default function MerchantPreSalesSheet({
   const detailRef = useRef<PreSalesMerchantDetail | null>(null)
   const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
+
+  if (activeNavScopeRef.current !== navScope) {
+    activeNavScopeRef.current = navScope
+    navGenRef.current += 1
+    lastClaimRequiredSeqRef.current = 0
+  }
 
   if (activeScopeRef.current !== sheetScope || activeNoRef.current !== conversationNo) {
     activeScopeRef.current = sheetScope
@@ -497,14 +513,29 @@ export default function MerchantPreSalesSheet({
     setSending(false)
   }, [])
 
+  const isSupersededByUnreadableWatermark = useCallback((
+    targetNo: string,
+    activityAt: string | null | undefined,
+  ): boolean => {
+    const wm = getTargetUnreadableWatermarkRef.current?.(targetNo)
+    const respMs = activityAt ? (Date.parse(activityAt) || 0) : 0
+    return Boolean(wm && wm.activityMs > 0 && respMs > 0 && respMs < wm.activityMs)
+  }, [])
+
   const handleTerminalAccessError = useCallback((
     err: unknown,
     targetNo: string,
     reqScopeSnapshot: MerchantThreadScopeSnapshot,
+    reqSyncStartSeq = 0,
   ): boolean => {
     const status = getApiErrorStatus(err)
     if (isClaimRequiredError(err)) {
       purgeConversationSheetCache()
+      const claimSeq = reqSyncStartSeq > 0 ? reqSyncStartSeq : allocateSyncSeqRef.current()
+      if (claimSeq > lastClaimRequiredSeqRef.current) {
+        lastClaimRequiredSeqRef.current = claimSeq
+      }
+      setClaimRequiredConfirmedNavScope(activeNavScopeRef.current)
       onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
         reason: 'claim_required',
         closeIfActive: false,
@@ -522,11 +553,15 @@ export default function MerchantPreSalesSheet({
       return true
     }
     if (isShopRevocationError(err)) {
+      setClaimRequiredConfirmedNavScope(null)
+      lastClaimRequiredSeqRef.current = 0
       purgeConversationSheetCache()
       onAccessDeniedRef.current(getApiErrorMessage(err, '无法进入店铺工作台'))
       return true
     }
     if (status === 404) {
+      setClaimRequiredConfirmedNavScope(null)
+      lastClaimRequiredSeqRef.current = 0
       purgeConversationSheetCache()
       onTargetThreadRevokedRef.current?.(targetNo, reqScopeSnapshot, {
         reason: 'not_found',
@@ -546,6 +581,8 @@ export default function MerchantPreSalesSheet({
       return true
     }
     if (status === 401) {
+      setClaimRequiredConfirmedNavScope(null)
+      lastClaimRequiredSeqRef.current = 0
       purgeConversationSheetCache()
       return true
     }
@@ -1015,6 +1052,27 @@ export default function MerchantPreSalesSheet({
         void refreshDetailRef.current({ background: detailRef.current !== null })
         return
       }
+      // R5 P0-01: reject any detail 200 whose server activity is strictly older than an already-observed
+      // `canReadFullText: false` list watermark in the current scope (NEVER commit text, overlay, or `/read`).
+      if (isSupersededByUnreadableWatermark(targetNo, next.lastActivityAt)) {
+        if (background && bgInFlightRef.current?.reqId === bgReqId) bgInFlightRef.current = null
+        if (!background && detailRef.current === null) {
+          if (syncStartSeq > lastClaimRequiredSeqRef.current) {
+            lastClaimRequiredSeqRef.current = syncStartSeq
+          }
+          setClaimRequiredConfirmedNavScope(activeNavScopeRef.current)
+          setErrorState({
+            scope: activeScopeRef.current ?? '',
+            conversationNo: targetNo,
+            sessionKey: reqScopeSnapshot.sessionKey,
+            merchantId: reqScopeSnapshot.merchantId,
+            message: '严格模式下请先认领该售前会话后再查看全文',
+            notFound: false,
+            claimRequired: true,
+          })
+        }
+        return
+      }
       const merged = commitDetailSnapshot(targetNo, reqScopeSnapshot, next, {
         seq,
         strictPolicyConfirmGen: reqStrictConfirmGen,
@@ -1026,6 +1084,8 @@ export default function MerchantPreSalesSheet({
           strictPolicyConfirmGen: reqStrictConfirmGen,
         },
       })
+      setClaimRequiredConfirmedNavScope(null)
+      lastClaimRequiredSeqRef.current = 0
       setErrorState(null)
       reportReadIfVisible(
         targetNo,
@@ -1043,7 +1103,7 @@ export default function MerchantPreSalesSheet({
         notifyLateErrorIfSameShop(err, targetNo, reqScopeSnapshot, reqAccessGen)
         return
       }
-      if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return
+      if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot, syncStartSeq)) return
       if (!background) {
         setErrorState({
           scope: activeScopeRef.current ?? '',
@@ -1059,15 +1119,31 @@ export default function MerchantPreSalesSheet({
         const hasTrailing = pendingBgSyncRef.current
         releaseBgAndRunTrailing()
         if (detailRef.current === null && !hasTrailing) {
-          setErrorState({
-            scope: activeScopeRef.current ?? '',
-            conversationNo: targetNo,
-            sessionKey: reqScopeSnapshot.sessionKey,
-            merchantId: reqScopeSnapshot.merchantId,
-            message: getApiErrorMessage(err, '售前咨询加载失败'),
-            notFound: false,
+          setErrorState((prev) => {
+            // R5 P1-03: never let a transient background network error clobber an already-confirmed
+            // `claimRequired` or `notFound` authorization state for this same scope/target.
+            if (
+              prev
+              && prev.scope === (activeScopeRef.current ?? '')
+              && prev.conversationNo === targetNo
+              && (prev.claimRequired || prev.notFound)
+            ) {
+              return prev
+            }
+            return {
+              scope: activeScopeRef.current ?? '',
+              conversationNo: targetNo,
+              sessionKey: reqScopeSnapshot.sessionKey,
+              merchantId: reqScopeSnapshot.merchantId,
+              message: getApiErrorMessage(err, '售前咨询加载失败'),
+              notFound: false,
+            }
           })
         }
+      }
+    } finally {
+      if (!background && fgGen === fgLoadGenRef.current) {
+        activeFgTargetRevocationGenRef.current = null
       }
     }
   }, [
@@ -1077,6 +1153,7 @@ export default function MerchantPreSalesSheet({
     liveStrictConfirmGenRef,
     commitDetailSnapshot,
     handleTerminalAccessError,
+    isSupersededByUnreadableWatermark,
     notifyLateErrorIfSameShop,
     reportReadIfVisible,
     self.merchantId,
@@ -1134,9 +1211,17 @@ export default function MerchantPreSalesSheet({
     onPoll: handleSyncBg,
   })
 
-  // List -> detail immediate sync trigger, convergent downgrade re-auth, & claim-card recovery (R4 P0-01/P1-01/P1-02).
+  useEffect(() => {
+    setClaimRequiredConfirmedNavScope(null)
+    lastClaimRequiredSeqRef.current = 0
+  }, [navScope])
+
+  // List -> detail immediate sync trigger, convergent downgrade re-auth, & claim-card recovery (R4/R5).
   const hasLoadedDetail = Boolean(detail && detail.conversationNo === conversationNo)
   const showingClaimRequiredCard = Boolean(error?.claimRequired)
+  const eligibleForReadableUpgradeRecovery = Boolean(
+    showingClaimRequiredCard || claimRequiredConfirmedNavScope === navScope,
+  )
   useEffect(() => {
     if (!observedRowWatermark || !conversationNo) return
     if (observedRowWatermark.targetNo !== conversationNo) return
@@ -1173,14 +1258,14 @@ export default function MerchantPreSalesSheet({
     }
 
     if (!hasLoadedDetail) {
-      // R4 P1-02: if the pane is currently showing a `claimRequired` card and a NEWER list snapshot
-      // (`snapshotStartSeq > lastFgStartSeqRef.current`) now reports `canReadFullText === true`,
-      // trigger a controlled foreground reload so the pane never stays stuck on "请先认领"
-      // (while ignoring stale pre-403 readable snapshots).
+      // R4/R5 P1-02 + P1-03: if the pane has confirmed `claimRequired` for this navScope (even if a
+      // transient network error temporarily replaced the error card) and a NEWER list snapshot now
+      // reports `canReadFullText === true`, trigger one deduplicated foreground reload!
+      const minFreshSeq = Math.max(lastFgStartSeqRef.current, lastClaimRequiredSeqRef.current)
       if (
-        showingClaimRequiredCard
+        eligibleForReadableUpgradeRecovery
         && !busy
-        && observedRowWatermark.snapshotStartSeq > lastFgStartSeqRef.current
+        && observedRowWatermark.snapshotStartSeq > minFreshSeq
       ) {
         const recoverySig = `recover:${observedRowWatermark.targetNo}:${observedRowWatermark.snapshotStartSeq}`
         if (lastHandledRowSignatureRef.current !== recoverySig) {
@@ -1214,7 +1299,7 @@ export default function MerchantPreSalesSheet({
     if (lastHandledRowSignatureRef.current === signature) return
     lastHandledRowSignatureRef.current = signature
     void loadDetail({ background: true })
-  }, [observedRowWatermark, conversationNo, hasLoadedDetail, showingClaimRequiredCard, busy, loadDetail, purgeConversationSheetCache])
+  }, [observedRowWatermark, conversationNo, hasLoadedDetail, eligibleForReadableUpgradeRecovery, busy, loadDetail, purgeConversationSheetCache])
 
   const applyMutationResult = useCallback((
     targetNo: string,
@@ -1268,6 +1353,8 @@ export default function MerchantPreSalesSheet({
         strictPolicyConfirmGen: reqStrictConfirmGen,
       },
     })
+    setClaimRequiredConfirmedNavScope(null)
+    lastClaimRequiredSeqRef.current = 0
     setErrorState(null)
     reportReadIfVisible(
       targetNo,
@@ -1290,6 +1377,7 @@ export default function MerchantPreSalesSheet({
     if (!targetNo) return false
     const seq = ++fetchSeqRef.current
     const syncStartSeq = allocateSyncSeqRef.current()
+    const reqNavGen = navGenRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
     const reqBulkAuthGen = liveBulkAuthGenRef.current
@@ -1303,12 +1391,16 @@ export default function MerchantPreSalesSheet({
     const sameShopScope = () =>
       accessGenRef.current === reqAccessGen
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
-    const stillShowingTarget = () =>
+    const stillOnSameTarget = () =>
       mountedRef.current
       && sameShopScope()
       && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
-      && openGenRef.current === reqOpenGen
+      && activeTenureKeyRef.current === reqScopeSnapshot.dutyTenureKey
+      && navGenRef.current === reqNavGen
       && activeNoRef.current === targetNo
+    const stillShowingTarget = () =>
+      stillOnSameTarget()
+      && openGenRef.current === reqOpenGen
     const owns = () =>
       stillShowingTarget()
       && liveBulkAuthGenRef.current === reqBulkAuthGen
@@ -1317,7 +1409,10 @@ export default function MerchantPreSalesSheet({
     try {
       const updated = await action()
       let keptOpen = false
-      if (owns()) {
+      const supersededByUnreadable =
+        !isRedactedPreSalesActionResponse(updated)
+        && isSupersededByUnreadableWatermark(targetNo, updated.lastActivityAt)
+      if (owns() && !supersededByUnreadable) {
         keptOpen = applyMutationResult(
           targetNo,
           updated,
@@ -1340,11 +1435,13 @@ export default function MerchantPreSalesSheet({
         })
       } else if (
         opts?.grantsClaimAuthority
-        && stillShowingTarget()
+        && !supersededByUnreadable
+        && stillOnSameTarget()
         && liveBulkAuthGenRef.current === reqBulkAuthGen
       ) {
-        // R4 P1-02: if a claim/takeover succeeded while targetRevocationGen moved underneath it,
-        // never stay stuck on the claim card — trigger one controlled foreground re-auth!
+        // R4/R5 P1-02: claim/takeover succeeded while targetRevocationGen or cache-purge openGen moved
+        // underneath it (e.g. late background 403) without being superseded by a newer unreadable list:
+        // NEVER commit stale text directly; trigger one fresh foreground re-auth GET!
         void loadDetail({ background: false })
       }
       if (sameShopScope()) {
@@ -1371,7 +1468,7 @@ export default function MerchantPreSalesSheet({
           void loadDetail({ background: false })
           return false
         }
-        if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot)) return false
+        if (handleTerminalAccessError(err, targetNo, reqScopeSnapshot, syncStartSeq)) return false
         if (isAlreadyClaimedError(err)) {
           void loadDetail({ background: true })
           if (self.memberRole === 'owner') {
@@ -1422,6 +1519,7 @@ export default function MerchantPreSalesSheet({
     const seq = ++fetchSeqRef.current
     const syncStartSeq = allocateSyncSeqRef.current()
     const reqScope = activeScopeRef.current ?? ''
+    const reqNavGen = navGenRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
     const reqBulkAuthGen = liveBulkAuthGenRef.current
@@ -1435,12 +1533,16 @@ export default function MerchantPreSalesSheet({
     const sameShopScope = () =>
       accessGenRef.current === reqAccessGen
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqScopeSnapshot.sessionKey
-    const stillShowingTarget = () =>
+    const stillOnSameTarget = () =>
       mountedRef.current
       && sameShopScope()
       && activeMerchantIdRef.current === reqScopeSnapshot.merchantId
-      && openGenRef.current === reqOpenGen
+      && activeTenureKeyRef.current === reqScopeSnapshot.dutyTenureKey
+      && navGenRef.current === reqNavGen
       && activeNoRef.current === targetNo
+    const stillShowingTarget = () =>
+      stillOnSameTarget()
+      && openGenRef.current === reqOpenGen
     const owns = () =>
       stillShowingTarget()
       && liveBulkAuthGenRef.current === reqBulkAuthGen
@@ -1497,7 +1599,10 @@ export default function MerchantPreSalesSheet({
 
     try {
       const updated = await replyMerchantPreSales(targetNo, { body: trimmed, takeover }, key)
-      if (owns()) {
+      const supersededByUnreadable =
+        !isRedactedPreSalesActionResponse(updated)
+        && isSupersededByUnreadableWatermark(targetNo, updated.lastActivityAt)
+      if (owns() && !supersededByUnreadable) {
         setOptimisticState((prev) => ({
           scope: reqScope,
           items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
@@ -1522,7 +1627,7 @@ export default function MerchantPreSalesSheet({
           scrollThreadToBottom()
         }
       } else if (sameShopScope()) {
-        if (stillShowingTarget()) {
+        if (stillOnSameTarget()) {
           setOptimisticState((prev) => ({
             scope: reqScope,
             items: prev.scope === reqScope ? prev.items.filter((item) => item.clientId !== clientId) : [],
@@ -1534,14 +1639,17 @@ export default function MerchantPreSalesSheet({
             closeIfActive: false,
           })
         } else if (
-          selfRef.current.memberRole !== 'owner'
-          && !selfRef.current.sharedReadEnabled
-          && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
-          && updated.viewerAccess?.mode === 'shared_readonly'
+          supersededByUnreadable
+          || (
+            selfRef.current.memberRole !== 'owner'
+            && !selfRef.current.sharedReadEnabled
+            && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+            && updated.viewerAccess?.mode === 'shared_readonly'
+          )
         ) {
           onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
         } else {
-          if (takeover && stillShowingTarget() && liveBulkAuthGenRef.current === reqBulkAuthGen) {
+          if (takeover && stillOnSameTarget() && liveBulkAuthGenRef.current === reqBulkAuthGen) {
             void loadDetail({ background: false })
           }
           // P1-02: post-switch 2xx MUST clear this send's optimistic preview (and project the confirmed

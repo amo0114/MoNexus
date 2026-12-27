@@ -32,3 +32,10 @@ export interface MerchantProjectionAuthGuard {
   targetRevocationGen?: number
   strictPolicyConfirmGen?: number
 }
+
+export interface MerchantThreadUnreadableWatermark {
+  /** Highest server `lastActivityAt` (ms) observed on a `canReadFullText: false` snapshot in the current scope. */
+  activityMs: number
+  /** `snapshotStartSeq` of the list snapshot that established/advanced this unreadable watermark. */
+  snapshotStartSeq: number
+}

@@ -65,6 +65,7 @@ import type {
   MerchantRowWatermark,
   MerchantThreadRevocationReason,
   MerchantThreadScopeSnapshot,
+  MerchantThreadUnreadableWatermark,
 } from '../components/merchant/merchantWorkbenchTypes'
 import type {
   DutyStatusUpdateResult,
@@ -362,14 +363,36 @@ export default function MerchantSupportPage() {
   afterSalesOverlaysRef.current = afterSalesOverlays
   const preSalesOverlaysRef = useRef(preSalesOverlays)
   preSalesOverlaysRef.current = preSalesOverlays
+  const dataStateRef = useRef(dataState)
+  dataStateRef.current = dataState
+  const preSalesDataStateRef = useRef(preSalesDataState)
+  preSalesDataStateRef.current = preSalesDataState
   const targetRevocationGensRef = useRef<Record<string, number>>({})
   /**
-   * Tracks the last known full-text readability per `(channel, targetNo)` in the current scope (`R4 P1-01`/`P1-02`).
-   * Only actual transitions into `canReadFullText === false` (or wiping an active overlay) bump
-   * `targetRevocationGensRef`, preventing repeated identical `claimable` list polls from looping
-   * re-auth GETs or spuriously invalidating an in-flight `claim` POST.
+   * Tracks per-thread `(channel, targetNo)` readability & unreadable activity watermark in the current scope
+   * (`R4 P1-01`/`P1-02` + `R5 P0-01`).
+   * - Identical repeated `canReadFullText: false` snapshots with unchanged activity & fields do NOT bump
+   *   `targetRevocationGensRef` (preventing re-auth loops and spurious claim invalidation).
+   * - Transitions `true -> false`, wiping an active overlay, or ANY strictly newer unreadable activity /
+   *   changed unreadable snapshot state MUST advance the watermark and bump `targetRevocationGensRef` so
+   *   delayed claim/detail 200 responses from before the revocation can NEVER resurrect protected text.
    */
-  const lastListFullTextByThreadRef = useRef<Record<string, boolean>>({})
+  const threadListAuthStateRef = useRef<Record<string, {
+    canReadFullText: boolean
+    unreadableActivityMs: number
+    unreadableSnapshotStartSeq: number
+    unreadableSignature: string | null
+  }>>({})
+  /**
+   * Per-thread list request watermark for target-level revocations (`R5 P1-01`).
+   * Instead of discarding an entire channel's initial/in-flight list (which drops all other threads
+   * and stalls deep-link cold starts on `<TableSkeleton />`), any list response with `reqId <= entry.reqId`
+   * scrubs/redacts ONLY the revoked thread in-place while preserving all other threads.
+   */
+  const threadRevokedAtListReqIdRef = useRef<Record<string, {
+    reqId: number
+    reason: MerchantThreadRevocationReason
+  }>>({})
   const getTargetRevocationGen = useCallback((targetChannel: WorkbenchChannel, targetNo: string): number => (
     targetRevocationGensRef.current[`${targetChannel}:${targetNo}`] ?? 0
   ), [])
@@ -379,12 +402,29 @@ export default function MerchantSupportPage() {
     targetRevocationGensRef.current[key] = next
     return next
   }, [])
+  const getTargetUnreadableWatermark = useCallback((
+    targetChannel: WorkbenchChannel,
+    targetNo: string,
+  ): MerchantThreadUnreadableWatermark | undefined => {
+    const entry = threadListAuthStateRef.current[`${targetChannel}:${targetNo}`]
+    if (!entry || (entry.unreadableActivityMs <= 0 && entry.unreadableSnapshotStartSeq <= 0)) return undefined
+    return {
+      activityMs: entry.unreadableActivityMs,
+      snapshotStartSeq: entry.unreadableSnapshotStartSeq,
+    }
+  }, [])
   const getAfterSalesTargetRevocationGen = useCallback((targetNo: string) => (
     getTargetRevocationGen('after_sales', targetNo)
   ), [getTargetRevocationGen])
   const getPreSalesTargetRevocationGen = useCallback((targetNo: string) => (
     getTargetRevocationGen('pre_sales', targetNo)
   ), [getTargetRevocationGen])
+  const getAfterSalesUnreadableWatermark = useCallback((targetNo: string) => (
+    getTargetUnreadableWatermark('after_sales', targetNo)
+  ), [getTargetUnreadableWatermark])
+  const getPreSalesUnreadableWatermark = useCallback((targetNo: string) => (
+    getTargetUnreadableWatermark('pre_sales', targetNo)
+  ), [getTargetUnreadableWatermark])
 
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
@@ -592,15 +632,29 @@ export default function MerchantSupportPage() {
     update: ThreadPreviewProjectionUpdate<TMessage>,
     authGuard?: MerchantProjectionAuthGuard,
   ): ThreadPreviewProjectionUpdate<TMessage> | null => {
-    if (!authGuard) return update
-    const bulkStale =
-      authGuard.bulkAuthGen !== undefined && authGuard.bulkAuthGen !== bulkAuthGenRef.current
-    const targetStale =
-      authGuard.targetRevocationGen !== undefined
-      && authGuard.targetRevocationGen !== getTargetRevocationGen(targetChannel, targetNo)
-    if (!bulkStale && !targetStale) return update
-    // F1: stale generation 2xx/response may ONLY clear its own optimistic clientId,
-    // NEVER restore protected message previews or grant `canReadFullText: true`.
+    const unreadableWm = threadListAuthStateRef.current[`${targetChannel}:${targetNo}`]
+    const incomingActivityMs = Math.max(
+      update.authoritativeMessage?.activityAt ? (Date.parse(update.authoritativeMessage.activityAt) || 0) : 0,
+      update.businessMeta?.activityAt ? (Date.parse(update.businessMeta.activityAt) || 0) : 0,
+    )
+    const supersededByUnreadable = Boolean(
+      unreadableWm
+      && unreadableWm.unreadableActivityMs > 0
+      && incomingActivityMs > 0
+      && incomingActivityMs < unreadableWm.unreadableActivityMs
+      && (Boolean(update.authoritativeMessage) || update.businessMeta?.canReadFullText === true),
+    )
+    const bulkStale = Boolean(
+      authGuard && authGuard.bulkAuthGen !== undefined && authGuard.bulkAuthGen !== bulkAuthGenRef.current,
+    )
+    const targetStale = Boolean(
+      authGuard
+      && authGuard.targetRevocationGen !== undefined
+      && authGuard.targetRevocationGen !== getTargetRevocationGen(targetChannel, targetNo),
+    )
+    if (!bulkStale && !targetStale && !supersededByUnreadable) return update
+    // F1 + R5 P0-01: stale generation or watermark-superseded responses may ONLY clear their own
+    // optimistic clientId, NEVER restore protected message previews or grant `canReadFullText: true`.
     if (update.clearOptimisticClientId) {
       return { clearOptimisticClientId: update.clearOptimisticClientId }
     }
@@ -616,10 +670,22 @@ export default function MerchantSupportPage() {
     if (!isCurrentScope(scope)) return
     const effectiveUpdate = filterGuardedProjection('after_sales', ticketNo, update, authGuard)
     if (!effectiveUpdate) return
+    const key = `after_sales:${ticketNo}`
+    const prevEntry = threadListAuthStateRef.current[key]
     if (effectiveUpdate.businessMeta?.canReadFullText === true) {
-      lastListFullTextByThreadRef.current[`after_sales:${ticketNo}`] = true
+      threadListAuthStateRef.current[key] = {
+        canReadFullText: true,
+        unreadableActivityMs: prevEntry?.unreadableActivityMs ?? 0,
+        unreadableSnapshotStartSeq: prevEntry?.unreadableSnapshotStartSeq ?? 0,
+        unreadableSignature: prevEntry?.unreadableSignature ?? null,
+      }
     } else if (effectiveUpdate.businessMeta?.canReadFullText === false) {
-      lastListFullTextByThreadRef.current[`after_sales:${ticketNo}`] = false
+      threadListAuthStateRef.current[key] = {
+        canReadFullText: false,
+        unreadableActivityMs: prevEntry?.unreadableActivityMs ?? 0,
+        unreadableSnapshotStartSeq: prevEntry?.unreadableSnapshotStartSeq ?? 0,
+        unreadableSignature: prevEntry?.unreadableSignature ?? null,
+      }
     }
     const nextOverlay = mergeThreadPreviewOverlay(afterSalesOverlaysRef.current[ticketNo], scope.sessionKey, effectiveUpdate)
     afterSalesOverlaysRef.current = { ...afterSalesOverlaysRef.current, [ticketNo]: nextOverlay }
@@ -638,10 +704,22 @@ export default function MerchantSupportPage() {
     if (!isCurrentScope(scope)) return
     const effectiveUpdate = filterGuardedProjection('pre_sales', conversationNo, update, authGuard)
     if (!effectiveUpdate) return
+    const key = `pre_sales:${conversationNo}`
+    const prevEntry = threadListAuthStateRef.current[key]
     if (effectiveUpdate.businessMeta?.canReadFullText === true) {
-      lastListFullTextByThreadRef.current[`pre_sales:${conversationNo}`] = true
+      threadListAuthStateRef.current[key] = {
+        canReadFullText: true,
+        unreadableActivityMs: prevEntry?.unreadableActivityMs ?? 0,
+        unreadableSnapshotStartSeq: prevEntry?.unreadableSnapshotStartSeq ?? 0,
+        unreadableSignature: prevEntry?.unreadableSignature ?? null,
+      }
     } else if (effectiveUpdate.businessMeta?.canReadFullText === false) {
-      lastListFullTextByThreadRef.current[`pre_sales:${conversationNo}`] = false
+      threadListAuthStateRef.current[key] = {
+        canReadFullText: false,
+        unreadableActivityMs: prevEntry?.unreadableActivityMs ?? 0,
+        unreadableSnapshotStartSeq: prevEntry?.unreadableSnapshotStartSeq ?? 0,
+        unreadableSignature: prevEntry?.unreadableSignature ?? null,
+      }
     }
     const nextOverlay = mergeThreadPreviewOverlay(preSalesOverlaysRef.current[conversationNo], scope.sessionKey, effectiveUpdate)
     preSalesOverlaysRef.current = { ...preSalesOverlaysRef.current, [conversationNo]: nextOverlay }
@@ -651,9 +729,9 @@ export default function MerchantSupportPage() {
     }))
   }, [filterGuardedProjection, isCurrentScope])
 
-  // P0-02 + F1: target-scoped revocation cleanup — synchronously bumps per-target revocation gen,
-  // scrubs target A's overlay & cached list preview, and advances the list watermark to reject earlier
-  // in-flight list GETs or late reply 2xx responses that could resurrect A's protected text.
+  // P0-02 + F1 + R5 P1-01: target-scoped revocation cleanup — synchronously bumps per-target revocation gen,
+  // scrubs target A's overlay & cached list preview, advances the list watermark to reject earlier in-flight
+  // list GETs, and schedules ONE replacement initial list load if an unpopulated cold-start list was invalidated.
   const handleTargetThreadRevoked = useCallback((
     targetChannel: WorkbenchChannel,
     targetNo: string,
@@ -661,12 +739,22 @@ export default function MerchantSupportPage() {
     opts: { reason: MerchantThreadRevocationReason; closeIfActive: boolean; handledByActivePane?: boolean },
   ) => {
     if (!isCurrentScope(scope)) return
-    lastListFullTextByThreadRef.current[`${targetChannel}:${targetNo}`] = false
+    const key = `${targetChannel}:${targetNo}`
+    const prevEntry = threadListAuthStateRef.current[key]
+    threadListAuthStateRef.current[key] = {
+      canReadFullText: false,
+      unreadableActivityMs: prevEntry?.unreadableActivityMs ?? 0,
+      unreadableSnapshotStartSeq: prevEntry?.unreadableSnapshotStartSeq ?? 0,
+      unreadableSignature: prevEntry?.unreadableSignature ?? null,
+    }
     bumpTargetRevocationGen(targetChannel, targetNo)
 
     if (targetChannel === 'after_sales') {
-      listRequestRef.current += 1
-      committedListSeqRef.current = listRequestRef.current
+      const prevRevoked = threadRevokedAtListReqIdRef.current[key]
+      threadRevokedAtListReqIdRef.current[key] = {
+        reqId: Math.max(prevRevoked?.reqId ?? 0, listRequestRef.current),
+        reason: opts.reason,
+      }
       setAfterSalesOverlays((prev) => {
         if (!(targetNo in prev)) return prev
         const next = { ...prev }
@@ -677,22 +765,37 @@ export default function MerchantSupportPage() {
       setDataState((prev) => {
         if (!prev || prev.sessionKey !== scope.sessionKey || prev.merchantId !== scope.merchantId) return prev
         let changed = false
-        const items = prev.data.items.map((item) => {
-          if (item.ticketNo !== targetNo) return item
-          changed = true
-          return {
-            ...item,
-            lastMessage: null,
-            viewerAccess: item.viewerAccess
-              ? { ...item.viewerAccess, canReadFullText: false, mode: 'claimable' as const }
-              : item.viewerAccess,
-          }
-        })
-        return changed ? { ...prev, data: { ...prev.data, items } } : prev
+        const items = opts.reason === 'not_found'
+          ? prev.data.items.filter((item) => {
+              if (item.ticketNo !== targetNo) return true
+              changed = true
+              return false
+            })
+          : prev.data.items.map((item) => {
+              if (item.ticketNo !== targetNo) return item
+              changed = true
+              return {
+                ...item,
+                lastMessage: null,
+                viewerAccess: item.viewerAccess
+                  ? { ...item.viewerAccess, canReadFullText: false, mode: 'claimable' as const }
+                  : item.viewerAccess,
+              }
+            })
+        if (!changed) return prev
+        const nextEntry = {
+          ...prev,
+          data: {
+            ...prev.data,
+            items,
+            total: opts.reason === 'not_found' ? Math.max(0, prev.data.total - 1) : prev.data.total,
+          },
+        }
+        dataStateRef.current = nextEntry
+        return nextEntry
       })
       if (openNoRef.current === targetNo) {
         if (!opts.handledByActivePane) {
-          const key = `after_sales:${targetNo}`
           setRevokedThreadGens((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }))
         }
         if (opts.closeIfActive) {
@@ -700,8 +803,11 @@ export default function MerchantSupportPage() {
         }
       }
     } else {
-      preSalesReqRef.current += 1
-      preSalesCommittedSeqRef.current = preSalesReqRef.current
+      const prevRevoked = threadRevokedAtListReqIdRef.current[key]
+      threadRevokedAtListReqIdRef.current[key] = {
+        reqId: Math.max(prevRevoked?.reqId ?? 0, preSalesReqRef.current),
+        reason: opts.reason,
+      }
       setPreSalesOverlays((prev) => {
         if (!(targetNo in prev)) return prev
         const next = { ...prev }
@@ -712,22 +818,37 @@ export default function MerchantSupportPage() {
       setPreSalesDataState((prev) => {
         if (!prev || prev.sessionKey !== scope.sessionKey || prev.merchantId !== scope.merchantId) return prev
         let changed = false
-        const items = prev.data.items.map((item) => {
-          if (item.conversationNo !== targetNo) return item
-          changed = true
-          return {
-            ...item,
-            lastMessage: null,
-            viewerAccess: item.viewerAccess
-              ? { ...item.viewerAccess, canReadFullText: false, mode: 'claimable' as const }
-              : item.viewerAccess,
-          }
-        })
-        return changed ? { ...prev, data: { ...prev.data, items } } : prev
+        const items = opts.reason === 'not_found'
+          ? prev.data.items.filter((item) => {
+              if (item.conversationNo !== targetNo) return true
+              changed = true
+              return false
+            })
+          : prev.data.items.map((item) => {
+              if (item.conversationNo !== targetNo) return item
+              changed = true
+              return {
+                ...item,
+                lastMessage: null,
+                viewerAccess: item.viewerAccess
+                  ? { ...item.viewerAccess, canReadFullText: false, mode: 'claimable' as const }
+                  : item.viewerAccess,
+              }
+            })
+        if (!changed) return prev
+        const nextEntry = {
+          ...prev,
+          data: {
+            ...prev.data,
+            items,
+            total: opts.reason === 'not_found' ? Math.max(0, prev.data.total - 1) : prev.data.total,
+          },
+        }
+        preSalesDataStateRef.current = nextEntry
+        return nextEntry
       })
       if (openPreSalesNoRef.current === targetNo) {
         if (!opts.handledByActivePane) {
-          const key = `pre_sales:${targetNo}`
           setRevokedThreadGens((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }))
         }
         if (opts.closeIfActive) {
@@ -762,7 +883,8 @@ export default function MerchantSupportPage() {
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
     targetRevocationGensRef.current = {}
-    lastListFullTextByThreadRef.current = {}
+    threadListAuthStateRef.current = {}
+    threadRevokedAtListReqIdRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -781,6 +903,8 @@ export default function MerchantSupportPage() {
     afterSalesOverlaysRef.current = {}
     preSalesOverlaysRef.current = {}
     setBulkAuthGen(bulkAuthGenRef.current)
+    dataStateRef.current = null
+    preSalesDataStateRef.current = null
     setSelfState(null)
     setCsSummaryState(null)
     setDataState(null)
@@ -869,6 +993,8 @@ export default function MerchantSupportPage() {
         preSalesCommittedSeqRef.current = 0
         activePreSalesRequestsRef.current.clear()
         preSalesHasSharedReadonlyRef.current = false
+        dataStateRef.current = null
+        preSalesDataStateRef.current = null
         setDataState(null)
         setErrorState(null)
         setPreSalesDataState(null)
@@ -879,7 +1005,8 @@ export default function MerchantSupportPage() {
         setPreSalesOverlays({})
         if (merchantChanged || tenureChanged) {
           targetRevocationGensRef.current = {}
-          lastListFullTextByThreadRef.current = {}
+          threadListAuthStateRef.current = {}
+    threadRevokedAtListReqIdRef.current = {}
           setCsSummaryState(null)
           setRevokedThreadGens({})
           setStaffOpen(false)
@@ -899,6 +1026,7 @@ export default function MerchantSupportPage() {
           purgedStaleSharedAfterList = true
           committedListSeqRef.current = 0
           dataHasSharedReadonlyRef.current = false
+          dataStateRef.current = null
           setDataState(null)
           setErrorState(null)
           setAfterSalesOverlays({})
@@ -911,6 +1039,7 @@ export default function MerchantSupportPage() {
           purgedStaleSharedPreList = true
           preSalesCommittedSeqRef.current = 0
           preSalesHasSharedReadonlyRef.current = false
+          preSalesDataStateRef.current = null
           setPreSalesDataState(null)
           setPreSalesErrorState(null)
           setPreSalesOverlays({})
@@ -1020,7 +1149,8 @@ export default function MerchantSupportPage() {
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
     targetRevocationGensRef.current = {}
-    lastListFullTextByThreadRef.current = {}
+    threadListAuthStateRef.current = {}
+    threadRevokedAtListReqIdRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -1038,6 +1168,8 @@ export default function MerchantSupportPage() {
     afterSalesOverlaysRef.current = {}
     preSalesOverlaysRef.current = {}
     setBulkAuthGen(bulkAuthGenRef.current)
+    dataStateRef.current = null
+    preSalesDataStateRef.current = null
     setSelfState(null)
     setCsSummaryState(null)
     setDataState(null)
@@ -1075,7 +1207,8 @@ export default function MerchantSupportPage() {
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
     targetRevocationGensRef.current = {}
-    lastListFullTextByThreadRef.current = {}
+    threadListAuthStateRef.current = {}
+    threadRevokedAtListReqIdRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -1094,6 +1227,8 @@ export default function MerchantSupportPage() {
     afterSalesOverlaysRef.current = {}
     preSalesOverlaysRef.current = {}
     setBulkAuthGen(bulkAuthGenRef.current)
+    dataStateRef.current = null
+    preSalesDataStateRef.current = null
     setSelfState(null)
     setFatalState(null)
     setCsSummaryState(null)
@@ -1152,6 +1287,13 @@ export default function MerchantSupportPage() {
         return
       }
       // R4-P0: reject any in-flight `shared_readonly` list response started before a newer `/self` strict confirmation.
+      const hasCommittedAfterData = Boolean(
+        dataStateRef.current
+        && dataStateRef.current.sessionKey === reqSessionKey
+        && dataStateRef.current.merchantId === reqMerchantId
+        && dataStateRef.current.view === reqView
+        && dataStateRef.current.page === reqPage,
+      )
       if (
         selfRef.current
         && selfRef.current.memberRole !== 'owner'
@@ -1159,42 +1301,104 @@ export default function MerchantSupportPage() {
         && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
         && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       ) {
-        if (reqId === listRequestRef.current || (committedListSeqRef.current === 0 && activeListRequestsRef.current.size === 0)) {
-          void loadRef.current({ background: committedListSeqRef.current > 0 })
+        if (reqId === listRequestRef.current || (!hasCommittedAfterData && activeListRequestsRef.current.size === 0)) {
+          void loadRef.current({ background: hasCommittedAfterData })
         }
         return
       }
 
-      // R4 P0-01 + P1-01 + P1-02:
-      // 1. ONLY explicit claim/takeover acquisitions (`grantsClaimAuthority === true`) whose server
-      //    activity is not strictly older than the downgraded row may exempt a pre-commit list snapshot;
-      //    ordinary replies/notes/resolves NEVER suppress a strict-mode downgrade!
-      // 2. Only bump `targetRevocationGen` when transitioning into `canReadFullText === false` (or when
-      //    an active overlay exists to scrub), so repeated identical `claimable` polls never cause a
-      //    re-auth loop (`P1-01`) or spuriously reject an in-flight `claim` POST (`P1-02`).
+      // R4 P0-01/P1-01/P1-02 + R5 P0-01/P1-01:
+      // 1. Per-thread revocation scrubbing: if a list response predates a confirmed target revocation
+      //    (`reqId <= revokedEntry.reqId`), scrub/omit ONLY that revoked thread in-place (preserving all
+      //    other threads so cold-start deep links never stall on skeleton) and schedule a background refresh
+      //    only if stale full-text/removed data was actually scrubbed.
+      // 2. ONLY explicit claim/takeover acquisitions (`grantsClaimAuthority === true`) whose server
+      //    activity is not strictly older than the downgraded row may exempt a pre-commit list snapshot.
+      // 3. Bump `targetRevocationGen` on `true -> false`, wiping an active overlay, OR newer/changed
+      //    unreadable evidence, while deduplicating identical repeated `claimable` polls.
       const downgradedTickets: string[] = []
       const ticketsNeedingRevocationBump = new Set<string>()
-      for (const item of next.items) {
-        const key = `after_sales:${item.ticketNo}`
+      const sanitizedItems: MemberTicketSummary[] = []
+      let removedCount = 0
+      let scrubbedStaleRevokedItem = false
+      for (const rawItem of next.items) {
+        const key = `after_sales:${rawItem.ticketNo}`
+        const revokedEntry = threadRevokedAtListReqIdRef.current[key]
+        if (revokedEntry && reqId > revokedEntry.reqId) {
+          delete threadRevokedAtListReqIdRef.current[key]
+        }
+        let item = rawItem
+        let scrubbedThisItem = false
+        if (revokedEntry && reqId <= revokedEntry.reqId) {
+          if (revokedEntry.reason === 'not_found') {
+            removedCount += 1
+            scrubbedStaleRevokedItem = true
+            downgradedTickets.push(rawItem.ticketNo)
+            continue
+          }
+          if (rawItem.viewerAccess?.canReadFullText !== false || rawItem.lastMessage !== null) {
+            scrubbedThisItem = true
+            scrubbedStaleRevokedItem = true
+            item = {
+              ...rawItem,
+              lastMessage: null,
+              viewerAccess: rawItem.viewerAccess
+                ? { ...rawItem.viewerAccess, canReadFullText: false, mode: 'claimable' as const }
+                : rawItem.viewerAccess,
+            }
+          }
+        }
+        sanitizedItems.push(item)
+
+        const prevEntry = threadListAuthStateRef.current[key]
         if (item.viewerAccess?.canReadFullText !== false) {
-          lastListFullTextByThreadRef.current[key] = true
+          threadListAuthStateRef.current[key] = {
+            canReadFullText: true,
+            unreadableActivityMs: prevEntry?.unreadableActivityMs ?? 0,
+            unreadableSnapshotStartSeq: prevEntry?.unreadableSnapshotStartSeq ?? 0,
+            unreadableSignature: prevEntry?.unreadableSignature ?? null,
+          }
           continue
         }
         const ov = afterSalesOverlaysRef.current[item.ticketNo]
         const itemActivityMs = Date.parse(item.lastActivityAt) || 0
         const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
         const exemptByRecentClaim =
-          ov?.businessMetaLayer?.grantsClaimAuthority === true
+          !scrubbedThisItem
+          && ov?.businessMetaLayer?.grantsClaimAuthority === true
           && ov.businessMetaLayer.canReadFullText === true
           && ov.businessMetaLayer.seq > snapshotStartSeq
           && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs)
+          && !(
+            prevEntry
+            && prevEntry.unreadableActivityMs > 0
+            && ovActivityMs > 0
+            && ovActivityMs < prevEntry.unreadableActivityMs
+          )
         if (exemptByRecentClaim) continue
 
         downgradedTickets.push(item.ticketNo)
-        const prevKnownReadable = lastListFullTextByThreadRef.current[key]
+        if (scrubbedThisItem) {
+          // Pre-revocation stale item scrubbed in-place: keep existing unreadable watermark intact
+          // without overwriting it with the stale pre-revocation timestamp.
+          continue
+        }
         const hasOverlay = item.ticketNo in afterSalesOverlaysRef.current
-        lastListFullTextByThreadRef.current[key] = false
-        if (prevKnownReadable !== false || hasOverlay) {
+        const prevUnreadableMs = prevEntry?.unreadableActivityMs ?? 0
+        const nextSignature = `${item.status}|${item.receptionStatus ?? ''}|${item.claimedBy?.id ?? ''}|${item.assignee?.id ?? ''}|${item.closedAt ?? ''}|${item.viewerAccess?.mode ?? ''}`
+        const hasNewerUnreadableEvidence =
+          (itemActivityMs > 0 && itemActivityMs > prevUnreadableMs)
+          || (prevEntry?.canReadFullText === false && prevEntry.unreadableSignature !== null && prevEntry.unreadableSignature !== nextSignature)
+        const shouldBump = prevEntry?.canReadFullText !== false || hasOverlay || hasNewerUnreadableEvidence
+        threadListAuthStateRef.current[key] = {
+          canReadFullText: false,
+          unreadableActivityMs: Math.max(prevUnreadableMs, itemActivityMs),
+          unreadableSnapshotStartSeq: shouldBump
+            ? snapshotStartSeq
+            : (prevEntry?.unreadableSnapshotStartSeq ?? snapshotStartSeq),
+          unreadableSignature: nextSignature,
+        }
+        if (shouldBump) {
           ticketsNeedingRevocationBump.add(item.ticketNo)
         }
       }
@@ -1219,17 +1423,25 @@ export default function MerchantSupportPage() {
         })
       }
 
+      const effectiveNext = scrubbedStaleRevokedItem
+        ? { ...next, items: sanitizedItems, total: Math.max(0, next.total - removedCount) }
+        : next
       committedListSeqRef.current = reqId
-      dataHasSharedReadonlyRef.current = next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
-      setDataState({
+      dataHasSharedReadonlyRef.current = effectiveNext.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
+      const nextDataEntry = {
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
         view: reqView,
         page: reqPage,
         snapshotStartSeq,
-        data: next,
-      })
+        data: effectiveNext,
+      }
+      dataStateRef.current = nextDataEntry
+      setDataState(nextDataEntry)
       setErrorState(null)
+      if (scrubbedStaleRevokedItem && activeListRequestsRef.current.size === 0 && reqId === listRequestRef.current) {
+        void loadRef.current({ background: true })
+      }
     } catch (err) {
       activeListRequestsRef.current.delete(reqId)
       if (
@@ -1252,10 +1464,17 @@ export default function MerchantSupportPage() {
         evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
         return
       }
+      const hasCommittedAfterData = Boolean(
+        dataStateRef.current
+        && dataStateRef.current.sessionKey === reqSessionKey
+        && dataStateRef.current.merchantId === reqMerchantId
+        && dataStateRef.current.view === reqView
+        && dataStateRef.current.page === reqPage,
+      )
       const noOtherInFlightWithoutSnapshot =
-        committedListSeqRef.current === 0 && activeListRequestsRef.current.size === 0
+        !hasCommittedAfterData && activeListRequestsRef.current.size === 0
       if (
-        committedListSeqRef.current > 0
+        hasCommittedAfterData
         || (!noOtherInFlightWithoutSnapshot && (background || reqId !== foregroundListRequestRef.current))
       ) {
         return
@@ -1304,6 +1523,13 @@ export default function MerchantSupportPage() {
       ) {
         return
       }
+      const hasCommittedPreData = Boolean(
+        preSalesDataStateRef.current
+        && preSalesDataStateRef.current.sessionKey === reqSessionKey
+        && preSalesDataStateRef.current.merchantId === reqMerchantId
+        && preSalesDataStateRef.current.view === reqView
+        && preSalesDataStateRef.current.page === reqPage,
+      )
       if (
         selfRef.current
         && selfRef.current.memberRole !== 'owner'
@@ -1311,36 +1537,94 @@ export default function MerchantSupportPage() {
         && reqStrictConfirmGen !== strictPolicyConfirmGenRef.current
         && next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
       ) {
-        if (reqId === preSalesReqRef.current || (preSalesCommittedSeqRef.current === 0 && activePreSalesRequestsRef.current.size === 0)) {
-          void loadPreSalesRef.current({ background: preSalesCommittedSeqRef.current > 0 })
+        if (reqId === preSalesReqRef.current || (!hasCommittedPreData && activePreSalesRequestsRef.current.size === 0)) {
+          void loadPreSalesRef.current({ background: hasCommittedPreData })
         }
         return
       }
 
-      // R4 P0-01 + P1-01 + P1-02: exact symmetric rule for pre-sales merchant list.
+      // R4 P0-01/P1-01/P1-02 + R5 P0-01/P1-01: exact symmetric rule for pre-sales merchant list.
       const downgradedConvs: string[] = []
       const convsNeedingRevocationBump = new Set<string>()
-      for (const item of next.items) {
-        const key = `pre_sales:${item.conversationNo}`
+      const sanitizedItems: PreSalesMerchantListItem[] = []
+      let removedCount = 0
+      let scrubbedStaleRevokedItem = false
+      for (const rawItem of next.items) {
+        const key = `pre_sales:${rawItem.conversationNo}`
+        const revokedEntry = threadRevokedAtListReqIdRef.current[key]
+        if (revokedEntry && reqId > revokedEntry.reqId) {
+          delete threadRevokedAtListReqIdRef.current[key]
+        }
+        let item = rawItem
+        let scrubbedThisItem = false
+        if (revokedEntry && reqId <= revokedEntry.reqId) {
+          if (revokedEntry.reason === 'not_found') {
+            removedCount += 1
+            scrubbedStaleRevokedItem = true
+            downgradedConvs.push(rawItem.conversationNo)
+            continue
+          }
+          if (rawItem.viewerAccess?.canReadFullText !== false || rawItem.lastMessage !== null) {
+            scrubbedThisItem = true
+            scrubbedStaleRevokedItem = true
+            item = {
+              ...rawItem,
+              lastMessage: null,
+              viewerAccess: rawItem.viewerAccess
+                ? { ...rawItem.viewerAccess, canReadFullText: false, mode: 'claimable' as const }
+                : rawItem.viewerAccess,
+            }
+          }
+        }
+        sanitizedItems.push(item)
+
+        const prevEntry = threadListAuthStateRef.current[key]
         if (item.viewerAccess?.canReadFullText !== false) {
-          lastListFullTextByThreadRef.current[key] = true
+          threadListAuthStateRef.current[key] = {
+            canReadFullText: true,
+            unreadableActivityMs: prevEntry?.unreadableActivityMs ?? 0,
+            unreadableSnapshotStartSeq: prevEntry?.unreadableSnapshotStartSeq ?? 0,
+            unreadableSignature: prevEntry?.unreadableSignature ?? null,
+          }
           continue
         }
         const ov = preSalesOverlaysRef.current[item.conversationNo]
         const itemActivityMs = Date.parse(item.lastActivityAt) || 0
         const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
         const exemptByRecentClaim =
-          ov?.businessMetaLayer?.grantsClaimAuthority === true
+          !scrubbedThisItem
+          && ov?.businessMetaLayer?.grantsClaimAuthority === true
           && ov.businessMetaLayer.canReadFullText === true
           && ov.businessMetaLayer.seq > snapshotStartSeq
           && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs)
+          && !(
+            prevEntry
+            && prevEntry.unreadableActivityMs > 0
+            && ovActivityMs > 0
+            && ovActivityMs < prevEntry.unreadableActivityMs
+          )
         if (exemptByRecentClaim) continue
 
         downgradedConvs.push(item.conversationNo)
-        const prevKnownReadable = lastListFullTextByThreadRef.current[key]
+        if (scrubbedThisItem) {
+          continue
+        }
         const hasOverlay = item.conversationNo in preSalesOverlaysRef.current
-        lastListFullTextByThreadRef.current[key] = false
-        if (prevKnownReadable !== false || hasOverlay) {
+        const prevUnreadableMs = prevEntry?.unreadableActivityMs ?? 0
+        const nextSignature = `${item.status}|${item.receptionStatus}|${item.claimedBy?.id ?? ''}|${item.closedAt ?? ''}|${item.viewerAccess?.mode ?? ''}`
+        const hasNewerUnreadableEvidence =
+          (itemActivityMs > 0 && itemActivityMs > prevUnreadableMs)
+          || (prevEntry?.canReadFullText === false && prevEntry.unreadableSignature !== null && prevEntry.unreadableSignature !== nextSignature)
+        const shouldBump = prevEntry?.canReadFullText !== false || hasOverlay || hasNewerUnreadableEvidence
+        threadListAuthStateRef.current[key] = {
+          canReadFullText: false,
+          unreadableActivityMs: Math.max(prevUnreadableMs, itemActivityMs),
+          unreadableSnapshotStartSeq: shouldBump
+            ? snapshotStartSeq
+            : (prevEntry?.unreadableSnapshotStartSeq ?? snapshotStartSeq),
+          unreadableSignature: nextSignature,
+        }
+        if (shouldBump) {
           convsNeedingRevocationBump.add(item.conversationNo)
         }
       }
@@ -1365,17 +1649,25 @@ export default function MerchantSupportPage() {
         })
       }
 
+      const effectiveNext = scrubbedStaleRevokedItem
+        ? { ...next, items: sanitizedItems, total: Math.max(0, next.total - removedCount) }
+        : next
       preSalesCommittedSeqRef.current = reqId
-      preSalesHasSharedReadonlyRef.current = next.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
-      setPreSalesDataState({
+      preSalesHasSharedReadonlyRef.current = effectiveNext.items.some((item) => item.viewerAccess?.mode === 'shared_readonly')
+      const nextPreSalesEntry = {
         sessionKey: reqSessionKey,
         merchantId: reqMerchantId,
         view: reqView,
         page: reqPage,
         snapshotStartSeq,
-        data: next,
-      })
+        data: effectiveNext,
+      }
+      preSalesDataStateRef.current = nextPreSalesEntry
+      setPreSalesDataState(nextPreSalesEntry)
       setPreSalesErrorState(null)
+      if (scrubbedStaleRevokedItem && activePreSalesRequestsRef.current.size === 0 && reqId === preSalesReqRef.current) {
+        void loadPreSalesRef.current({ background: true })
+      }
     } catch (err) {
       activePreSalesRequestsRef.current.delete(reqId)
       if (
@@ -1398,10 +1690,17 @@ export default function MerchantSupportPage() {
         evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
         return
       }
+      const hasCommittedPreData = Boolean(
+        preSalesDataStateRef.current
+        && preSalesDataStateRef.current.sessionKey === reqSessionKey
+        && preSalesDataStateRef.current.merchantId === reqMerchantId
+        && preSalesDataStateRef.current.view === reqView
+        && preSalesDataStateRef.current.page === reqPage,
+      )
       const noOtherInFlightWithoutSnapshot =
-        preSalesCommittedSeqRef.current === 0 && activePreSalesRequestsRef.current.size === 0
+        !hasCommittedPreData && activePreSalesRequestsRef.current.size === 0
       if (
-        preSalesCommittedSeqRef.current > 0
+        hasCommittedPreData
         || (!noOtherInFlightWithoutSnapshot && (background || reqId !== preSalesForegroundReqRef.current))
       ) {
         return
@@ -1452,7 +1751,8 @@ export default function MerchantSupportPage() {
       (result?.releasedAfterSalesCount ?? 0) + (result?.releasedPreSalesCount ?? 0)
     if (releasedCount > 0) {
       bulkAuthGenRef.current += 1
-      lastListFullTextByThreadRef.current = {}
+      threadListAuthStateRef.current = {}
+    threadRevokedAtListReqIdRef.current = {}
       setBulkAuthGen(bulkAuthGenRef.current)
       listRequestRef.current += 1
       foregroundListRequestRef.current += 1
@@ -1466,6 +1766,8 @@ export default function MerchantSupportPage() {
       preSalesOverlaysRef.current = {}
       setAfterSalesOverlays({})
       setPreSalesOverlays({})
+      dataStateRef.current = null
+      preSalesDataStateRef.current = null
       setDataState(null)
       setPreSalesDataState(null)
       invalidateMerchantSupportSummary({ clearSummary: false })
@@ -2055,10 +2357,15 @@ export default function MerchantSupportPage() {
                   {data.items.map((t) => {
                     const overlay = afterSalesOverlays[t.ticketNo]
                     const listSeq = dataEntry?.snapshotStartSeq ?? 0
+                    const itemActivityMs = Date.parse(t.lastActivityAt) || 0
+                    const ovActivityMs = overlay?.businessMetaLayer?.activityAt
+                      ? (Date.parse(overlay.businessMetaLayer.activityAt) || 0)
+                      : 0
                     const overlayGrantsFullText = Boolean(
-                      overlay?.businessMetaLayer?.isMutationCommit === true
+                      overlay?.businessMetaLayer?.grantsClaimAuthority === true
                       && overlay.businessMetaLayer.canReadFullText === true
-                      && overlay.businessMetaLayer.seq > listSeq,
+                      && overlay.businessMetaLayer.seq > listSeq
+                      && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs),
                     )
                     const canRead = t.viewerAccess?.canReadFullText !== false || overlayGrantsFullText
                     const applied = canRead
@@ -2161,10 +2468,15 @@ export default function MerchantSupportPage() {
                 {preSalesData.items.map((item) => {
                   const overlay = preSalesOverlays[item.conversationNo]
                   const listSeq = preSalesEntry?.snapshotStartSeq ?? 0
+                  const itemActivityMs = Date.parse(item.lastActivityAt) || 0
+                  const ovActivityMs = overlay?.businessMetaLayer?.activityAt
+                    ? (Date.parse(overlay.businessMetaLayer.activityAt) || 0)
+                    : 0
                   const overlayGrantsFullText = Boolean(
-                    overlay?.businessMetaLayer?.isMutationCommit === true
+                    overlay?.businessMetaLayer?.grantsClaimAuthority === true
                     && overlay.businessMetaLayer.canReadFullText === true
-                    && overlay.businessMetaLayer.seq > listSeq,
+                    && overlay.businessMetaLayer.seq > listSeq
+                    && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs),
                   )
                   const canRead = item.viewerAccess?.canReadFullText !== false || overlayGrantsFullText
                   const applied = canRead
@@ -2292,6 +2604,7 @@ export default function MerchantSupportPage() {
               crossChannelWaitingAlert={crossChannelWaitingAlertInfo}
               allocateSyncSeq={allocateSyncSeq}
               getTargetRevocationGen={getAfterSalesTargetRevocationGen}
+              getTargetUnreadableWatermark={getAfterSalesUnreadableWatermark}
               observedRowWatermark={observedAfterSalesWatermark}
               onThreadProjection={handleAfterSalesProjection}
               onTargetThreadRevoked={handleAfterSalesTargetRevoked}
@@ -2317,6 +2630,7 @@ export default function MerchantSupportPage() {
               crossChannelWaitingAlert={crossChannelWaitingAlertInfo}
               allocateSyncSeq={allocateSyncSeq}
               getTargetRevocationGen={getPreSalesTargetRevocationGen}
+              getTargetUnreadableWatermark={getPreSalesUnreadableWatermark}
               observedRowWatermark={observedPreSalesWatermark}
               onThreadProjection={handlePreSalesProjection}
               onTargetThreadRevoked={handlePreSalesTargetRevoked}

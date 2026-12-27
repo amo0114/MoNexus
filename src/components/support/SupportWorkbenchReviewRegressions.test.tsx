@@ -3006,4 +3006,533 @@ describe('Astra R1 Code Review Regressions (P0-01..P0-03, P1-02..P1-08)', () => 
     expect(within(screen.getByTestId('presales-chat-panel')).getByText('买家售前B正常预览')).toBeInTheDocument()
     v.unmount()
   })
+
+  it('R5 P0-01: newer unreadable list (00:12) landing BEFORE delayed claim 200 or detail GET 200 (00:11) blocks text, list preview, and /read on BOTH channels', async () => {
+    // 1) After-sales: delayed claim POST 200 (00:11) vs newer unreadable list (00:12) delivered first
+    {
+      const claimDeferred = makeDeferred<MemberTicket>()
+      const newerUnreadableList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({
+          items: [{ ...makeAfterSalesRow('T-R5-REV-CLAIM', null, 101, false), lastActivityAt: '2026-12-27T00:10:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(newerUnreadableList.promise)
+        .mockRejectedValue(new Error('list offline'))
+      merchantApi.getMemberTicket
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockRejectedValue(new Error('detail offline'))
+      merchantApi.claimMemberTicket.mockReturnValueOnce(claimDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R5-REV-CLAIM']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const claimBtn = await screen.findByTestId('merchant-ticket-claim-required-submit')
+      fireEvent.click(claimBtn)
+      await waitFor(() => expect(merchantApi.claimMemberTicket).toHaveBeenCalledTimes(1))
+
+      // Trigger list refresh #2 and deliver newer unreadable snapshot (00:12) FIRST
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        newerUnreadableList.resolve({
+          items: [{ ...makeAfterSalesRow('T-R5-REV-CLAIM', null, 101, false), lastActivityAt: '2026-12-27T00:12:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+
+      // Delayed claim POST 200 (00:11) arrives AFTER newer unreadable list (00:12)
+      await act(async () => {
+        claimDeferred.resolve({
+          ...makeAfterSalesTicket('T-R5-REV-CLAIM', '迟到认领绝密售后正文', 101),
+          lastActivityAt: '2026-12-27T00:11:00Z',
+        })
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(screen.queryByText('迟到认领绝密售后正文')).toBeNull()
+      expect(merchantApi.markMemberTicketRead).not.toHaveBeenCalled()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) After-sales: delayed detail GET 200 (00:11) vs newer unreadable list (00:12) delivered first
+    {
+      const detailDeferred = makeDeferred<MemberTicket>()
+      const newerUnreadableList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({
+          items: [{ ...makeAfterSalesRow('T-R5-REV-GET', null, 101, false), lastActivityAt: '2026-12-27T00:10:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(newerUnreadableList.promise)
+        .mockRejectedValue(new Error('list offline'))
+      merchantApi.getMemberTicket
+        .mockReturnValueOnce(detailDeferred.promise)
+        .mockRejectedValue(new Error('reauth offline'))
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R5-REV-GET']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      await waitFor(() => expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(1))
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        newerUnreadableList.resolve({
+          items: [{ ...makeAfterSalesRow('T-R5-REV-GET', null, 101, false), lastActivityAt: '2026-12-27T00:12:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      await act(async () => {
+        detailDeferred.resolve({
+          ...makeAfterSalesTicket('T-R5-REV-GET', '迟到详情绝密售后正文', 101),
+          lastActivityAt: '2026-12-27T00:11:00Z',
+        })
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(screen.queryByText('迟到详情绝密售后正文')).toBeNull()
+      expect(merchantApi.markMemberTicketRead).not.toHaveBeenCalled()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 3) Pre-sales: delayed claim POST 200 (00:11) vs newer unreadable list (00:12) delivered first
+    {
+      const claimDeferred = makeDeferred<PreSalesMerchantDetail>()
+      const newerUnreadableList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({
+          items: [{ ...makePreSalesRow('PS-R5-REV-CLAIM', null, 201, false), lastActivityAt: '2026-12-27T00:10:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(newerUnreadableList.promise)
+        .mockRejectedValue(new Error('list offline'))
+      preSalesApi.getMerchantPreSales
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockRejectedValue(new Error('detail offline'))
+      preSalesApi.claimMerchantPreSales.mockReturnValueOnce(claimDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R5-REV-CLAIM']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      const claimBtn = await screen.findByTestId('merchant-pre-sales-claim-required-submit')
+      fireEvent.click(claimBtn)
+      await waitFor(() => expect(preSalesApi.claimMerchantPreSales).toHaveBeenCalledTimes(1))
+
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        newerUnreadableList.resolve({
+          items: [{ ...makePreSalesRow('PS-R5-REV-CLAIM', null, 201, false), lastActivityAt: '2026-12-27T00:12:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      await act(async () => {
+        claimDeferred.resolve({
+          ...makePreSalesDetail('PS-R5-REV-CLAIM', '迟到认领绝密售前正文', 201),
+          lastActivityAt: '2026-12-27T00:11:00Z',
+        })
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(screen.queryByText('迟到认领绝密售前正文')).toBeNull()
+      expect(preSalesApi.markMerchantPreSalesRead).not.toHaveBeenCalled()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 4) Pre-sales: delayed detail GET 200 (00:11) vs newer unreadable list (00:12) delivered first
+    {
+      const detailDeferred = makeDeferred<PreSalesMerchantDetail>()
+      const newerUnreadableList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({
+          items: [{ ...makePreSalesRow('PS-R5-REV-GET', null, 201, false), lastActivityAt: '2026-12-27T00:10:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+        .mockReturnValueOnce(newerUnreadableList.promise)
+        .mockRejectedValue(new Error('list offline'))
+      preSalesApi.getMerchantPreSales
+        .mockReturnValueOnce(detailDeferred.promise)
+        .mockRejectedValue(new Error('reauth offline'))
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R5-REV-GET']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(1))
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        newerUnreadableList.resolve({
+          items: [{ ...makePreSalesRow('PS-R5-REV-GET', null, 201, false), lastActivityAt: '2026-12-27T00:12:00Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      await act(async () => {
+        detailDeferred.resolve({
+          ...makePreSalesDetail('PS-R5-REV-GET', '迟到详情绝密售前正文', 201),
+          lastActivityAt: '2026-12-27T00:11:00Z',
+        })
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(screen.queryByText('迟到详情绝密售前正文')).toBeNull()
+      expect(preSalesApi.markMerchantPreSalesRead).not.toHaveBeenCalled()
+      v.unmount()
+    }
+  })
+
+  it('R5 P1-01: cold-start deep link where detail 403 CLAIM_REQUIRED arrives BEFORE initial list preserves B, never stalls on skeleton, and scrubs stale A on BOTH channels', async () => {
+    // 1) After-sales: initial list resolves with `[A (claimable), B (readable)]` after detail 403
+    {
+      const firstList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      merchantApi.listMemberTickets.mockReturnValueOnce(firstList.promise)
+      merchantApi.getMemberTicket.mockRejectedValueOnce({
+        response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+      })
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R5-COLD-A']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+      await act(async () => {
+        firstList.resolve({
+          items: [
+            makeAfterSalesRow('T-R5-COLD-A', null, 101, false),
+            makeAfterSalesRow('T-R5-COLD-B', '冷启动可读工单B', 102, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      expect(await screen.findByText('冷启动可读工单B')).toBeInTheDocument()
+      expect(screen.getAllByTestId('merchant-support-row')).toHaveLength(2)
+      expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(1)
+      expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(1)
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) After-sales: stale initial list resolves with `[A (readable, stale preview), B (readable)]` after detail 403
+    {
+      const firstList = makeDeferred<{ items: ReturnType<typeof makeAfterSalesRow>[]; total: number; page: number; pageSize: number }>()
+      merchantApi.listMemberTickets
+        .mockReturnValueOnce(firstList.promise)
+        .mockResolvedValue({
+          items: [
+            makeAfterSalesRow('T-R5-COLD-STALE', null, 101, false),
+            makeAfterSalesRow('T-R5-COLD-B2', '冷启动可读工单B2', 102, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      merchantApi.getMemberTicket.mockRejectedValueOnce({
+        response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+      })
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R5-COLD-STALE']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+      await act(async () => {
+        firstList.resolve({
+          items: [
+            makeAfterSalesRow('T-R5-COLD-STALE', '过期首屏绝密预览', 101, true),
+            makeAfterSalesRow('T-R5-COLD-B2', '冷启动可读工单B2', 102, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      expect(await screen.findByText('冷启动可读工单B2')).toBeInTheDocument()
+      expect(screen.getAllByTestId('merchant-support-row')).toHaveLength(2)
+      expect(screen.queryByText('过期首屏绝密预览')).toBeNull()
+      await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(2))
+      expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(1)
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 3) Pre-sales: initial list resolves with `[A (claimable), B (readable)]` after detail 403
+    {
+      const firstList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      preSalesApi.listMerchantPreSales.mockReturnValueOnce(firstList.promise)
+      preSalesApi.getMerchantPreSales.mockRejectedValueOnce({
+        response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+      })
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R5-COLD-A']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+      await act(async () => {
+        firstList.resolve({
+          items: [
+            makePreSalesRow('PS-R5-COLD-A', null, 201, false),
+            makePreSalesRow('PS-R5-COLD-B', '冷启动可读售前B', 202, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      expect(await screen.findByText('冷启动可读售前B')).toBeInTheDocument()
+      expect(screen.getAllByTestId('merchant-pre-sales-row')).toHaveLength(2)
+      expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(1)
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 4) Pre-sales: stale initial list resolves with `[A (readable, stale preview), B (readable)]` after detail 403
+    {
+      const firstList = makeDeferred<{ items: ReturnType<typeof makePreSalesRow>[]; total: number; page: number; pageSize: number }>()
+      preSalesApi.listMerchantPreSales
+        .mockReturnValueOnce(firstList.promise)
+        .mockResolvedValue({
+          items: [
+            makePreSalesRow('PS-R5-COLD-STALE', null, 201, false),
+            makePreSalesRow('PS-R5-COLD-B2', '冷启动可读售前B2', 202, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      preSalesApi.getMerchantPreSales.mockRejectedValueOnce({
+        response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+      })
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R5-COLD-STALE']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+      await act(async () => {
+        firstList.resolve({
+          items: [
+            makePreSalesRow('PS-R5-COLD-STALE', '过期售前首屏绝密预览', 201, true),
+            makePreSalesRow('PS-R5-COLD-B2', '冷启动可读售前B2', 202, true),
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+        })
+      })
+      expect(await screen.findByText('冷启动可读售前B2')).toBeInTheDocument()
+      expect(screen.getAllByTestId('merchant-pre-sales-row')).toHaveLength(2)
+      expect(screen.queryByText('过期售前首屏绝密预览')).toBeNull()
+      await waitFor(() => expect(preSalesApi.listMerchantPreSales).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(1)
+      v.unmount()
+    }
+  })
+
+  it('R5 P1-02: mid-claim late background 403 triggers a fresh foreground re-auth GET #3 after claim POST succeeds on BOTH channels', async () => {
+    // 1) After-sales
+    {
+      const bgDetail403 = makeDeferred<MemberTicket>()
+      const claimDeferred = makeDeferred<MemberTicket>()
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({ items: [makeAfterSalesRow('T-R5-MID403', null, 101, false)], total: 1, page: 1, pageSize: 20 })
+        .mockRejectedValue(new Error('list offline'))
+      merchantApi.getMemberTicket
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockReturnValueOnce(bgDetail403.promise)
+        .mockResolvedValueOnce(makeAfterSalesTicket('T-R5-MID403', '重验第三枪恢复的售后正文', 101))
+      merchantApi.claimMemberTicket.mockReturnValueOnce(claimDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R5-MID403']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+
+      // Start background detail GET #2 while claim card is showing
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(2))
+
+      // Click Claim (in-flight)
+      fireEvent.click(screen.getByTestId('merchant-ticket-claim-required-submit'))
+      await waitFor(() => expect(merchantApi.claimMemberTicket).toHaveBeenCalledTimes(1))
+
+      // Background GET #2 rejects with 403 CLAIM_REQUIRED (bumps openGen & targetRevocationGen, NOT navGen!)
+      await act(async () => {
+        bgDetail403.reject({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+      })
+
+      // Claim POST resolves 200 -> MUST fire fresh foreground detail GET #3 and recover full text!
+      await act(async () => {
+        claimDeferred.resolve(makeAfterSalesTicket('T-R5-MID403', '认领响应正文', 101))
+      })
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('重验第三枪恢复的售后正文')).toBeInTheDocument()
+      expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(3)
+      expect(screen.queryByTestId('merchant-ticket-claim-required-submit')).toBeNull()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Pre-sales
+    {
+      const bgDetail403 = makeDeferred<PreSalesMerchantDetail>()
+      const claimDeferred = makeDeferred<PreSalesMerchantDetail>()
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({ items: [makePreSalesRow('PS-R5-MID403', null, 201, false)], total: 1, page: 1, pageSize: 20 })
+        .mockRejectedValue(new Error('list offline'))
+      preSalesApi.getMerchantPreSales
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockReturnValueOnce(bgDetail403.promise)
+        .mockResolvedValueOnce(makePreSalesDetail('PS-R5-MID403', '重验第三枪恢复的售前正文', 201))
+      preSalesApi.claimMerchantPreSales.mockReturnValueOnce(claimDeferred.promise)
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R5-MID403']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2))
+
+      fireEvent.click(screen.getByTestId('merchant-pre-sales-claim-required-submit'))
+      await waitFor(() => expect(preSalesApi.claimMerchantPreSales).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        bgDetail403.reject({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+      })
+
+      await act(async () => {
+        claimDeferred.resolve(makePreSalesDetail('PS-R5-MID403', '认领响应售前正文', 201))
+      })
+      expect(await within(screen.getByTestId('merchant-pre-sales-sheet')).findByText('重验第三枪恢复的售前正文')).toBeInTheDocument()
+      expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(3)
+      expect(screen.queryByTestId('merchant-pre-sales-claim-required-submit')).toBeNull()
+      v.unmount()
+    }
+  })
+
+  it('R5 P1-03: transient background network error does NOT overwrite claimRequired card and cross-tab claim list upgrade auto-recovers on BOTH channels', async () => {
+    // 1) After-sales
+    {
+      merchantApi.listMemberTickets
+        .mockResolvedValueOnce({ items: [makeAfterSalesRow('T-R5-BGERR', null, 101, false)], total: 1, page: 1, pageSize: 20 })
+        .mockRejectedValueOnce(new Error('list blip'))
+        .mockResolvedValue({ items: [makeAfterSalesRow('T-R5-BGERR', '跨标签认领恢复售后正文', 101, true)], total: 1, page: 1, pageSize: 20 })
+      merchantApi.getMemberTicket
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockRejectedValueOnce(new Error('transient bg network error'))
+        .mockResolvedValue(makeAfterSalesTicket('T-R5-BGERR', '跨标签认领恢复售后正文', 101))
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?ticket=T-R5-BGERR']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+
+      // Background GET #2 fails transiently -> MUST keep claimRequired card intact!
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(merchantApi.getMemberTicket).toHaveBeenCalledTimes(2))
+      expect(screen.getByTestId('merchant-ticket-claim-required-submit')).toBeInTheDocument()
+
+      // Another tab claims -> list refresh upgrades to readable -> pane auto-recovers full text!
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      expect(await within(screen.getByTestId('merchant-support-sheet')).findByText('跨标签认领恢复售后正文')).toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-ticket-claim-required-submit')).toBeNull()
+      v.unmount()
+      setupDefaultMocks()
+    }
+
+    // 2) Pre-sales
+    {
+      preSalesApi.listMerchantPreSales
+        .mockResolvedValueOnce({ items: [makePreSalesRow('PS-R5-BGERR', null, 201, false)], total: 1, page: 1, pageSize: 20 })
+        .mockRejectedValueOnce(new Error('list blip'))
+        .mockResolvedValue({ items: [makePreSalesRow('PS-R5-BGERR', '跨标签认领恢复售前正文', 201, true)], total: 1, page: 1, pageSize: 20 })
+      preSalesApi.getMerchantPreSales
+        .mockRejectedValueOnce({
+          response: { status: 403, data: { error: { code: 'CONVERSATION_CLAIM_REQUIRED', message: '请先认领' } } },
+        })
+        .mockRejectedValueOnce(new Error('transient bg network error'))
+        .mockResolvedValue(makePreSalesDetail('PS-R5-BGERR', '跨标签认领恢复售前正文', 201))
+
+      const v = render(
+        <MemoryRouter initialEntries={['/merchant-support?channel=pre_sales&preSales=PS-R5-BGERR']}>
+          <MerchantSupportPage />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+
+      await act(async () => {
+        getInvalidationScheduler().publishNow('cs.merchant')
+      })
+      await waitFor(() => expect(preSalesApi.getMerchantPreSales).toHaveBeenCalledTimes(2))
+      expect(screen.getByTestId('merchant-pre-sales-claim-required-submit')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+      expect(await within(screen.getByTestId('merchant-pre-sales-sheet')).findByText('跨标签认领恢复售前正文')).toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-pre-sales-claim-required-submit')).toBeNull()
+      v.unmount()
+    }
+  })
 })
