@@ -329,6 +329,13 @@ export default function MerchantPreSalesSheet({
   const lastAuthorizingMutationActivityMsRef = useRef(0)
   const lastFgStartSeqRef = useRef(0)
   const activeFgTargetRevocationGenRef = useRef<number | null>(null)
+  const activeFgRecoveryRef = useRef<{
+    targetNo: string
+    navGen: number
+    bulkAuthGen: number
+    targetRevocationGen: number
+    fgGen: number
+  } | null>(null)
   const lastConsumedDowngradeKeyRef = useRef<string | null>(null)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
   const [claimRequiredConfirmedNavScope, setClaimRequiredConfirmedNavScope] = useState<string | null>(null)
@@ -411,6 +418,7 @@ export default function MerchantPreSalesSheet({
     lastAuthorizingMutationActivityMsRef.current = 0
     lastFgStartSeqRef.current = 0
     activeFgTargetRevocationGenRef.current = null
+    activeFgRecoveryRef.current = null
     lastConsumedDowngradeKeyRef.current = null
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
@@ -497,6 +505,7 @@ export default function MerchantPreSalesSheet({
     lastAuthorizingMutationActivityMsRef.current = 0
     lastFgStartSeqRef.current = 0
     activeFgTargetRevocationGenRef.current = null
+    activeFgRecoveryRef.current = null
     lastHandledRowSignatureRef.current = null
     lastReadSentRef.current = 0
     latestDetailSnapshotRef.current = null
@@ -949,9 +958,10 @@ export default function MerchantPreSalesSheet({
     return () => document.removeEventListener('visibilitychange', onVisibilityChange)
   }, [conversationNo, detail, reportReadIfVisible])
 
-  const loadDetailRef = useRef<(opts?: { background?: boolean }) => Promise<void>>(async () => {})
-  const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
+  const loadDetailRef = useRef<(opts?: { background?: boolean; isRecovery?: boolean }) => Promise<void>>(async () => {})
+  const loadDetail = useCallback(async (opts?: { background?: boolean; isRecovery?: boolean }) => {
     const background = opts?.background === true
+    const isRecovery = !background && opts?.isRecovery === true
     if (!conversationNo) {
       latestDetailSnapshotRef.current = null
       detailRef.current = null
@@ -960,6 +970,7 @@ export default function MerchantPreSalesSheet({
     }
     const targetNo = conversationNo
     const reqScope = activeScopeRef.current ?? ''
+    const reqNavGen = navGenRef.current
     const reqOpenGen = openGenRef.current
     const reqAccessGen = accessGenRef.current
     const reqBulkAuthGen = liveBulkAuthGenRef.current
@@ -969,6 +980,22 @@ export default function MerchantPreSalesSheet({
       sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
       merchantId: self.merchantId,
       dutyTenureKey: self.dutyTenureKey ?? null,
+    }
+
+    // R6 P1-02: coalesce duplicate foreground recovery triggers (e.g. post-claim re-auth GET #3 +
+    // subsequent readable list refreshes) onto the single in-flight recovery GET under the exact same
+    // (targetNo, navGen, bulkAuthGen, targetRevocationGen) so newer triggers never cancel valid recovery.
+    if (isRecovery) {
+      const activeRecovery = activeFgRecoveryRef.current
+      if (
+        activeRecovery
+        && activeRecovery.targetNo === targetNo
+        && activeRecovery.navGen === reqNavGen
+        && activeRecovery.bulkAuthGen === reqBulkAuthGen
+        && activeRecovery.targetRevocationGen === reqTargetRevocationGen
+      ) {
+        return
+      }
     }
 
     // Background incremental single-flight with trailing coalescing (independent of initial foreground GET).
@@ -987,6 +1014,15 @@ export default function MerchantPreSalesSheet({
     } else {
       pendingBgSyncRef.current = false
       setErrorState((prev) => (prev?.conversationNo === conversationNo ? null : prev))
+      activeFgRecoveryRef.current = isRecovery
+        ? {
+            targetNo,
+            navGen: reqNavGen,
+            bulkAuthGen: reqBulkAuthGen,
+            targetRevocationGen: reqTargetRevocationGen,
+            fgGen,
+          }
+        : null
     }
 
     const seq = ++fetchSeqRef.current
@@ -1142,8 +1178,18 @@ export default function MerchantPreSalesSheet({
         }
       }
     } finally {
+      if (!background && activeFgRecoveryRef.current?.fgGen === fgGen) {
+        activeFgRecoveryRef.current = null
+      }
       if (!background && fgGen === fgLoadGenRef.current) {
-        activeFgTargetRevocationGenRef.current = null
+        // R6 P1-01: only clear `activeFgTargetRevocationGenRef` when this foreground GET settled
+        // under the same targetRevocationGen; if a same-batch list downgrade bumped targetRevocationGen
+        // before React flushed the downgrade effect, keep the stale gen marker so the effect consumes
+        // it once and triggers the single re-auth GET instead of stalling on `<Skeleton />`.
+        const liveTargetRevocationGen = getTargetRevocationGenRef.current?.(targetNo) ?? 0
+        if (liveTargetRevocationGen === reqTargetRevocationGen) {
+          activeFgTargetRevocationGenRef.current = null
+        }
       }
     }
   }, [
@@ -1172,6 +1218,7 @@ export default function MerchantPreSalesSheet({
     lastAuthorizingMutationActivityMsRef.current = 0
     lastFgStartSeqRef.current = 0
     activeFgTargetRevocationGenRef.current = null
+    activeFgRecoveryRef.current = null
     lastConsumedDowngradeKeyRef.current = null
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
@@ -1270,7 +1317,7 @@ export default function MerchantPreSalesSheet({
         const recoverySig = `recover:${observedRowWatermark.targetNo}:${observedRowWatermark.snapshotStartSeq}`
         if (lastHandledRowSignatureRef.current !== recoverySig) {
           lastHandledRowSignatureRef.current = recoverySig
-          void loadDetail({ background: false })
+          void loadDetail({ background: false, isRecovery: true })
         }
       }
       return
@@ -1439,10 +1486,10 @@ export default function MerchantPreSalesSheet({
         && stillOnSameTarget()
         && liveBulkAuthGenRef.current === reqBulkAuthGen
       ) {
-        // R4/R5 P1-02: claim/takeover succeeded while targetRevocationGen or cache-purge openGen moved
+        // R4/R5/R6 P1-02: claim/takeover succeeded while targetRevocationGen or cache-purge openGen moved
         // underneath it (e.g. late background 403) without being superseded by a newer unreadable list:
-        // NEVER commit stale text directly; trigger one fresh foreground re-auth GET!
-        void loadDetail({ background: false })
+        // NEVER commit stale text directly; trigger one coalesced foreground recovery GET!
+        void loadDetail({ background: false, isRecovery: true })
       }
       if (sameShopScope()) {
         onChangedRef.current()
@@ -1650,7 +1697,7 @@ export default function MerchantPreSalesSheet({
           onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
         } else {
           if (takeover && stillOnSameTarget() && liveBulkAuthGenRef.current === reqBulkAuthGen) {
-            void loadDetail({ background: false })
+            void loadDetail({ background: false, isRecovery: true })
           }
           // P1-02: post-switch 2xx MUST clear this send's optimistic preview (and project the confirmed
           // message if readable) so newer server messages on A are never masked by stale optimistic text.

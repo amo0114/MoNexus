@@ -391,6 +391,7 @@ export default function MerchantSupportPage() {
    */
   const threadRevokedAtListReqIdRef = useRef<Record<string, {
     reqId: number
+    revokedAtSyncSeq: number
     reason: MerchantThreadRevocationReason
   }>>({})
   const getTargetRevocationGen = useCallback((targetChannel: WorkbenchChannel, targetNo: string): number => (
@@ -748,11 +749,13 @@ export default function MerchantSupportPage() {
       unreadableSignature: prevEntry?.unreadableSignature ?? null,
     }
     bumpTargetRevocationGen(targetChannel, targetNo)
+    const revokedAtSyncSeq = allocateSyncSeq()
 
     if (targetChannel === 'after_sales') {
       const prevRevoked = threadRevokedAtListReqIdRef.current[key]
       threadRevokedAtListReqIdRef.current[key] = {
         reqId: Math.max(prevRevoked?.reqId ?? 0, listRequestRef.current),
+        revokedAtSyncSeq: Math.max(prevRevoked?.revokedAtSyncSeq ?? 0, revokedAtSyncSeq),
         reason: opts.reason,
       }
       setAfterSalesOverlays((prev) => {
@@ -806,6 +809,7 @@ export default function MerchantSupportPage() {
       const prevRevoked = threadRevokedAtListReqIdRef.current[key]
       threadRevokedAtListReqIdRef.current[key] = {
         reqId: Math.max(prevRevoked?.reqId ?? 0, preSalesReqRef.current),
+        revokedAtSyncSeq: Math.max(prevRevoked?.revokedAtSyncSeq ?? 0, revokedAtSyncSeq),
         reason: opts.reason,
       }
       setPreSalesOverlays((prev) => {
@@ -856,7 +860,7 @@ export default function MerchantSupportPage() {
         }
       }
     }
-  }, [bumpTargetRevocationGen, isCurrentScope, setOpenNo, setOpenPreSalesNo])
+  }, [allocateSyncSeq, bumpTargetRevocationGen, isCurrentScope, setOpenNo, setOpenPreSalesNo])
 
   const resetChannelFiltersAndAutoRoute = useCallback(() => {
     activeFilterRef.current = { view: 'active', page: 1 }
@@ -1363,12 +1367,17 @@ export default function MerchantSupportPage() {
         const ov = afterSalesOverlaysRef.current[item.ticketNo]
         const itemActivityMs = Date.parse(item.lastActivityAt) || 0
         const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
+        // R6 P1-03: while stale pre-revocation list text is ALWAYS scrubbed from `item` itself,
+        // preserve an explicit claim/takeover overlay committed STRICTLY AFTER both `snapshotStartSeq`
+        // and the revocation (`revokedAtSyncSeq`) that has not been superseded by newer unreadable evidence.
+        const minAuthorizingSeq = scrubbedThisItem
+          ? Math.max(snapshotStartSeq, revokedEntry?.revokedAtSyncSeq ?? 0)
+          : snapshotStartSeq
         const exemptByRecentClaim =
-          !scrubbedThisItem
-          && ov?.businessMetaLayer?.grantsClaimAuthority === true
+          ov?.businessMetaLayer?.grantsClaimAuthority === true
           && ov.businessMetaLayer.canReadFullText === true
-          && ov.businessMetaLayer.seq > snapshotStartSeq
-          && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs)
+          && ov.businessMetaLayer.seq > minAuthorizingSeq
+          && (scrubbedThisItem || !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs))
           && !(
             prevEntry
             && prevEntry.unreadableActivityMs > 0
@@ -1591,12 +1600,15 @@ export default function MerchantSupportPage() {
         const ov = preSalesOverlaysRef.current[item.conversationNo]
         const itemActivityMs = Date.parse(item.lastActivityAt) || 0
         const ovActivityMs = ov?.businessMetaLayer?.activityAt ? (Date.parse(ov.businessMetaLayer.activityAt) || 0) : 0
+        // R6 P1-03: preserve post-revocation explicit claim/takeover overlay while scrubbing stale pre-revocation row text.
+        const minAuthorizingSeq = scrubbedThisItem
+          ? Math.max(snapshotStartSeq, revokedEntry?.revokedAtSyncSeq ?? 0)
+          : snapshotStartSeq
         const exemptByRecentClaim =
-          !scrubbedThisItem
-          && ov?.businessMetaLayer?.grantsClaimAuthority === true
+          ov?.businessMetaLayer?.grantsClaimAuthority === true
           && ov.businessMetaLayer.canReadFullText === true
-          && ov.businessMetaLayer.seq > snapshotStartSeq
-          && !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs)
+          && ov.businessMetaLayer.seq > minAuthorizingSeq
+          && (scrubbedThisItem || !(itemActivityMs > 0 && ovActivityMs > 0 && itemActivityMs > ovActivityMs))
           && !(
             prevEntry
             && prevEntry.unreadableActivityMs > 0
