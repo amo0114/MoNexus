@@ -519,6 +519,8 @@ describe('Merchant workbench unread-summary waitingHuman + MVCC-consistent lastM
     expect(releasedRow.viewerAccess.mode).toBe('claimable')
     expect(releasedRow.receptionStatus).toBe('waiting_human')
     expect(releasedRow.claimedBy).toBeNull()
+    expect(releasedRow.claimedAt).toBeNull()
+    expect(releasedRow.claimExpiresAt).toBeNull()
     expect(releasedRow.lastMessage).toBeNull()
 
     // 3. Concurrent REASSIGN AWAY between findMany (S1) and LATERAL (S2) on AFTER-SALES:
@@ -570,16 +572,50 @@ describe('Merchant workbench unread-summary waitingHuman + MVCC-consistent lastM
     expect(reassignedRow.lastMessage).toBeNull()
 
     // 4. P1-01: Single-statement MVCC atomic summary across concurrent dual-channel bulk release:
-    //    staff1 claims BOTH psNo and tk1No (and tk2No is claimed by staff2 so waiting_human is 0 on both channels).
+    //    Verify (a) getMerchantUnreadSummary runs ONE atomic SQL query for all 4 counts, and
+    //    (b) all 4 counts (preSalesUnread, afterSalesUnread, preSalesWaitingHuman, afterSalesWaitingHuman)
+    //    transition together cleanly across concurrent dual-channel bulk_release.
     await api.post(`/api/merchant-support/tickets/${tk1No}/claim`).set(staff1.h).send({}).expect(200)
     await api.post(`/api/merchant-support/pre-sales/${psNo}/claim`).set(staff1.h).send({}).expect(200)
     await api.post(`/api/merchant-support/tickets/${tk2No}/claim`).set(staff2.h).send({}).expect(200)
 
+    let summarySqlCount = 0
+    const summarySpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function') {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                const sqlObj = args[0] as { strings?: readonly string[] } | undefined
+                const joined = sqlObj?.strings ? sqlObj.strings.join(' ') : ''
+                if (joined.includes('preSalesWaitingHuman') || joined.includes('afterSalesWaitingHuman')) {
+                  summarySqlCount += 1
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
     const preBulk = await api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200)
+    summarySpy.mockRestore()
+    expect(summarySqlCount).toBe(1)
     expect(preBulk.body.preSalesWaitingHuman).toBe(0)
     expect(preBulk.body.afterSalesWaitingHuman).toBe(0)
+    expect(preBulk.body.preSalesUnread).toBeGreaterThanOrEqual(1)
+    expect(preBulk.body.afterSalesUnread).toBeGreaterThanOrEqual(1)
 
-    // Run owner summary concurrently with staff1's atomic dual-channel bulk_release (going offline with releaseActiveClaims=true)
+    // For staff1 (strict mode): while staff1 holds both psNo & tk1No, staff1 discovers them;
+    // when staff1 goes offline with releaseActiveClaims=true, both become waiting_human (claimable)
+    // and both unread & waiting counts change atomically in ONE transaction.
     const staff1Self = await api.get('/api/merchant-support/self').set(staff1.h).expect(200)
     const [summaryRes, offlineRes] = await Promise.all([
       api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200),
@@ -596,13 +632,100 @@ describe('Merchant workbench unread-summary waitingHuman + MVCC-consistent lastM
     ])
     expect(offlineRes.body.releasedPreSalesCount).toBe(1)
     expect(offlineRes.body.releasedAfterSalesCount).toBe(1)
-    // Snapshot MUST be either pre-release (0, 0) or post-release (1, 1) — NEVER torn (0, 1) or (1, 0)!
+    // All 4 counts MUST reflect a single atomic snapshot (pre: 0/0 waiting, post: 1/1 waiting; unread intact on both channels).
     expect(summaryRes.body.preSalesWaitingHuman).toBe(summaryRes.body.afterSalesWaitingHuman)
     expect([0, 1]).toContain(summaryRes.body.preSalesWaitingHuman)
+    expect(summaryRes.body.totalWaitingHuman).toBe(
+      summaryRes.body.preSalesWaitingHuman + summaryRes.body.afterSalesWaitingHuman,
+    )
+    expect(summaryRes.body.preSalesUnread).toBe(preBulk.body.preSalesUnread)
+    expect(summaryRes.body.afterSalesUnread).toBe(preBulk.body.afterSalesUnread)
+    expect(summaryRes.body.totalUnread).toBe(
+      summaryRes.body.preSalesUnread + summaryRes.body.afterSalesUnread,
+    )
 
     const postBulk = await api.get('/api/merchant-support/unread-summary').set(shop.h).expect(200)
     expect(postBulk.body.preSalesWaitingHuman).toBe(1)
     expect(postBulk.body.afterSalesWaitingHuman).toBe(1)
     expect(postBulk.body.totalWaitingHuman).toBe(2)
+    expect(postBulk.body.preSalesUnread).toBe(preBulk.body.preSalesUnread)
+    expect(postBulk.body.afterSalesUnread).toBe(preBulk.body.afterSalesUnread)
+  })
+
+  it('F4: single-statement MVCC atomic pagination never double-decrements total across concurrent takeover on 22-item multi-page list', async () => {
+    const shop = await createVerifiedShop('wb-f4-owner@test.local', '分页原子计数测试店')
+    const staff = await addShopStaff(shop.h, 'wb-f4-staff@test.local')
+    const buyers = await Promise.all(
+      Array.from({ length: 5 }, (_, idx) => verifiedSession(`wb-f4-buyer-${idx}@test.local`)),
+    )
+    await api.put('/api/merchant-support/duty-status').set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+
+    const ticketNos: string[] = []
+    for (let i = 0; i < 22; i += 1) {
+      const buyer = buyers[i % buyers.length]
+      const { orderId } = await createMerchantOrder(buyer.user.id, shop.merchant.id, `F4P${i}`)
+      const res = await api
+        .post('/api/support/conversations')
+        .set(buyer.h)
+        .set('Idempotency-Key', `f4-tk-${i}-${randomUUID()}`)
+        .field('orderId', String(orderId))
+        .field('category', 'delivery')
+        .field('body', `分页工单消息-${i}`)
+        .expect(201)
+      ticketNos.push(res.body.ticketNo as string)
+    }
+
+    // Staff claims ticket #0 so it sits on Page 1; owner concurrently takes it over while staff queries Page 1 (pageSize=20)
+    const targetNo = ticketNos[0]
+    await api.post(`/api/merchant-support/tickets/${targetNo}/claim`).set(staff.h).send({}).expect(200)
+
+    const origTx = prisma.$transaction.bind(prisma)
+    let injectedTakeover = false
+    let pageQueryCount = 0
+    const pageSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fnOrOps: unknown, opts?: unknown) => {
+      if (typeof fnOrOps !== 'function' || injectedTakeover) {
+        return (origTx as (...args: unknown[]) => unknown)(fnOrOps, opts)
+      }
+      return (origTx as (...args: unknown[]) => unknown)(async (tx: Record<string, unknown>) => {
+        const origRaw = (tx.$queryRaw as (...args: unknown[]) => Promise<unknown>).bind(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$queryRaw') {
+              return async (...args: unknown[]) => {
+                const sqlObj = args[0] as { strings?: readonly string[] } | undefined
+                const joined = sqlObj?.strings ? sqlObj.strings.join(' ') : ''
+                if (joined.includes('totalCount') && joined.includes('SupportTicketMessage')) {
+                  pageQueryCount += 1
+                  if (!injectedTakeover) {
+                    injectedTakeover = true
+                    await api
+                      .post(`/api/merchant-support/tickets/${targetNo}/claim`)
+                      .set(shop.h)
+                      .send({ takeover: true })
+                      .expect(200)
+                  }
+                }
+                return origRaw(...args)
+              }
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return (fnOrOps as (client: unknown) => Promise<unknown>)(wrappedTx)
+      }, opts)
+    }) as typeof prisma.$transaction)
+
+    const page1Res = await api.get('/api/merchant-support/tickets?view=active&page=1&pageSize=20').set(staff.h).expect(200)
+    pageSpy.mockRestore()
+    expect(injectedTakeover).toBe(true)
+    expect(pageQueryCount).toBe(1)
+    // Total MUST be 21 (NOT double-decremented to 20!), keeping Page 2 reachable!
+    expect(page1Res.body.total).toBe(21)
+    expect(page1Res.body.items).toHaveLength(20)
+    expect(page1Res.body.items.find((x: { ticketNo: string }) => x.ticketNo === targetNo)).toBeUndefined()
+
+    const page2Res = await api.get('/api/merchant-support/tickets?view=active&page=2&pageSize=20').set(staff.h).expect(200)
+    expect(page2Res.body.total).toBe(21)
+    expect(page2Res.body.items).toHaveLength(1)
   })
 })

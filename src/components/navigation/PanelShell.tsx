@@ -31,15 +31,20 @@ export default function PanelShell({
   desktopBreakpoint = 'lg',
   navPresentation = 'sidebar',
   className,
-  contentClassName = 'flex-1 min-w-0',
+  contentClassName,
 }: PanelShellProps) {
   const baseLayout = navPresentation === 'drawer'
-    ? 'flex flex-col gap-2 w-full flex-1 min-h-0'
+    ? 'flex flex-col gap-1.5 w-full flex-1 min-h-0'
     : SHELL_LAYOUT_CLASS[desktopBreakpoint]
+  const resolvedContentClassName = contentClassName ?? (
+    navPresentation === 'drawer'
+      ? 'flex-1 min-w-0 min-h-0 flex flex-col'
+      : 'flex-1 min-w-0'
+  )
   return (
     <div className={className ? `${className} ${baseLayout}` : baseLayout}>
       {nav}
-      <div className={contentClassName}>
+      <div className={resolvedContentClassName}>
         {banner}
         {children}
       </div>

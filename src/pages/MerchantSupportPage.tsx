@@ -61,6 +61,7 @@ import MerchantCsTeamPresenceStrip, {
 } from '../components/merchant/MerchantCsTeamPresenceStrip'
 import MerchantCsSharedReadControl from '../components/merchant/MerchantCsSharedReadControl'
 import type {
+  MerchantProjectionAuthGuard,
   MerchantRowWatermark,
   MerchantThreadRevocationReason,
   MerchantThreadScopeSnapshot,
@@ -125,6 +126,7 @@ export default function MerchantSupportPage() {
   const merchantSupportSummaryForbiddenScope = useAppStore((s) => s.merchantSupportSummaryForbiddenScope)
   const merchantSupportSummaryForbiddenReason = useAppStore((s) => s.merchantSupportSummaryForbiddenReason)
   const confirmMerchantSupportScope = useAppStore((s) => s.confirmMerchantSupportScope)
+  const getMerchantSupportSummarySeq = useAppStore((s) => s.getMerchantSupportSummarySeq)
   const refreshMerchantSupportSummary = useAppStore((s) => s.refreshMerchantSupportSummary)
   const invalidateMerchantSupportSummary = useAppStore((s) => s.invalidateMerchantSupportSummary)
 
@@ -338,6 +340,22 @@ export default function MerchantSupportPage() {
   afterSalesOverlaysRef.current = afterSalesOverlays
   const preSalesOverlaysRef = useRef(preSalesOverlays)
   preSalesOverlaysRef.current = preSalesOverlays
+  const targetRevocationGensRef = useRef<Record<string, number>>({})
+  const getTargetRevocationGen = useCallback((targetChannel: WorkbenchChannel, targetNo: string): number => (
+    targetRevocationGensRef.current[`${targetChannel}:${targetNo}`] ?? 0
+  ), [])
+  const bumpTargetRevocationGen = useCallback((targetChannel: WorkbenchChannel, targetNo: string): number => {
+    const key = `${targetChannel}:${targetNo}`
+    const next = (targetRevocationGensRef.current[key] ?? 0) + 1
+    targetRevocationGensRef.current[key] = next
+    return next
+  }, [])
+  const getAfterSalesTargetRevocationGen = useCallback((targetNo: string) => (
+    getTargetRevocationGen('after_sales', targetNo)
+  ), [getTargetRevocationGen])
+  const getPreSalesTargetRevocationGen = useCallback((targetNo: string) => (
+    getTargetRevocationGen('pre_sales', targetNo)
+  ), [getTargetRevocationGen])
 
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
@@ -539,37 +557,64 @@ export default function MerchantSupportPage() {
     return true
   }, [])
 
+  const filterGuardedProjection = useCallback(<TMessage,>(
+    targetChannel: WorkbenchChannel,
+    targetNo: string,
+    update: ThreadPreviewProjectionUpdate<TMessage>,
+    authGuard?: MerchantProjectionAuthGuard,
+  ): ThreadPreviewProjectionUpdate<TMessage> | null => {
+    if (!authGuard) return update
+    const bulkStale =
+      authGuard.bulkAuthGen !== undefined && authGuard.bulkAuthGen !== bulkAuthGenRef.current
+    const targetStale =
+      authGuard.targetRevocationGen !== undefined
+      && authGuard.targetRevocationGen !== getTargetRevocationGen(targetChannel, targetNo)
+    if (!bulkStale && !targetStale) return update
+    // F1: stale generation 2xx/response may ONLY clear its own optimistic clientId,
+    // NEVER restore protected message previews or grant `canReadFullText: true`.
+    if (update.clearOptimisticClientId) {
+      return { clearOptimisticClientId: update.clearOptimisticClientId }
+    }
+    return null
+  }, [getTargetRevocationGen])
+
   const handleAfterSalesProjection = useCallback((
     ticketNo: string,
     scope: MerchantThreadScopeSnapshot,
     update: ThreadPreviewProjectionUpdate<MerchantSupportLastMessagePreview>,
+    authGuard?: MerchantProjectionAuthGuard,
   ) => {
     if (!isCurrentScope(scope)) return
-    const nextOverlay = mergeThreadPreviewOverlay(afterSalesOverlaysRef.current[ticketNo], scope.sessionKey, update)
+    const effectiveUpdate = filterGuardedProjection('after_sales', ticketNo, update, authGuard)
+    if (!effectiveUpdate) return
+    const nextOverlay = mergeThreadPreviewOverlay(afterSalesOverlaysRef.current[ticketNo], scope.sessionKey, effectiveUpdate)
     afterSalesOverlaysRef.current = { ...afterSalesOverlaysRef.current, [ticketNo]: nextOverlay }
     setAfterSalesOverlays((prev) => ({
       ...prev,
-      [ticketNo]: mergeThreadPreviewOverlay(prev[ticketNo], scope.sessionKey, update),
+      [ticketNo]: mergeThreadPreviewOverlay(prev[ticketNo], scope.sessionKey, effectiveUpdate),
     }))
-  }, [isCurrentScope])
+  }, [filterGuardedProjection, isCurrentScope])
 
   const handlePreSalesProjection = useCallback((
     conversationNo: string,
     scope: MerchantThreadScopeSnapshot,
     update: ThreadPreviewProjectionUpdate<PreSalesLastMessagePreview>,
+    authGuard?: MerchantProjectionAuthGuard,
   ) => {
     if (!isCurrentScope(scope)) return
-    const nextOverlay = mergeThreadPreviewOverlay(preSalesOverlaysRef.current[conversationNo], scope.sessionKey, update)
+    const effectiveUpdate = filterGuardedProjection('pre_sales', conversationNo, update, authGuard)
+    if (!effectiveUpdate) return
+    const nextOverlay = mergeThreadPreviewOverlay(preSalesOverlaysRef.current[conversationNo], scope.sessionKey, effectiveUpdate)
     preSalesOverlaysRef.current = { ...preSalesOverlaysRef.current, [conversationNo]: nextOverlay }
     setPreSalesOverlays((prev) => ({
       ...prev,
-      [conversationNo]: mergeThreadPreviewOverlay(prev[conversationNo], scope.sessionKey, update),
+      [conversationNo]: mergeThreadPreviewOverlay(prev[conversationNo], scope.sessionKey, effectiveUpdate),
     }))
-  }, [isCurrentScope])
+  }, [filterGuardedProjection, isCurrentScope])
 
-  // P0-02: target-scoped revocation cleanup — always scrubs target A's overlay & cached list preview
-  // and advances the list watermark to reject earlier in-flight list GETs that could resurrect A's
-  // secret text, even if the agent already switched to B, without closing or disturbing B.
+  // P0-02 + F1: target-scoped revocation cleanup — synchronously bumps per-target revocation gen,
+  // scrubs target A's overlay & cached list preview, and advances the list watermark to reject earlier
+  // in-flight list GETs or late reply 2xx responses that could resurrect A's protected text.
   const handleTargetThreadRevoked = useCallback((
     targetChannel: WorkbenchChannel,
     targetNo: string,
@@ -577,6 +622,7 @@ export default function MerchantSupportPage() {
     opts: { reason: MerchantThreadRevocationReason; closeIfActive: boolean; handledByActivePane?: boolean },
   ) => {
     if (!isCurrentScope(scope)) return
+    bumpTargetRevocationGen(targetChannel, targetNo)
 
     if (targetChannel === 'after_sales') {
       listRequestRef.current += 1
@@ -649,13 +695,14 @@ export default function MerchantSupportPage() {
         }
       }
     }
-  }, [isCurrentScope, setOpenNo, setOpenPreSalesNo])
+  }, [bumpTargetRevocationGen, isCurrentScope, setOpenNo, setOpenPreSalesNo])
 
   // E5 / P1-R2-01: immediately clear all cached list/detail/member/overlay data on 403/404 revocation.
   const evictRevokedView = useCallback((message: string) => {
     const activeSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
+    targetRevocationGensRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -711,6 +758,7 @@ export default function MerchantSupportPage() {
     const reqId = ++selfRequestRef.current
     const reqAccessGen = accessGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqSummarySeq = getMerchantSupportSummarySeq()
     const background = opts?.background === true
     if (!background) setFatalState((prev) => (prev?.sessionKey === reqSessionKey ? null : prev))
     try {
@@ -759,6 +807,7 @@ export default function MerchantSupportPage() {
         setAfterSalesOverlays({})
         setPreSalesOverlays({})
         if (merchantChanged || tenureChanged) {
+          targetRevocationGensRef.current = {}
           setCsSummaryState(null)
           setRevokedThreadGens({})
           setStaffOpen(false)
@@ -803,16 +852,36 @@ export default function MerchantSupportPage() {
         setStrictPolicyConfirmGen(strictPolicyConfirmGenRef.current)
       }
       selfRef.current = next
-      // P0-03: synchronously advance/confirm summary scope BEFORE `setSelfState` so recovering from
-      // a historical `forbidden` state (e.g. re-hire) clears `merchantSupportSummaryStatus: 'forbidden'`
-      // prior to rendering the new `self` and never triggers false self-eviction.
+      // P0-03 + F2: synchronously confirm scope BEFORE `setSelfState`:
+      // - Different tenure / re-hire clears historical `forbidden` and triggers fresh summary fetch.
+      // - Same-tenure background `/self` NEVER bumps `confirmedSeq` and NEVER swallows an active summary 403.
       const selfSessionKey = reqSessionKey ?? (useAuthStore.getState().user ? `user:${useAuthStore.getState().user!.id}` : null)
       if (selfSessionKey) {
-        void confirmMerchantSupportScope({
-          sessionKey: selfSessionKey,
-          merchantId: next.merchantId,
-          dutyTenureKey: next.dutyTenureKey ?? null,
-        })
+        void confirmMerchantSupportScope(
+          {
+            sessionKey: selfSessionKey,
+            merchantId: next.merchantId,
+            dutyTenureKey: next.dutyTenureKey ?? null,
+          },
+          {
+            startedAtSummarySeq: reqSummarySeq,
+            allowSameScopeRecovery: !background,
+          },
+        )
+        const postConfirm = useAppStore.getState()
+        const stillForbiddenSameScope =
+          postConfirm.merchantSupportSummaryStatus === 'forbidden'
+          && postConfirm.merchantSupportSummaryForbiddenScope
+          && postConfirm.merchantSupportSummaryForbiddenScope.sessionKey === selfSessionKey
+          && (postConfirm.merchantSupportSummaryForbiddenScope.merchantId === null
+            || postConfirm.merchantSupportSummaryForbiddenScope.merchantId === next.merchantId)
+          && (!next.dutyTenureKey
+            || postConfirm.merchantSupportSummaryForbiddenScope.dutyTenureKey === null
+            || postConfirm.merchantSupportSummaryForbiddenScope.dutyTenureKey === next.dutyTenureKey)
+        if (stillForbiddenSameScope) {
+          evictRevokedView(postConfirm.merchantSupportSummaryForbiddenReason ?? '无法进入店铺工作台')
+          return
+        }
       }
       if (purgedStaleSharedAfterList && channelRef.current === 'after_sales' && activeListRequestsRef.current.size === 0) {
         void loadRef.current({ background: false })
@@ -861,13 +930,14 @@ export default function MerchantSupportPage() {
         })
       }
     }
-  }, [evictRevokedView, confirmMerchantSupportScope])
+  }, [evictRevokedView, confirmMerchantSupportScope, getMerchantSupportSummarySeq])
 
   useEffect(() => {
     const sessionChanged = prevSessionKeyRef.current !== currentSessionKey
     prevSessionKeyRef.current = currentSessionKey
     accessGenRef.current += 1
     bulkAuthGenRef.current += 1
+    targetRevocationGensRef.current = {}
     selfRequestRef.current += 1
     listFilterGenRef.current += 1
     listRequestRef.current += 1
@@ -972,6 +1042,9 @@ export default function MerchantSupportPage() {
         .map((item) => item.ticketNo)
       if (downgradedTickets.length > 0) {
         const downgradedSet = new Set(downgradedTickets)
+        for (const no of downgradedSet) {
+          bumpTargetRevocationGen('after_sales', no)
+        }
         setAfterSalesOverlays((prev) => {
           let changed = false
           const copy = { ...prev }
@@ -1035,7 +1108,7 @@ export default function MerchantSupportPage() {
         message: getApiErrorMessage(err, '会话加载失败'),
       })
     }
-  }, [view, page, allocateSyncSeq, evictRevokedView])
+  }, [view, page, allocateSyncSeq, bumpTargetRevocationGen, evictRevokedView])
 
   const loadPreSales = useCallback(async (opts?: { background?: boolean }) => {
     const reqMerchantId = selfRef.current?.merchantId ?? null
@@ -1102,6 +1175,9 @@ export default function MerchantSupportPage() {
         .map((item) => item.conversationNo)
       if (downgradedConvs.length > 0) {
         const downgradedSet = new Set(downgradedConvs)
+        for (const no of downgradedSet) {
+          bumpTargetRevocationGen('pre_sales', no)
+        }
         setPreSalesOverlays((prev) => {
           let changed = false
           const copy = { ...prev }
@@ -1165,7 +1241,7 @@ export default function MerchantSupportPage() {
         message: getApiErrorMessage(err, '售前咨询加载失败'),
       })
     }
-  }, [preSalesView, preSalesPage, allocateSyncSeq, evictRevokedView])
+  }, [preSalesView, preSalesPage, allocateSyncSeq, bumpTargetRevocationGen, evictRevokedView])
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -1488,7 +1564,7 @@ export default function MerchantSupportPage() {
   return wrapContent(
     <div
       className={`flex flex-col gap-1.5 w-full ${
-        isDesktopWorkbench ? 'flex-1 min-h-0 overflow-y-auto' : ''
+        isDesktopWorkbench ? 'flex-1 min-h-0 overflow-hidden' : ''
       }`}
       data-testid="merchant-support-page"
     >
@@ -1586,7 +1662,7 @@ export default function MerchantSupportPage() {
 
         {csSummary && (
           <div
-            className={`rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs flex flex-wrap items-center gap-x-4 gap-y-0.5 ${CHAT_MUTED_TEXT_CLASS}`}
+            className={`rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 text-xs flex items-center gap-x-3 gap-y-0.5 flex-wrap lg:flex-nowrap lg:overflow-x-auto lg:whitespace-nowrap ${CHAT_MUTED_TEXT_CLASS}`}
             data-testid="merchant-cs-status-strip"
           >
             <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-text)]">
@@ -1641,7 +1717,7 @@ export default function MerchantSupportPage() {
       <div
         className={
           isDesktopWorkbench
-            ? 'flex-1 min-h-[340px] flex items-stretch gap-3 w-full overflow-hidden'
+            ? 'flex-1 min-h-0 flex items-stretch gap-3 w-full overflow-hidden'
             : 'flex flex-col gap-3 w-full'
         }
         data-testid="merchant-workbench-layout"
@@ -2032,6 +2108,7 @@ export default function MerchantSupportPage() {
               isWideWorkbench={isWideWorkbench}
               crossChannelWaitingAlert={crossChannelWaitingAlertInfo}
               allocateSyncSeq={allocateSyncSeq}
+              getTargetRevocationGen={getAfterSalesTargetRevocationGen}
               observedRowWatermark={observedAfterSalesWatermark}
               onThreadProjection={handleAfterSalesProjection}
               onTargetThreadRevoked={handleAfterSalesTargetRevoked}
@@ -2056,6 +2133,7 @@ export default function MerchantSupportPage() {
               isWideWorkbench={isWideWorkbench}
               crossChannelWaitingAlert={crossChannelWaitingAlertInfo}
               allocateSyncSeq={allocateSyncSeq}
+              getTargetRevocationGen={getPreSalesTargetRevocationGen}
               observedRowWatermark={observedPreSalesWatermark}
               onThreadProjection={handlePreSalesProjection}
               onTargetThreadRevoked={handlePreSalesTargetRevoked}

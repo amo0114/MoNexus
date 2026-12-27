@@ -40,22 +40,65 @@ export type MerchantSupportLiveAuthSnapshot = {
   status: string
   receptionStatus: string
   claimedByUserId: number | null
+  claimedByNickname: string | null
+  claimedAt: Date | null
+  claimExpiresAt: Date | null
   assigneeUserId: number | null
   assigneeStaffId: number | null
+  assigneeNickname: string | null
   assignmentEpoch: number
   lastHandledByUserId: number | null
   lastHandledStaffId: number | null
   claimEpoch: number
   escalatedAt: Date | null
+  firstRespondedAt: Date | null
+  lastActivityAt: Date
+  resolvedAt: Date | null
+  closedAt: Date | null
 }
 
 export type MerchantPreSalesLiveAuthSnapshot = {
   status: string
   receptionStatus: string
   claimedByUserId: number | null
+  claimedByNickname: string | null
+  claimedAt: Date | null
+  claimExpiresAt: Date | null
   lastHandledByUserId: number | null
   lastHandledStaffId: number | null
   claimEpoch: number
+  closedAt: Date | null
+  graceCloseAt: Date | null
+  lastActivityAt: Date
+}
+
+export type SupportMerchantListView =
+  | 'active'
+  | 'waiting_human'
+  | 'claimed_by_me'
+  | 'mine'
+  | 'unassigned'
+  | 'escalated'
+  | 'closed'
+  | 'all'
+
+export type PreSalesMerchantListView =
+  | 'active'
+  | 'waiting_human'
+  | 'mine'
+  | 'closed'
+  | 'all'
+
+export type MerchantAtomicListPageRow<TMessage, TLiveAuth> = {
+  id: number
+  authorized: boolean
+  lastMessage: TMessage | null
+  liveAuth: TLiveAuth
+}
+
+export type MerchantAtomicListPage<TMessage, TLiveAuth> = {
+  total: number
+  rows: Array<MerchantAtomicListPageRow<TMessage, TLiveAuth>>
 }
 
 export type MerchantAuthorizedListSummary<TMessage, TLiveAuth = undefined> = {
@@ -452,20 +495,29 @@ export type MerchantSummaryActor = {
   staffId: number | null
 }
 
-type RawMerchantSupportLatestRow = {
-  ticketId: number
-  requesterUserId: number
+type RawMerchantSupportAtomicPageRow = {
+  totalCount: number
+  ticketId: number | null
+  requesterUserId: number | null
   authorized: boolean
-  status: string
-  receptionStatus: string
+  status: string | null
+  receptionStatus: string | null
   claimedByUserId: number | null
+  claimedByNickname: string | null
+  claimedAt: Date | null
+  claimExpiresAt: Date | null
   assigneeUserId: number | null
   assigneeStaffId: number | null
-  assignmentEpoch: number
+  assigneeNickname: string | null
+  assignmentEpoch: number | null
   lastHandledByUserId: number | null
   lastHandledStaffId: number | null
-  claimEpoch: number
+  claimEpoch: number | null
   escalatedAt: Date | null
+  firstRespondedAt: Date | null
+  lastActivityAt: Date | null
+  resolvedAt: Date | null
+  closedAt: Date | null
   id: number | null
   kind: string | null
   visibility: string | null
@@ -477,44 +529,124 @@ type RawMerchantSupportLatestRow = {
   hasAttachments: boolean | null
 }
 
+function toOptionalDate(value: Date | string | null | undefined): Date | null {
+  if (!value) return null
+  return value instanceof Date ? value : new Date(value)
+}
+
 /**
- * Single-statement MVCC-consistent merchant after-sales latest-message & live-auth query (`P0-01` + `P0-04`).
- * Evaluates exact `canReadFullText` authorization predicates on `SupportTicket` in the
- * SAME PostgreSQL statement snapshot as the `LEFT JOIN LATERAL` latest message read AND
- * returns the live authorization columns so list serialization can never pair a denied preview
- * with stale `viewerAccess.canReadFullText: true`.
+ * Single-statement MVCC-atomic merchant after-sales list page query (`P0-01` + `P0-04` + `F4`).
+ * Evaluates discoverability, view filter, exact cross-page `totalCount`, pagination,
+ * live `canReadFullText` authorization + claim/assignee/timestamp columns, AND
+ * `LEFT JOIN LATERAL` latest message preview inside ONE PostgreSQL statement snapshot.
  */
-export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
-  ids: number[]
+export function buildSupportMerchantAtomicListPageQuery(input: {
   actor: MerchantSummaryActor
   sharedReadEnabled: boolean
+  view: SupportMerchantListView
+  page: number
+  pageSize: number
 }): Prisma.Sql {
-  const isOwnerOrShared = input.actor.memberRole === 'owner' || input.sharedReadEnabled
+  const { actor, sharedReadEnabled, view, page, pageSize } = input
+  const isOwnerOrShared = actor.memberRole === 'owner' || sharedReadEnabled
+  const discoverableClause = isOwnerOrShared
+    ? Prisma.sql`TRUE`
+    : actor.staffId !== null
+      ? Prisma.sql`(
+          (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${actor.userId})
+          OR (t."status" IN ('open', 'waiting_requester') AND (t."receptionStatus" <> 'human_active' OR t."claimedByUserId" IS NULL))
+          OR (t."assigneeUserId" = ${actor.userId} AND t."assigneeStaffId" = ${actor.staffId})
+          OR (t."status" IN ('resolved', 'closed') AND t."lastHandledByUserId" = ${actor.userId} AND t."lastHandledStaffId" = ${actor.staffId})
+        )`
+      : Prisma.sql`(
+          (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${actor.userId})
+          OR (t."status" IN ('open', 'waiting_requester') AND (t."receptionStatus" <> 'human_active' OR t."claimedByUserId" IS NULL))
+        )`
+
+  const viewClause = (() => {
+    switch (view) {
+      case 'active':
+        return Prisma.sql`t."status" <> 'closed'`
+      case 'waiting_human':
+        return Prisma.sql`t."status" IN ('open', 'waiting_requester') AND t."receptionStatus" = 'waiting_human'`
+      case 'claimed_by_me':
+        return Prisma.sql`t."status" <> 'closed' AND t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${actor.userId}`
+      case 'mine':
+        return actor.memberRole === 'staff' && actor.staffId !== null
+          ? Prisma.sql`t."status" <> 'closed' AND t."assigneeUserId" = ${actor.userId} AND t."assigneeStaffId" = ${actor.staffId}`
+          : Prisma.sql`t."status" <> 'closed' AND t."assigneeUserId" = ${actor.userId}`
+      case 'unassigned':
+        return Prisma.sql`t."status" <> 'closed' AND t."assigneeUserId" IS NULL`
+      case 'escalated':
+        return Prisma.sql`t."status" <> 'closed' AND t."escalatedAt" IS NOT NULL`
+      case 'closed':
+        return Prisma.sql`t."status" = 'closed'`
+      case 'all':
+        return Prisma.sql`TRUE`
+    }
+  })()
+
+  const orderByClause = view === 'closed' || view === 'all'
+    ? Prisma.sql`ORDER BY e."lastActivityAt" DESC, e."id" DESC`
+    : Prisma.sql`ORDER BY e."firstResponseDueAt" ASC, e."id" ASC`
+
   const authPredicate = isOwnerOrShared
     ? Prisma.sql`TRUE`
-    : input.actor.staffId !== null
+    : actor.staffId !== null
       ? Prisma.sql`(
-          (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${input.actor.userId})
-          OR (t."assigneeUserId" = ${input.actor.userId} AND t."assigneeStaffId" = ${input.actor.staffId})
-          OR (t."status" IN ('resolved', 'closed') AND t."lastHandledByUserId" = ${input.actor.userId} AND t."lastHandledStaffId" = ${input.actor.staffId})
+          (t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${actor.userId})
+          OR (t."assigneeUserId" = ${actor.userId} AND t."assigneeStaffId" = ${actor.staffId})
+          OR (t."status" IN ('resolved', 'closed') AND t."lastHandledByUserId" = ${actor.userId} AND t."lastHandledStaffId" = ${actor.staffId})
         )`
-      : Prisma.sql`(t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${input.actor.userId})`
+      : Prisma.sql`(t."receptionStatus" = 'human_active' AND t."claimedByUserId" = ${actor.userId})`
+
+  const offset = Math.max(0, (page - 1) * pageSize)
 
   return Prisma.sql`
+    WITH eligible AS (
+      SELECT t.*
+      FROM "SupportTicket" t
+      WHERE t."merchantId" = ${actor.merchantId}
+        AND t."channel" = 'merchant'
+        AND t."requesterUserId" <> ${actor.userId}
+        AND (${discoverableClause})
+        AND (${viewClause})
+    ),
+    total_cte AS (
+      SELECT COUNT(*)::int AS "totalCount" FROM eligible
+    ),
+    paged AS (
+      SELECT
+        e.*,
+        ROW_NUMBER() OVER (${orderByClause}) AS "sortIdx"
+      FROM eligible e
+      ${orderByClause}
+      LIMIT ${pageSize}
+      OFFSET ${offset}
+    )
     SELECT
+      tc."totalCount" AS "totalCount",
       t."id" AS "ticketId",
       t."requesterUserId" AS "requesterUserId",
-      (${authPredicate}) AS "authorized",
+      CASE WHEN t."id" IS NULL THEN FALSE ELSE (${authPredicate}) END AS "authorized",
       t."status" AS "status",
       t."receptionStatus" AS "receptionStatus",
       t."claimedByUserId" AS "claimedByUserId",
+      cb."nickname" AS "claimedByNickname",
+      t."claimedAt" AS "claimedAt",
+      t."claimExpiresAt" AS "claimExpiresAt",
       t."assigneeUserId" AS "assigneeUserId",
       t."assigneeStaffId" AS "assigneeStaffId",
+      asgn."nickname" AS "assigneeNickname",
       t."assignmentEpoch" AS "assignmentEpoch",
       t."lastHandledByUserId" AS "lastHandledByUserId",
       t."lastHandledStaffId" AS "lastHandledStaffId",
       t."claimEpoch" AS "claimEpoch",
       (t."escalatedAt" AT TIME ZONE 'UTC') AS "escalatedAt",
+      (t."firstRespondedAt" AT TIME ZONE 'UTC') AS "firstRespondedAt",
+      (t."lastActivityAt" AT TIME ZONE 'UTC') AS "lastActivityAt",
+      (t."resolvedAt" AT TIME ZONE 'UTC') AS "resolvedAt",
+      (t."closedAt" AT TIME ZONE 'UTC') AS "closedAt",
       m."id" AS "id",
       m."kind" AS "kind",
       m."visibility" AS "visibility",
@@ -527,12 +659,10 @@ export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
         WHEN m."id" IS NULL THEN NULL
         ELSE EXISTS (SELECT 1 FROM "SupportTicketAttachment" a WHERE a."messageId" = m."id")
       END AS "hasAttachments"
-    FROM unnest(${input.ids}::int[]) AS req("ticketId")
-    INNER JOIN "SupportTicket" t
-      ON t."id" = req."ticketId"
-      AND t."merchantId" = ${input.actor.merchantId}
-      AND t."channel" = 'merchant'
-      AND t."requesterUserId" <> ${input.actor.userId}
+    FROM total_cte tc
+    LEFT JOIN paged t ON TRUE
+    LEFT JOIN "User" cb ON cb."id" = t."claimedByUserId"
+    LEFT JOIN "User" asgn ON asgn."id" = t."assigneeUserId"
     LEFT JOIN LATERAL (
       SELECT
         sm."id",
@@ -546,94 +676,84 @@ export function buildSupportMerchantAuthorizedLatestMessagesQuery(input: {
       FROM "SupportTicketMessage" sm
       WHERE sm."ticketId" = t."id"
         AND sm."visibility" IN ('public', 'merchant_internal')
-        AND ${authPredicate}
+        AND (${authPredicate})
       ORDER BY sm."id" DESC
       LIMIT 1
-    ) m ON TRUE
+    ) m ON t."id" IS NOT NULL
+    ORDER BY t."sortIdx" ASC
   `
 }
 
-/**
- * Batch-load latest merchant-visible message previews & same-snapshot live auth state strictly
- * for rows where the actor holds live `canReadFullText` in the exact same SQL MVCC snapshot.
- */
-export async function loadSupportMerchantListSummariesBatch(
+export async function loadSupportMerchantListPageAtomic(
   db: ReadDb,
   input: {
-    ticketIds: readonly number[]
     actor: MerchantSummaryActor
     sharedReadEnabled: boolean
+    view: SupportMerchantListView
+    page: number
+    pageSize: number
   },
-): Promise<Map<number, MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview, MerchantSupportLiveAuthSnapshot>>> {
-  const result = new Map<
-    number,
-    MerchantAuthorizedListSummary<MerchantSupportLastMessagePreview, MerchantSupportLiveAuthSnapshot>
-  >()
-  const ids: number[] = []
-  for (const id of input.ticketIds) {
-    if (Number.isSafeInteger(id) && id > 0 && !result.has(id)) {
-      ids.push(id)
-      result.set(id, { authorized: false, lastMessage: null })
-    }
-  }
-  if (ids.length === 0) return result
-
-  const rows = await db.$queryRaw<RawMerchantSupportLatestRow[]>(
-    buildSupportMerchantAuthorizedLatestMessagesQuery({
-      ids,
-      actor: input.actor,
-      sharedReadEnabled: input.sharedReadEnabled,
-    }),
+): Promise<MerchantAtomicListPage<MerchantSupportLastMessagePreview, MerchantSupportLiveAuthSnapshot>> {
+  const rawRows = await db.$queryRaw<RawMerchantSupportAtomicPageRow[]>(
+    buildSupportMerchantAtomicListPageQuery(input),
   )
+  const total = rawRows.length > 0 ? Number(rawRows[0].totalCount) : 0
+  const rows: Array<MerchantAtomicListPageRow<MerchantSupportLastMessagePreview, MerchantSupportLiveAuthSnapshot>> = []
 
-  for (const row of rows) {
+  for (const row of rawRows) {
+    if (row.ticketId === null || row.status === null || row.receptionStatus === null || row.lastActivityAt === null) {
+      continue
+    }
     const ticketId = Number(row.ticketId)
     const authorized = Boolean(row.authorized)
     const liveAuth: MerchantSupportLiveAuthSnapshot = {
       status: row.status,
       receptionStatus: row.receptionStatus,
       claimedByUserId: row.claimedByUserId !== null ? Number(row.claimedByUserId) : null,
+      claimedByNickname: row.claimedByNickname ?? null,
+      claimedAt: toOptionalDate(row.claimedAt),
+      claimExpiresAt: toOptionalDate(row.claimExpiresAt),
       assigneeUserId: row.assigneeUserId !== null ? Number(row.assigneeUserId) : null,
       assigneeStaffId: row.assigneeStaffId !== null ? Number(row.assigneeStaffId) : null,
-      assignmentEpoch: Number(row.assignmentEpoch),
+      assigneeNickname: row.assigneeNickname ?? null,
+      assignmentEpoch: Number(row.assignmentEpoch ?? 0),
       lastHandledByUserId: row.lastHandledByUserId !== null ? Number(row.lastHandledByUserId) : null,
       lastHandledStaffId: row.lastHandledStaffId !== null ? Number(row.lastHandledStaffId) : null,
-      claimEpoch: Number(row.claimEpoch),
-      escalatedAt: row.escalatedAt ? (row.escalatedAt instanceof Date ? row.escalatedAt : new Date(row.escalatedAt)) : null,
+      claimEpoch: Number(row.claimEpoch ?? 0),
+      escalatedAt: toOptionalDate(row.escalatedAt),
+      firstRespondedAt: toOptionalDate(row.firstRespondedAt),
+      lastActivityAt: toOptionalDate(row.lastActivityAt)!,
+      resolvedAt: toOptionalDate(row.resolvedAt),
+      closedAt: toOptionalDate(row.closedAt),
     }
-    if (!authorized || row.id === null || row.createdAt === null) {
-      result.set(ticketId, { authorized, lastMessage: null, liveAuth })
-      continue
-    }
-    const kind: MerchantSupportLastMessagePreview['kind'] = row.kind === 'event' ? 'event' : 'message'
-    const visibility: MerchantSupportLastMessagePreview['visibility'] =
-      row.visibility === 'merchant_internal' ? 'merchant_internal' : 'public'
-    const author: MerchantSupportLastMessagePreview['author'] =
-      row.authorUserId === Number(row.requesterUserId)
-        ? 'buyer'
-        : row.authorRole === 'admin'
-          ? 'platform'
-          : row.authorRole === 'system'
-            ? 'system'
-            : 'merchant'
-    const senderType: MerchantSupportLastMessagePreview['senderType'] =
-      row.senderType === 'ai'
-        ? 'ai'
-        : row.senderType === 'system'
-          ? 'system'
-          : 'human'
-    const hasAttachments = Boolean(row.hasAttachments)
-    const createdAt = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt)
-    const rawPreview = formatSupportPreview(kind, row.body ?? '', hasAttachments)
-    const preview =
-      visibility === 'merchant_internal'
-        ? normalizePreviewText(rawPreview ? `[店内备注] ${rawPreview}` : '[店内备注]')
-        : rawPreview
 
-    result.set(ticketId, {
-      authorized: true,
-      liveAuth,
-      lastMessage: {
+    let lastMessage: MerchantSupportLastMessagePreview | null = null
+    if (authorized && row.id !== null && row.createdAt !== null) {
+      const kind: MerchantSupportLastMessagePreview['kind'] = row.kind === 'event' ? 'event' : 'message'
+      const visibility: MerchantSupportLastMessagePreview['visibility'] =
+        row.visibility === 'merchant_internal' ? 'merchant_internal' : 'public'
+      const author: MerchantSupportLastMessagePreview['author'] =
+        row.authorUserId === Number(row.requesterUserId)
+          ? 'buyer'
+          : row.authorRole === 'admin'
+            ? 'platform'
+            : row.authorRole === 'system'
+              ? 'system'
+              : 'merchant'
+      const senderType: MerchantSupportLastMessagePreview['senderType'] =
+        row.senderType === 'ai'
+          ? 'ai'
+          : row.senderType === 'system'
+            ? 'system'
+            : 'human'
+      const hasAttachments = Boolean(row.hasAttachments)
+      const createdAt = toOptionalDate(row.createdAt)!
+      const rawPreview = formatSupportPreview(kind, row.body ?? '', hasAttachments)
+      const preview =
+        visibility === 'merchant_internal'
+          ? normalizePreviewText(rawPreview ? `[店内备注] ${rawPreview}` : '[店内备注]')
+          : rawPreview
+      lastMessage = {
         id: Number(row.id),
         kind,
         visibility,
@@ -642,22 +762,36 @@ export async function loadSupportMerchantListSummariesBatch(
         preview,
         hasAttachments,
         createdAt,
-      },
+      }
+    }
+
+    rows.push({
+      id: ticketId,
+      authorized,
+      lastMessage,
+      liveAuth,
     })
   }
 
-  return result
+  return { total, rows }
 }
 
-type RawMerchantPreSalesLatestRow = {
-  conversationId: number
+type RawMerchantPreSalesAtomicPageRow = {
+  totalCount: number
+  conversationId: number | null
   authorized: boolean
-  status: string
-  receptionStatus: string
+  status: string | null
+  receptionStatus: string | null
   claimedByUserId: number | null
+  claimedByNickname: string | null
+  claimedAt: Date | null
+  claimExpiresAt: Date | null
   lastHandledByUserId: number | null
   lastHandledStaffId: number | null
-  claimEpoch: number
+  claimEpoch: number | null
+  closedAt: Date | null
+  graceCloseAt: Date | null
+  lastActivityAt: Date | null
   id: number | null
   kind: string | null
   authorRole: string | null
@@ -668,41 +802,106 @@ type RawMerchantPreSalesLatestRow = {
 }
 
 /**
- * Single-statement MVCC-consistent merchant pre-sales latest-message & live-auth query (`P0-01` + `P0-04`).
- * Evaluates exact `canReadFullText` authorization predicates on `PreSalesConversation`
- * (including `logicallyClosedGroupIds`) in the SAME PostgreSQL statement snapshot as
- * the `LEFT JOIN LATERAL` latest message read AND returns live authorization columns.
+ * Single-statement MVCC-atomic merchant pre-sales list page query (`P0-01` + `P0-04` + `F4`).
+ * Evaluates discoverability (with `logicallyClosedGroupIds`), view filter, exact cross-page
+ * `totalCount`, pagination, live `canReadFullText` authorization + claim/timestamp columns,
+ * AND `LEFT JOIN LATERAL` latest message preview inside ONE PostgreSQL statement snapshot.
  */
-export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
-  ids: number[]
+export function buildPreSalesMerchantAtomicListPageQuery(input: {
   actor: MerchantSummaryActor
   sharedReadEnabled: boolean
   logicallyClosedGroupIds: readonly number[]
+  view: PreSalesMerchantListView
+  page: number
+  pageSize: number
 }): Prisma.Sql {
-  const isOwnerOrShared = input.actor.memberRole === 'owner' || input.sharedReadEnabled
-  const terminalClause =
-    input.logicallyClosedGroupIds.length > 0
-      ? Prisma.sql`(c."status" = 'closed' OR c."servicePeriodGroupId" = ANY(${[...input.logicallyClosedGroupIds]}::int[]))`
-      : Prisma.sql`c."status" = 'closed'`
+  const { actor, sharedReadEnabled, logicallyClosedGroupIds, view, page, pageSize } = input
+  const isOwnerOrShared = actor.memberRole === 'owner' || sharedReadEnabled
+  const hasClosedGroups = logicallyClosedGroupIds.length > 0
+  const closedGroupIds = [...logicallyClosedGroupIds]
+  const notLogicallyClosedClause = hasClosedGroups
+    ? Prisma.sql`NOT (c."servicePeriodGroupId" = ANY(${closedGroupIds}::int[]))`
+    : Prisma.sql`TRUE`
+  const terminalClause = hasClosedGroups
+    ? Prisma.sql`(c."status" = 'closed' OR c."servicePeriodGroupId" = ANY(${closedGroupIds}::int[]))`
+    : Prisma.sql`c."status" = 'closed'`
+
+  const discoverableClause = isOwnerOrShared
+    ? Prisma.sql`TRUE`
+    : actor.staffId !== null
+      ? Prisma.sql`(
+          (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${actor.userId})
+          OR (c."status" IN ('open', 'grace') AND (${notLogicallyClosedClause}) AND (c."receptionStatus" <> 'human_active' OR c."claimedByUserId" IS NULL))
+          OR ((${terminalClause}) AND c."lastHandledByUserId" = ${actor.userId} AND c."lastHandledStaffId" = ${actor.staffId})
+        )`
+      : Prisma.sql`(
+          (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${actor.userId})
+          OR (c."status" IN ('open', 'grace') AND (${notLogicallyClosedClause}) AND (c."receptionStatus" <> 'human_active' OR c."claimedByUserId" IS NULL))
+        )`
+
+  const viewClause = (() => {
+    switch (view) {
+      case 'active':
+        return Prisma.sql`c."status" IN ('open', 'grace') AND (${notLogicallyClosedClause})`
+      case 'waiting_human':
+        return Prisma.sql`c."status" IN ('open', 'grace') AND (${notLogicallyClosedClause}) AND c."receptionStatus" = 'waiting_human'`
+      case 'mine':
+        return Prisma.sql`c."status" IN ('open', 'grace') AND (${notLogicallyClosedClause}) AND c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${actor.userId}`
+      case 'closed':
+        return terminalClause
+      case 'all':
+        return Prisma.sql`TRUE`
+    }
+  })()
+
   const authPredicate = isOwnerOrShared
     ? Prisma.sql`TRUE`
-    : input.actor.staffId !== null
+    : actor.staffId !== null
       ? Prisma.sql`(
-          (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${input.actor.userId})
-          OR (${terminalClause} AND c."lastHandledByUserId" = ${input.actor.userId} AND c."lastHandledStaffId" = ${input.actor.staffId})
+          (c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${actor.userId})
+          OR ((${terminalClause}) AND c."lastHandledByUserId" = ${actor.userId} AND c."lastHandledStaffId" = ${actor.staffId})
         )`
-      : Prisma.sql`(c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${input.actor.userId})`
+      : Prisma.sql`(c."receptionStatus" = 'human_active' AND c."claimedByUserId" = ${actor.userId})`
+
+  const offset = Math.max(0, (page - 1) * pageSize)
 
   return Prisma.sql`
+    WITH eligible AS (
+      SELECT c.*
+      FROM "PreSalesConversation" c
+      WHERE c."merchantId" = ${actor.merchantId}
+        AND c."buyerUserId" <> ${actor.userId}
+        AND (${discoverableClause})
+        AND (${viewClause})
+    ),
+    total_cte AS (
+      SELECT COUNT(*)::int AS "totalCount" FROM eligible
+    ),
+    paged AS (
+      SELECT
+        e.*,
+        ROW_NUMBER() OVER (ORDER BY e."lastActivityAt" DESC, e."id" DESC) AS "sortIdx"
+      FROM eligible e
+      ORDER BY e."lastActivityAt" DESC, e."id" DESC
+      LIMIT ${pageSize}
+      OFFSET ${offset}
+    )
     SELECT
+      tc."totalCount" AS "totalCount",
       c."id" AS "conversationId",
-      (${authPredicate}) AS "authorized",
+      CASE WHEN c."id" IS NULL THEN FALSE ELSE (${authPredicate}) END AS "authorized",
       c."status" AS "status",
       c."receptionStatus" AS "receptionStatus",
       c."claimedByUserId" AS "claimedByUserId",
+      cb."nickname" AS "claimedByNickname",
+      c."claimedAt" AS "claimedAt",
+      c."claimExpiresAt" AS "claimExpiresAt",
       c."lastHandledByUserId" AS "lastHandledByUserId",
       c."lastHandledStaffId" AS "lastHandledStaffId",
       c."claimEpoch" AS "claimEpoch",
+      c."closedAt" AS "closedAt",
+      c."graceCloseAt" AS "graceCloseAt",
+      c."lastActivityAt" AS "lastActivityAt",
       m."id" AS "id",
       m."kind" AS "kind",
       m."authorRole" AS "authorRole",
@@ -710,11 +909,9 @@ export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
       m."body" AS "body",
       m."createdAt" AS "createdAt",
       p."name" AS "contextProductName"
-    FROM unnest(${input.ids}::int[]) AS req("conversationId")
-    INNER JOIN "PreSalesConversation" c
-      ON c."id" = req."conversationId"
-      AND c."merchantId" = ${input.actor.merchantId}
-      AND c."buyerUserId" <> ${input.actor.userId}
+    FROM total_cte tc
+    LEFT JOIN paged c ON TRUE
+    LEFT JOIN "User" cb ON cb."id" = c."claimedByUserId"
     LEFT JOIN LATERAL (
       SELECT
         pm."id",
@@ -726,98 +923,91 @@ export function buildPreSalesMerchantAuthorizedLatestMessagesQuery(input: {
         pm."contextProductIdSnapshot"
       FROM "PreSalesMessage" pm
       WHERE pm."conversationId" = c."id"
-        AND ${authPredicate}
+        AND (${authPredicate})
       ORDER BY pm."id" DESC
       LIMIT 1
-    ) m ON TRUE
+    ) m ON c."id" IS NOT NULL
     LEFT JOIN "Product" p ON p."id" = m."contextProductIdSnapshot"
+    ORDER BY c."sortIdx" ASC
   `
 }
 
-/**
- * Batch-load latest pre-sales message previews & same-snapshot live auth state strictly
- * for rows where the actor holds live `canReadFullText` in the exact same SQL MVCC snapshot.
- */
-export async function loadPreSalesMerchantListSummariesBatch(
+export async function loadPreSalesMerchantListPageAtomic(
   db: ReadDb,
   input: {
-    conversationIds: readonly number[]
     actor: MerchantSummaryActor
     sharedReadEnabled: boolean
     logicallyClosedGroupIds: readonly number[]
+    view: PreSalesMerchantListView
+    page: number
+    pageSize: number
   },
-): Promise<Map<number, MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview, MerchantPreSalesLiveAuthSnapshot>>> {
-  const result = new Map<
-    number,
-    MerchantAuthorizedListSummary<MerchantPreSalesLastMessagePreview, MerchantPreSalesLiveAuthSnapshot>
-  >()
-  const ids: number[] = []
-  for (const id of input.conversationIds) {
-    if (Number.isSafeInteger(id) && id > 0 && !result.has(id)) {
-      ids.push(id)
-      result.set(id, { authorized: false, lastMessage: null })
-    }
-  }
-  if (ids.length === 0) return result
-
-  const rows = await db.$queryRaw<RawMerchantPreSalesLatestRow[]>(
-    buildPreSalesMerchantAuthorizedLatestMessagesQuery({
-      ids,
-      actor: input.actor,
-      sharedReadEnabled: input.sharedReadEnabled,
-      logicallyClosedGroupIds: input.logicallyClosedGroupIds,
-    }),
+): Promise<MerchantAtomicListPage<MerchantPreSalesLastMessagePreview, MerchantPreSalesLiveAuthSnapshot>> {
+  const rawRows = await db.$queryRaw<RawMerchantPreSalesAtomicPageRow[]>(
+    buildPreSalesMerchantAtomicListPageQuery(input),
   )
+  const total = rawRows.length > 0 ? Number(rawRows[0].totalCount) : 0
+  const rows: Array<MerchantAtomicListPageRow<MerchantPreSalesLastMessagePreview, MerchantPreSalesLiveAuthSnapshot>> = []
 
-  for (const row of rows) {
+  for (const row of rawRows) {
+    if (row.conversationId === null || row.status === null || row.receptionStatus === null || row.lastActivityAt === null) {
+      continue
+    }
     const conversationId = Number(row.conversationId)
     const authorized = Boolean(row.authorized)
     const liveAuth: MerchantPreSalesLiveAuthSnapshot = {
       status: row.status,
       receptionStatus: row.receptionStatus,
       claimedByUserId: row.claimedByUserId !== null ? Number(row.claimedByUserId) : null,
+      claimedByNickname: row.claimedByNickname ?? null,
+      claimedAt: toOptionalDate(row.claimedAt),
+      claimExpiresAt: toOptionalDate(row.claimExpiresAt),
       lastHandledByUserId: row.lastHandledByUserId !== null ? Number(row.lastHandledByUserId) : null,
       lastHandledStaffId: row.lastHandledStaffId !== null ? Number(row.lastHandledStaffId) : null,
-      claimEpoch: Number(row.claimEpoch),
+      claimEpoch: Number(row.claimEpoch ?? 0),
+      closedAt: toOptionalDate(row.closedAt),
+      graceCloseAt: toOptionalDate(row.graceCloseAt),
+      lastActivityAt: toOptionalDate(row.lastActivityAt)!,
     }
-    if (!authorized || row.id === null || row.createdAt === null) {
-      result.set(conversationId, { authorized, lastMessage: null, liveAuth })
-      continue
-    }
-    const kind: MerchantPreSalesLastMessagePreview['kind'] =
-      row.kind === 'product_card'
-        ? 'product_card'
-        : row.kind === 'event'
-          ? 'event'
-          : 'message'
-    const author: MerchantPreSalesLastMessagePreview['author'] =
-      row.authorRole === 'buyer'
-        ? 'buyer'
-        : row.authorRole === 'merchant'
-          ? 'merchant'
-          : 'system'
-    const senderType: MerchantPreSalesLastMessagePreview['senderType'] =
-      row.senderType === 'ai'
-        ? 'ai'
-        : row.senderType === 'system'
-          ? 'system'
-          : 'human'
-    const createdAt = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt)
 
-    result.set(conversationId, {
-      authorized: true,
-      liveAuth,
-      lastMessage: {
+    let lastMessage: MerchantPreSalesLastMessagePreview | null = null
+    if (authorized && row.id !== null && row.createdAt !== null) {
+      const kind: MerchantPreSalesLastMessagePreview['kind'] =
+        row.kind === 'product_card'
+          ? 'product_card'
+          : row.kind === 'event'
+            ? 'event'
+            : 'message'
+      const author: MerchantPreSalesLastMessagePreview['author'] =
+        row.authorRole === 'buyer'
+          ? 'buyer'
+          : row.authorRole === 'merchant'
+            ? 'merchant'
+            : 'system'
+      const senderType: MerchantPreSalesLastMessagePreview['senderType'] =
+        row.senderType === 'ai'
+          ? 'ai'
+          : row.senderType === 'system'
+            ? 'system'
+            : 'human'
+      lastMessage = {
         id: Number(row.id),
         kind,
         author,
         senderType,
         preview: formatPreSalesPreview(kind, row.body ?? '', row.contextProductName),
         hasAttachments: false,
-        createdAt,
-      },
+        createdAt: toOptionalDate(row.createdAt)!,
+      }
+    }
+
+    rows.push({
+      id: conversationId,
+      authorized,
+      lastMessage,
+      liveAuth,
     })
   }
 
-  return result
+  return { total, rows }
 }

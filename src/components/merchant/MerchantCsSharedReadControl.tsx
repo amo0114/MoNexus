@@ -7,6 +7,11 @@ import type { MerchantCsPolicyAuditItem, MerchantCsTeamSettings } from '../../ty
 import ConfirmDialog from '../ui/ConfirmDialog'
 import { Skeleton } from '../ui/Skeleton'
 import { formatTime } from '../support/supportLabels'
+import {
+  CHAT_MUTED_TEXT_CLASS,
+  CHAT_PRIMARY_ACTION_BUTTON_CLASS,
+  CHAT_SECONDARY_ACTION_BUTTON_CLASS,
+} from '../support/chatStyles'
 
 export interface MerchantCsSharedReadControlProps {
   open: boolean
@@ -94,9 +99,9 @@ export default function MerchantCsSharedReadControl({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {settings?.sharedReadEnabled ? (
-            <ShieldCheck className="w-4 h-4 text-[var(--color-primary)]" aria-hidden="true" />
+            <ShieldCheck className="w-4 h-4 text-[var(--color-chat-action)]" aria-hidden="true" />
           ) : (
-            <Shield className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
+            <Shield className={`w-4 h-4 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
           )}
           <h3 className="font-semibold text-sm text-[var(--color-text)]">同店会话查看模式</h3>
         </div>
@@ -104,8 +109,8 @@ export default function MerchantCsSharedReadControl({
           <span
             className={`rounded-full px-2.5 py-0.5 text-xs font-semibold border ${
               settings.sharedReadEnabled
-                ? 'border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)] bg-[var(--color-primary-tint)] text-[var(--color-primary)]'
-                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]'
+                ? 'border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)] bg-[var(--color-primary-tint)] text-[var(--color-chat-action)]'
+                : `border-[var(--color-border)] bg-[var(--color-surface)] ${CHAT_MUTED_TEXT_CLASS}`
             }`}
             data-testid="merchant-shared-read-status"
           >
@@ -114,7 +119,7 @@ export default function MerchantCsSharedReadControl({
         )}
       </div>
 
-      <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">
+      <p className={`text-xs leading-relaxed ${CHAT_MUTED_TEXT_CLASS}`}>
         默认「严格模式」下普通客服仅可查看本人接待或负责的会话全文。开启「同店共享只读」后，本店在职客服可查看同店其他客服的售前与售后会话全文，但仍不能未经转接替他人回复或关闭；旁观浏览不会触发买家侧「商家已读」；平台内部备注与交付卡密权限保持不变。平台对权限约束、隐私告知与变更审计负责，关闭后将立即撤销非本人全文权限。
       </p>
 
@@ -124,14 +129,14 @@ export default function MerchantCsSharedReadControl({
           <Skeleton className="h-12 w-full rounded-lg" />
         </div>
       ) : error && !settings ? (
-        <div className="flex items-center justify-between gap-2 text-xs text-[var(--color-danger)]">
+        <div className="flex items-center justify-between gap-2 text-xs text-[var(--color-danger-text)]">
           <span>{error}</span>
-          <button type="button" className="btn-secondary btn-sm text-xs" onClick={() => void load()}>重试</button>
+          <button type="button" className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-2.5 py-1 text-xs cursor-pointer`} onClick={() => void load()}>重试</button>
         </div>
       ) : settings ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-[var(--color-text-muted)]">
+            <span className={`text-xs ${CHAT_MUTED_TEXT_CLASS}`}>
               {settings.updatedAt
                 ? `最近变更：${formatTime(settings.updatedAt)}${settings.updatedBy?.nickname ? ` · ${settings.updatedBy.nickname}` : ''}`
                 : '尚未变更过，当前为默认严格模式'}
@@ -139,7 +144,7 @@ export default function MerchantCsSharedReadControl({
             {settings.sharedReadEnabled ? (
               <button
                 type="button"
-                className="btn-secondary btn-sm text-xs"
+                className={`${CHAT_SECONDARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50`}
                 disabled={busy}
                 data-testid="merchant-shared-read-disable"
                 onClick={() => setConfirmNext(false)}
@@ -149,7 +154,7 @@ export default function MerchantCsSharedReadControl({
             ) : (
               <button
                 type="button"
-                className="btn-primary btn-sm text-xs"
+                className={`${CHAT_PRIMARY_ACTION_BUTTON_CLASS} rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50`}
                 disabled={busy || !settings.canEnableSharedRead}
                 data-testid="merchant-shared-read-enable"
                 onClick={() => setConfirmNext(true)}
@@ -167,7 +172,7 @@ export default function MerchantCsSharedReadControl({
           {settings.recentAudits.length > 0 && (
             <div className="border-t border-[var(--color-border)] pt-2.5 space-y-1.5" data-testid="merchant-shared-read-audits">
               <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--color-text)]">
-                <History className="w-3.5 h-3.5 text-[var(--color-text-muted)]" aria-hidden="true" />
+                <History className={`w-3.5 h-3.5 ${CHAT_MUTED_TEXT_CLASS}`} aria-hidden="true" />
                 最近权限与接管审计（不可篡改）
               </div>
               <ul className="space-y-1 max-h-40 overflow-y-auto pr-1">
@@ -178,9 +183,9 @@ export default function MerchantCsSharedReadControl({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-[var(--color-text)]">{formatAuditTitle(audit)}</span>
-                      <span className="text-[11px] text-[var(--color-text-muted)]">{formatTime(audit.createdAt)}</span>
+                      <span className={`text-[11px] ${CHAT_MUTED_TEXT_CLASS}`}>{formatTime(audit.createdAt)}</span>
                     </div>
-                    <span className="text-[11px] text-[var(--color-text-muted)]">
+                    <span className={`text-[11px] ${CHAT_MUTED_TEXT_CLASS}`}>
                       操作人：{audit.actor?.nickname ?? '店主'}
                       {audit.previousClaimant ? ` · 原接待：${audit.previousClaimant.nickname ?? `#${audit.previousClaimant.id}`}` : ''}
                       {audit.nextClaimant ? ` → 新接待：${audit.nextClaimant.nickname ?? `#${audit.nextClaimant.id}`}` : ''}

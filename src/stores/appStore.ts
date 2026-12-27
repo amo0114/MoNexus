@@ -281,12 +281,20 @@ interface AppState {
   merchantSupportSummaryForbiddenScope: MerchantSupportSummaryScope | null
   merchantSupportSummaryForbiddenReason: string | null
   merchantSupportSummaryEpoch: number
+  /** Current monotonic request sequence of the merchant summary coordinator (F2). */
+  getMerchantSupportSummarySeq: () => number
   /** Confirm authoritative `(sessionKey, merchantId, dutyTenureKey)` from `/merchant-support/self` and align summary state. */
-  confirmMerchantSupportScope: (scope: {
-    sessionKey: string
-    merchantId: number
-    dutyTenureKey: string | null
-  }) => Promise<void>
+  confirmMerchantSupportScope: (
+    scope: {
+      sessionKey: string
+      merchantId: number
+      dutyTenureKey: string | null
+    },
+    opts?: {
+      startedAtSummarySeq?: number
+      allowSameScopeRecovery?: boolean
+    },
+  ) => Promise<void>
   /** Invalidate in-flight merchant summary requests (and optionally purge cached counts immediately). */
   invalidateMerchantSupportSummary: (opts?: { clearSummary?: boolean }) => void
   /** Single-flight merchant summary refresh with same-dispatch dedupe and tenure-epoch protection (P1-05). */
@@ -331,6 +339,7 @@ let supportUnreadTrailingScope: string | null = null
 let merchantSummaryAccessEpoch = 0
 let merchantSummaryRequestSeq = 0
 let merchantSummaryAppliedSeq = 0
+let merchantSummaryForbiddenSeq = 0
 let merchantSummaryConfirmedScope: {
   sessionKey: string
   merchantId: number
@@ -368,6 +377,7 @@ function resetMerchantSummaryModuleState(): number {
   merchantSummaryAccessEpoch += 1
   merchantSummaryRequestSeq += 1
   merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+  merchantSummaryForbiddenSeq = 0
   merchantSummaryConfirmedScope = null
   merchantSummaryInFlight = null
   merchantSummaryTrailing = null
@@ -1092,6 +1102,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     merchantSummaryInFlight = null
     merchantSummaryTrailing = null
     if (clearSummary) {
+      merchantSummaryForbiddenSeq = 0
       merchantSummaryConfirmedScope = null
       set({
         merchantSupportSummary: null,
@@ -1106,7 +1117,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  confirmMerchantSupportScope: async (scope) => {
+  getMerchantSupportSummarySeq: () => merchantSummaryRequestSeq,
+
+  confirmMerchantSupportScope: async (scope, opts) => {
     const authState = useAuthStore.getState()
     if (!authState.user) return
     const currentSessionKey = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
@@ -1116,22 +1129,37 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const prevConfirmed = merchantSummaryConfirmedScope
     const storeScope = get().merchantSupportSummaryScope
     const storeStatus = get().merchantSupportSummaryStatus
+    const forbiddenScope = get().merchantSupportSummaryForbiddenScope
 
-    const confirmedChanged = prevConfirmed !== null && (
-      prevConfirmed.sessionKey !== scope.sessionKey
-      || prevConfirmed.merchantId !== scope.merchantId
-      || (nextTenure !== null && prevConfirmed.dutyTenureKey !== null && prevConfirmed.dutyTenureKey !== nextTenure)
-    )
+    const isSameConfirmedScope = prevConfirmed !== null
+      && prevConfirmed.sessionKey === scope.sessionKey
+      && prevConfirmed.merchantId === scope.merchantId
+      && (
+        (nextTenure === null && prevConfirmed.dutyTenureKey === null)
+        || (nextTenure !== null && prevConfirmed.dutyTenureKey === nextTenure)
+      )
+    const confirmedChanged = prevConfirmed !== null && !isSameConfirmedScope
     const cachedMismatched = storeScope !== null && (
       storeScope.sessionKey !== scope.sessionKey
       || (storeScope.merchantId !== null && storeScope.merchantId !== scope.merchantId)
       || (nextTenure !== null && storeScope.dutyTenureKey !== null && storeScope.dutyTenureKey !== nextTenure)
     )
+    const forbiddenBelongsToDifferentScope = storeStatus === 'forbidden' && (
+      forbiddenScope === null
+      || forbiddenScope.sessionKey !== scope.sessionKey
+      || (forbiddenScope.merchantId !== null && forbiddenScope.merchantId !== scope.merchantId)
+      || (nextTenure !== null && forbiddenScope.dutyTenureKey !== null && forbiddenScope.dutyTenureKey !== nextTenure)
+    )
+    const canRecoverSameScopeForbidden = storeStatus === 'forbidden'
+      && !forbiddenBelongsToDifferentScope
+      && opts?.allowSameScopeRecovery === true
+      && (opts.startedAtSummarySeq === undefined || opts.startedAtSummarySeq >= merchantSummaryForbiddenSeq)
 
-    if (confirmedChanged || cachedMismatched || storeStatus === 'forbidden') {
+    if (confirmedChanged || cachedMismatched || forbiddenBelongsToDifferentScope || canRecoverSameScopeForbidden) {
       merchantSummaryAccessEpoch += 1
       merchantSummaryRequestSeq += 1
       merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+      merchantSummaryForbiddenSeq = 0
       merchantSummaryInFlight = null
       merchantSummaryTrailing = null
       merchantSummaryConfirmedScope = {
@@ -1159,12 +1187,22 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return
     }
 
-    const confirmedSeq = ++merchantSummaryRequestSeq
-    merchantSummaryConfirmedScope = {
-      sessionKey: scope.sessionKey,
-      merchantId: scope.merchantId,
-      dutyTenureKey: nextTenure,
-      confirmedSeq,
+    // F2: if current exact scope is already confirmed forbidden (and this is not a newer
+    // foreground recovery or a tenure transition), never clear forbidden or bump confirmedSeq.
+    if (storeStatus === 'forbidden') {
+      return
+    }
+
+    // F2: Do NOT bump `confirmedSeq` when `/self` confirms the EXACT SAME `(sessionKey, merchantId, dutyTenureKey)`.
+    // Only an actual scope transition (handled above) invalidates older in-flight summary 403s;
+    // a concurrent same-tenure `/self` success MUST NOT swallow a live 403 for the active tenure!
+    if (!isSameConfirmedScope) {
+      merchantSummaryConfirmedScope = {
+        sessionKey: scope.sessionKey,
+        merchantId: scope.merchantId,
+        dutyTenureKey: nextTenure,
+        confirmedSeq: 0,
+      }
     }
 
     if (
@@ -1384,6 +1422,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
             ? rawErrMessage.trim()
             : '无法进入店铺工作台'
           merchantSummaryAppliedSeq = seq
+          merchantSummaryForbiddenSeq = seq
           set({
             merchantSupportSummary: null,
             merchantSupportSummaryStatus: 'forbidden',

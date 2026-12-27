@@ -419,9 +419,17 @@ export default function PreSalesChatPanel({
     allocateSyncSeq,
     publishThreadProjection,
     clearThreadProjection,
+    notifyThreadAccessRevoked,
   } = useSupportWorkspace()
   const lastCommittedReceiptSyncSeqRef = useRef(0)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
+  const lastPublishedOptRef = useRef<{
+    routePath: string
+    sessionKey: string | null
+    clientId: string
+  } | null>(null)
+  const onThreadActivityRef = useRef(onThreadActivity)
+  onThreadActivityRef.current = onThreadActivity
 
   const [detailState, setDetailState] = useState<{
     conversationNo: string
@@ -1286,11 +1294,14 @@ export default function PreSalesChatPanel({
   }, [activeRowWatermark, conversationNo, hasLoadedDetail, currentSessionKey, isWorkspaceRevoked, loadDetail])
 
   // Mirror in-flight optimistic bubble into the desktop inbox rail preview (display-only overlay).
+  // F5: ALWAYS clear strictly via `clearOptimisticClientId` (never unconditional `optimisticMessage: null`).
   useEffect(() => {
     if (!conversationNo) return
+    const routePath = `/pre-sales/${conversationNo}`
     if (localOutgoing && localOutgoing.status === 'sending') {
       const optClientId = `presales-local:${conversationNo}:${localOutgoing.clientId}:${localOutgoing.createdAt}`
-      publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
+      lastPublishedOptRef.current = { routePath, sessionKey: currentSessionKey, clientId: optClientId }
+      publishThreadProjection(routePath, currentSessionKey, {
         optimisticMessage: {
           clientId: optClientId,
           lastMessage: {
@@ -1307,14 +1318,21 @@ export default function PreSalesChatPanel({
         },
       })
       return () => {
-        publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
+        if (lastPublishedOptRef.current?.clientId === optClientId) {
+          lastPublishedOptRef.current = null
+        }
+        publishThreadProjection(routePath, currentSessionKey, {
           clearOptimisticClientId: optClientId,
         })
       }
     }
-    publishThreadProjection(`/pre-sales/${conversationNo}`, currentSessionKey, {
-      optimisticMessage: null,
-    })
+    const prevPublished = lastPublishedOptRef.current
+    if (prevPublished && prevPublished.routePath === routePath && prevPublished.sessionKey === currentSessionKey) {
+      lastPublishedOptRef.current = null
+      publishThreadProjection(routePath, currentSessionKey, {
+        clearOptimisticClientId: prevPublished.clientId,
+      })
+    }
   }, [conversationNo, currentSessionKey, localOutgoing, allocateSyncSeq, publishThreadProjection])
 
   // P2-01 + P2-R2-01: advance /read ONLY after message list DOM is mounted, near inner bottom,
@@ -2091,24 +2109,35 @@ export default function PreSalesChatPanel({
       return acc
     }
 
-    const beginLocalSending = (attemptedVersions: Array<string | undefined>) => {
+    const beginLocalSending = (attemptedVersions: Array<string | undefined>): string | null => {
       if (isAuthoritativelyClosed()) {
         setLocalOutgoing(null)
-        return
+        return null
       }
-      setLocalOutgoing((prev) => ({
-        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
-        body,
-        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
-        status: 'sending',
-        priorMaxMessageId: localPriorMaxMessageId,
-        contextProductIdSnapshot: localContextProductId,
-        attemptedDisclosureVersions: mergeAttemptedVersions(
-          prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
-          attemptedVersions,
-        ),
-      }))
+      const nextClientId = `local-${++localSendSeqRef.current}`
+      const nextCreatedAt = new Date().toISOString()
+      let resolvedClientId = nextClientId
+      let resolvedCreatedAt = nextCreatedAt
+      setLocalOutgoing((prev) => {
+        if (prev && prev.body === body) {
+          resolvedClientId = prev.clientId
+          resolvedCreatedAt = prev.createdAt
+        }
+        return {
+          clientId: resolvedClientId,
+          body,
+          createdAt: resolvedCreatedAt,
+          status: 'sending',
+          priorMaxMessageId: localPriorMaxMessageId,
+          contextProductIdSnapshot: localContextProductId,
+          attemptedDisclosureVersions: mergeAttemptedVersions(
+            prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
+            attemptedVersions,
+          ),
+        }
+      })
       scrollThreadToBottom()
+      return targetNo ? `presales-local:${targetNo}:${resolvedClientId}:${resolvedCreatedAt}` : null
     }
     const markLocalUncertain = (
       errorMessage?: string,
@@ -2510,7 +2539,7 @@ export default function PreSalesChatPanel({
 
     sendingRef.current = true
     setSending(true)
-    beginLocalSending(
+    const sendOptClientId = beginLocalSending(
       addAttemptedDisclosure(
         matchingPending?.attemptedDisclosureVersions ?? [],
         effectiveDisclosureForSend,
@@ -2575,10 +2604,64 @@ export default function PreSalesChatPanel({
           },
           key,
         )
-        if (!owns()) return
+        const stillSameSession =
+          getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+          && !isWorkspaceRevoked(reqSessionKey)
+        if (!owns()) {
+          // F5: after switching A -> B, a 2xx response for A in the same non-revoked login session
+          // MUST still clear its own `sendOptClientId`, project the confirmed authoritative message
+          // & business metadata onto A's inbox row (unless A was revoked in workspace), and notify
+          // list/unread sync so A never stalls on pre-send text when SSE/list refresh is unavailable.
+          if (stillSameSession) {
+            const commitSeq = allocateSyncSeq()
+            const latestMsg = updated.messages.length > 0 ? updated.messages[updated.messages.length - 1] : null
+            const latestPreview = latestMsg
+              ? {
+                  id: latestMsg.id,
+                  kind: latestMsg.kind,
+                  author: latestMsg.author,
+                  senderType: latestMsg.senderType,
+                  preview: latestMsg.kind === 'product_card'
+                    ? `[商品] ${latestMsg.contextProduct?.name ?? latestMsg.body}`
+                    : formatOptimisticPreviewText(latestMsg.body, 0),
+                  hasAttachments: false as const,
+                  createdAt: latestMsg.createdAt,
+                }
+              : null
+            publishThreadProjection(`/pre-sales/${targetNo}`, reqSessionKey, {
+              ...(sendOptClientId ? { clearOptimisticClientId: sendOptClientId } : {}),
+              ...(latestPreview
+                ? {
+                    authoritativeMessage: {
+                      messageId: latestPreview.id,
+                      lastMessage: latestPreview,
+                      activityAt: updated.lastVisibleActivityAt ?? updated.lastActivityAt,
+                      seq: commitSeq,
+                    },
+                  }
+                : {}),
+              businessMeta: {
+                seq: commitSeq,
+                isMutationCommit: true,
+                status: updated.status,
+                receptionStatus: updated.receptionStatus,
+                closedAt: updated.closedAt,
+                graceCloseAt: updated.graceCloseAt,
+              },
+            })
+            void refreshSupportUnread()
+            onThreadActivityRef.current?.()
+          }
+          return
+        }
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
         setLocalOutgoing(null)
+        if (sendOptClientId) {
+          publishThreadProjection(`/pre-sales/${targetNo}`, reqSessionKey, {
+            clearOptimisticClientId: sendOptClientId,
+          })
+        }
         clearDraftIfMatching(body)
         const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, {
           fetchStartSeq: sendFetchSeq,
@@ -2591,9 +2674,28 @@ export default function PreSalesChatPanel({
         onThreadActivity?.()
       }
     } catch (err) {
-      if (!owns()) return
       const status = (err as { response?: { status?: number } })?.response?.status
       const code = getApiErrorCode(err)
+      if (!owns()) {
+        const stillSameSession =
+          getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+          && !isWorkspaceRevoked(reqSessionKey)
+        if (targetNo && stillSameSession) {
+          if (sendOptClientId) {
+            publishThreadProjection(`/pre-sales/${targetNo}`, reqSessionKey, {
+              clearOptimisticClientId: sendOptClientId,
+            })
+          }
+          if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+            notifyThreadAccessRevoked(`/pre-sales/${targetNo}`, {
+              sessionKey: reqSessionKey,
+              status,
+              message: getApiErrorMessage(err, '无法发送消息'),
+            })
+          }
+        }
+        return
+      }
       // R2-04: always handle fatal auth/404 eviction BEFORE checking authoritative closed state
       // so a late 404/403/401 is never swallowed by a concurrent realtime `closed` transition.
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {

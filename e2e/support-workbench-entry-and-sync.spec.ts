@@ -118,9 +118,139 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
     await expect(buyerPage.getByTestId('support-ticket-page')).toContainText(merchantReplyText, { timeout: 12_000 })
     await expect(buyerPage.getByTestId('support-im-list')).toContainText(merchantReplyText, { timeout: 12_000 })
 
-    // 3. Patch unread-summary so cross-channel waiting-human alert is ALSO visible alongside team presence + CS status strip,
-    //    then verify ALL 7 viewports have ZERO horizontal overflow, real button hit-test reachability (elementFromPoint),
-    //    and clickable cross-channel alert on BOTH desktop (1024/1280/1440) AND mobile (360/375/390/768) while thread is open!
+    // 3. F6 + T3: Enable FULL-ROSTER 11-member shop (1 owner + 10 staff with long nicknames,
+    //    Redis online presence, long shop name, active CS status strip with serviceHoursText, AND
+    //    cross-channel waiting-human alert = 2) simultaneously, then verify ALL 7 viewports have:
+    //    - ZERO horizontal overflow
+    //    - ALL top strips actually visible
+    //    - Strict `elementFromPoint` hit (`topEl === el || el.contains(topEl)`) + `toBeEnabled()`
+    //      inside initial viewport (`scrollTop === 0`) for `merchant-cross-channel-jump`, `回复买家`, and `标记已解决`!
+    const nowIso = new Date().toISOString()
+    const elevenMemberRoster = [
+      {
+        userId: 1001,
+        role: 'owner',
+        nickname: '星河云端旗舰总店店主大人',
+        email: 'owner@test.local',
+        dutyStatus: 'active',
+        dutyStatusUpdatedAt: nowIso,
+        isConnected: true,
+        presenceState: 'online',
+        activeLeaseCount: 2,
+      },
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        userId: 2001 + idx,
+        role: 'staff',
+        nickname: `金牌专席人工客服值班专员${idx + 1}号`,
+        email: `staff${idx + 1}@test.local`,
+        dutyStatus: idx % 3 === 0 ? 'paused' : 'active',
+        dutyStatusUpdatedAt: nowIso,
+        isConnected: true,
+        presenceState: idx % 3 === 0 ? 'paused' : 'online',
+        activeLeaseCount: 1,
+      })),
+    ]
+    const makeFullShopPresence = (dutyTenureKey: string, selfUserId: number) => ({
+      presenceMode: 'redis',
+      asOf: nowIso,
+      leaseTtlMs: 120_000,
+      heartbeatIntervalMs: 45_000,
+      shopStatus: 'human_online',
+      summary: {
+        totalMembers: 11,
+        connectedCount: 11,
+        onlineActiveCount: 8,
+        onlinePausedCount: 3,
+        disconnectedActiveCount: 0,
+      },
+      self: {
+        userId: selfUserId,
+        dutyStatus: 'active',
+        dutyTenureKey,
+        isConnected: true,
+        presenceState: 'online',
+        activeLeaseCount: 2,
+      },
+      members: [
+        {
+          ...elevenMemberRoster[0],
+          userId: selfUserId,
+        },
+        ...elevenMemberRoster.slice(1),
+      ],
+    })
+    let observedTenureKey = 'e2e-full-roster-tenure'
+    let observedSelfUserId = 3
+    await merchantPage.route('**/api/merchant-support/self', async (route) => {
+      const real = await route.fetch()
+      const base = (await real.json()) as Record<string, unknown>
+      if (typeof base.dutyTenureKey === 'string') {
+        observedTenureKey = base.dutyTenureKey
+      }
+      await route.fulfill({
+        status: real.status(),
+        json: {
+          ...base,
+          merchantName: '星河极速数字权益全天候多客服旗舰演示总店',
+        },
+      })
+    })
+    await merchantPage.route('**/api/merchant-support/customer-service/summary', async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: {
+          merchantId: 1,
+          servicePeriod: {
+            periodGroupId: 1,
+            logicalStatus: 'active',
+            hasEffectiveActiveService: true,
+            planType: 'pro',
+            endsAt: null,
+            remainingReplies: 1280,
+          },
+          publishedKnowledge: {
+            knowledgeVersionId: 7,
+            versionNo: 7,
+            faqCount: 42,
+            serviceHoursText: '工作日 09:00-23:30 / 周末 10:00-22:00 人工优先接待',
+            publishedAt: nowIso,
+          },
+          switches: {
+            preSalesEnabled: true,
+            aiPaused: false,
+            preSalesAiEnabled: true,
+            afterSalesAiEnabled: true,
+            aiGraceDelaySec: 30,
+          },
+        },
+      })
+    })
+    await merchantPage.route('**/api/merchant-support/presence/heartbeat', async (route) => {
+      const real = await route.fetch()
+      const base = (await real.json()) as Record<string, unknown>
+      const tenureKey = typeof base.dutyTenureKey === 'string' ? base.dutyTenureKey : observedTenureKey
+      const realSelfUserId =
+        typeof (base.shopPresence as { self?: { userId?: unknown } } | null | undefined)?.self?.userId === 'number'
+          ? ((base.shopPresence as { self: { userId: number } }).self.userId)
+          : observedSelfUserId
+      observedSelfUserId = realSelfUserId
+      await route.fulfill({
+        status: 200,
+        json: {
+          ...base,
+          ok: true,
+          presenceMode: 'redis',
+          activeLeaseCount: 2,
+          shopPresence: makeFullShopPresence(tenureKey, realSelfUserId),
+        },
+      })
+    })
+    await merchantPage.route('**/api/merchant-support/presence', async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: makeFullShopPresence(observedTenureKey, observedSelfUserId),
+      })
+    })
     await merchantPage.route('**/api/merchant-support/unread-summary', async (route) => {
       const real = await route.fetch()
       const base = (await real.json()) as Record<string, unknown>
@@ -128,13 +258,28 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
         status: real.status(),
         json: {
           ...base,
+          preSalesUnread: 4,
+          afterSalesUnread: 3,
+          totalUnread: 7,
           preSalesWaitingHuman: 2,
           totalWaitingHuman: Math.max(2, Number(base.afterSalesWaitingHuman ?? 0) + 2),
         },
       })
     })
-    await merchantPage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+
+    // Reload open ticket workbench so ALL 4 top strips mount fresh with the 11-member full-roster data
+    await merchantPage.reload()
+    await expect(sheet).toBeVisible()
+    await expect(merchantPage.getByTestId('merchant-cs-duty-bar')).toBeVisible()
+    await expect(merchantPage.getByTestId('merchant-cs-team-presence-strip')).toBeVisible()
+    await expect(merchantPage.getByTestId('merchant-cs-presence-summary')).toContainText('已连线 11/11 人')
+    await expect(merchantPage.getByTestId('merchant-presence-member-2010')).toBeAttached()
+    await expect(merchantPage.getByTestId('merchant-cs-status-strip')).toBeVisible()
+    await expect(merchantPage.getByTestId('merchant-cs-status-strip')).toContainText('工作日 09:00-23:30')
     await expect(merchantPage.getByTestId('merchant-cross-channel-jump')).toBeVisible()
+
+    // Populate composer draft so 回复买家 is genuinely ENABLED (not disabled due to empty textarea)
+    await sheet.getByLabel('回复内容').fill('满员团队七视口真实可点验证草稿')
 
     async function assertHittableInViewport(
       page: Page,
@@ -142,6 +287,7 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
       label: string,
     ) {
       await expect(locator, `${label}: visible`).toBeVisible()
+      await expect(locator, `${label}: enabled`).toBeEnabled()
       const hit = await locator.evaluate((el) => {
         const rect = el.getBoundingClientRect()
         const cx = rect.left + rect.width / 2
@@ -151,11 +297,12 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
           inViewport: rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight + 1 && rect.left >= 0 && rect.right <= window.innerWidth + 1,
           rectBottom: Math.round(rect.bottom),
           vh: window.innerHeight,
-          hittable: Boolean(topEl && (topEl === el || el.contains(topEl) || topEl.contains(el))),
+          // F8 / T3: strictly require hitting the button itself or its descendant (NEVER an obscuring ancestor!)
+          hittable: Boolean(topEl && (topEl === el || el.contains(topEl))),
         }
       })
       expect(hit.inViewport, `${label}: inside viewport (bottom=${hit.rectBottom}, vh=${hit.vh})`).toBe(true)
-      expect(hit.hittable, `${label}: elementFromPoint hit`).toBe(true)
+      expect(hit.hittable, `${label}: strict elementFromPoint hit`).toBe(true)
     }
 
     for (const vp of SEVEN_VIEWPORTS) {
@@ -165,7 +312,7 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
         vp.expectedCols,
       )
       await assertZeroHorizontalOverflow(merchantPage, `merchant-support-open-${vp.name}`)
-      // P1-06: cross-channel waiting-human alert & jump button MUST be hittable on EVERY viewport (including mobile <1024px)
+      // P1-06: cross-channel waiting-human alert & jump button MUST be enabled & strictly hittable on EVERY viewport
       await assertHittableInViewport(
         merchantPage,
         merchantPage.getByTestId('merchant-cross-channel-jump'),
@@ -179,8 +326,10 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
       if (vp.expectedCols === '1') {
         await expect(merchantPage.getByTestId('merchant-workbench-back')).toBeVisible()
       } else {
-        // P1-05: on 1024x768, 1280x800, 1440x900 with ALL top strips + cross-channel alert active,
-        // reply button AND resolve button MUST stay unclipped and hittable inside viewport!
+        // F6 + T3: on 1024x768, 1280x800, 1440x900 with FULL 11-member team + ALL top strips + cross-channel alert
+        // at initial scrollTop=0, BOTH enabled reply button AND enabled resolve button MUST fit unclipped inside viewport!
+        const pageScrollTop = await merchantPage.getByTestId('merchant-support-page').evaluate((el) => el.scrollTop)
+        expect(pageScrollTop, `initial scrollTop=0 on ${vp.name}`).toBe(0)
         await assertHittableInViewport(
           merchantPage,
           sheet.getByRole('button', { name: '回复买家' }),
@@ -204,6 +353,7 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
       await expect(sheet.getByLabel('回复内容')).toBeVisible()
     }
 
+    await merchantPage.unrouteAll({ behavior: 'ignoreErrors' })
     await buyerCtx.close()
     await merchantCtx.close()
   })
@@ -308,6 +458,7 @@ test.describe('Support workbench entry, 7-viewport full-screen layout, auto-rout
       page.getByRole('tablist', { name: '售前咨询筛选' }).getByRole('tab', { name: /待人工/ }),
     ).toHaveAttribute('aria-selected', 'true')
 
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
     await ctx.close()
   })
 })

@@ -14,6 +14,7 @@ import {
   RECEPTION_STATUS_TONE,
   STATUS_TONE,
 } from './supportLabels'
+import { CS_DUTY_STATUS_TONES } from '../merchant/merchantCsAccess'
 
 type Rgba = readonly [number, number, number, number]
 type ThemeVars = Record<string, string>
@@ -224,8 +225,11 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
       'src/components/merchant/MerchantCsDutyBar.tsx',
       'src/components/merchant/MerchantCsTeamPresenceStrip.tsx',
       'src/components/merchant/MerchantCsReceptionBar.tsx',
+      'src/components/merchant/MerchantCsSharedReadControl.tsx',
+      'src/components/merchant/merchantCsAccess.ts',
       'src/components/support/ReplyComposer.tsx',
       'src/components/support/SupportEntryLinks.tsx',
+      'src/components/ui/CountBadge.tsx',
     ]
     for (const relPath of guardedWorkbenchFiles) {
       const src = fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8')
@@ -241,7 +245,22 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
       expect(src, `${relPath} must not use low-contrast text-[var(--color-danger)]`).not.toMatch(
         /text-\[var\(--color-danger\)\]/,
       )
+      expect(src, `${relPath} must not use low-contrast bg-[var(--color-danger)]`).not.toMatch(
+        /bg-\[var\(--color-danger\)\]/,
+      )
     }
+
+    const tailwindLayersCss = fs.readFileSync(
+      path.join(ROOT_DIR, 'src/styles/00-tailwind-layers.css'),
+      'utf8',
+    )
+    const placeholderMatch = tailwindLayersCss.match(/\.input::placeholder\s*\{([^}]*)\}/)
+    expect(placeholderMatch?.[1], '.input::placeholder must use --color-chat-muted for 4-theme WCAG AA').toContain(
+      'var(--color-chat-muted)',
+    )
+    const countBadgeSource = fs.readFileSync(path.join(ROOT_DIR, 'src/components/ui/CountBadge.tsx'), 'utf8')
+    expect(countBadgeSource).toContain('bg-[var(--color-danger-badge-bg)]')
+    expect(countBadgeSource).toContain('text-[var(--color-danger-badge-text)]')
 
     const extraPairs: Array<{ label: string; fg: string; bg: string }> = [
       { label: 'chat primary button resting (send / switch product)', fg: 'var(--color-chat-mine-text)', bg: 'var(--color-chat-mine-bg)' },
@@ -277,12 +296,17 @@ describe('Customer support chat 4-theme WCAG AA contrast guard', () => {
       { label: 'merchant workbench SLA overdue on background', fg: 'var(--color-danger-text)', bg: 'var(--color-background)' },
       { label: 'merchant workbench resolve tonal button resting', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))' },
       { label: 'merchant workbench resolve tonal button hover', fg: 'var(--color-chat-action)', bg: 'color-mix(in_srgb,var(--color-primary)_16%,var(--color-surface))' },
+      // F7: CountBadge, .input::placeholder, and CS_DUTY_STATUS_TONES (including offline) across all 4 themes
+      { label: 'shared entry CountBadge numeric pill', fg: 'var(--color-danger-badge-text)', bg: 'var(--color-danger-badge-bg)' },
+      { label: 'input placeholder on surface', fg: 'var(--color-chat-muted)', bg: 'var(--color-surface)' },
+      { label: 'input placeholder on background', fg: 'var(--color-chat-muted)', bg: 'var(--color-background)' },
     ]
 
     for (const [groupName, map] of [
       ['STATUS_TONE', STATUS_TONE],
       ['RECEPTION_STATUS_TONE', RECEPTION_STATUS_TONE],
       ['PRE_SALES_STATUS_TONE', PRE_SALES_STATUS_TONE],
+      ['CS_DUTY_STATUS_TONES', CS_DUTY_STATUS_TONES],
     ] as const) {
       for (const [key, cls] of Object.entries(map)) {
         const { bgExpr, textExpr } = extractTokenClassPair(cls)

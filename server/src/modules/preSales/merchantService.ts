@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import { loadPreSalesMerchantListSummariesBatch } from '../../lib/conversationListSummaries.js'
+import { loadPreSalesMerchantListPageAtomic } from '../../lib/conversationListSummaries.js'
 import {
   countPreSalesUnreadByConversationIds,
   getPublicReceiptMessageId,
@@ -84,40 +84,6 @@ function memberPreSalesWhere(
   }
 }
 
-function preSalesDiscoverableWhere(
-  member: Pick<MerchantMember, 'merchantId' | 'userId' | 'memberRole' | 'staffId'>,
-  sharedReadEnabled: boolean,
-  logicallyClosedGroupIds: readonly number[],
-): Prisma.PreSalesConversationWhereInput {
-  const base = memberPreSalesWhere(member)
-  if (member.memberRole === 'owner' || sharedReadEnabled) {
-    return base
-  }
-  const staffBranches: Prisma.PreSalesConversationWhereInput[] = [
-    { receptionStatus: 'human_active', claimedByUserId: member.userId },
-    {
-      status: { in: ['open', 'grace'] },
-      ...(logicallyClosedGroupIds.length > 0
-        ? { servicePeriodGroupId: { notIn: [...logicallyClosedGroupIds] } }
-        : {}),
-      OR: [{ receptionStatus: { not: 'human_active' } }, { claimedByUserId: null }],
-    },
-  ]
-  if (member.staffId !== null) {
-    staffBranches.push({
-      OR: [
-        { status: 'closed' },
-        ...(logicallyClosedGroupIds.length > 0
-          ? [{ servicePeriodGroupId: { in: [...logicallyClosedGroupIds] } }]
-          : []),
-      ],
-      lastHandledByUserId: member.userId,
-      lastHandledStaffId: member.staffId,
-    })
-  }
-  return { AND: [base, { OR: staffBranches }] }
-}
-
 export async function listMerchantPreSales(
   member: MerchantMember,
   query: z.infer<typeof merchantListQuerySchema>,
@@ -147,98 +113,69 @@ export async function listMerchantPreSales(
       .filter(([, state]) => state.logicalStatus === 'closed')
       .map(([groupId]) => groupId)
 
-    const notLogicallyClosedWhere: Prisma.PreSalesConversationWhereInput = logicallyClosedGroupIds.length > 0
-      ? { servicePeriodGroupId: { notIn: logicallyClosedGroupIds } }
-      : {}
-    const logicallyClosedWhere: Prisma.PreSalesConversationWhereInput = logicallyClosedGroupIds.length > 0
-      ? { OR: [{ status: 'closed' }, { servicePeriodGroupId: { in: logicallyClosedGroupIds } }] }
-      : { status: 'closed' }
+    // F4 + P0-04: single-statement MVCC atomic snapshot for discoverability, view filter,
+    // exact cross-page total, pagination, live auth + claim/timestamps, and LATERAL preview.
+    const atomicPage = await loadPreSalesMerchantListPageAtomic(tx, {
+      actor,
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicallyClosedGroupIds,
+      view: query.view,
+      page,
+      pageSize,
+    })
 
-    const viewWhere: Record<typeof query.view, Prisma.PreSalesConversationWhereInput> = {
-      active: { status: { in: ['open', 'grace'] }, ...notLogicallyClosedWhere },
-      waiting_human: { status: { in: ['open', 'grace'] }, ...notLogicallyClosedWhere, receptionStatus: 'waiting_human' },
-      mine: { status: { in: ['open', 'grace'] }, ...notLogicallyClosedWhere, receptionStatus: 'human_active', claimedByUserId: actor.userId },
-      closed: logicallyClosedWhere,
-      all: {},
-    }
-    const where: Prisma.PreSalesConversationWhereInput = {
-      AND: [
-        preSalesDiscoverableWhere(actor, csConfig.staffSharedReadEnabled, logicallyClosedGroupIds),
-        viewWhere[query.view],
-      ],
-    }
-
-    const [rows, total] = await Promise.all([
-      tx.preSalesConversation.findMany({
-        where,
-        include: PRE_SALES_CONVERSATION_INCLUDE,
-        orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }),
-      tx.preSalesConversation.count({ where }),
-    ])
-
-    const rowIds = rows.map((r) => r.id)
-    const [unreadMap, summaryMap] = await Promise.all([
-      countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', rowIds),
-      loadPreSalesMerchantListSummariesBatch(tx, {
-        conversationIds: rowIds,
-        actor,
-        sharedReadEnabled: csConfig.staffSharedReadEnabled,
-        logicallyClosedGroupIds,
-      }),
-    ])
+    const rowIds = atomicPage.rows.map((row) => row.id)
+    const [hydratedRows, unreadMap] = rowIds.length > 0
+      ? await Promise.all([
+          tx.preSalesConversation.findMany({
+            where: { id: { in: rowIds } },
+            include: PRE_SALES_CONVERSATION_INCLUDE,
+          }),
+          countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', rowIds),
+        ])
+      : [[], new Map<number, number>()]
+    const hydratedById = new Map(hydratedRows.map((row) => [row.id, row]))
 
     const serializedItems: ReturnType<typeof serializeMerchantListItem>[] = []
-    let droppedUndiscoverable = 0
-    for (const conv of rows) {
-      const logical = allLogicalStates.get(conv.servicePeriodGroupId)
+    for (const entry of atomicPage.rows) {
+      const hydrated = hydratedById.get(entry.id)
+      if (!hydrated) continue
+      const logical = allLogicalStates.get(hydrated.servicePeriodGroupId)
       const logicalClosed = !logical || logical.logicalStatus === 'closed'
-      const initialAccess = evaluatePreSalesAccess(actor, conv, {
-        sharedReadEnabled: csConfig.staffSharedReadEnabled,
-        logicalClosed,
-      })
-      const summary = summaryMap.get(conv.id)
-      const liveAuth = summary?.liveAuth
-      if (!liveAuth) {
-        droppedUndiscoverable += 1
-        continue
-      }
+      const { liveAuth } = entry
       const liveConv: PreSalesConversationRow = {
-        ...conv,
+        ...hydrated,
         status: liveAuth.status,
         receptionStatus: liveAuth.receptionStatus,
         claimedByUserId: liveAuth.claimedByUserId,
-        claimedBy: liveAuth.claimedByUserId === conv.claimedByUserId ? conv.claimedBy : null,
+        claimedBy: liveAuth.claimedByUserId !== null
+          ? { id: liveAuth.claimedByUserId, nickname: liveAuth.claimedByNickname }
+          : null,
+        claimedAt: liveAuth.claimedAt,
+        claimExpiresAt: liveAuth.claimExpiresAt,
         lastHandledByUserId: liveAuth.lastHandledByUserId,
         lastHandledStaffId: liveAuth.lastHandledStaffId,
         claimEpoch: liveAuth.claimEpoch,
+        closedAt: liveAuth.closedAt,
+        graceCloseAt: liveAuth.graceCloseAt,
+        lastActivityAt: liveAuth.lastActivityAt,
       }
-      // P0-04: evaluate viewerAccess strictly from the same MVCC snapshot as the LATERAL preview.
       const liveAccess = evaluatePreSalesAccess(actor, liveConv, {
         sharedReadEnabled: csConfig.staffSharedReadEnabled,
         logicalClosed,
       })
-      if (!liveAccess.canDiscover) {
-        droppedUndiscoverable += 1
-        continue
-      }
-      const effectiveViewerAccess =
-        !initialAccess.viewerAccess.canReadFullText && liveAccess.viewerAccess.canReadFullText
-          ? initialAccess.viewerAccess
-          : liveAccess.viewerAccess
+      if (!liveAccess.canDiscover) continue
       const lastMessage =
-        effectiveViewerAccess.canReadFullText && summary.authorized
-          ? summary.lastMessage
+        liveAccess.viewerAccess.canReadFullText && entry.authorized
+          ? entry.lastMessage
           : null
       serializedItems.push(
         serializeMerchantListItem(
           liveConv,
           logical,
           csConfig.serviceHoursText,
-          unreadMap.get(conv.id) ?? 0,
-          effectiveViewerAccess,
+          unreadMap.get(entry.id) ?? 0,
+          liveAccess.viewerAccess,
           lastMessage,
         ),
       )
@@ -246,7 +183,7 @@ export async function listMerchantPreSales(
 
     return {
       items: serializedItems,
-      total: Math.max(serializedItems.length, total - droppedUndiscoverable),
+      total: atomicPage.total,
       page,
       pageSize,
     }

@@ -106,7 +106,7 @@ export default function MerchantCsTeamPresenceStrip({
 
   return (
     <div
-      className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs flex flex-col gap-1.5"
+      className="min-w-0 overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs flex flex-col gap-1"
       data-testid="merchant-cs-team-presence-strip"
       data-presence-mode={shopPresence?.presenceMode ?? 'unavailable'}
     >
@@ -186,7 +186,7 @@ export default function MerchantCsTeamPresenceStrip({
 
       {shopPresence && shopPresence.members.length > 0 && (
         <div
-          className="flex flex-wrap items-center gap-1"
+          className="flex items-center gap-1 overflow-x-auto whitespace-nowrap pb-0.5 min-w-0 max-w-full"
           data-testid="merchant-cs-team-presence-members"
         >
           {shopPresence.members.map((member) => {
@@ -195,7 +195,7 @@ export default function MerchantCsTeamPresenceStrip({
               <span
                 key={member.userId}
                 data-testid={`merchant-presence-member-${member.userId}`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2 py-0.5 text-[11px] text-[var(--color-text)]"
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2 py-0.5 text-[11px] text-[var(--color-text)]"
               >
                 <span className="font-medium truncate max-w-[140px]">
                   {displayName}

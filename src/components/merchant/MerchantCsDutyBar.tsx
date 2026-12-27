@@ -77,7 +77,7 @@ export default function MerchantCsDutyBar({
   return (
     <>
       <div
-        className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+        className="min-w-0 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 text-xs"
         data-testid="merchant-cs-duty-bar"
       >
         <div className="flex flex-wrap items-center gap-1.5">

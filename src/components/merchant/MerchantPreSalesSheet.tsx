@@ -68,6 +68,7 @@ import {
 import { MerchantCsReceptionBar, StrictModeClaimRequiredCard } from './MerchantCsReceptionBar'
 import type {
   CrossChannelWaitingAlertInfo,
+  MerchantProjectionAuthGuard,
   MerchantRowWatermark,
   MerchantThreadRevocationReason,
   MerchantThreadScopeSnapshot,
@@ -209,11 +210,13 @@ export interface MerchantPreSalesSheetProps {
   isWideWorkbench?: boolean
   crossChannelWaitingAlert?: CrossChannelWaitingAlertInfo | null
   allocateSyncSeq?: () => number
+  getTargetRevocationGen?: (conversationNo: string) => number
   observedRowWatermark?: MerchantRowWatermark | null
   onThreadProjection?: (
     conversationNo: string,
     scope: MerchantThreadScopeSnapshot,
     update: ThreadPreviewProjectionUpdate<PreSalesLastMessagePreview>,
+    authGuard?: MerchantProjectionAuthGuard,
   ) => void
   onTargetThreadRevoked?: (
     conversationNo: string,
@@ -243,6 +246,7 @@ export default function MerchantPreSalesSheet({
   isWideWorkbench = false,
   crossChannelWaitingAlert = null,
   allocateSyncSeq = defaultAllocateSyncSeq,
+  getTargetRevocationGen,
   observedRowWatermark = null,
   onThreadProjection,
   onTargetThreadRevoked,
@@ -257,6 +261,8 @@ export default function MerchantPreSalesSheet({
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const allocateSyncSeqRef = useRef(allocateSyncSeq)
   allocateSyncSeqRef.current = allocateSyncSeq
+  const getTargetRevocationGenRef = useRef(getTargetRevocationGen)
+  getTargetRevocationGenRef.current = getTargetRevocationGen
   const onThreadProjectionRef = useRef(onThreadProjection)
   onThreadProjectionRef.current = onThreadProjection
   const onTargetThreadRevokedRef = useRef(onTargetThreadRevoked)
@@ -315,6 +321,8 @@ export default function MerchantPreSalesSheet({
   const lastReceiptConfigSeqRef = useRef(0)
   /** Commit seq of the latest authorizing mutation (e.g. claim/takeover); ordinary GETs NEVER update this (P0-02). */
   const lastAuthorizingMutationCommitSeqRef = useRef(0)
+  const lastFgStartSeqRef = useRef(0)
+  const lastConsumedDowngradeKeyRef = useRef<string | null>(null)
   const lastHandledRowSignatureRef = useRef<string | null>(null)
   const openGenRef = useRef(0)
   const accessEpochRef = useRef(0)
@@ -382,6 +390,8 @@ export default function MerchantPreSalesSheet({
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
+    lastFgStartSeqRef.current = 0
+    lastConsumedDowngradeKeyRef.current = null
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
     detailRef.current = null
@@ -464,6 +474,7 @@ export default function MerchantPreSalesSheet({
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
+    lastFgStartSeqRef.current = 0
     lastHandledRowSignatureRef.current = null
     lastReadSentRef.current = 0
     latestDetailSnapshotRef.current = null
@@ -576,6 +587,7 @@ export default function MerchantPreSalesSheet({
       syncStartSeq: number
       incremental?: boolean
       isMutation?: boolean
+      authGuard?: MerchantProjectionAuthGuard
     },
   ): PreSalesMerchantDetail => {
     const headerSupersededByOrder = opts.seq < lastCommittedFetchSeqRef.current
@@ -693,7 +705,7 @@ export default function MerchantPreSalesSheet({
             },
           }
         : {}),
-    })
+    }, opts.authGuard)
 
     return syncResult.merged
   }, [])
@@ -897,6 +909,7 @@ export default function MerchantPreSalesSheet({
     const reqAccessGen = accessGenRef.current
     const reqBulkAuthGen = liveBulkAuthGenRef.current
     const reqStrictConfirmGen = liveStrictConfirmGenRef.current
+    const reqTargetRevocationGen = getTargetRevocationGenRef.current?.(targetNo) ?? 0
     const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
       sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
       merchantId: self.merchantId,
@@ -923,6 +936,9 @@ export default function MerchantPreSalesSheet({
 
     const seq = ++fetchSeqRef.current
     const syncStartSeq = allocateSyncSeqRef.current()
+    if (!background) {
+      lastFgStartSeqRef.current = syncStartSeq
+    }
 
     const stillCurrent = () =>
       mountedRef.current
@@ -983,6 +999,11 @@ export default function MerchantPreSalesSheet({
         strictPolicyConfirmGen: reqStrictConfirmGen,
         syncStartSeq,
         incremental: currentMaxId > 0,
+        authGuard: {
+          bulkAuthGen: reqBulkAuthGen,
+          targetRevocationGen: reqTargetRevocationGen,
+          strictPolicyConfirmGen: reqStrictConfirmGen,
+        },
       })
       setErrorState(null)
       reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqScopeSnapshot, reqOpenGen, reqAccessGen, reqBulkAuthGen)
@@ -1042,6 +1063,8 @@ export default function MerchantPreSalesSheet({
     lastCommittedFetchSeqRef.current = 0
     lastReceiptConfigSeqRef.current = 0
     lastAuthorizingMutationCommitSeqRef.current = 0
+    lastFgStartSeqRef.current = 0
+    lastConsumedDowngradeKeyRef.current = null
     lastHandledRowSignatureRef.current = null
     latestDetailSnapshotRef.current = null
     detailRef.current = null
@@ -1080,21 +1103,34 @@ export default function MerchantPreSalesSheet({
     onPoll: handleSyncBg,
   })
 
-  // List -> detail immediate sync trigger & access downgrade purge (P0-02).
+  // List -> detail immediate sync trigger & access downgrade purge (P0-02 + F3).
   const hasLoadedDetail = Boolean(detail && detail.conversationNo === conversationNo)
   useEffect(() => {
-    if (!observedRowWatermark || !conversationNo || !hasLoadedDetail) return
+    if (!observedRowWatermark || !conversationNo) return
     if (observedRowWatermark.targetNo !== conversationNo) return
-    const current = detailRef.current
-    if (!current || current.conversationNo !== conversationNo) return
 
     if (!observedRowWatermark.canReadFullText) {
-      if (lastAuthorizingMutationCommitSeqRef.current <= observedRowWatermark.snapshotStartSeq) {
+      const downgradeKey = `${observedRowWatermark.targetNo}:${observedRowWatermark.snapshotStartSeq}`
+      if (lastConsumedDowngradeKeyRef.current === downgradeKey) return
+      if (lastAuthorizingMutationCommitSeqRef.current > observedRowWatermark.snapshotStartSeq) {
+        lastConsumedDowngradeKeyRef.current = downgradeKey
+        return
+      }
+      const currentLoaded = Boolean(detailRef.current && detailRef.current.conversationNo === conversationNo)
+      const fgPredatesDowngrade =
+        lastFgStartSeqRef.current > 0 && lastFgStartSeqRef.current <= observedRowWatermark.snapshotStartSeq
+      lastConsumedDowngradeKeyRef.current = downgradeKey
+      if (currentLoaded || fgPredatesDowngrade) {
         purgeConversationSheetCache()
+        onChangedRef.current()
         void loadDetail({ background: false })
       }
       return
     }
+
+    if (!hasLoadedDetail) return
+    const current = detailRef.current
+    if (!current || current.conversationNo !== conversationNo) return
 
     const rowMsgId = observedRowWatermark.lastMessageId ?? 0
     const curMaxId = maxMessageIdOf(current.messages)
@@ -1129,6 +1165,7 @@ export default function MerchantPreSalesSheet({
     seq: number,
     syncStartSeq: number,
     reqStrictConfirmGen: number,
+    reqTargetRevocationGen: number,
   ): boolean => {
     if (isRedactedPreSalesActionResponse(updated)) {
       // P0-03: never pass redacted_after_action through mergeMerchantPreSalesDetail / mergeMessagesById.
@@ -1162,6 +1199,11 @@ export default function MerchantPreSalesSheet({
       strictPolicyConfirmGen: reqStrictConfirmGen,
       syncStartSeq,
       isMutation: true,
+      authGuard: {
+        bulkAuthGen: reqBulkAuthGen,
+        targetRevocationGen: reqTargetRevocationGen,
+        strictPolicyConfirmGen: reqStrictConfirmGen,
+      },
     })
     setErrorState(null)
     reportReadIfVisible(targetNo, maxMessageIdOf(merged.messages), reqScopeSnapshot, reqOpenGen, reqAccessGen, reqBulkAuthGen)
@@ -1181,6 +1223,7 @@ export default function MerchantPreSalesSheet({
     const reqAccessGen = accessGenRef.current
     const reqBulkAuthGen = liveBulkAuthGenRef.current
     const reqStrictConfirmGen = liveStrictConfirmGenRef.current
+    const reqTargetRevocationGen = getTargetRevocationGenRef.current?.(targetNo) ?? 0
     const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
       sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
       merchantId: self.merchantId,
@@ -1211,6 +1254,7 @@ export default function MerchantPreSalesSheet({
           seq,
           syncStartSeq,
           reqStrictConfirmGen,
+          reqTargetRevocationGen,
         )
       } else if (isRedactedPreSalesActionResponse(updated) && sameShopScope()) {
         // P0-02: even if the agent already switched to conversation B or closed the pane, scrub revoked A's
@@ -1299,6 +1343,7 @@ export default function MerchantPreSalesSheet({
     const reqAccessGen = accessGenRef.current
     const reqBulkAuthGen = liveBulkAuthGenRef.current
     const reqStrictConfirmGen = liveStrictConfirmGenRef.current
+    const reqTargetRevocationGen = getTargetRevocationGenRef.current?.(targetNo) ?? 0
     const reqScopeSnapshot: MerchantThreadScopeSnapshot = {
       sessionKey: getAuthSessionScopeKey(useAuthStore.getState()),
       merchantId: self.merchantId,
@@ -1356,6 +1401,10 @@ export default function MerchantPreSalesSheet({
           activityAt: nowIso,
           seq: syncStartSeq,
         },
+      }, {
+        bulkAuthGen: reqBulkAuthGen,
+        targetRevocationGen: reqTargetRevocationGen,
+        strictPolicyConfirmGen: reqStrictConfirmGen,
       })
     }
     scrollThreadToBottom()
@@ -1378,6 +1427,7 @@ export default function MerchantPreSalesSheet({
           seq,
           syncStartSeq,
           reqStrictConfirmGen,
+          reqTargetRevocationGen,
         )
         if (keptOpen) {
           setBody('')
@@ -1390,6 +1440,13 @@ export default function MerchantPreSalesSheet({
             reason: 'redacted_after_action',
             closeIfActive: false,
           })
+        } else if (
+          selfRef.current.memberRole !== 'owner'
+          && !selfRef.current.sharedReadEnabled
+          && reqStrictConfirmGen !== liveStrictConfirmGenRef.current
+          && updated.viewerAccess?.mode === 'shared_readonly'
+        ) {
+          onThreadProjectionRef.current?.(targetNo, reqScopeSnapshot, { clearOptimisticClientId: clientId })
         } else {
           // P1-02: post-switch 2xx MUST clear this send's optimistic preview (and project the confirmed
           // message if readable) so newer server messages on A are never masked by stale optimistic text.
@@ -1418,6 +1475,10 @@ export default function MerchantPreSalesSheet({
               graceCloseAt: updated.graceCloseAt,
               canReadFullText: canProjectText,
             },
+          }, {
+            bulkAuthGen: reqBulkAuthGen,
+            targetRevocationGen: reqTargetRevocationGen,
+            strictPolicyConfirmGen: reqStrictConfirmGen,
           })
         }
       }
@@ -1724,7 +1785,7 @@ export default function MerchantPreSalesSheet({
                 onScroll={handleThreadScroll}
                 className={
                   isDesktopWorkbench
-                    ? 'flex-1 basis-0 min-h-[84px] overflow-y-auto overscroll-contain bg-[var(--color-background)] p-3 sm:p-3.5'
+                    ? 'flex-1 basis-0 min-h-[64px] overflow-y-auto overscroll-contain bg-[var(--color-background)] p-3 sm:p-3.5'
                     : 'max-h-[min(52dvh,420px)] overflow-y-auto bg-[var(--color-background)] p-3.5'
                 }
                 data-testid="merchant-presales-message-list"

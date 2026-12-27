@@ -26,3 +26,9 @@ export interface CrossChannelWaitingAlertInfo {
   count: number
   onJump: () => void
 }
+
+export interface MerchantProjectionAuthGuard {
+  bulkAuthGen?: number
+  targetRevocationGen?: number
+  strictPolicyConfirmGen?: number
+}
