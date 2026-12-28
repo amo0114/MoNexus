@@ -2512,6 +2512,40 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'Model gpt-4o not found',
         },
       },
+      {
+        name: '400 quoted parameter name (`For this model "max_tokens" is not supported.`) without param classifies as invalid_parameters (R10 P1-02)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            message: 'For this model "max_tokens" is not supported.',
+          },
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'For this model "max_tokens" is not supported.',
+        },
+      },
+      {
+        name: '422 quoted parameter name (`For this model \'response_format\' is not supported.`) without param classifies as invalid_parameters (R10 P1-02)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            message: "For this model 'response_format' is not supported.",
+          },
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: "For this model 'response_format' is not supported.",
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2592,6 +2626,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['invalid_parameters', 'parameters', 422, 'invalid_request_error'],
       ['model_unavailable', 'model', 400, 'invalid_request_error'],
       ['model_unavailable', 'model', 422, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 400, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 422, 'invalid_request_error'],
     ])
   })
 })

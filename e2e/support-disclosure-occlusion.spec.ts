@@ -328,8 +328,9 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(12)
       expect(submittedVersions[11]).toBeNull()
 
-      // 12. R7/R8/R9 P1-01: one-sided mixed-unit inset, calc() inset, off-element circle/ellipse, and path() with/without pointer-events:none
-      const r8r9Clips: Array<[string, string, string, string | null, number]> = [
+      // 12. R7/R8/R9/R10 P1-01: one-sided mixed-unit inset, calc() inset, off-element & bounding-box-overlapping
+      // circle/ellipse/polygon/path clips with and without pointer-events:none, plus pointer-events:none control
+      const r8r10Clips: Array<[string, string, string, string | null, number]> = [
         ['inset(0 100% 0 0)', '', '单侧inset裁切回复', null, 13],
         ['inset(0 calc(100% + 1px) 0 0)', '', 'calc-inset裁切回复', null, 14],
         ['circle(1px at -20px -20px)', '', '圆形离盒裁切回复', null, 15],
@@ -337,9 +338,13 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['path("M -50 -50 h 4 v 4 h -4 Z")', '', 'path离盒裁切回复', null, 17],
         ['path("M -50 -50 h 4 v 4 h -4 Z")', 'none', 'path离盒加穿透回复', null, 18],
         ['circle(1px at -20px -20px)', 'none', '圆形离盒加穿透回复', null, 19],
-        ['', 'none', '仅穿透无裁切对照回复', '1.2', 20],
+        ['circle(140px at -100px -100px)', '', '大圆角外裁切回复', null, 20],
+        ['circle(140px at -100px -100px)', 'none', '大圆角外加穿透回复', null, 21],
+        ['polygon(-100% -100%, 80% -100%, -100% 80%)', '', '三角形离盒裁切回复', null, 22],
+        ['polygon(-100% -100%, 80% -100%, -100% 80%)', 'none', '三角形离盒加穿透回复', null, 23],
+        ['', 'none', '仅穿透无裁切对照回复', '1.2', 24],
       ]
-      for (const [clipExpr, pointerEvents, label, expectedVersion, expectedLen] of r8r9Clips) {
+      for (const [clipExpr, pointerEvents, label, expectedVersion, expectedLen] of r8r10Clips) {
         await page.evaluate(
           ({ expr, pe }) => {
             const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
@@ -374,8 +379,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(21)
-      expect(submittedVersions[20]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(25)
+      expect(submittedVersions[24]).toBe('1.2')
     } finally {
       await context.close()
     }

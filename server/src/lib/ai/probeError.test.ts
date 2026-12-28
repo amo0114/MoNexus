@@ -722,6 +722,48 @@ describe('classifyProbeError', () => {
       }
     }
 
+    // R10 P1-02: quoted parameter names (double/single/backtick) across 400 & 422 without `param`
+    // MUST stay `invalid_parameters` (18-case matrix) while quoted model IDs stay `model_unavailable`.
+    for (const status of [400, 422] as const) {
+      for (const paramName of ['max_tokens', 'temperature', 'response_format'] as const) {
+        for (const quote of ['"', "'", '`'] as const) {
+          const parsed = extractUpstreamErrorFromBody(
+            JSON.stringify({
+              error: {
+                type: 'invalid_request_error',
+                message: `For this model ${quote}${paramName}${quote} is not supported.`,
+              },
+            }),
+          )
+          expect(
+            classifyProbeError(new LlmError('bad_request', status, undefined, parsed)),
+            `quoted ${quote}${paramName}${quote}@${status}`,
+          ).toMatchObject({
+            code: 'invalid_parameters',
+            category: 'parameters',
+            httpStatus: status,
+          })
+        }
+      }
+      // Quoted genuine model ID remains `model_unavailable`
+      const quotedModel = extractUpstreamErrorFromBody(
+        JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            message: 'Model "gpt-4o-unavailable" is not supported.',
+          },
+        }),
+      )
+      expect(
+        classifyProbeError(new LlmError('bad_request', status, undefined, quotedModel)),
+        `quoted model@${status}`,
+      ).toMatchObject({
+        code: 'model_unavailable',
+        category: 'model',
+        httpStatus: status,
+      })
+    }
+
     // Even without a comma or `param`, `"For this model max_tokens is not supported"` stays `invalid_parameters`
     const noCommaParam = extractUpstreamErrorFromBody(
       JSON.stringify({

@@ -546,10 +546,16 @@ function resolveShapeRadiusPx(
   return resolveClipLengthPx(rawToken, refLen, style)
 }
 
+type DisclosureClipPathResult =
+  | { rect: VisibleRect2D; exact: boolean }
+  | 'collapsed'
+  | 'unverified'
+  | null
+
 function getDisclosureClipPathRect(
   node: HTMLElement,
   style: CSSStyleDeclaration,
-): VisibleRect2D | 'collapsed' | 'unverified' | null {
+): DisclosureClipPathResult {
   const rawClipPath = (
     style.clipPath
     || (style as unknown as { webkitClipPath?: string }).webkitClipPath
@@ -562,9 +568,10 @@ function getDisclosureClipPathRect(
   const hasBox = rect.width > 0 && rect.height > 0
 
   if (rawClipPath && rawClipPath !== 'none') {
-    // 1. `inset(top right bottom left [round ...])` — balanced-paren args support nested `calc(...)` and mixed units (R7/R8 P1-01).
+    // 1. `inset(top right bottom left [round ...])` — balanced-paren args support nested `calc(...)` and mixed units (R7/R8/R10 P1-01).
     const insetArgs = extractCssFunctionArgs(rawClipPath, 'inset')
     if (insetArgs !== null) {
+      const hasRound = /\s+round\b/.test(insetArgs)
       const beforeRound = insetArgs.split(/\s+round\b/)[0].trim()
       const vals = splitTopLevelWhitespace(beforeRound)
       const vTop = vals[0]
@@ -587,7 +594,10 @@ function getDisclosureClipPathRect(
         if (clippedBottom <= clippedTop + 0.01 || clippedRight <= clippedLeft + 0.01) {
           return 'collapsed'
         }
-        return { left: clippedLeft, top: clippedTop, right: clippedRight, bottom: clippedBottom }
+        return {
+          rect: { left: clippedLeft, top: clippedTop, right: clippedRight, bottom: clippedBottom },
+          exact: !hasRound,
+        }
       }
       const topPct = resolveClipPercentOrZero(vTop)
       const rightPct = resolveClipPercentOrZero(vRight)
@@ -608,6 +618,7 @@ function getDisclosureClipPathRect(
     // 2. `xywh(x y w h [round ...])`
     const xywhArgs = extractCssFunctionArgs(rawClipPath, 'xywh')
     if (xywhArgs !== null) {
+      const hasRound = /\s+round\b/.test(xywhArgs)
       const vals = splitTopLevelWhitespace(xywhArgs.split(/\s+round\b/)[0].trim())
       if (vals.length >= 4) {
         const wZero = /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(vals[2])
@@ -624,7 +635,7 @@ function getDisclosureClipPathRect(
             const right = Math.min(rect.right, rect.left + x + w)
             const bottom = Math.min(rect.bottom, rect.top + y + h)
             if (w <= 0.01 || h <= 0.01 || right <= left + 0.01 || bottom <= top + 0.01) return 'collapsed'
-            return { left, top, right, bottom }
+            return { rect: { left, top, right, bottom }, exact: !hasRound }
           }
         }
       }
@@ -633,6 +644,7 @@ function getDisclosureClipPathRect(
     // 3. `rect(top right bottom left [round ...])`
     const cssRectArgs = extractCssFunctionArgs(rawClipPath, 'rect')
     if (cssRectArgs !== null && hasBox) {
+      const hasRound = /\s+round\b/.test(cssRectArgs)
       const vals = splitTopLevelWhitespace(cssRectArgs.split(/\s+round\b/)[0].replace(/,/g, ' ').trim())
       if (vals.length >= 4) {
         const top = vals[0] === 'auto' ? 0 : resolveClipLengthPx(vals[0], rect.height, style)
@@ -645,12 +657,12 @@ function getDisclosureClipPathRect(
           const cr = Math.min(rect.right, rect.left + right)
           const cb = Math.min(rect.bottom, rect.top + bottom)
           if (cb <= ct + 0.01 || cr <= cl + 0.01) return 'collapsed'
-          return { left: cl, top: ct, right: cr, bottom: cb }
+          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: !hasRound }
         }
       }
     }
 
-    // 4. `circle([r] [at cx cy])` — computes full circle bounding box vs element rect (R8 P1-01).
+    // 4. `circle([r] [at cx cy])` — non-rectangular (`exact: false`); fails closed under `pointer-events:none` (R8/R10 P1-01).
     const circleArgs = extractCssFunctionArgs(rawClipPath, 'circle')
     if (circleArgs !== null) {
       const tokens = splitTopLevelWhitespace(circleArgs)
@@ -677,12 +689,13 @@ function getDisclosureClipPathRect(
           const cr = Math.min(rect.right, rect.left + cx + r)
           const cb = Math.min(rect.bottom, rect.top + cy + r)
           if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
-          return { left: cl, top: ct, right: cr, bottom: cb }
+          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: false }
         }
       }
+      return 'unverified'
     }
 
-    // 5. `ellipse([rx ry] [at cx cy])` — computes full ellipse bounding box vs element rect (R8 P1-01).
+    // 5. `ellipse([rx ry] [at cx cy])` — non-rectangular (`exact: false`); fails closed under `pointer-events:none` (R8/R10 P1-01).
     const ellipseArgs = extractCssFunctionArgs(rawClipPath, 'ellipse')
     if (ellipseArgs !== null) {
       const tokens = splitTopLevelWhitespace(ellipseArgs)
@@ -707,12 +720,13 @@ function getDisclosureClipPathRect(
           const cr = Math.min(rect.right, rect.left + cx + rx)
           const cb = Math.min(rect.bottom, rect.top + cy + ry)
           if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
-          return { left: cl, top: ct, right: cr, bottom: cb }
+          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: false }
         }
       }
+      return 'unverified'
     }
 
-    // 6. `polygon(...)` — check degenerate zero-area polygons and compute tight bounding box in real layout
+    // 6. `polygon(...)` — non-rectangular (`exact: false`); fails closed under `pointer-events:none` (R10 P1-01).
     const polyArgs = extractCssFunctionArgs(rawClipPath, 'polygon')
     if (polyArgs !== null) {
       const items = splitTopLevelCsv(polyArgs).filter(
@@ -759,17 +773,17 @@ function getDisclosureClipPathRect(
           const cr = Math.min(rect.right, rect.left + maxX)
           const cb = Math.min(rect.bottom, rect.top + maxY)
           if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
-          return { left: cl, top: ct, right: cr, bottom: cb }
+          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: false }
         }
       }
+      return 'unverified'
     }
 
     // 7. Empty `path("")`
     if (/path\(\s*["']\s*["']\s*\)/.test(rawClipPath)) return 'collapsed'
 
-    // 8. Any other active non-`none` `clip-path` (e.g. non-empty `path("M -50 -50 ...")`, `shape(...)`, `url(#...)`)
-    // whose exact geometric box was not parsed above: mark `'unverified'` so when `pointer-events: none` prevents
-    // Blink's native hit-tester from confirming the target text, we conservatively treat it as hidden (R9 P1-01).
+    // 8. Any other active non-`none` `clip-path` (`path(...)`, `shape(...)`, `url(#...)`, etc.):
+    // mark `'unverified'` so under `pointer-events: none` we conservatively omit `aiDisclosureVersion` (R9/R10 P1-01).
     return 'unverified'
   }
 
@@ -786,10 +800,13 @@ function getDisclosureClipPathRect(
     if (top >= bottom || left >= right) return 'collapsed'
     if (hasBox) {
       return {
-        left: rect.left + left,
-        top: rect.top + top,
-        right: rect.left + right,
-        bottom: rect.top + bottom,
+        rect: {
+          left: rect.left + left,
+          top: rect.top + top,
+          right: rect.left + right,
+          bottom: rect.top + bottom,
+        },
+        exact: true,
       }
     }
   }
@@ -846,7 +863,10 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
     if (isDisclosureMaskFullyTransparent(style)) return false
     const clipRes = getDisclosureClipPathRect(cur, style)
     if (clipRes === 'collapsed') return false
-    if (clipRes === 'unverified' && (nodePointerNone || style.pointerEvents === 'none')) return false
+    const pointerNone = nodePointerNone || style.pointerEvents === 'none'
+    if (pointerNone && (clipRes === 'unverified' || (clipRes !== null && !clipRes.exact))) {
+      return false
+    }
     if (cur === document.documentElement) break
     cur = cur.parentElement
   }
@@ -952,15 +972,16 @@ function getDisclosureEffectiveVisibleRect(
   let cur: HTMLElement | null = node
   while (cur) {
     const style = window.getComputedStyle(cur)
-    const clipRect = getDisclosureClipPathRect(cur, style)
-    if (clipRect === 'collapsed') return null
-    if (clipRect === 'unverified') {
+    const clipRes = getDisclosureClipPathRect(cur, style)
+    if (clipRes === 'collapsed') return null
+    if (clipRes === 'unverified') {
       if (failClosedOnUnverifiedClip) return null
-    } else if (clipRect !== null) {
-      left = Math.max(left, clipRect.left)
-      top = Math.max(top, clipRect.top)
-      right = Math.min(right, clipRect.right)
-      bottom = Math.min(bottom, clipRect.bottom)
+    } else if (clipRes !== null) {
+      if (failClosedOnUnverifiedClip && !clipRes.exact) return null
+      left = Math.max(left, clipRes.rect.left)
+      top = Math.max(top, clipRes.rect.top)
+      right = Math.min(right, clipRes.rect.right)
+      bottom = Math.min(bottom, clipRes.rect.bottom)
       if (right <= left || bottom <= top) return null
     }
     if (cur === document.documentElement) break
