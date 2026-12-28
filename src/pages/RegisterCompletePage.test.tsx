@@ -422,4 +422,198 @@ describe('RegisterCompletePage', () => {
     expect(await screen.findByTestId('register-uncertain-session-warning')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '完成注册' })).toBeDisabled()
   })
+
+  it('clears all in-memory credential refs across StrictMode retry and terminal states (P1-R2-01)', async () => {
+    const tokenCanary = 'secret-proof-canary-r2-01'
+
+    function collectFiberHookValues(container: HTMLElement): unknown[] {
+      const rootEl = container.firstElementChild as unknown as Record<string, unknown> | null
+      if (!rootEl) return []
+      const fiberKey = Object.keys(rootEl).find((key) => key.startsWith('__reactFiber$'))
+      if (!fiberKey) return []
+      type FiberNode = {
+        type?: unknown
+        return?: FiberNode | null
+        memoizedState?: { memoizedState?: unknown; next?: unknown } | null
+      }
+      let cursor = rootEl[fiberKey] as FiberNode | null
+      while (cursor && cursor.type !== RegisterCompletePage) {
+        cursor = cursor.return ?? null
+      }
+      expect(cursor?.type).toBe(RegisterCompletePage)
+
+      const values: unknown[] = []
+      let hook = cursor?.memoizedState ?? null
+      while (hook) {
+        values.push(hook.memoizedState)
+        hook = (hook.next as typeof hook) ?? null
+      }
+      return values
+    }
+
+    function containsStringDeep(value: unknown, needle: string, seen = new Set<unknown>(), depth = 0): boolean {
+      if (depth > 4 || value == null) return false
+      if (typeof value === 'string') return value.includes(needle)
+      if (typeof value !== 'object') return false
+      if (value instanceof Node || value === window) return false
+      if (seen.has(value)) return false
+      seen.add(value)
+      for (const entry of Object.values(value as Record<string, unknown>)) {
+        if (containsStringDeep(entry, needle, seen, depth + 1)) return true
+      }
+      return false
+    }
+
+    // Scenario A: StrictMode singleflight -> transient 503 -> in-place retry -> 201 + /me fail -> created_relogin.
+    window.history.replaceState({}, '', `/register/complete#token=${tokenCanary}`)
+    mocks.getRegistrationStatus
+      .mockRejectedValueOnce({ response: { status: 503, data: { error: { message: '服务暂不可用' } } } })
+      .mockResolvedValueOnce({
+        registrationEnabled: true,
+        registrationAvailable: true,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: null,
+      })
+
+    const issuedToken = createJwt(58, 'sid-58')
+    mocks.completeRegistration.mockImplementationOnce(async (_payload, _epoch, onAuthenticated) => {
+      await onAuthenticated(issuedToken, beginPendingAuthSessionCommit(issuedToken))
+      return { accessToken: issuedToken }
+    })
+    mocks.getMeWithAccessToken.mockRejectedValueOnce(new Error('profile fetch failed'))
+
+    const renderedA = render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/register/complete']}>
+          <RegisterCompletePage />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    expect(await screen.findByTestId('register-complete-service-error')).toBeInTheDocument()
+    expect(mocks.inspectRegistration).toHaveBeenCalledTimes(1)
+    expect(window.location.hash).toBe('')
+
+    fireEvent.click(screen.getByTestId('register-complete-retry'))
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    expect(mocks.inspectRegistration).toHaveBeenCalledTimes(2)
+
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+
+    expect(await screen.findByTestId('register-created-relogin')).toBeInTheDocument()
+    const hooksA = collectFiberHookValues(renderedA.container)
+    expect(hooksA.some((v) => containsStringDeep(v, tokenCanary))).toBe(false)
+    // Also confirm no settled preflight `{ attempt, promise }` ref remains alive.
+    expect(
+      hooksA.some(
+        (v) =>
+          Boolean(v)
+          && typeof v === 'object'
+          && 'current' in (v as Record<string, unknown>)
+          && (v as { current: unknown }).current != null
+          && typeof (v as { current: unknown }).current === 'object'
+          && 'promise' in ((v as { current: Record<string, unknown> }).current),
+      ),
+    ).toBe(false)
+    renderedA.unmount()
+
+    // Scenario B: Preflight succeeds -> submit returns invalid/expired 400 -> invalid terminal state clears refs.
+    vi.clearAllMocks()
+    localStorage.clear()
+    useAuthStore.setState(useAuthStore.getInitialState())
+    window.history.replaceState({}, '', `/register/complete#token=${tokenCanary}`)
+    mocks.inspectRegistration.mockResolvedValueOnce({
+      maskedEmail: 'ex***@test.local',
+      hasInviteCode: false,
+      expiresAt: new Date(Date.now() + 25 * 60_000).toISOString(),
+    })
+    mocks.getRegistrationStatus.mockResolvedValueOnce({
+      registrationEnabled: true,
+      registrationAvailable: true,
+      inviteRequired: false,
+      challenge: null,
+      legalRequirement: null,
+    })
+    mocks.completeRegistration.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '注册链接无效或已过期' } } },
+    })
+
+    const renderedB = render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    expect(await screen.findByTestId('register-complete-invalid')).toBeInTheDocument()
+    expect(collectFiberHookValues(renderedB.container).some((v) => containsStringDeep(v, tokenCanary))).toBe(false)
+    renderedB.unmount()
+
+    // Scenario C: Preflight succeeds -> submit returns REGISTRATION_DISABLED -> disabled terminal state clears refs.
+    vi.clearAllMocks()
+    localStorage.clear()
+    useAuthStore.setState(useAuthStore.getInitialState())
+    window.history.replaceState({}, '', `/register/complete#token=${tokenCanary}`)
+    mocks.inspectRegistration.mockResolvedValueOnce({
+      maskedEmail: 'ds***@test.local',
+      hasInviteCode: false,
+      expiresAt: new Date(Date.now() + 25 * 60_000).toISOString(),
+    })
+    mocks.getRegistrationStatus.mockResolvedValueOnce({
+      registrationEnabled: true,
+      registrationAvailable: true,
+      inviteRequired: false,
+      challenge: null,
+      legalRequirement: null,
+    })
+    mocks.completeRegistration.mockRejectedValueOnce({
+      response: { status: 403, data: { error: { code: 'REGISTRATION_DISABLED', message: '当前暂不开放注册' } } },
+    })
+
+    const renderedC = render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    expect(await screen.findByTestId('register-complete-disabled')).toBeInTheDocument()
+    expect(collectFiberHookValues(renderedC.container).some((v) => containsStringDeep(v, tokenCanary))).toBe(false)
+    renderedC.unmount()
+
+    // Scenario D: Preflight itself returns permanent 400 under StrictMode -> invalid clears refs immediately.
+    vi.clearAllMocks()
+    localStorage.clear()
+    useAuthStore.setState(useAuthStore.getInitialState())
+    window.history.replaceState({}, '', `/register/complete#token=${tokenCanary}`)
+    mocks.inspectRegistration.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '注册链接无效或已过期' } } },
+    })
+    mocks.getRegistrationStatus.mockResolvedValueOnce({
+      registrationEnabled: true,
+      registrationAvailable: true,
+      inviteRequired: false,
+      challenge: null,
+      legalRequirement: null,
+    })
+
+    const renderedD = render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/register/complete']}>
+          <RegisterCompletePage />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+    expect(await screen.findByTestId('register-complete-invalid')).toBeInTheDocument()
+    expect(mocks.inspectRegistration).toHaveBeenCalledTimes(1)
+    expect(collectFiberHookValues(renderedD.container).some((v) => containsStringDeep(v, tokenCanary))).toBe(false)
+    renderedD.unmount()
+  })
 })

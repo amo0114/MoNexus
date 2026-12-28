@@ -33,6 +33,14 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
   const [submitting, setSubmitting] = useState(false)
   const [copied, setCopied] = useState(false)
   const [challengeExpired, setChallengeExpired] = useState(false)
+  const [focusNonce, setFocusNonce] = useState(0)
+
+  // Restore focus AFTER React clears `disabled={submitting}` on retryable failures (P2-03).
+  useEffect(() => {
+    if (focusNonce > 0 && !submitting && !challengeExpired && !loading && enrollment) {
+      inputRef.current?.focus()
+    }
+  }, [focusNonce, submitting, challengeExpired, loading, enrollment])
 
   function clearSecrets() {
     setEnrollment(null)
@@ -112,7 +120,7 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
         clearSecrets()
         setChallengeExpired(true)
       } else {
-        inputRef.current?.focus()
+        setFocusNonce((n) => n + 1)
       }
     } finally {
       setSubmitting(false)

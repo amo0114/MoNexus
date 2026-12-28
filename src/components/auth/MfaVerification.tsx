@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react'
 import { verifyMfaLogin, type MfaVerifyResponse } from '../../api/auth'
 import type { PendingAuthSessionCommit } from '../../auth/pendingAuthSession'
@@ -25,6 +25,14 @@ export default function MfaVerification({ challengeId, expectedAuthEpoch, onComp
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [challengeExpired, setChallengeExpired] = useState(false)
+  const [focusNonce, setFocusNonce] = useState(0)
+
+  // Restore focus AFTER React clears `disabled={submitting}` on retryable failures (P2-03).
+  useEffect(() => {
+    if (focusNonce > 0 && !submitting && !challengeExpired) {
+      inputRef.current?.focus()
+    }
+  }, [focusNonce, submitting, challengeExpired])
 
   function clearSecrets() {
     setCode('')
@@ -61,7 +69,7 @@ export default function MfaVerification({ challengeId, expectedAuthEpoch, onComp
       if (isTerminalChallengeError(requestError)) {
         setChallengeExpired(true)
       } else {
-        inputRef.current?.focus()
+        setFocusNonce((n) => n + 1)
       }
     } finally {
       setSubmitting(false)

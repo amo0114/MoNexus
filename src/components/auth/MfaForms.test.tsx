@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MfaEnrollment from './MfaEnrollment'
@@ -102,5 +102,90 @@ describe('MFA auth forms validation, focus, headings, and accessibility (P2-02, 
     expect(screen.getByRole('heading', { level: 1, name: '保存恢复码' })).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('登录状态保存失败，请重试')
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('MfaVerification restores focus to code input after async retryable failure re-enables the input (P2-03)', async () => {
+    let rejectRequest!: (err: unknown) => void
+    mocks.verifyMfaLogin.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => {
+        rejectRequest = reject
+      }),
+    )
+
+    render(
+      <MfaVerification
+        challengeId="chal-async-verify"
+        expectedAuthEpoch={1}
+        onCompleted={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    )
+
+    const input = screen.getByTestId('mfa-factor-code') as HTMLInputElement
+    const submitBtn = screen.getByTestId('mfa-verify') as HTMLButtonElement
+
+    fireEvent.change(input, { target: { value: '123456' } })
+    submitBtn.focus()
+    expect(document.activeElement).toBe(submitBtn)
+
+    fireEvent.click(submitBtn)
+    expect(input).toBeDisabled()
+
+    rejectRequest({
+      response: { status: 401, data: { error: { code: 'UNAUTHORIZED', message: 'MFA 验证码错误' } } },
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('MFA 验证码错误')
+    await waitFor(() => {
+      expect(input).not.toBeDisabled()
+      expect(document.activeElement).toBe(input)
+    })
+    expect(input).toHaveValue('')
+  })
+
+  it('MfaEnrollment restores focus to code input after async retryable failure re-enables the input (P2-03)', async () => {
+    mocks.startMfaEnrollment.mockResolvedValueOnce({
+      provisioningUri: 'otpauth://totp/MoNexus:admin@test.local?secret=JBSWY3DPEHPK3PXP&issuer=MoNexus',
+      manualKey: 'JBSWY3DPEHPK3PXP',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    })
+
+    let rejectConfirm!: (err: unknown) => void
+    mocks.confirmMfaEnrollment.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => {
+        rejectConfirm = reject
+      }),
+    )
+
+    render(
+      <MfaEnrollment
+        challengeId="chal-async-enroll"
+        expectedAuthEpoch={1}
+        onCompleted={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByRole('heading', { level: 1, name: '绑定验证器' })).toBeInTheDocument()
+    const input = screen.getByTestId('mfa-factor-code') as HTMLInputElement
+    const submitBtn = screen.getByTestId('mfa-enrollment-confirm') as HTMLButtonElement
+
+    fireEvent.change(input, { target: { value: '654321' } })
+    submitBtn.focus()
+    expect(document.activeElement).toBe(submitBtn)
+
+    fireEvent.click(submitBtn)
+    expect(input).toBeDisabled()
+
+    rejectConfirm({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '验证码无效，请重试' } } },
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('验证码无效，请重试')
+    await waitFor(() => {
+      expect(input).not.toBeDisabled()
+      expect(document.activeElement).toBe(input)
+    })
+    expect(input).toHaveValue('')
   })
 })

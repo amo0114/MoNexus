@@ -5,6 +5,7 @@ import {
   clearCapturedEmails,
   extractRegisterCompletePathAndToken,
   extractResetPasswordPathAndToken,
+  formatRouteLabel,
   registerUserTwoPhaseViaUi,
   waitForCapturedEmail,
 } from './support/authRegistration'
@@ -233,16 +234,52 @@ test.describe('two-phase email-proof registration, anti-enumeration & recovery j
 
 test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #12, #15, #16, #17)', () => {
   const THEMES = ['light', 'dark', 'soft', 'ink'] as const
-  const AUTH_ROUTES = [
-    '/login',
-    '/register',
-    '/forgot-password',
-    '/reset-password#token=audit-sample-token',
-    '/verify-email',
-    '/restore-setup',
+  const STATIC_AUTH_ROUTES = [
+    { label: '/login', url: '/login' },
+    { label: '/register', url: '/register' },
+    { label: '/forgot-password', url: '/forgot-password' },
+    { label: '/reset-password', url: '/reset-password#token=audit-sample-token' },
+    { label: '/verify-email', url: '/verify-email' },
+    { label: '/restore-setup', url: '/restore-setup' },
   ] as const
 
-  test('passes axe-core WCAG 2.1 AA + best-practice across all auth routes (including /register/complete) and all 4 themes with crisp dark primary CTA and preserved password padding (#12, #16, P2-05, P3-01)', async ({ page, request }) => {
+  async function assertActiveDomTheme(page: Page, theme: (typeof THEMES)[number]) {
+    const state = await page.evaluate(() => ({
+      hasDarkClass: document.documentElement.classList.contains('dark'),
+      dataTheme: document.documentElement.getAttribute('data-theme'),
+    }))
+    if (theme === 'dark') {
+      expect(state.hasDarkClass, 'dark theme html.dark class').toBe(true)
+      expect(state.dataTheme, 'dark theme data-theme').toBeNull()
+    } else if (theme === 'light') {
+      expect(state.hasDarkClass, 'light theme html.dark class').toBe(false)
+      expect(state.dataTheme, 'light theme data-theme').toBeNull()
+    } else {
+      expect(state.hasDarkClass, `${theme} theme html.dark class`).toBe(false)
+      expect(state.dataTheme, `${theme} theme data-theme`).toBe(theme)
+    }
+  }
+
+  test('never leaks #token= or ?query credentials into Playwright assertion failure messages (P1-R2-02)', () => {
+    const syntheticCanary = 'SYNTHETIC_TOKEN_CANARY_987654321'
+    const rawRoute = `/register/complete?invite=ABCD2345#token=${syntheticCanary}`
+    const safeLabel = formatRouteLabel(rawRoute)
+    expect(safeLabel).toBe('/register/complete')
+    expect(safeLabel).not.toContain(syntheticCanary)
+    expect(safeLabel).not.toContain('ABCD2345')
+
+    let caughtMessage = ''
+    try {
+      expect(['mock-violation'], `axe violations on ${safeLabel} (theme=dark)`).toEqual([])
+    } catch (err) {
+      caughtMessage = err instanceof Error ? err.message : String(err)
+    }
+    expect(caughtMessage).toContain('/register/complete')
+    expect(caughtMessage).not.toContain(syntheticCanary)
+    expect(caughtMessage).not.toContain('ABCD2345')
+  })
+
+  test('passes axe-core WCAG 2.1 AA + best-practice across all auth routes (including /register/complete) and all 4 themes with isolated contexts, per-theme DOM checks, crisp dark primary CTA, and preserved password padding (#12, #16, P1-R2-02, P2-05, P3-01, P3-R2-01)', async ({ browser, request }) => {
     await clearCapturedEmails(request)
     const auditEmail = `e2e-4theme-complete-${Date.now()}@test.local`
     const startedAt = Date.now() - 1_000
@@ -251,62 +288,74 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
     const mail = await waitForCapturedEmail(request, auditEmail, { sinceMs: startedAt })
     const { relativePath: registerCompletePath } = extractRegisterCompletePathAndToken(mail)
 
-    const allRoutes = [...AUTH_ROUTES, registerCompletePath] as const
+    const allRoutes = [
+      ...STATIC_AUTH_ROUTES,
+      { label: formatRouteLabel(registerCompletePath), url: registerCompletePath },
+    ] as const
 
     for (const theme of THEMES) {
-      await page.addInitScript((selectedTheme) => {
-        localStorage.setItem('theme', selectedTheme)
-      }, theme)
+      // Fresh context per theme avoids stacking addInitScript handlers across iterations (P3-R2-01).
+      const ctx = await browser.newContext()
+      const page = await ctx.newPage()
+      try {
+        await page.addInitScript((selectedTheme) => {
+          localStorage.setItem('theme', selectedTheme)
+        }, theme)
 
-      for (const route of allRoutes) {
-        await page.goto(route)
-        await page.addStyleTag({ content: NO_MOTION })
-        await expect(page.getByRole('main')).toHaveCount(1)
-        await expect(page.locator('h1')).toHaveCount(1)
+        for (const route of allRoutes) {
+          await page.goto(route.url)
+          await page.addStyleTag({ content: NO_MOTION })
+          await assertActiveDomTheme(page, theme)
+          await expect(page.getByRole('main')).toHaveCount(1)
+          await expect(page.locator('h1')).toHaveCount(1)
 
-        if (route === registerCompletePath) {
-          await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
+          if (route.label === '/register/complete') {
+            await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
+          }
+
+          const violations = await runAxeAudit(page)
+          expect(
+            violations,
+            `axe violations on ${route.label} (theme=${theme}): ${JSON.stringify(violations)}`,
+          ).toEqual([])
         }
 
-        const violations = await runAxeAudit(page)
-        expect(
-          violations,
-          `axe violations on ${route} (theme=${theme}): ${JSON.stringify(violations)}`,
-        ).toEqual([])
-      }
+        if (theme === 'dark') {
+          await page.goto('/login')
+          await page.addStyleTag({ content: NO_MOTION })
+          await assertActiveDomTheme(page, 'dark')
+          const ctaStyle = await page.getByRole('button', { name: '登录' }).evaluate((el) => {
+            const cs = getComputedStyle(el)
+            return { bg: cs.backgroundColor, color: cs.color }
+          })
+          expect(ctaStyle.bg).toBe('rgb(79, 70, 229)')
+          expect(ctaStyle.color).toBe('rgb(255, 255, 255)')
 
-      if (theme === 'dark') {
-        await page.goto('/login')
-        await page.addStyleTag({ content: NO_MOTION })
-        await expect(page.locator('html')).toHaveClass(/\bdark\b/)
-        const ctaStyle = await page.getByRole('button', { name: '登录' }).evaluate((el) => {
-          const cs = getComputedStyle(el)
-          return { bg: cs.backgroundColor, color: cs.color }
-        })
-        expect(ctaStyle.bg).toBe('rgb(79, 70, 229)')
-        expect(ctaStyle.color).toBe('rgb(255, 255, 255)')
+          // P3-01: PasswordInput keeps its 48px (pr-12) right padding for the toggle button.
+          const pwPaddingRight = await page.getByLabel('密码', { exact: true }).evaluate((el) =>
+            parseFloat(getComputedStyle(el).paddingRight),
+          )
+          expect(pwPaddingRight, 'PasswordInput right padding reserved for eye toggle').toBeGreaterThanOrEqual(48)
 
-        // P3-01: PasswordInput keeps its 48px (pr-12) right padding for the toggle button.
-        const pwPaddingRight = await page.getByLabel('密码', { exact: true }).evaluate((el) =>
-          parseFloat(getComputedStyle(el).paddingRight),
-        )
-        expect(pwPaddingRight, 'PasswordInput right padding reserved for eye toggle').toBeGreaterThanOrEqual(48)
-
-        // Verify dark CTA styling on /register/complete as well.
-        await page.goto(registerCompletePath)
-        await page.addStyleTag({ content: NO_MOTION })
-        await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
-        const completeCtaStyle = await page.getByRole('button', { name: '完成注册' }).evaluate((el) => {
-          const cs = getComputedStyle(el)
-          return { bg: cs.backgroundColor, color: cs.color }
-        })
-        expect(completeCtaStyle.bg).toBe('rgb(79, 70, 229)')
-        expect(completeCtaStyle.color).toBe('rgb(255, 255, 255)')
+          // Verify dark CTA styling on /register/complete as well.
+          await page.goto(registerCompletePath)
+          await page.addStyleTag({ content: NO_MOTION })
+          await assertActiveDomTheme(page, 'dark')
+          await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
+          const completeCtaStyle = await page.getByRole('button', { name: '完成注册' }).evaluate((el) => {
+            const cs = getComputedStyle(el)
+            return { bg: cs.backgroundColor, color: cs.color }
+          })
+          expect(completeCtaStyle.bg).toBe('rgb(79, 70, 229)')
+          expect(completeCtaStyle.color).toBe('rgb(255, 255, 255)')
+        }
+      } finally {
+        await ctx.close()
       }
     }
   })
 
-  test('enforces zero horizontal overflow, compact mobile brand header (<72px), above-fold CTA, and >=16px/44px touch inputs across portrait, tablet, and phone landscape (#5, #15, P2-05)', async ({ browser, request }) => {
+  test('enforces zero horizontal overflow, compact mobile brand header (<72px), above-fold CTA, and >=16px/44px touch inputs across portrait, tablet, and phone landscape (#5, #15, P1-R2-02, P2-05)', async ({ browser, request }) => {
     await clearCapturedEmails(request)
     const vpEmail = `e2e-vp-complete-${Date.now()}@test.local`
     const startedAt = Date.now() - 1_000
@@ -324,6 +373,14 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
       { width: 1280, height: 900, isMobile: false, hasTouch: false },
     ] as const
 
+    const routes = [
+      { label: '/login', url: '/login' },
+      { label: '/register', url: '/register' },
+      { label: formatRouteLabel(registerCompletePath), url: registerCompletePath },
+      { label: '/forgot-password', url: '/forgot-password' },
+      { label: '/reset-password', url: '/reset-password#token=vp-sample' },
+    ] as const
+
     for (const vp of viewports) {
       const ctx = await browser.newContext({
         viewport: { width: vp.width, height: vp.height },
@@ -332,19 +389,18 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
       })
       const page = await ctx.newPage()
       try {
-        const routes = ['/login', '/register', registerCompletePath, '/forgot-password', '/reset-password#token=vp-sample']
         for (const route of routes) {
-          await page.goto(route)
+          await page.goto(route.url)
           await page.addStyleTag({ content: NO_MOTION })
           await expect(page.getByRole('main')).toHaveCount(1)
-          if (route === registerCompletePath) {
+          if (route.label === '/register/complete') {
             await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
           }
 
           const overflow = await page.evaluate(
             () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
           )
-          expect(overflow, `horizontal overflow on ${route} @ ${vp.width}x${vp.height}`).toBeLessThanOrEqual(1)
+          expect(overflow, `horizontal overflow on ${route.label} @ ${vp.width}x${vp.height}`).toBeLessThanOrEqual(1)
         }
 
         if (vp.width === 390 && vp.height === 844) {

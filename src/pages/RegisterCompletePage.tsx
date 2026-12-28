@@ -170,7 +170,6 @@ export default function RegisterCompletePage() {
   const tokenRef = useRef<string | null>(null)
   const locationHandledRef = useRef(false)
   const preflightRef = useRef<{
-    token: string
     attempt: number
     promise: Promise<[RegisterInspectResponse, RegistrationStatus]>
   } | null>(null)
@@ -248,8 +247,15 @@ export default function RegisterCompletePage() {
     setConfirmedSwitchSessionKey((prev) => (prev && prev === currentSessionKey ? prev : null))
   }, [currentSessionKey])
 
+  function clearInMemoryCredentials() {
+    tokenRef.current = null
+    preflightRef.current = null
+  }
+
   // Extract `#token=` once, scrub URL, then preflight inspect + registration status
   // reusing a single in-flight Promise across React StrictMode double-invocations.
+  // Never store the raw token inside `preflightRef`, and release the Promise as soon
+  // as preflight settles or any terminal state is reached (P1-R2-01).
   useEffect(() => {
     if (!locationHandledRef.current) {
       tokenRef.current = takeRegistrationTokenFromLocation()
@@ -258,6 +264,7 @@ export default function RegisterCompletePage() {
 
     const token = tokenRef.current
     if (!token) {
+      clearInMemoryCredentials()
       setTerminalMessage('注册确认链接缺失或已失效，请重新申请注册。')
       setPhase('invalid')
       return
@@ -267,23 +274,22 @@ export default function RegisterCompletePage() {
     setPhase('loading')
     setServiceErrorMessage(null)
 
-    if (
-      !preflightRef.current
-      || preflightRef.current.token !== token
-      || preflightRef.current.attempt !== preflightAttempt
-    ) {
+    if (!preflightRef.current || preflightRef.current.attempt !== preflightAttempt) {
       preflightRef.current = {
-        token,
         attempt: preflightAttempt,
         promise: Promise.all([inspectRegistration(token), getRegistrationStatus()]),
       }
     }
 
-    preflightRef.current.promise
+    const currentPreflight = preflightRef.current
+    currentPreflight.promise
       .then(([inspected, status]) => {
+        if (preflightRef.current === currentPreflight) {
+          preflightRef.current = null
+        }
         if (!active) return
         if (!status.registrationEnabled) {
-          tokenRef.current = null
+          clearInMemoryCredentials()
           setPhase('disabled')
           return
         }
@@ -294,22 +300,24 @@ export default function RegisterCompletePage() {
         setPhase('ready')
       })
       .catch((err) => {
+        if (preflightRef.current === currentPreflight) {
+          preflightRef.current = null
+        }
         if (!active) return
         const code = getApiErrorCode(err)
         if (code === 'REGISTRATION_DISABLED') {
-          tokenRef.current = null
+          clearInMemoryCredentials()
           setPhase('disabled')
           return
         }
         if (isTransientPreflightError(err)) {
-          // Preserve the in-memory token across temporary 5xx / 429 / network errors
-          // so the user can retry in place without burning daily registration email quotas.
-          preflightRef.current = null
+          // Preserve `tokenRef` across temporary 5xx / 429 / network errors so the
+          // user can retry in place without burning daily registration email quotas.
           setServiceErrorMessage(getApiErrorMessage(err, '服务暂时繁忙或网络异常，请稍后重试。'))
           setPhase('service_error')
           return
         }
-        tokenRef.current = null
+        clearInMemoryCredentials()
         setTerminalMessage(getApiErrorMessage(err, '注册确认链接无效或已过期，请重新申请注册。'))
         setPhase('invalid')
       })
@@ -319,10 +327,11 @@ export default function RegisterCompletePage() {
     }
   }, [preflightAttempt])
 
-  // Ensure token is cleared when reaching terminal states (never on transient `service_error`).
+  // Ensure all in-memory credential refs are cleared when reaching terminal states
+  // (never on transient `service_error`).
   useEffect(() => {
     if (phase === 'invalid' || phase === 'disabled' || phase === 'created_relogin') {
-      tokenRef.current = null
+      clearInMemoryCredentials()
     }
   }, [phase])
 
@@ -346,7 +355,7 @@ export default function RegisterCompletePage() {
     try {
       const status = await getRegistrationStatus()
       if (!status.registrationEnabled) {
-        tokenRef.current = null
+        clearInMemoryCredentials()
         setPhase('disabled')
         return
       }
@@ -471,7 +480,7 @@ export default function RegisterCompletePage() {
         async (issuedAccessToken, commitProof) => {
           // Server has committed account creation (201) and issued the first session.
           accountCreatedRef.current = true
-          tokenRef.current = null
+          clearInMemoryCredentials()
 
           const transitionAuthEpoch = beginUnpersistedIdentityTransition()
           const profile = await getMeWithAccessToken(issuedAccessToken)
@@ -509,7 +518,7 @@ export default function RegisterCompletePage() {
     } catch (err) {
       if (accountCreatedRef.current) {
         // Account was already created, but post-commit /me or local persistence failed.
-        tokenRef.current = null
+        clearInMemoryCredentials()
         setPassword('')
         setConfirmPassword('')
         setPhase('created_relogin')
@@ -527,7 +536,7 @@ export default function RegisterCompletePage() {
       const code = getApiErrorCode(err)
 
       if (code === 'REGISTRATION_DISABLED') {
-        tokenRef.current = null
+        clearInMemoryCredentials()
         setPassword('')
         setConfirmPassword('')
         setPhase('disabled')
@@ -579,7 +588,7 @@ export default function RegisterCompletePage() {
       }
 
       if (status === 400 && /链接|无效|过期/.test(message)) {
-        tokenRef.current = null
+        clearInMemoryCredentials()
         setPassword('')
         setConfirmPassword('')
         setTerminalMessage(message)

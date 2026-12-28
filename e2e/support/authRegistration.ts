@@ -35,6 +35,23 @@ export async function listCapturedEmails(
   return body.messages
 }
 
+/**
+ * Strips query parameters and URL fragments so Playwright assertion messages
+ * and logs never leak real registration/reset tokens or invite codes (P1-R2-02).
+ */
+export function formatRouteLabel(urlOrPath: string): string {
+  const withoutHash = urlOrPath.split('#')[0] ?? urlOrPath
+  const withoutQuery = withoutHash.split('?')[0] ?? withoutHash
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(withoutQuery)) {
+      return new URL(withoutQuery).pathname
+    }
+  } catch {
+    // Fall through to trimmed path.
+  }
+  return withoutQuery || '/'
+}
+
 export async function waitForCapturedEmail(
   request: APIRequestContext,
   to: string,
@@ -55,7 +72,7 @@ export async function waitForCapturedEmail(
     await new Promise((resolve) => setTimeout(resolve, 150))
   }
 
-  throw new Error(`Timed out waiting for captured email to ${to} (capture=${getSmtpCaptureBase()})`)
+  throw new Error(`Timed out waiting for captured email (capture=${getSmtpCaptureBase()})`)
 }
 
 export function extractRegisterCompletePathAndToken(mail: CapturedEmail): {
