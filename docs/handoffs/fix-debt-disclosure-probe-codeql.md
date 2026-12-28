@@ -7,11 +7,13 @@
   - **R3 (`053d897c..3ca33385`)**: `REQUEST_CHANGES`（0 P0 / 3 P1 / 1 P2）— [Astra 代码 R3 独立复审（053d897c..3ca33385）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r3-3ca33385)
   - **R4 (`053d897c..198db004`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 3 P2）— [Astra 代码 R4 独立复审（053d897c..198db004）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r4-198db004)
   - **R5 (`053d897c..76cfbb98`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 2 P2）— [Astra 代码 R5 独立复审（053d897c..76cfbb98）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r5-76cfbb98)
-  - **R6（Owner 明确授权追加 1 轮根治修复 + Astra R6 复审）**: 待本次 R5 修复快照提交后发起 Astra R6 独立复审
+  - **R6 (`053d897c..a3911c24`)**: `REQUEST_CHANGES`（2 P0 / 2 P1 / 0 P2）— [Astra 代码 R6 独立复审（053d897c..a3911c24）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r6-a3911c24)
+- **当前状态**: **已停等 Owner 决策**（Owner 授权追加的 R6 复审已完成，结果为 `REQUEST_CHANGES`，按授权边界停止自动循环；未推送、未创建 PR、未合并）
 - **写入负责人**: Antigravity（更新时间 2026-12-28）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
 - **Base**: `origin/develop@053d897cbb0c418acf355ea2edbb77e4278c86e7`
-- **隔离资源**: 独立可丢弃 PostgreSQL 16 Docker 容器 `monexus-test-debt-cleanup`（`127.0.0.1:55439`，测试库 `monexus_test_debt`，tmpfs PGDATA；达到 `APPROVE` 后交付前清理容器）
+- **代码最新固定 SHA**: `a3911c247f15dcc2af30f0be747dd78e7677137a`
+- **隔离资源**: 临时 PG16 容器 `monexus-test-debt-cleanup` 已清理
 
 ## 已完成（附证据）
 
@@ -43,10 +45,16 @@
 5. **红线守卫**
    - 未触碰 `AiDisclosureBanner.tsx`、单向已读回执/800ms dwell/商家已读水印逻辑（`getElement2DVisibilityState` 与 `origin/develop` 基线一致）、业务 AI 默认脱敏边界、支付/充值开关、`prisma/schema.prisma`、迁移、CI workflow、Dockerfile 或依赖版本。
 
-## 待完成
+## 待完成（已暂停，等待 Owner 决策）
 
-- 提交 R5 修复快照并发起 Astra R6（`gpt-6.3-astra` `high+priority`）独立复审。
-- 达到 `APPROVE` 后追加终态交付段、清理临时 PG16 容器、推送分支并创建 `base: develop` 独立 PR（带 `run-e2e` 标签），盯齐 GitHub Actions CI（含 CodeQL 确认 Alert #24 消除与全量 E2E）逐项全绿后停等 Owner 批准合入 `develop`。
+- R5 的 5 项发现中，R5 P2-01（明确参数码先于模糊文本正则）与 R5 P2-02（OpenAI 探针并发局部捕获隔离）已关闭，R5 全部原始复现样例均通过；R6 扩大输入与合成 CSS 场景后检出 2 P0 / 2 P1：
+  1. **[R6 P0-01]** `server/src/lib/ai/probeError.ts:255-318`：逐字节 `%HH` 百分号编码完整密钥及单字符空格分隔掩码（`Rejected <p4> • • • •`）绕过当前规则，进入 `probeError.upstreamSummary`。
+  2. **[R6 P0-02]** `server/src/lib/ai/probeError.ts:490-511, 363-369`：合法 JSON 不含已识别诊断字段时回退为原始纯文本，导致嵌套 `debug["x-api-key"]`（引号键名）绕过赋值脱敏正则泄露。
+  3. **[R6 P1-01]** `src/utils/viewportVisibility.ts:182-282`：测试注入的合成 CSS（内容子节点 `filter: opacity(0)`、宿主 `content-visibility: hidden`、宿主透明 `mask-image`）仍提交 `1.2`。
+  4. **[R6 P1-02]** `server/src/lib/ai/probeError.ts:438-475`：通用类型（如 `invalid_request_error`）与余额不足 `message`、无意义 `detail` 并存（或嵌套 `error.type` + 顶层余额不足 `message`）时，仅保留单一优先摘要导致余额诊断信号丢失。
+- **结构性收敛建议（需 Owner 裁定边界，避免无限对抗枚举）**：
+  - `P0-02`（JSON 解析成功但无识别字段时绝不回退原始 JSON 纯文本）与 `P1-02`（分离展示摘要与全字段分类信号）均为明确代码缺陷，修复清晰直接；
+  - `P0-01`（自由文本 `upstreamSummary` 对抗任意编码/掩码变形）与 `P1-01`（合成 CSS 如 `mask-image`/`color:transparent`/`clip-path` 的无限样式枚举）建议在契约中由 Owner 明确闭环边界（例如：自由文本 `upstreamSummary` 改为严格封闭模板或明确非对抗编码边界 + 补 `%HH` 解码与分隔掩码检查；告知可见性契约锁定售前对等 + 真实布局/遮挡范围，不无限追逐测试注入的任意 GPU 视觉属性）。
 
 ## 已批准的设计决策
 
@@ -54,7 +62,8 @@
 
 ## 风险与阻断
 
-- 当前无阻断；CodeQL Alert #24 消除状态与全量 E2E 回归将在带 `run-e2e` 标签的 PR CI 中以 GitHub Actions / Code Scanning 结果做最终核实。
+- **阻断**：Astra R6 返回 `REQUEST_CHANGES`（2 P0 / 2 P1），本次追加授权轮次已结束，自动循环已停止，等待 Owner 明确边界裁定与下一步指示。
+- CodeQL Alert #24 消除状态与全量 E2E 回归待 Owner 决策并推送 PR 后在 GitHub Actions / Code Scanning 中最终核实。
 
 ## 验证记录（R5 修复提交前，基于 `fce2095f` + 全部 R5 修复）
 
@@ -75,4 +84,4 @@
 
 ## 下一步
 
-- 提交当前快照，发起 Astra R6 独立代码复审。
+- 停等 Owner 决策：锁定 `upstreamSummary` 脱敏/封闭边界与告知可见性合成 CSS 边界后，再决定是否做最后一次收敛修复并复审，或调整验收范围直接推进。
