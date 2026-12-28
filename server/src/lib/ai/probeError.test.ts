@@ -692,19 +692,48 @@ describe('classifyProbeError', () => {
       }
     }
 
-    // Genuine model unavailability phrasing MUST still classify as `model_unavailable`
-    const modelNotExist = extractUpstreamErrorFromBody(
+    // Genuine model unavailability phrasing MUST still classify as `model_unavailable` (R8/R9 P1-02),
+    // both with and without `param: 'model'` across HTTP 400 and 422.
+    for (const status of [400, 422] as const) {
+      for (const param of ['model', null] as const) {
+        for (const message of [
+          'The model `gpt-missing` does not exist',
+          'The model is not supported.',
+          'Model gpt-4o not found',
+        ]) {
+          const parsed = extractUpstreamErrorFromBody(
+            JSON.stringify({
+              error: {
+                type: 'invalid_request_error',
+                ...(param ? { param } : {}),
+                message,
+              },
+            }),
+          )
+          expect(
+            classifyProbeError(new LlmError('bad_request', status, undefined, parsed)),
+            `${message}@${status} param=${String(param)}`,
+          ).toMatchObject({
+            code: 'model_unavailable',
+            category: 'model',
+            httpStatus: status,
+          })
+        }
+      }
+    }
+
+    // Even without a comma or `param`, `"For this model max_tokens is not supported"` stays `invalid_parameters`
+    const noCommaParam = extractUpstreamErrorFromBody(
       JSON.stringify({
         error: {
           type: 'invalid_request_error',
-          param: 'model',
-          message: 'The model `gpt-missing` does not exist',
+          message: 'For this model max_tokens is not supported.',
         },
       }),
     )
-    expect(classifyProbeError(new LlmError('bad_request', 400, undefined, modelNotExist))).toMatchObject({
-      code: 'model_unavailable',
-      category: 'model',
+    expect(classifyProbeError(new LlmError('bad_request', 400, undefined, noCommaParam))).toMatchObject({
+      code: 'invalid_parameters',
+      category: 'parameters',
       httpStatus: 400,
     })
 

@@ -549,7 +549,7 @@ function resolveShapeRadiusPx(
 function getDisclosureClipPathRect(
   node: HTMLElement,
   style: CSSStyleDeclaration,
-): VisibleRect2D | 'collapsed' | null {
+): VisibleRect2D | 'collapsed' | 'unverified' | null {
   const rawClipPath = (
     style.clipPath
     || (style as unknown as { webkitClipPath?: string }).webkitClipPath
@@ -766,6 +766,11 @@ function getDisclosureClipPathRect(
 
     // 7. Empty `path("")`
     if (/path\(\s*["']\s*["']\s*\)/.test(rawClipPath)) return 'collapsed'
+
+    // 8. Any other active non-`none` `clip-path` (e.g. non-empty `path("M -50 -50 ...")`, `shape(...)`, `url(#...)`)
+    // whose exact geometric box was not parsed above: mark `'unverified'` so when `pointer-events: none` prevents
+    // Blink's native hit-tester from confirming the target text, we conservatively treat it as hidden (R9 P1-01).
+    return 'unverified'
   }
 
   // Legacy CSS `clip: rect(top, right, bottom, left)`
@@ -814,6 +819,7 @@ function getFilterVisibilityFactor(style: CSSStyleDeclaration): number {
 function isDisclosureChainRenderable(node: HTMLElement): boolean {
   let effectiveOpacity = 1
   let effectiveFilter = 1
+  const nodePointerNone = window.getComputedStyle(node).pointerEvents === 'none'
   let cur: HTMLElement | null = node
   while (cur) {
     if (cur.hasAttribute('hidden')) return false
@@ -838,7 +844,9 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
     effectiveFilter *= getFilterVisibilityFactor(style)
     if (effectiveFilter <= 0.01) return false
     if (isDisclosureMaskFullyTransparent(style)) return false
-    if (getDisclosureClipPathRect(cur, style) === 'collapsed') return false
+    const clipRes = getDisclosureClipPathRect(cur, style)
+    if (clipRes === 'collapsed') return false
+    if (clipRes === 'unverified' && (nodePointerNone || style.pointerEvents === 'none')) return false
     if (cur === document.documentElement) break
     cur = cur.parentElement
   }
@@ -927,6 +935,7 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
 function getDisclosureEffectiveVisibleRect(
   node: HTMLElement,
   viewportBounds: VisibleRect2D,
+  failClosedOnUnverifiedClip = false,
 ): VisibleRect2D | null {
   const rect = node.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return null
@@ -945,7 +954,9 @@ function getDisclosureEffectiveVisibleRect(
     const style = window.getComputedStyle(cur)
     const clipRect = getDisclosureClipPathRect(cur, style)
     if (clipRect === 'collapsed') return null
-    if (clipRect !== null) {
+    if (clipRect === 'unverified') {
+      if (failClosedOnUnverifiedClip) return null
+    } else if (clipRect !== null) {
       left = Math.max(left, clipRect.left)
       top = Math.max(top, clipRect.top)
       right = Math.min(right, clipRect.right)
@@ -1109,7 +1120,8 @@ export function isDisclosureBannerActuallyVisible(
     }
     const visibleTargetBoxes: Array<{ target: HTMLElement; rect: VisibleRect2D }> = []
     for (const target of contentTargets) {
-      const eff = getDisclosureEffectiveVisibleRect(target, bounds)
+      const targetPointerNone = window.getComputedStyle(target).pointerEvents === 'none'
+      const eff = getDisclosureEffectiveVisibleRect(target, bounds, targetPointerNone)
       if (!eff) continue
       const clientRects = typeof target.getClientRects === 'function' ? Array.from(target.getClientRects()) : []
       let addedLine = false

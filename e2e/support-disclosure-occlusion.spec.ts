@@ -328,28 +328,38 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(12)
       expect(submittedVersions[11]).toBeNull()
 
-      // 12. R7/R8 P1-01: one-sided mixed-unit inset, calc() inset, off-element circle & ellipse clips on content child -> all omit aiDisclosureVersion
-      const r8Clips: Array<[string, string, number]> = [
-        ['inset(0 100% 0 0)', '单侧inset裁切回复', 13],
-        ['inset(0 calc(100% + 1px) 0 0)', 'calc-inset裁切回复', 14],
-        ['circle(1px at -20px -20px)', '圆形离盒裁切回复', 15],
-        ['ellipse(2px 2px at 150% 150%)', '椭圆离盒裁切回复', 16],
+      // 12. R7/R8/R9 P1-01: one-sided mixed-unit inset, calc() inset, off-element circle/ellipse, and path() with/without pointer-events:none
+      const r8r9Clips: Array<[string, string, string, string | null, number]> = [
+        ['inset(0 100% 0 0)', '', '单侧inset裁切回复', null, 13],
+        ['inset(0 calc(100% + 1px) 0 0)', '', 'calc-inset裁切回复', null, 14],
+        ['circle(1px at -20px -20px)', '', '圆形离盒裁切回复', null, 15],
+        ['ellipse(2px 2px at 150% 150%)', '', '椭圆离盒裁切回复', null, 16],
+        ['path("M -50 -50 h 4 v 4 h -4 Z")', '', 'path离盒裁切回复', null, 17],
+        ['path("M -50 -50 h 4 v 4 h -4 Z")', 'none', 'path离盒加穿透回复', null, 18],
+        ['circle(1px at -20px -20px)', 'none', '圆形离盒加穿透回复', null, 19],
+        ['', 'none', '仅穿透无裁切对照回复', '1.2', 20],
       ]
-      for (const [clipExpr, label, expectedLen] of r8Clips) {
-        await page.evaluate((expr) => {
-          const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
-          if (!bannerEl) return
-          const parent = bannerEl.parentElement
-          if (parent) {
-            parent.style.height = ''
-            parent.style.overflow = ''
-          }
-          const contentChild = bannerEl.firstElementChild as HTMLElement | null
-          if (contentChild) contentChild.style.clipPath = expr
-        }, clipExpr)
+      for (const [clipExpr, pointerEvents, label, expectedVersion, expectedLen] of r8r9Clips) {
+        await page.evaluate(
+          ({ expr, pe }) => {
+            const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+            if (!bannerEl) return
+            const parent = bannerEl.parentElement
+            if (parent) {
+              parent.style.height = ''
+              parent.style.overflow = ''
+            }
+            const contentChild = bannerEl.firstElementChild as HTMLElement | null
+            if (contentChild) {
+              contentChild.style.clipPath = expr
+              contentChild.style.pointerEvents = pe
+            }
+          },
+          { expr: clipExpr, pe: pointerEvents },
+        )
         await sendReply(label)
         await expect.poll(() => submittedVersions.length).toBe(expectedLen)
-        expect(submittedVersions[expectedLen - 1], clipExpr).toBeNull()
+        expect(submittedVersions[expectedLen - 1], `${clipExpr}|pe=${pointerEvents}`).toBe(expectedVersion)
       }
 
       // 13. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
@@ -357,12 +367,15 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         if (bannerEl) {
           const contentChild = bannerEl.firstElementChild as HTMLElement | null
-          if (contentChild) contentChild.style.clipPath = ''
+          if (contentChild) {
+            contentChild.style.clipPath = ''
+            contentChild.style.pointerEvents = ''
+          }
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(17)
-      expect(submittedVersions[16]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(21)
+      expect(submittedVersions[20]).toBe('1.2')
     } finally {
       await context.close()
     }

@@ -345,6 +345,17 @@ describe('isDisclosureBannerActuallyVisible', () => {
       contentWrap.style.clipPath = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
+      // R9 P1-01: arbitrary `path(...)` clip combined with `pointer-events:none` MUST fail closed while
+      // `pointer-events:none` alone (no clip-path) stays visible, and merchant read-receipt stays at baseline.
+      contentWrap.style.pointerEvents = 'none'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.clipPath = 'path("M -50 -50 h 4 v 4 h -4 Z")'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.clipPath = ''
+      contentWrap.style.pointerEvents = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
       noticeChild.style.color = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
       expect(getElement2DVisibilityState(banner)).toBe('visible')
