@@ -294,6 +294,10 @@ function parseMaskStopVisibility(color: string, luminanceMode: boolean): number 
 }
 
 function splitTopLevelCsv(value: string): string[] {
+  return splitCssList(value, ',')
+}
+
+function splitCssList(value: string, delimiter: ',' | '/'): string[] {
   const parts: string[] = []
   let depth = 0
   let inQuote: string | null = null
@@ -314,7 +318,7 @@ function splitTopLevelCsv(value: string): string[] {
       depth += 1
     } else if (ch === ')' && depth > 0) {
       depth -= 1
-    } else if (ch === ',' && depth === 0) {
+    } else if (ch === delimiter && depth === 0) {
       parts.push(value.slice(start, i).trim())
       start = i + 1
     }
@@ -2357,24 +2361,53 @@ function hasGeneratedPseudoContent(style: CSSStyleDeclaration): boolean {
   return Boolean(content && content !== 'none' && content !== 'normal')
 }
 
-function isPseudoVisuallyOpaque(host: Element, pseudoStyle: CSSStyleDeclaration): boolean {
-  if (
-    pseudoStyle.display === 'none'
-    || pseudoStyle.visibility === 'hidden'
-    || pseudoStyle.visibility === 'collapse'
-  ) {
-    return false
-  }
-  const effectiveOpacity = getEffectiveOpacity(host) * parseSingleOpacity(pseudoStyle.opacity)
-  if (effectiveOpacity <= 0.05) return false
+// Disclosure only. Treat unknown images (including URLs) as potential paint. Ignore a
+// gradient only when every color stop is transparent, allowing directions and stop positions.
+function hasDisclosureImagePaint(image: string, color: string): boolean {
+  if (!image || image === 'none') return false
+  return splitTopLevelCsv(image).some((layer) => {
+    if (layer === 'none') return false
+    const gradient = layer.match(/^(?:repeating-)?(?:linear|radial|conic)-gradient\((.*)\)$/i)
+    if (!gradient) return true
+    const stops = splitTopLevelCsv(gradient[1])
+    if (/^(?:to\s|from\s|at\s|in\s|circle\b|ellipse\b|(?:closest|farthest)-(?:side|corner)|[+-]?[\d.]+(?:deg|grad|rad|turn|px|%))/i.test(stops[0])) {
+      stops.shift()
+    }
+    return stops.some((stop) => {
+      const first = splitTopLevelWhitespace(stop)[0]
+      if (/^[+-]?[\d.]+(?:%|px|deg|turn)$/.test(first)) return false // interpolation hint
+      return parseDisclosureOccluderAlpha(first, color) > 0
+    })
+  })
+}
 
-  const bgAlpha = parseColorAlpha(pseudoStyle.backgroundColor)
-  if (bgAlpha * effectiveOpacity >= 0.2) return true
-  if (pseudoStyle.backgroundImage && pseudoStyle.backgroundImage !== 'none' && effectiveOpacity >= 0.2) {
-    return true
+function disclosurePaintOpacity(host: Element, pseudoStyle?: CSSStyleDeclaration): number {
+  // brightness(0) and contrast(0) can still paint solid pixels. Only opacity removes alpha.
+  const alpha = (style: CSSStyleDeclaration) => {
+    let value = parseSingleOpacity(style.opacity)
+    for (const arg of extractAllCssFunctionArgs(style.filter || '', 'opacity')) {
+      const n = Number.parseFloat(arg)
+      if (Number.isFinite(n)) value *= Math.min(1, arg.endsWith('%') ? n / 100 : n)
+    }
+    return value
   }
-  if (pseudoStyle.backdropFilter && pseudoStyle.backdropFilter !== 'none') return true
-  return false
+  let value = pseudoStyle ? alpha(pseudoStyle) : 1
+  for (let cur: Element | null = host; cur && value > 0.05; cur = cur.parentElement) {
+    value *= alpha(window.getComputedStyle(cur))
+  }
+  return value
+}
+
+function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo = false): boolean {
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false
+  const opacity = disclosurePaintOpacity(host, pseudo ? style : undefined)
+  if (opacity <= 0.05) return false
+  if (style.backdropFilter && style.backdropFilter !== 'none') return true
+  return opacity >= 0.2 && (
+    parseDisclosureOccluderAlpha(style.backgroundColor, style.color) * opacity >= 0.2
+    || hasDisclosureImagePaint(style.backgroundImage, style.color)
+    || (!pseudo && OPAQUE_MEDIA_TAGS.has(host.tagName.toUpperCase()))
+  )
 }
 
 function getViewportBoundsRect(): VisibleRect2D {
@@ -2678,7 +2711,79 @@ function parseOutlineProps(style: CSSStyleDeclaration): { width: number; style: 
   return { width, style: outlineStyle, color: color || style.color || '' }
 }
 
+function disclosureBorderImage(style: CSSStyleDeclaration) {
+  // Chromium exposes computed longhands. jsdom may keep only the original shorthand,
+  // including slashes inside url(), color functions and calc().
+  let source = style.borderImageSource
+  let slice = style.borderImageSlice
+  let width = style.borderImageWidth
+  let outset = style.borderImageOutset
+  if (!source && style.borderImage) {
+    const parts = splitCssList(style.borderImage, '/').map((part) =>
+      splitTopLevelWhitespace(part).filter((word) => {
+        if (/^(?:stretch|repeat|round|space)$/i.test(word)) return false
+        if (/^(?:url|(?:repeating-)?(?:linear|radial|conic)-gradient|image(?:-set)?|cross-fade)\(/i.test(word)) {
+          source = word
+          return false
+        }
+        return true
+      }).join(' '),
+    )
+    slice ||= parts[0]
+    width ||= parts[1]
+    outset ||= parts[2]
+  }
+  if (!source || source === 'none') return null
+  return { source, slice: slice || '100%', width: width || '1', outset: outset || '0' }
+}
+
+function borderImageSides(value: string): string[] {
+  const [top, right = top, bottom = top, left = right] = splitTopLevelWhitespace(value)
+  return [top, right, bottom, left]
+}
+
+function getDisclosureBorderImageRects(
+  style: CSSStyleDeclaration, localW: number, localH: number, borders: number[],
+): VisibleRect2D[] {
+  const image = disclosureBorderImage(style)
+  if (!image || !hasDisclosureImagePaint(image.source, style.color)) return []
+  const resolve = (token: string, side: number, axis: number) => {
+    const result = evalClipMathValue(token, axis, style, 12, true)
+    if (!result || !Number.isFinite(result.value)) return borders[side]
+    return Math.max(0, result.value * (result.isLength ? 1 : borders[side]))
+  }
+  const [ot, or, ob, ol] = borderImageSides(image.outset).map((token, side) => resolve(token, side, 0))
+  const area = { left: -ol, top: -ot, right: localW + or, bottom: localH + ob }
+  const w = area.right - area.left
+  const h = area.bottom - area.top
+  if (w <= 0 || h <= 0) return []
+  if (/\bfill\b/i.test(image.slice)) return [area]
+
+  // Percentages refer to the expanded image area. Unitless values multiply the
+  // corresponding border width. Opposing widths that overlap shrink by one common factor.
+  const slices = borderImageSides(image.slice)
+  const [top, right, bottom, left] = borderImageSides(image.width).map((token, side) => {
+    const axis = side % 2 === 0 ? h : w
+    if (token === 'auto') {
+      const slice = slices[side]
+      if (slice.endsWith('%')) return /^url\(/i.test(image.source) ? axis : borders[side]
+      return Number.parseFloat(slice) || borders[side]
+    }
+    return resolve(token, side, axis)
+  })
+  const factor = Math.min(1, w / (left + right), h / (top + bottom))
+  const widths = [top, right, bottom, left].map((width, side) =>
+    /^0(?:\.0+)?%?$/.test(slices[side]) ? 0 : width * factor,
+  )
+  return subtractRectStrips(area, {
+    left: area.left + widths[3], top: area.top + widths[0],
+    right: area.right - widths[1], bottom: area.bottom - widths[2],
+  }, 0)
+}
+
 function hasOverflowingVisualPaint(style: CSSStyleDeclaration): boolean {
+  const image = disclosureBorderImage(style)
+  if (image && !/^0(?:px)?(?:\s+0(?:px)?){0,3}$/.test(image.outset)) return true
   if (style.boxShadow && style.boxShadow !== 'none') return true
   const outline = parseOutlineProps(style)
   if (outline.style && outline.style !== 'none' && outline.width > 0.5) return true
@@ -3125,8 +3230,8 @@ function parseDisclosureOccluderAlpha(color: string | null | undefined, fallback
   return parseColorAlpha(trimmed)
 }
 
-function subtractRectStrips(outer: VisibleRect2D, inner: VisibleRect2D): VisibleRect2D[] {
-  if (outer.right <= outer.left + 0.5 || outer.bottom <= outer.top + 0.5) return []
+function subtractRectStrips(outer: VisibleRect2D, inner: VisibleRect2D, epsilon = 0.5): VisibleRect2D[] {
+  if (outer.right <= outer.left + epsilon || outer.bottom <= outer.top + epsilon) return []
   if (
     inner.right <= inner.left
     || inner.bottom <= inner.top
@@ -3139,22 +3244,22 @@ function subtractRectStrips(outer: VisibleRect2D, inner: VisibleRect2D): Visible
   }
   const strips: VisibleRect2D[] = []
   const topB = Math.min(outer.bottom, inner.top)
-  if (topB > outer.top + 0.5) {
+  if (topB > outer.top + epsilon) {
     strips.push({ left: outer.left, top: outer.top, right: outer.right, bottom: topB })
   }
   const botT = Math.max(outer.top, inner.bottom)
-  if (outer.bottom > botT + 0.5) {
+  if (outer.bottom > botT + epsilon) {
     strips.push({ left: outer.left, top: botT, right: outer.right, bottom: outer.bottom })
   }
   const midT = Math.max(outer.top, inner.top)
   const midB = Math.min(outer.bottom, inner.bottom)
-  if (midB > midT + 0.5) {
+  if (midB > midT + epsilon) {
     const leftR = Math.min(outer.right, inner.left)
-    if (leftR > outer.left + 0.5) {
+    if (leftR > outer.left + epsilon) {
       strips.push({ left: outer.left, top: midT, right: leftR, bottom: midB })
     }
     const rightL = Math.max(outer.left, inner.right)
-    if (outer.right > rightL + 0.5) {
+    if (outer.right > rightL + epsilon) {
       strips.push({ left: rightL, top: midT, right: outer.right, bottom: midB })
     }
   }
@@ -3282,7 +3387,6 @@ function getDisclosureBorderAndShadowOccluders(
     includeInterior: boolean
     includeExterior: boolean
     fullOpaque: boolean
-    extraOpacityMultiplier?: number
     pseudoStyle?: CSSStyleDeclaration
     localSize?: { w: number; h: number }
     inwardOutlineOnly?: boolean
@@ -3291,7 +3395,7 @@ function getDisclosureBorderAndShadowOccluders(
   if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
     return []
   }
-  const effectiveOpacity = getEffectiveOpacity(node) * (options.extraOpacityMultiplier ?? 1)
+  const effectiveOpacity = disclosurePaintOpacity(node, options.pseudoStyle)
   if (effectiveOpacity <= 0.05) return []
 
   const linear = getCumulative2DLinearTransform(node, options.pseudoStyle)
@@ -3318,10 +3422,6 @@ function getDisclosureBorderAndShadowOccluders(
     const s = (bs || '').trim().toLowerCase()
     return s === 'solid' || s === 'double' || s === 'groove' || s === 'ridge' || s === 'inset' || s === 'outset'
   }
-  const hasOpaqueBorderImage = Boolean(
-    style.borderImageSource && style.borderImageSource !== 'none' && effectiveOpacity >= 0.2,
-  )
-
   const localInteriorRects: VisibleRect2D[] = []
   const localExteriorRects: VisibleRect2D[] = []
 
@@ -3330,33 +3430,43 @@ function getDisclosureBorderAndShadowOccluders(
   const bBottom = pxOrZero(style.borderBottomWidth)
   const bLeft = pxOrZero(style.borderLeftWidth)
 
+  // Image borders paint independently of border-style and can extend outside the hit-test box.
+  const borderBox = { left: 0, top: 0, right: localW, bottom: localH }
+  if (!options.inwardOutlineOnly && effectiveOpacity >= 0.2) {
+    const imageRects = getDisclosureBorderImageRects(style, localW, localH, [bTop, bRight, bBottom, bLeft])
+    localInteriorRects.push(...intersectRectListWithRect(imageRects, borderBox))
+    if (options.includeExterior) {
+      for (const rect of imageRects) localExteriorRects.push(...subtractRectStrips(rect, borderBox, 0))
+    }
+  }
+
   // 1. Opaque solid border strips in local coordinates (R16/R17 P1-01: supports CSS scale/rotate/flip!).
   if (!options.inwardOutlineOnly && localW > 0.5 && localH > 0.5) {
     if (
       bTop > 0.5
       && isSolidBorderStyle(style.borderTopStyle)
-      && (parseDisclosureOccluderAlpha(style.borderTopColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+      && parseDisclosureOccluderAlpha(style.borderTopColor) * effectiveOpacity >= 0.2
     ) {
       localInteriorRects.push({ left: 0, top: 0, right: localW, bottom: Math.min(localH, bTop) })
     }
     if (
       bBottom > 0.5
       && isSolidBorderStyle(style.borderBottomStyle)
-      && (parseDisclosureOccluderAlpha(style.borderBottomColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+      && parseDisclosureOccluderAlpha(style.borderBottomColor) * effectiveOpacity >= 0.2
     ) {
       localInteriorRects.push({ left: 0, top: Math.max(0, localH - bBottom), right: localW, bottom: localH })
     }
     if (
       bLeft > 0.5
       && isSolidBorderStyle(style.borderLeftStyle)
-      && (parseDisclosureOccluderAlpha(style.borderLeftColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+      && parseDisclosureOccluderAlpha(style.borderLeftColor) * effectiveOpacity >= 0.2
     ) {
       localInteriorRects.push({ left: 0, top: 0, right: Math.min(localW, bLeft), bottom: localH })
     }
     if (
       bRight > 0.5
       && isSolidBorderStyle(style.borderRightStyle)
-      && (parseDisclosureOccluderAlpha(style.borderRightColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+      && parseDisclosureOccluderAlpha(style.borderRightColor) * effectiveOpacity >= 0.2
     ) {
       localInteriorRects.push({ left: Math.max(0, localW - bRight), top: 0, right: localW, bottom: localH })
     }
@@ -3369,7 +3479,6 @@ function getDisclosureBorderAndShadowOccluders(
     const pbRight = localW - bRight
     const pbTop = bTop
     const pbBottom = localH - bBottom
-    const localBorderBox: VisibleRect2D = { left: 0, top: 0, right: localW, bottom: localH }
 
     for (const layer of splitTopLevelCsv(rawShadow)) {
       const tokens = splitTopLevelWhitespace(layer)
@@ -3423,7 +3532,7 @@ function getDisclosureBorderAndShadowOccluders(
         const sT = offY - solidSpread
         const sB = localH + offY + solidSpread
         if (sR > sL + 0.5 && sB > sT + 0.5) {
-          for (const strip of subtractRectStrips({ left: sL, top: sT, right: sR, bottom: sB }, localBorderBox)) {
+          for (const strip of subtractRectStrips({ left: sL, top: sT, right: sR, bottom: sB }, borderBox)) {
             localExteriorRects.push(strip)
           }
         }
@@ -3474,10 +3583,11 @@ function getDisclosureBorderAndShadowOccluders(
 
   // 4. Opaque `filter: drop-shadow(...)` projecting an opaque element/border onto the disclosure region.
   if (!options.inwardOutlineOnly && options.includeExterior && style.filter && /drop-shadow/i.test(style.filter)) {
-    const sourceLocalRects: VisibleRect2D[] =
-      options.fullOpaque && localW > 0.5 && localH > 0.5
-        ? [{ left: 0, top: 0, right: localW, bottom: localH }]
-        : localInteriorRects
+    // Include exterior image/shadow paint in the source alpha, even with a solid background.
+    const sourceLocalRects = [
+      ...(options.fullOpaque ? [borderBox] : localInteriorRects),
+      ...localExteriorRects,
+    ]
     if (sourceLocalRects.length > 0) {
       for (const dsArgs of extractAllCssFunctionArgs(style.filter, 'drop-shadow')) {
         const tokens = splitTopLevelWhitespace(dsArgs)
@@ -3592,7 +3702,7 @@ function getPointerNoneVisualOccluders(
       const hasOverflowPaint = hasOverflowingVisualPaint(pStyle)
       const geom = getPseudoElementGeometry(host, pStyle, hasOverflowPaint)
       if (!geom) continue
-      const fullOpaque = isPseudoVisuallyOpaque(host, pStyle)
+      const fullOpaque = hasDisclosureBoxPaint(host, pStyle, true)
       const candidates: DisclosureVisualOccluder[] = []
       if (fullOpaque) {
         if (geom.unverifiedTransform && overlapsTargetRegion(geom.clipBounds)) {
@@ -3606,7 +3716,6 @@ function getPointerNoneVisualOccluders(
           includeInterior: !fullOpaque,
           includeExterior: hasOverflowPaint,
           fullOpaque,
-          extraOpacityMultiplier: parseSingleOpacity(pStyle.opacity),
           pseudoStyle: pStyle,
           localSize: { w: geom.localW, h: geom.localH },
         })
@@ -3670,7 +3779,7 @@ function getPointerNoneVisualOccluders(
         if ((isPointerNone && (boxOverlaps || hasOverflowPaint)) || (!isPointerNone && hasOverflowPaint)) {
           const clipped = getClipped2DVisibleBounds(node)
           if (clipped) {
-            const fullOpaque = hasPositiveBox && isVisuallyOpaqueOccluder(node, style)
+            const fullOpaque = hasPositiveBox && hasDisclosureBoxPaint(node, style)
             const candidates: DisclosureVisualOccluder[] = []
             if (isPointerNone && fullOpaque && boxOverlaps) {
               const ol = Math.max(r.left, clipped.left)
@@ -3750,7 +3859,7 @@ function getPointerNoneVisualOccluders(
         if (boxOverlaps || hasOverflowPaint) {
           const clipped = getClipped2DVisibleBounds(node)
           if (clipped) {
-            const fullOpaque = hasPositiveBox && isVisuallyOpaqueOccluder(node, style)
+            const fullOpaque = hasPositiveBox && hasDisclosureBoxPaint(node, style)
             if (fullOpaque && boxOverlaps) {
               const ol = Math.max(r.left, clipped.left)
               const or = Math.min(r.right, clipped.right)
@@ -3860,7 +3969,6 @@ export function getElement2DVisibilityState(
       if (!top || (top !== el && !el.contains(top))) return false
     }
     if (pointerNoneOccluders === null) {
-      // Red line (R3 P1-01): keep merchant read-receipt 2D visibility strictly at baseline (no pseudo-element changes).
       pointerNoneOccluders = getPointerNoneVisualOccluders(el, ixLeft, ixTop, ixRight, ixBottom)
     }
     return !pointerNoneOccluders.some(

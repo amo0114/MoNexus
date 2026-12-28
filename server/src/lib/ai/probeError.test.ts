@@ -257,6 +257,71 @@ describe('probeError scrubbing & upstream parsing', () => {
     expect(sanitizeAuditUpstreamCode(fragments[0])).toBeNull()
   })
 
+  it('redacts compound credential names before case folding or masking known key fragments', () => {
+    const marker = 'synth-r18-value'
+    for (const name of [
+      'accessToken', 'refreshToken', 'authToken', 'clientSecret', 'apiSecret', 'secretKey',
+      'apiKey', 'idToken', 'sessionToken', 'sessionId', 'csrfToken', 'xsrfToken', 'privateKey',
+      'signingKey', 'masterKey', 'subscriptionKey', 'bearerToken', 'securityToken', 'webhookSecret',
+      'encryptionKey', 'appSecret', 'serviceKey', 'authCookie', 'sessionCookie', 'xAuthToken',
+      'xApiKey', 'proxyAuthorization', 'setCookie', 'accessKey', 'apiToken', 'privateToken', 'xAuth',
+      'tenantPassword', 'dbPasswd', 'clientPassphrase', 'customCredentials', 'gatewaySession',
+      'customCredential', 'clientAuth', 'serviceAuthorization', 'APIKey', 'maxTokensSecret',
+    ]) {
+      for (const field of new Set([name, name.toLowerCase()])) {
+        for (const msg of [
+          field + '=' + marker, 'https://example.test/path?' + field + '=' + marker,
+          'gateway#' + field + '=' + marker, 'body.' + field + ': "' + marker + '"',
+          'echo "' + field + '": ["' + marker + '"]', 'request[' + field + ']=' + marker,
+        ]) {
+          expect(scrubProbeErrorText(msg) ?? '', msg).not.toContain(marker)
+          expect(scrubProbeErrorText(msg, TEST_KEY) ?? '', msg).not.toContain(marker)
+        }
+      }
+    }
+    expect(scrubProbeErrorText('accessToken=' + marker)).toBe('accessToken=[REDACTED]')
+    expect(scrubProbeErrorText('?maxTokens=4096&accessToken=' + marker)).toBe('?maxTokens=4096&accessToken=[REDACTED]')
+  })
+
+  it('keeps token counts and ordinary words intact across naming conventions', () => {
+    for (const name of [
+      'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'max_input_tokens', 'prompt_tokens',
+      'completion_tokens', 'input_tokens', 'output_tokens', 'total_tokens', 'context_tokens', 'cached_tokens',
+      'reasoning_tokens', 'num_tokens', 'token_limit', 'token_count', 'token_budget', 'token_usage', 'token_size',
+      'monkey', 'turkey', 'donkey', 'keyboard', 'keyword', 'author', 'authority', 'tokenizer', 'tokens',
+    ]) {
+      for (const field of [name, name.replaceAll('_', '-'), name.replaceAll('_', ''),
+        name.replace(/_(.)/g, (_, c: string) => c.toUpperCase())]) {
+        const msg = 'invalid param body.' + field + '=8192'
+        expect(scrubProbeErrorText(msg), msg).toBe(msg)
+      }
+    }
+  })
+
+  it('fails closed on encoded, escaped, multiline and structured compound credentials', () => {
+    for (const msg of [
+      '?accessToken[]=sentinel', '?accessToken%5B0%5D=sentinel', 'oauth[clientSecret]=sentinel',
+      'body.accessToken.value=sentinel', '?accessToken=Bearer sentinel', '?accessToken=abc\nsentinel',
+      'authorization%20sentinel', 'cookie%20foo%3Dsentinel',
+      'redirect ?access%2554oken%253Dsentinel', 'auth%5Cu0054oken%3Dsentinel',
+      'client\\u0053ecret\\x3dsentinel', 'refresh%\u200b54oken%3Dsentinel',
+      'rejected "accessToken=sentinel"', 'accessToken=first\n sentinel',
+      'accessToken=\nsentinel', 'clientSecret: "first\nsentinel"',
+      'request failed {"field":"customCredential","data":"sentinel"}',
+      'echo [[\\"clientSecret\\",\\"sentinel\\"]]', 'echo %5B%22accessToken%22%2C%22sentinel%22%5D',
+      'Cookie: prefs=1;\r\n custom=sentinel', 'SetCookie foo=sentinel; Path=/',
+      'proxyAuthorization Digest sentinel', 'Authorization sentinel', 'Authorization: Bearer\nsentinel',
+      'Authorization AWS4-HMAC-SHA256 Credential=sentinel', 'Cookie%3A%20foo%3Dsentinel',
+    ]) {
+      for (const body of [msg, JSON.stringify(msg), JSON.stringify({ error: { message: msg } })]) {
+        const parsed = extractUpstreamErrorFromBody(body, TEST_KEY)
+        expect(JSON.stringify(parsed ?? {}), msg).not.toContain('sentinel')
+        const result = classifyProbeError(new LlmError('bad_request', 400, undefined, parsed), { apiKey: TEST_KEY })
+        expect(JSON.stringify(result), msg).not.toContain('sentinel')
+      }
+    }
+  })
+
   it('keeps human-readable error phrasing without false-scrubbing header names without values', () => {
     expect(scrubProbeErrorText('invalid x-api-key', TEST_KEY)).toBe('invalid x-api-key')
     expect(scrubProbeErrorText("Unsupported parameter: 'reasoning_effort' is not supported", TEST_KEY)).toBe(

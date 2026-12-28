@@ -99,6 +99,54 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
+  it('projects border-image fill, strips and outsets only for disclosure (R18 P1-01)', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    vi.spyOn(document.documentElement, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 390, 844))
+    const originalHitTest = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    const gradient = 'linear-gradient(white, white)'
+    const full = makeRect(0, 0, 390, 400)
+    const thin = makeRect(0, 0, 390, 1)
+    const cases: Array<[string, DOMRect, boolean]> = [
+      [`border-image: ${gradient} fill 0`, full, false],
+      ['border-image: linear-gradient(transparent, transparent) fill 0', full, true],
+      ['border-image: linear-gradient(to right, #fff0, rgba(255, 255, 255, 0)) 0 fill', full, true],
+      [`border-image: ${gradient} 10 / 5px`, full, true],
+      [`border-image: ${gradient} 10 / 150px 0 0`, full, false],
+      [`border-image: ${gradient} 10/40% 0 0`, full, false],
+      [`border-image: ${gradient} 10 / 15px 0 0; transform:scaleY(10)`, full, false],
+      [`border-top: 15px solid transparent; border-image: ${gradient} 10 / 10 0 0`, full, false],
+      [`border-image: ${gradient} 0 fill / 0 / 0 0 150px`, thin, false],
+      [`border-image: ${gradient} 10 / 0 0 150px / 0 0 150px;pointer-events:auto`, thin, false],
+      [`border-image: ${gradient} 10 / 0 0 10px / 0 0 300px`, thin, true],
+      [`border-image-source: ${gradient}; border-image-slice: fill 0; border-image-outset: 150px`, thin, false],
+      ['border-image: url("https://example.test/image.png") fill 0', full, false],
+      [`border-image: ${gradient} fill 0;filter:opacity(0)`, full, true],
+      [`border-image: ${gradient} fill 0;filter:drop-shadow(0 400px 0 white)`, makeRect(0, -400, 390, 400), false],
+    ]
+    try {
+      for (const [paint, rect, visible] of cases) {
+        cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;background:transparent;' + paint
+        cover.getBoundingClientRect = () => rect
+        expect(isDisclosureBannerActuallyVisible(banner), paint).toBe(visible)
+        expect(getElement2DVisibilityState(banner), paint).toBe('visible')
+      }
+      cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;border-image:linear-gradient(white, white) fill 0'
+      cover.getBoundingClientRect = () => full
+      banner.appendChild(cover)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      cover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (originalHitTest) Object.defineProperty(document, 'elementsFromPoint', originalHitTest)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
   it('returns false when banner is occluded by a top-layer fixed header, modal, or opaque pointer-events:none overlay (R1 P1)', () => {
     const origInnerWidth = window.innerWidth
     const origInnerHeight = window.innerHeight

@@ -521,19 +521,26 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
       new RegExp(`(?:${maskTailChar}[ \\t]{0,2}){0,16}${MASK_RUN_PATTERN}[ \\t]{0,2}${keyChar}{0,24}${suffix4}`, 'giu'),
       '[REDACTED]',
     )
-
-    // Match every 6-char contiguous slice (or 4–5 chars for shorter keys) at all even & odd offsets
-    // so valid >=16-char admin keys never leak 6-, 7-, or 8-char middle fragments.
-    out = out.replace(/[A-Za-z0-9._~+/*•●·∗…:=-]{5,}/g, (token) =>
-      sharesKeyFragment(token.toLowerCase(), keyLower, fragmentLen, keyFragments, keyFragments5) ? '[REDACTED]' : token,
-    )
   }
 
   return out
 }
 
+// A known-key fragment may itself be a field name (e.g. "secret"). Mask fragments only
+// after examining assignments, so replacing the name cannot orphan the value.
+function scrubKnownKeyFragments(text: string, apiKey: string | null | undefined): string {
+  const key = apiKey?.trim().normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').toLowerCase()
+  if (!key || key.length < 8) return text
+  const len = Math.min(6, Math.max(4, Math.floor(key.length / 2)))
+  const fragments = buildKeyFragmentSet(key, len)
+  const shortFragments = key.length >= 10 && len > 5 ? buildKeyFragmentSet(key, 5) : new Set<string>()
+  return text.replace(/[A-Za-z0-9._~+/*•●·∗…:=-]{5,}/g, (token) =>
+    sharesKeyFragment(token.toLowerCase(), key, len, fragments, shortFragments) ? '[REDACTED]' : token,
+  )
+}
+
 const LLM_TOKEN_COUNT_PARAM_RE =
-  /^(?:(?:max|min|prompt|completion|input|output|total|context|cached|reasoning|num|billed|used|remaining|available)[-_]?(?:completion[-_]?|output[-_]?|input[-_]?|prompt[-_]?)?tokens?|token[-_]?(?:limit|count|budget|usage|size|window|length))$/i
+  /^(?:(?:max|min|prompt|completion|input|output|total|context|cached|reasoning|num|billed|used|remaining|available)(?:completion|output|input|prompt)?tokens|token(?:limit|count|budget|usage|size|window|length))$/i
 
 const SENSITIVE_X_HEADER_INNER_RE =
   /(?:api[-_]?key|auth(?:orization|enticate|token)?|secret|token|cookie|session|passwd|password|passphrase|cred(?:ential)?s?|csrf|xsrf|jwt|bearer|hmac|signature|(?:^|[-_])(?:api|access|key|sid|sig)(?:[-_]|$))/i
@@ -564,39 +571,30 @@ const AUTHORIZATION_PROSE_FOLLOW_WORDS: ReadonlySet<string> = new Set([
   'header', 'headers', 'parameter', 'param', 'field', 'value', 'format', 'type', '[redacted]',
 ])
 
+// In compact field names "key" alone is ambiguous (monkey, turkey, hockey). Require a
+// credential qualifier there. An explicit word boundary (tenantKey, tenant_key) is sufficient.
+const COMPACT_CREDENTIAL_SUFFIX_RE =
+  /(?:token|secret|password|passwd|passphrase|cookie|credentials?|auth|authorization|authenticate|session(?:id)?|signature|(?:api|access|auth|secret|private|public|signing|master|subscription|encryption|app|client|service|webhook|gateway|proxy|security|session|account|consumer|developer|project|tenant|user|ssh|hmac|bearer|id|refresh|oauth|csrf|xsrf)key)$/i
+
 function isSensitiveCredentialName(rawName: string): boolean {
-  const normalized = rawName.trim().toLowerCase().replace(/^["'\\]+|["'\\]+$/g, '')
-  if (!normalized) return false
-  const dotParts = normalized.split('.')
-  const leaf = dotParts[dotParts.length - 1] || normalized
-  if (LLM_TOKEN_COUNT_PARAM_RE.test(normalized) || LLM_TOKEN_COUNT_PARAM_RE.test(leaf)) {
-    return false
-  }
-  if (/^api(?:\s+key(?:\s+provided)?|\s+secret|\s+token)$/.test(normalized)) return true
-  if (/^(?:proxy-|www-)?auth(?:orization|enticate)?$/.test(leaf)) return true
-  if (/^(?:set-)?cookie$/.test(leaf)) return true
-  if (/^x[-_]/.test(leaf) && SENSITIVE_X_HEADER_INNER_RE.test(leaf.slice(2))) return true
-  const segments = leaf.split(/[-_]+/).filter(Boolean)
-  if (segments.length === 0) return false
-  if (SENSITIVE_SEGMENT_RE.test(leaf)) return true
-  const lastSeg = segments[segments.length - 1]
-  if (SENSITIVE_SEGMENT_RE.test(lastSeg)) return true
-  if (segments.length >= 2 && /^(?:auth|cookie|secret|token|password|passwd|credential|credentials|session|jwt|bearer|csrf|xsrf|hmac|signature|apikey)$/.test(segments[0])) {
-    return true
-  }
-  return false
+  const name = rawName.trim().replace(/^["'\\]+|["'\\]+$/g, '')
+  if (/^api\s+(?:key(?:\s+provided)?|secret|token)$/i.test(name)) return true
+  // Split before folding case, including acronym boundaries (APIKey, XAuthToken).
+  const parts = name.split(/[.[\]"']+/).filter(Boolean)
+  return parts.some(isSensitiveCredentialPart)
 }
 
-const SENSITIVE_HEADER_OR_KEY_NAME =
-  '(?:(?:proxy-|www-)?auth(?:orization|enticate)?|(?:set-)?cookie|x[-_](?:[a-z0-9]+[-_]){0,3}(?:api|auth|access|secret|token|key|session|cookie|cred(?:ential)?s?|sig(?:nature)?|pass(?:word|wd|phrase)?|csrf|xsrf|jwt|bearer)(?:[-_][a-z0-9]+){0,3}|(?:[a-z0-9]+[-_]){0,3}(?:api[-_]?key|subscription[-_]?key|auth[-_]?token|access[-_]?token|secret[-_]?key|security[-_]?token|session[-_]?token|session[-_]?id|csrf[-_]?token|xsrf[-_]?token|client[-_]?secret|api[-_]?secret|signing[-_]?key|private[-_]?token)|api[\\s_-]?(?:key(?:\\s+provided)?|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer|oauth|csrf|xsrf|security|gateway|proxy|client|app|service|private|signing|master|encryption|webhook)[-_]?(?:key|token|secret)|pass(?:word|wd|phrase)|credentials?)'
-
-const SENSITIVE_KV_NAME_SRC =
-  `(?:${SENSITIVE_HEADER_OR_KEY_NAME}|secret|token|auth|session|sid|jwt|signature|sig|hmac|key)`
-
-const STRUCTURED_SENSITIVE_KEYWORD_RE = new RegExp(
-  `(?<![A-Za-z0-9_-])(?:${SENSITIVE_HEADER_OR_KEY_NAME}|headers|request[-_]?headers|raw[-_]?headers|secret|token)(?![A-Za-z0-9_-])`,
-  'i',
-)
+function isSensitiveCredentialPart(part: string): boolean {
+  const leaf = part.trim()
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, '$1-')
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .toLowerCase()
+  const compact = leaf.replace(/[-_]/g, '')
+  if (!compact || LLM_TOKEN_COUNT_PARAM_RE.test(compact)) return false
+  if (COMPACT_CREDENTIAL_SUFFIX_RE.test(compact)) return true
+  if (/^x[-_]/.test(leaf) && SENSITIVE_X_HEADER_INNER_RE.test(leaf.slice(2))) return true
+  return leaf.split(/[-_]+/).some((part) => SENSITIVE_SEGMENT_RE.test(part))
+}
 
 const STRUCTURED_PAYLOAD_SYNTAX_RE = /(?:\{|\}|\[[\s"'\[{]|\\["']|\(\s*["'][^"']+["']\s*,)/
 
@@ -608,7 +606,8 @@ const STRUCTURED_PAYLOAD_SYNTAX_RE = /(?:\{|\}|\[[\s"'\[{]|\\["']|\(\s*["'][^"']
 function hasResidualStructuredSensitivePayload(scrubbed: string): boolean {
   if (!STRUCTURED_PAYLOAD_SYNTAX_RE.test(scrubbed)) return false
   const unescaped = scrubbed.replace(/\\(["'])/g, '$1')
-  if (!STRUCTURED_SENSITIVE_KEYWORD_RE.test(unescaped)) return false
+  const names = unescaped.match(/[A-Za-z][A-Za-z0-9_.-]*/g) ?? []
+  if (!names.some((name) => /^(?:request[-_]?|raw[-_]?)?headers$/i.test(name) || isSensitiveCredentialName(name))) return false
   // Strip already-safely-redacted `"<sensitive-key>": [REDACTED]` pairs so plain redacted debug
   // echoes like `{"x-api-key": [REDACTED], "secret": [REDACTED]}` remain valid, while ANY
   // structured header container (`"headers": ...`, tuples, name/value objects, escaped nested JSON,
@@ -626,7 +625,7 @@ function hasResidualStructuredSensitivePayload(scrubbed: string): boolean {
 function isMultiTokenHeaderName(rawName: string): boolean {
   const normalized = rawName.trim().toLowerCase().replace(/^["'\\]+|["'\\]+$/g, '')
   const leaf = normalized.split('.').pop() || normalized
-  return /^(?:(?:proxy-|www-)?auth(?:orization|enticate)?|(?:set-)?cookie)$/.test(leaf)
+  return /(?:auth(?:orization|enticate)?|cookie)$/.test(leaf)
 }
 
 function isRedactedEndValue(rest: string): boolean {
@@ -641,6 +640,12 @@ function isAlreadySafelyRedactedKvValue(keyName: string, rest: string): boolean 
   // `Rejected key=[REDACTED]. Also [REDACTED].`), while the loop continues scanning the remainder
   // of the line for any subsequent sensitive assignment (`token=...`).
   return /^\[REDACTED\]\.\s+/.test(trimmed)
+}
+
+// Share the scanner across redaction and validation. Include dotted paths, array indices
+// and bracketed parameters in both raw and decoded queries.
+function credentialAssignmentPattern(): RegExp {
+  return /(?<![A-Za-z0-9_-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\[\s*["']?[A-Za-z0-9_.-]*["']?\s*\])*)\s*(?:=>|[:=])\s*/gi
 }
 
 function redactLineSensitiveAssignments(line: string): string {
@@ -662,12 +667,10 @@ function redactLineSensitiveAssignments(line: string): string {
 
   // 2. Unquoted sensitive HTTP headers & credential assignments (`Cookie: ...`, `X-Auth: ...`, `token=...`).
   // Stop at the FIRST unquoted unredacted sensitive assignment on the line and redact through end-of-line,
-  // skipping URL query parameters (`?api_key=...`, `&token=...`) handled cleanly below.
-  const unquotedPrefixRe = /(?<![A-Za-z0-9_"'\\-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z][A-Za-z0-9_.-]{0,63})\s*(?:=>|[:=])\s*/gi
+  // including query and fragment values whose end may be ambiguous (quotes, spaces, folded lines).
+  const unquotedPrefixRe = credentialAssignmentPattern()
   let um: RegExpExecArray | null
   while ((um = unquotedPrefixRe.exec(line)) !== null) {
-    const prevChar = um.index > 0 ? line[um.index - 1] : ''
-    if (prevChar === '?' || prevChar === '&') continue
     const keyName = um[1]
     if (!isSensitiveCredentialName(keyName)) continue
     const rest = line.slice(unquotedPrefixRe.lastIndex)
@@ -685,12 +688,13 @@ function redactLineSensitiveAssignments(line: string): string {
  * proved fully redacted, discard the summary conservatively (`null`).
  */
 function hasResidualUnredactedCredentialAssignment(scrubbed: string): boolean {
-  const views = new Set<string>([
-    scrubbed,
-    decodePercentSequencesLossy(scrubbed).normalize('NFKC'),
-    decodeEscapesLossy(scrubbed).normalize('NFKC'),
-  ])
-  for (const view of views) {
+  // Percent and JSON escapes can be nested in either order. Bound work and discard
+  // ambiguous encodings instead of accepting a partially decoded field name.
+  let view = scrubbed
+  for (let depth = 0; depth <= 4; depth++) {
+    if (hasResidualStructuredSensitivePayload(view)) return true
+    // An earlier exact/encoded known-key match may have replaced the name itself.
+    if (/\[REDACTED\]["']?\s*[:=]\s*(?!\s|\[REDACTED\])\S/i.test(view)) return true
     // 1. Check bracketed header/cookie containers (`headers[Cookie]=...`, `cookies['sid']: ...`).
     const bracketRe = /\b(headers?|cookies?|meta|req|request)\s*\[\s*["']?([^\]\r\n]{1,64})["']?\s*\]\s*(?:=>|[:=])\s*/gi
     let bm: RegExpExecArray | null
@@ -723,37 +727,38 @@ function hasResidualUnredactedCredentialAssignment(scrubbed: string): boolean {
     }
 
     // 3. Check unquoted sensitive header & key=value assignments (`Cookie: ...`, `X-Auth: ...`, `token=...`, `?api_key=...`).
-    const unquotedRe = /(?<![A-Za-z0-9_"'\\-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z][A-Za-z0-9_.-]{0,63})\s*(?:=>|[:=])\s*/gi
+    const unquotedRe = credentialAssignmentPattern()
     let um: RegExpExecArray | null
     while ((um = unquotedRe.exec(view)) !== null) {
       const keyName = um[1]
       if (!isSensitiveCredentialName(keyName)) continue
       const rest = view.slice(unquotedRe.lastIndex).trim()
       if (!rest) continue
-      const prevChar = um.index > 0 ? view[um.index - 1] : ''
-      if (prevChar === '?' || prevChar === '&') {
-        if (!/^\[REDACTED\](?:$|&|\s|[.,;)'"<>])/.test(rest)) return true
-        continue
-      }
       if (!isAlreadySafelyRedactedKvValue(keyName, rest)) {
         return true
       }
     }
 
-    // 4. Check space-separated `Authorization <scheme> <val>` without colon/equals.
-    const authSpaceRe = /\b(?:proxy-)?authorization\s+([A-Za-z0-9._-]+)\s+(\S+)/gi
-    let am: RegExpExecArray | null
-    while ((am = authSpaceRe.exec(view)) !== null) {
-      const w1 = am[1].toLowerCase()
-      const w2 = am[2]
-      if (w2 === '[REDACTED]' || w1 === '[redacted]') continue
-      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(w1)) return true
-      if (!AUTHORIZATION_PROSE_WORDS.has(w1) && !AUTHORIZATION_PROSE_FOLLOW_WORDS.has(w2.toLowerCase())) {
-        return true
-      }
+    // 4. A decoded header may have neither a colon nor an auth scheme.
+    for (const header of view.matchAll(/\b(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie)\s+(\S+)/gi)) {
+      const word = header[1].toLowerCase()
+      if (word === '[redacted]' || AUTHORIZATION_PROSE_WORDS.has(word)) continue
+      const tail = view.slice(header.index + header[0].length).trim()
+      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(word) && isRedactedEndValue(tail)) continue
+      return true
     }
+
+    const decoded = decodeEscapesLossy(decodePercentSequencesLossy(view))
+      .normalize('NFKC')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\\(["'\\:=])/g, '$1')
+      .replace(/\\[nrt]/g, ' ')
+      .replace(/&(?:quot|apos);/gi, '"')
+      .replace(/&(?:colon|equals);/gi, '=')
+    if (decoded === view) return false
+    view = decoded
   }
-  return false
+  return true
 }
 
 /**
@@ -786,12 +791,6 @@ export function scrubProbeErrorText(
 
   // Redact URL userinfo credentials (`https://user:pass@host`).
   out = out.replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
-  // Redact ALL sensitive URL query parameters via shared `isSensitiveCredentialName` (`?api_key=`, `&token=`, `&x-api-key=`, `&cookie=`, `&session=`, etc.).
-  out = out.replace(
-    /([?&])([A-Za-z0-9_.-]+)=([^&\s'"<>]+)/g,
-    (match, sep: string, paramName: string) =>
-      isSensitiveCredentialName(paramName) ? `${sep}${paramName}=[REDACTED]` : match,
-  )
   // Redact quoted/JSON sensitive keys (including escaped JSON keys `\"X-Api-Key\":\"...\"`,
   // scalar values AND JSON array values, R14/R15 P0-01). When a quoted sensitive key has an
   // UNQUOTED value (e.g. `"Cookie": prefs=[en]; foo=...`), consume to end-of-string.
@@ -834,7 +833,7 @@ export function scrubProbeErrorText(
   // Redact space-separated `Authorization <scheme> <credential>` (any non-prose auth scheme) and
   // space-separated `<sensitive-name> "<val>"` / `<sensitive-name> '<val>'` (e.g. `rejected token "..."`).
   out = out.replace(
-    /(\b(?:proxy-)?authorization\s+)([A-Za-z0-9._-]+)(\s+)(.+)$/gi,
+    /(\b(?:proxy[-_]?)?authorization\s+)([A-Za-z0-9._-]+)(\s+)(.+)$/gi,
     (match, prefix: string, w1: string, sp: string, rest: string) => {
       const low1 = w1.toLowerCase()
       const firstRest = rest.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
@@ -855,9 +854,19 @@ export function scrubProbeErrorText(
     },
   )
   out = out.replace(
-    /((?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{0,63})\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+    /((?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]*)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
     (match, prefix: string, keyName: string) =>
       isSensitiveCredentialName(keyName) ? `${prefix}[REDACTED]` : match,
+  )
+  // Header dumps can omit the colon, including a single opaque Authorization value
+  // and Cookie/Set-Cookie pairs. Preserve ordinary diagnostic prose.
+  out = out.replace(
+    /(\b(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie)\s+)(\S+)(.*)$/i,
+    (match, prefix: string, first: string, tail: string) => {
+      if (AUTHORIZATION_PROSE_WORDS.has(first.toLowerCase())) return match
+      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(first) && tail.trim() === '[REDACTED]') return match
+      return prefix + '[REDACTED]'
+    },
   )
   out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/*…=-]{6,}/gi, '$1 [REDACTED]')
   // Redact well-known provider key prefixes (including partially masked echoes with `*`, `…`, or bullet chars).
@@ -877,9 +886,9 @@ export function scrubProbeErrorText(
   // R5/R15/R17 P0-01 fail-closed safety nets: if ANY residual known-key fragment, unredacted structured
   // credential/header payload, OR unredacted credential/header assignment survives after all redaction
   // passes (including percent-/escape-decoded views), discard the free-text summary conservatively.
-  if (hasResidualKnownKeyLeak(out, apiKey)) return null
-  if (hasResidualStructuredSensitivePayload(out)) return null
   if (hasResidualUnredactedCredentialAssignment(out)) return null
+  out = scrubKnownKeyFragments(out, apiKey).replace(/(?:\[REDACTED\]){2,}/g, '[REDACTED]')
+  if (hasResidualKnownKeyLeak(out, apiKey)) return null
   if (out.length > maxChars) {
     return `${out.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
   }

@@ -77,6 +77,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
     browser,
     baseURL,
   }) => {
+    test.setTimeout(60_000)
     const context = await browser.newContext({
       baseURL,
       viewport: { width: 390, height: 844 },
@@ -818,6 +819,41 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await sendReply('移除遮挡恢复可见回复')
       await expect.poll(() => submittedVersions.length).toBe(63)
       expect(submittedVersions[62]).toBe('1.2')
+
+      // R18 P1-01. Explicit image widths paint even with no ordinary CSS border. Check the
+      // actual multipart field after each change, including paint outside the hit-test box.
+      const white = 'linear-gradient(white, white)'
+      const imageCases = [
+        ['无边框中心填充', 'div', `border-image:${white} fill 0`, null],
+        ['全透明边框图像', 'div', 'border-image:linear-gradient(transparent, transparent) fill 0', '1.2'],
+        ['透明背景渐变', 'div', 'background-image:linear-gradient(transparent, transparent)', '1.2'],
+        ['实色背景渐变', 'div', `background-image:${white}`, null],
+        ['空心窄边带', 'div', `border-image:${white} 10 / 1px`, '1.2'],
+        ['显式像素边带', 'div', `border-image:${white} 10 / 100vh 0 0`, null],
+        ['百分比边带', 'div', `border-image:${white} 10 / 100% 0 0`, null],
+        ['缩放边带', 'div', `height:85px;bottom:auto;transform-origin:0 0;transform:scaleY(10);border-image:${white} 10 / 85px 0 0`, null],
+        ['边框图像外扩填充', 'div', `bottom:auto;height:1px;border-image:${white} fill 0 / 0 / 0 0 100vh`, null],
+        ['可交互元素外扩边带', 'div', `pointer-events:auto;bottom:auto;height:1px;border-image:${white} 10 / 0 0 100vh / 0 0 100vh`, null],
+        ['根伪元素填充', 'html::after', `border-image:${white} fill 0`, null],
+        ['主体伪元素填充', 'body::before', `border-image:${white} fill 0`, null],
+        ['移除边框图像', '', '', '1.2'],
+      ] as const
+      for (const [label, selector, paint, version] of imageCases) {
+        await page.evaluate(({ selector, paint }) => {
+          document.getElementById('e2e-disc-image')?.remove()
+          if (!selector) return
+          const css = 'position:fixed;inset:0;background:transparent;pointer-events:none;z-index:2147483647;' + paint
+          const cover = document.createElement(selector === 'div' ? 'div' : 'style')
+          cover.id = 'e2e-disc-image'
+          if (selector === 'div') cover.style.cssText = css
+          else cover.textContent = selector + ' { content:"";' + css + ' }'
+          document.body.appendChild(cover)
+        }, { selector, paint })
+        const index = submittedVersions.length
+        await sendReply(label + '回复')
+        await expect.poll(() => submittedVersions.length).toBe(index + 1)
+        expect(submittedVersions[index], label).toBe(version)
+      }
     } finally {
       await context.close()
     }

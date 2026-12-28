@@ -2197,6 +2197,10 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
 
     let currentVersion = created.version
 
+    const compoundFields = [
+      'accessToken', 'refreshToken', 'authToken', 'https://example.test/path?accessToken',
+      'clientSecret', 'apiSecret', 'secretKey', 'accesstoken', 'clientsecret',
+    ]
     const cases = [
       {
         name: '401 auth with echoed API key',
@@ -2840,6 +2844,25 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: '[gateway] Insufficient balance',
         },
       },
+      ...compoundFields.map((field) => ({
+        name: '400 compound credential ' + field + ' (R18 P0-01)',
+        status: 400,
+        body: { error: { message: field + '=synth-r18-value' } },
+        expected: {
+          code: 'bad_request', category: 'parameters', httpStatus: 400, upstreamCode: null,
+          // The configured synthetic key itself contains "secret", so mask that fragment too.
+          upstreamSummary: /secret/i.test(field) ? '[REDACTED]' : field + '=[REDACTED]',
+        },
+      })),
+      {
+        name: '400 maxTokens remains diagnostic while a following credential is removed',
+        status: 400,
+        body: { error: { message: 'invalid param maxTokens=8192 accessToken=synth-r18-value' } },
+        expected: {
+          code: 'invalid_parameters', category: 'parameters', httpStatus: 400, upstreamCode: null,
+          upstreamSummary: 'invalid param maxTokens=8192 accessToken=[REDACTED]',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2891,6 +2914,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(serialized).not.toContain('synth-r17-xauth-333')
       expect(serialized).not.toContain('synth-r17-token-444')
       expect(serialized).not.toContain('synth-r17-map-555')
+      expect(serialized).not.toContain('synth-r18-value')
       expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2919,6 +2943,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-xauth-333')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-token-444')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-map-555')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r18-value')
+    expect(JSON.stringify(failureLogs)).not.toContain('maxTokens=8192')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2968,6 +2994,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['invalid_parameters', 'parameters', 400, null],
       ['bad_request', 'parameters', 400, null],
       ['insufficient_balance', 'balance', 400, null],
+      ...compoundFields.map(() => ['bad_request', 'parameters', 400, null]),
+      ['invalid_parameters', 'parameters', 400, null],
     ])
 
     // R17 P2-01: verify `text/plain` upstream body `[gateway] Insufficient balance` produces the exact
