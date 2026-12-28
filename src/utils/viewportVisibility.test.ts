@@ -345,20 +345,26 @@ describe('isDisclosureBannerActuallyVisible', () => {
       contentWrap.style.clipPath = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
-      // R9/R10 P1-01: non-rectangular & arbitrary clip-paths (`path`, `circle`, `polygon`) combined with
-      // `pointer-events:none` MUST fail closed (even when bounding boxes overlap the element) while
-      // `pointer-events:none` alone (no clip-path) stays visible, and merchant read-receipt stays at baseline.
+      // R9/R10/R11 P1-01: non-rectangular, CSS math-function, and unparseable clip-paths combined with
+      // `pointer-events:none` MUST fail closed while visible rectangular `inset` & pure `pointer-events:none`
+      // stay visible, and merchant read-receipt stays at baseline.
       contentWrap.style.pointerEvents = 'none'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
-      for (const nonRectClip of [
+      for (const hiddenClip of [
         'path("M -50 -50 h 4 v 4 h -4 Z")',
         'circle(140px at -100px -100px)',
         'polygon(-100% -100%, 80% -100%, -100% 80%)',
+        'inset(0px max(100%, 1px) 0px 0px)',
+        'inset(0px min(120%, 1000px) 0px 0px)',
+        'inset(0px clamp(1px, 100%, 1000px) 0px 0px)',
+        'inset(0px var(--unknown-clip) 0px 0px)',
       ]) {
-        contentWrap.style.clipPath = nonRectClip
-        expect(isDisclosureBannerActuallyVisible(banner), nonRectClip).toBe(false)
-        expect(getElement2DVisibilityState(banner), nonRectClip).toBe('visible')
+        contentWrap.style.clipPath = hiddenClip
+        expect(isDisclosureBannerActuallyVisible(banner), hiddenClip).toBe(false)
+        expect(getElement2DVisibilityState(banner), hiddenClip).toBe('visible')
       }
+      contentWrap.style.clipPath = 'inset(0px 1px 0px 0px)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
       contentWrap.style.clipPath = ''
       contentWrap.style.pointerEvents = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)

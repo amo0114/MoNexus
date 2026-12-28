@@ -454,6 +454,37 @@ function resolveClipLengthPx(
   const token = rawToken.trim().toLowerCase()
   if (!token) return Number.NaN
   if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
+  if (token.startsWith('min(') && token.endsWith(')')) {
+    const args = splitTopLevelCsv(token.slice(4, -1))
+    if (args.length === 0) return Number.NaN
+    let best = Infinity
+    for (const arg of args) {
+      const v = resolveClipLengthPx(arg, axisPx, style)
+      if (Number.isNaN(v)) return Number.NaN
+      if (v < best) best = v
+    }
+    return best
+  }
+  if (token.startsWith('max(') && token.endsWith(')')) {
+    const args = splitTopLevelCsv(token.slice(4, -1))
+    if (args.length === 0) return Number.NaN
+    let best = -Infinity
+    for (const arg of args) {
+      const v = resolveClipLengthPx(arg, axisPx, style)
+      if (Number.isNaN(v)) return Number.NaN
+      if (v > best) best = v
+    }
+    return best
+  }
+  if (token.startsWith('clamp(') && token.endsWith(')')) {
+    const args = splitTopLevelCsv(token.slice(6, -1))
+    if (args.length !== 3) return Number.NaN
+    const lo = resolveClipLengthPx(args[0], axisPx, style)
+    const mid = resolveClipLengthPx(args[1], axisPx, style)
+    const hi = resolveClipLengthPx(args[2], axisPx, style)
+    if (Number.isNaN(lo) || Number.isNaN(mid) || Number.isNaN(hi)) return Number.NaN
+    return Math.max(lo, Math.min(mid, hi))
+  }
   if (token.startsWith('calc(') && token.endsWith(')')) {
     const inner = token.slice(5, -1).trim()
     // Split additive terms `a + b - c` cleanly without splitting signs inside nested parens.
@@ -507,8 +538,11 @@ function resolveClipPercentOrZero(rawToken: string | undefined): number {
   const token = rawToken.trim().toLowerCase()
   if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
   if (token.endsWith('%')) return Number.parseFloat(token)
-  if (token.startsWith('calc(') && token.endsWith(')')) {
-    // Reference 100px axis so `calc(100% + 1px)` resolves to `101` (>= 99.9%) even in 0x0 jsdom fallback.
+  if (
+    (token.startsWith('calc(') || token.startsWith('min(') || token.startsWith('max(') || token.startsWith('clamp('))
+    && token.endsWith(')')
+  ) {
+    // Reference 100px axis so `calc(100% + 1px)` / `max(100%, 1px)` / `clamp(1px, 100%, 1000px)` resolve in 0x0 jsdom fallback.
     return resolveClipLengthPx(token, 100, { fontSize: '16px' } as CSSStyleDeclaration)
   }
   return Number.NaN
@@ -568,12 +602,13 @@ function getDisclosureClipPathRect(
   const hasBox = rect.width > 0 && rect.height > 0
 
   if (rawClipPath && rawClipPath !== 'none') {
-    // 1. `inset(top right bottom left [round ...])` — balanced-paren args support nested `calc(...)` and mixed units (R7/R8/R10 P1-01).
+    // 1. `inset(top right bottom left [round ...])` — balanced-paren args support nested math functions and mixed units (R7/R8/R10/R11 P1-01).
     const insetArgs = extractCssFunctionArgs(rawClipPath, 'inset')
     if (insetArgs !== null) {
       const hasRound = /\s+round\b/.test(insetArgs)
       const beforeRound = insetArgs.split(/\s+round\b/)[0].trim()
       const vals = splitTopLevelWhitespace(beforeRound)
+      if (vals.length === 0) return 'unverified'
       const vTop = vals[0]
       const vRight = vals[1] ?? vTop
       const vBottom = vals[2] ?? vTop
@@ -583,10 +618,15 @@ function getDisclosureClipPathRect(
         const rightPx = resolveClipLengthPx(vRight, rect.width, style)
         const bottomPx = resolveClipLengthPx(vBottom, rect.height, style)
         const leftPx = resolveClipLengthPx(vLeft, rect.width, style)
-        const effTop = Number.isNaN(topPx) ? 0 : Math.max(0, topPx)
-        const effBottom = Number.isNaN(bottomPx) ? 0 : Math.max(0, bottomPx)
-        const effLeft = Number.isNaN(leftPx) ? 0 : Math.max(0, leftPx)
-        const effRight = Number.isNaN(rightPx) ? 0 : Math.max(0, rightPx)
+        // R11 P1-01: NEVER silently coerce an unparsed length (`NaN`) to `0` — mark `'unverified'` so
+        // `pointer-events: none` fails closed when any CSS math/unit expression cannot be proven safe.
+        if (Number.isNaN(topPx) || Number.isNaN(rightPx) || Number.isNaN(bottomPx) || Number.isNaN(leftPx)) {
+          return 'unverified'
+        }
+        const effTop = Math.max(0, topPx)
+        const effBottom = Math.max(0, bottomPx)
+        const effLeft = Math.max(0, leftPx)
+        const effRight = Math.max(0, rightPx)
         const clippedTop = rect.top + effTop
         const clippedBottom = rect.bottom - effBottom
         const clippedLeft = rect.left + effLeft
@@ -613,6 +653,10 @@ function getDisclosureClipPathRect(
       ) {
         return 'collapsed'
       }
+      if (Number.isNaN(topPct) || Number.isNaN(rightPct) || Number.isNaN(bottomPct) || Number.isNaN(leftPct)) {
+        return 'unverified'
+      }
+      return null
     }
 
     // 2. `xywh(x y w h [round ...])`
@@ -629,29 +673,30 @@ function getDisclosureClipPathRect(
           const y = resolveClipLengthPx(vals[1], rect.height, style)
           const w = resolveClipLengthPx(vals[2], rect.width, style)
           const h = resolveClipLengthPx(vals[3], rect.height, style)
-          if (!Number.isNaN(x) && !Number.isNaN(y) && !Number.isNaN(w) && !Number.isNaN(h)) {
-            const left = Math.max(rect.left, rect.left + x)
-            const top = Math.max(rect.top, rect.top + y)
-            const right = Math.min(rect.right, rect.left + x + w)
-            const bottom = Math.min(rect.bottom, rect.top + y + h)
-            if (w <= 0.01 || h <= 0.01 || right <= left + 0.01 || bottom <= top + 0.01) return 'collapsed'
-            return { rect: { left, top, right, bottom }, exact: !hasRound }
-          }
+          if (Number.isNaN(x) || Number.isNaN(y) || Number.isNaN(w) || Number.isNaN(h)) return 'unverified'
+          const left = Math.max(rect.left, rect.left + x)
+          const top = Math.max(rect.top, rect.top + y)
+          const right = Math.min(rect.right, rect.left + x + w)
+          const bottom = Math.min(rect.bottom, rect.top + y + h)
+          if (w <= 0.01 || h <= 0.01 || right <= left + 0.01 || bottom <= top + 0.01) return 'collapsed'
+          return { rect: { left, top, right, bottom }, exact: !hasRound }
         }
       }
+      return 'unverified'
     }
 
     // 3. `rect(top right bottom left [round ...])`
     const cssRectArgs = extractCssFunctionArgs(rawClipPath, 'rect')
-    if (cssRectArgs !== null && hasBox) {
-      const hasRound = /\s+round\b/.test(cssRectArgs)
-      const vals = splitTopLevelWhitespace(cssRectArgs.split(/\s+round\b/)[0].replace(/,/g, ' ').trim())
-      if (vals.length >= 4) {
-        const top = vals[0] === 'auto' ? 0 : resolveClipLengthPx(vals[0], rect.height, style)
-        const right = vals[1] === 'auto' ? rect.width : resolveClipLengthPx(vals[1], rect.width, style)
-        const bottom = vals[2] === 'auto' ? rect.height : resolveClipLengthPx(vals[2], rect.height, style)
-        const left = vals[3] === 'auto' ? 0 : resolveClipLengthPx(vals[3], rect.width, style)
-        if (!Number.isNaN(top) && !Number.isNaN(right) && !Number.isNaN(bottom) && !Number.isNaN(left)) {
+    if (cssRectArgs !== null) {
+      if (hasBox) {
+        const hasRound = /\s+round\b/.test(cssRectArgs)
+        const vals = splitTopLevelWhitespace(cssRectArgs.split(/\s+round\b/)[0].replace(/,/g, ' ').trim())
+        if (vals.length >= 4) {
+          const top = vals[0] === 'auto' ? 0 : resolveClipLengthPx(vals[0], rect.height, style)
+          const right = vals[1] === 'auto' ? rect.width : resolveClipLengthPx(vals[1], rect.width, style)
+          const bottom = vals[2] === 'auto' ? rect.height : resolveClipLengthPx(vals[2], rect.height, style)
+          const left = vals[3] === 'auto' ? 0 : resolveClipLengthPx(vals[3], rect.width, style)
+          if (Number.isNaN(top) || Number.isNaN(right) || Number.isNaN(bottom) || Number.isNaN(left)) return 'unverified'
           const cl = Math.max(rect.left, rect.left + left)
           const ct = Math.max(rect.top, rect.top + top)
           const cr = Math.min(rect.right, rect.left + right)
@@ -660,6 +705,7 @@ function getDisclosureClipPathRect(
           return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: !hasRound }
         }
       }
+      return 'unverified'
     }
 
     // 4. `circle([r] [at cx cy])` — non-rectangular (`exact: false`); fails closed under `pointer-events:none` (R8/R10 P1-01).
@@ -1185,6 +1231,8 @@ export function isDisclosureBannerActuallyVisible(
     typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
 
   let pointerNoneOccluders: Array<{ left: number; top: number; right: number; bottom: number }> | null = null
+  let bannerStackChain: Element[] | null = null
+  const hostPointerNone = window.getComputedStyle(el).pointerEvents === 'none'
 
   const pointIsUnoccluded = (x: number, y: number, target: HTMLElement | null): boolean => {
     const matchesExpectedHit = (top: Element | null | undefined): boolean => {
@@ -1192,7 +1240,16 @@ export function isDisclosureBannerActuallyVisible(
       if (target && window.getComputedStyle(target).pointerEvents !== 'none') {
         return top === target || target.contains(top)
       }
-      return top === el || el.contains(top)
+      if (top === el || el.contains(top)) return true
+      // R11 P2-01: when the disclosure host `el` itself has `pointer-events: none` (with no unverified clip-path),
+      // `elementsFromPoint` passes through `el` to an ancestor or lower layer painted behind `el`.
+      // Accept `top` ONLY when `top` is behind `el` (any interactive overlay painted above `el` is still rejected!).
+      if (hostPointerNone) {
+        if (top.contains(el)) return true
+        if (!bannerStackChain) bannerStackChain = getStackingChain(el)
+        return !isPaintedAbove(top, el, bannerStackChain)
+      }
+      return false
     }
     if (hasElementsFromPoint) {
       if (!matchesExpectedHit(document.elementsFromPoint(x, y)[0])) return false

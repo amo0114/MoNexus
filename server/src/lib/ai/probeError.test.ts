@@ -745,23 +745,29 @@ describe('classifyProbeError', () => {
           })
         }
       }
-      // Quoted genuine model ID remains `model_unavailable`
-      const quotedModel = extractUpstreamErrorFromBody(
-        JSON.stringify({
-          error: {
-            type: 'invalid_request_error',
-            message: 'Model "gpt-4o-unavailable" is not supported.',
-          },
-        }),
-      )
-      expect(
-        classifyProbeError(new LlmError('bad_request', status, undefined, quotedModel)),
-        `quoted model@${status}`,
-      ).toMatchObject({
-        code: 'model_unavailable',
-        category: 'model',
-        httpStatus: status,
-      })
+      // Quoted genuine model IDs (including prefix-overlapping names like `seed-1.6-flash`,
+      // `user/gpt-4o`, `audio-preview`, `reasoning-v1`) remain `model_unavailable` (R10/R11 P1-02).
+      for (const modelId of ['gpt-4o-unavailable', 'seed-1.6-flash', 'user/gpt-4o', 'audio-preview', 'reasoning-v1'] as const) {
+        for (const param of ['model', null] as const) {
+          const quotedModel = extractUpstreamErrorFromBody(
+            JSON.stringify({
+              error: {
+                type: 'invalid_request_error',
+                ...(param ? { param } : {}),
+                message: `Model "${modelId}" does not exist.`,
+              },
+            }),
+          )
+          expect(
+            classifyProbeError(new LlmError('bad_request', status, undefined, quotedModel)),
+            `quoted model ${modelId}@${status} param=${String(param)}`,
+          ).toMatchObject({
+            code: 'model_unavailable',
+            category: 'model',
+            httpStatus: status,
+          })
+        }
+      }
     }
 
     // Even without a comma or `param`, `"For this model max_tokens is not supported"` stays `invalid_parameters`
