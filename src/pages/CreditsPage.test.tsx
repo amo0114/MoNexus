@@ -12,6 +12,8 @@ describe('CreditsPage', () => {
     )
 
     expect(screen.getByTestId('credits-page')).toBeInTheDocument()
+    expect(screen.getByTestId('credits-rotunda')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('credits-foreground-beam')).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByRole('heading', { level: 1, name: /群星圣殿/ })).toBeInTheDocument()
     expect(screen.getByTestId('companion-card-claude')).toHaveTextContent('Claude')
     expect(screen.getByTestId('companion-card-gemini')).toHaveTextContent('Gemini')

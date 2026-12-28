@@ -346,6 +346,18 @@ export default function CreditsPage() {
     }
   }, [])
 
+  // Load classical serif on desktop only; falls back to local Noto Serif CJK SC / Songti SC
+  useEffect(() => {
+    if (typeof document === 'undefined' || !window.matchMedia?.('(min-width: 1024px)').matches) return
+    const id = 'font-credits-serif'
+    if (document.getElementById(id)) return
+    const link = document.createElement('link')
+    link.id = id
+    link.rel = 'stylesheet'
+    link.href = 'https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;600;700;900&display=swap'
+    document.head.appendChild(link)
+  }, [])
+
   // Gentle scroll-linked celestial depth parallax on the top astrolabe (zero React re-renders)
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -424,7 +436,7 @@ export default function CreditsPage() {
 
   return (
     <div
-      className="sanctuary-root relative min-h-screen overflow-x-clip fade-in"
+      className="sanctuary-root credits-root relative min-h-screen overflow-x-clip fade-in"
       data-testid="credits-page"
       data-atmosphere={atmosphereCompanion.id}
     >
@@ -481,7 +493,7 @@ export default function CreditsPage() {
       />
 
       {/* Minimal sanctuary header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--sanc-gold-line-soft)] bg-[color-mix(in_srgb,var(--sanc-bg)_76%,transparent)] backdrop-blur-md">
+      <header className="credits-header sticky top-0 z-30 border-b border-[var(--sanc-gold-line-soft)] bg-[color-mix(in_srgb,var(--sanc-bg)_76%,transparent)] backdrop-blur-md">
         <div className="mx-auto flex h-14 w-full max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <Link
             to="/"
@@ -498,6 +510,13 @@ export default function CreditsPage() {
             >
               关于平台
             </Link>
+            <button
+              type="button"
+              onClick={() => document.getElementById('credits-notes')?.scrollIntoView({ behavior: 'smooth' })}
+              className="hidden lg:inline-flex min-h-9 items-center px-3 text-xs font-medium tracking-wide text-[var(--sanc-muted)] transition-colors hover:text-[var(--sanc-gold)] cursor-pointer"
+            >
+              同行手记 ↓
+            </button>
             <Link
               to="/"
               className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-[var(--sanc-gold-line)] bg-[color-mix(in_srgb,var(--sanc-surface)_80%,transparent)] px-3.5 text-xs font-medium text-[var(--sanc-ink)] transition-colors hover:border-[var(--sanc-gold)] hover:text-[var(--sanc-gold)]"
@@ -509,11 +528,19 @@ export default function CreditsPage() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-10 pb-[max(3rem,env(safe-area-inset-bottom))]">
-        {/* =======================================================
-            ACT I: THE ROTUNDA — Celestial Astrolabe & Choreographed Opening
-            ======================================================= */}
-        <section className="relative pt-8 pb-6 sm:pt-11 sm:pb-9 text-center overflow-hidden">
+      <main className="relative z-10 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-10 pb-[max(3rem,env(safe-area-inset-bottom))] credits-main">
+        {/* Desktop Roman rotunda stage + companion chronicles; mobile keeps original sections */}
+        <div className="credits-rotunda-stage">
+          {/* Desktop Roman rotunda backdrop; mobile keeps the original CSS sanctuary */}
+          <div aria-hidden="true" data-testid="credits-rotunda" className="sanctuary-rotunda" />
+
+          {/* Desktop foreground light shaft that falls across the figures (above figures, non-interactive) */}
+          <div aria-hidden="true" data-testid="credits-foreground-beam" className="credits-foreground-beam" />
+
+          {/* =======================================================
+              ACT I: THE ROTUNDA — Celestial Astrolabe & Choreographed Opening
+              ======================================================= */}
+          <section className="credits-hero-intro relative pt-8 pb-6 sm:pt-11 sm:pb-9 text-center overflow-hidden">
           {/* Descending celestial light beam */}
           <div
             aria-hidden="true"
@@ -532,8 +559,8 @@ export default function CreditsPage() {
             <AstrolabeBackdrop />
           </div>
 
-          <div className="relative mx-auto max-w-2xl space-y-5">
-            <div className="sanctuary-enter-crest">
+          <div className="credits-hero-copy-block relative mx-auto max-w-2xl space-y-5">
+            <div className="credits-hero-crest sanctuary-enter-crest">
               <CrestDivider label="同行者纪 · 二〇二六" />
             </div>
 
@@ -546,10 +573,13 @@ export default function CreditsPage() {
               </p>
             </div>
 
-            <p className="sanctuary-enter-copy sanctuary-serif mx-auto max-w-xl text-sm sm:text-base leading-8 text-[color-mix(in_srgb,var(--sanc-ink)_82%,transparent)]">
+            <p className="credits-hero-copy-long sanctuary-enter-copy sanctuary-serif mx-auto max-w-xl text-sm sm:text-base leading-8 text-[color-mix(in_srgb,var(--sanc-ink)_82%,transparent)]">
               非仅工具，乃共筑此殿之光。
               <br className="hidden sm:inline" />
               MoNexus 的每一行代码、每一次推演与重塑，皆有这四位同行者并肩而立。
+            </p>
+            <p className="credits-hero-copy-short sanctuary-enter-copy sanctuary-serif">
+              非仅工具，乃共筑此殿之光。
             </p>
           </div>
         </section>
@@ -557,14 +587,15 @@ export default function CreditsPage() {
         {/* =======================================================
             ACT II: THE FOUR PILLARS — Layered-3D Arch Niches & Lectern
             ======================================================= */}
-        <section aria-labelledby="pillars-heading" className="space-y-8 sm:space-y-10">
-          <div className="sanctuary-enter-copy flex flex-col items-center justify-between gap-4 sm:flex-row">
-            <div className="text-center sm:text-left">
+        <section aria-labelledby="pillars-heading" id="credits-notes" className="credits-act-two space-y-8 sm:space-y-10">
+          <div className="credits-act-two-head sanctuary-enter-copy flex flex-col items-center justify-between gap-4 sm:flex-row">
+            <div className="credits-act-two-titles text-center sm:text-left">
               <h2
                 id="pillars-heading"
                 className="sanctuary-serif text-lg sm:text-xl font-semibold tracking-[0.12em] text-[var(--sanc-ink)]"
               >
-                四柱圣龛 · 同行者之座
+                <span className="hidden lg:inline">同行手记</span>
+                <span className="lg:hidden">四柱圣龛 · 同行者之座</span>
               </h2>
               <p className="mt-1 text-xs text-[var(--sanc-muted)]">
                 划过或点选任意一座拱门，唤醒圣环光晕并翻阅专属手记
@@ -575,7 +606,7 @@ export default function CreditsPage() {
             <div
               role="group"
               aria-label="立绘形态切换"
-              className="inline-flex items-center rounded-full border border-[var(--sanc-gold-line)] bg-[color-mix(in_srgb,var(--sanc-surface)_90%,transparent)] p-1 shadow-xs"
+              className="credits-mode-toggle inline-flex items-center rounded-full border border-[var(--sanc-gold-line)] bg-[color-mix(in_srgb,var(--sanc-surface)_90%,transparent)] p-1 shadow-xs"
             >
               <button
                 type="button"
@@ -609,7 +640,7 @@ export default function CreditsPage() {
 
           {/* Four Classical Roman Arch Niches with Staggered Entrance */}
           <div
-            className="sanctuary-pillars grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4 lg:gap-5"
+            className="sanctuary-pillars credits-pillars grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4 lg:gap-5"
             data-has-hover={hoveredId ? 'true' : 'false'}
           >
             {COMPANION_PILLARS.map((pillar, idx) => {
@@ -660,7 +691,15 @@ export default function CreditsPage() {
                     </div>
 
                     {/* Sacred Arch Stage: Back Halo + Mid Illuminated Figure + Floor Light Pool */}
-                    <div className="relative mt-2 flex h-[285px] sm:h-[305px] w-full items-end justify-center overflow-hidden">
+                    <div
+                      data-mode={figureMode}
+                      className="credits-figure-stage relative mt-2 flex h-[285px] sm:h-[305px] w-full items-end justify-center overflow-hidden"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="credits-arch-spotlight pointer-events-none absolute bottom-0 left-1/2 hidden lg:block"
+                        style={{ '--pillar-accent': pillar.accent } as CSSProperties}
+                      />
                       <SacredHalo accent={pillar.accent} />
 
                       <div
@@ -670,7 +709,7 @@ export default function CreditsPage() {
                         <img
                           src={figureSrc}
                           alt={`${pillar.name} ${figureMode === 'portrait' ? '古典立绘' : 'Q 版灵姿'}`}
-                          className={`sanctuary-figure w-auto object-contain select-none ${
+                          className={`credits-figure-img sanctuary-figure w-auto object-contain select-none ${
                             figureMode === 'portrait'
                               ? 'h-[275px] sm:h-[296px]'
                               : 'h-[212px] sm:h-[224px] mb-3'
@@ -687,15 +726,15 @@ export default function CreditsPage() {
                     </div>
 
                     {/* Carved Plinth Nameplate */}
-                    <div className="relative z-20 -mt-2 w-full border-t border-[var(--sanc-gold-line-soft)] pt-3.5 space-y-1">
-                      <h3 className="sanctuary-roman text-lg font-semibold tracking-[0.12em] text-[var(--sanc-niche-ink)]">
+                    <div className="credits-plinth relative z-20 -mt-2 w-full border-t border-[var(--sanc-gold-line-soft)] pt-3.5 space-y-1">
+                      <h3 className="credits-plinth-name sanctuary-roman text-lg font-semibold tracking-[0.12em] text-[var(--sanc-niche-ink)]">
                         {pillar.name}
                       </h3>
-                      <p className="sanctuary-serif text-xs tracking-[0.12em] text-[var(--sanc-niche-muted)]">
+                      <p className="credits-plinth-sub sanctuary-serif text-xs tracking-[0.12em] text-[var(--sanc-niche-muted)]">
                         {pillar.sanctuaryTitle}
                       </p>
                       <p
-                        className="sanctuary-serif text-[11px] tracking-[0.24em] pt-0.5 transition-colors"
+                        className="credits-plinth-motto sanctuary-serif text-[11px] tracking-[0.24em] pt-0.5 transition-colors"
                         style={{ color: isActive ? pillar.accent : 'var(--sanc-gold-bright)' }}
                       >
                         {pillar.motto}
@@ -705,7 +744,7 @@ export default function CreditsPage() {
                     {/* Active illuminated plinth bar */}
                     <span
                       aria-hidden="true"
-                      className="mt-3 h-[2px] rounded-full transition-all duration-500"
+                      className="credits-plinth-bar mt-3 h-[2px] rounded-full transition-all duration-500"
                       style={{
                         width: isActive ? '44%' : '14%',
                         backgroundColor: isActive ? pillar.accent : 'var(--sanc-gold-line)',
@@ -718,12 +757,30 @@ export default function CreditsPage() {
             })}
           </div>
 
-          {/* Chronicle Lectern — Scroll-Revealed Tribute for Selected Pillar */}
-          <div
-            ref={lecternReveal.ref}
-            data-visible={lecternReveal.visible ? 'true' : 'false'}
-            className="sanctuary-reveal"
-          >
+        {/* Desktop notes companion tabs */}
+          <div className="credits-notes-tabs hidden lg:grid" role="group" aria-label="同行者手记切换">
+          {COMPANION_PILLARS.map((pillar) => (
+            <button
+              key={`notes-tab-${pillar.id}`}
+              type="button"
+              data-testid={`credits-notes-tab-${pillar.id}`}
+              data-active={activeId === pillar.id ? 'true' : 'false'}
+              aria-pressed={activeId === pillar.id}
+              onClick={() => setActiveId(pillar.id)}
+              className="credits-notes-tab sanctuary-serif cursor-pointer"
+            >
+              {pillar.name}
+            </button>
+          ))}
+        </div>
+
+          <div className="credits-lectern-wrap contents lg:block">
+            {/* Chronicle Lectern — Scroll-Revealed Tribute for Selected Pillar */}
+            <div
+              ref={lecternReveal.ref}
+              data-visible={lecternReveal.visible ? 'true' : 'false'}
+              className="sanctuary-reveal"
+            >
             <article
               key={activeCompanion.id}
               data-testid="credits-chronicle-lectern"
@@ -805,8 +862,10 @@ export default function CreditsPage() {
                 </div>
               </div>
             </article>
+            </div>
           </div>
         </section>
+        </div>
 
         {/* =======================================================
             ACT III: THE ETERNAL INSCRIPTION — Converging Four-Star Flame
