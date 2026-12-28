@@ -175,42 +175,435 @@ export function hasPositive2DViewportIntersection(
 }
 
 /**
- * Disclosure-only check for CSS `filter: opacity(0)` (and cumulative filter opacity <= 1%)
- * on `el` or any ancestor up to `<html>` (R5 P1-02). Kept separate from `isElementCssVisible`
- * so merchant read-receipt dwell (`getElement2DVisibilityState`) stays strictly at baseline.
+ * Disclosure-only helpers (R5 P1-02 & R6 P1-01) kept strictly separate from `isElementCssVisible`
+ * and `getElement2DVisibilityState` so merchant read-receipt dwell stays strictly at baseline.
  */
-function isDisclosureFilterVisible(el: HTMLElement | null): boolean {
-  if (!el || typeof window === 'undefined') return true
-  if (getEffectiveOpacity(el) <= 0.01) return false
-  let effectiveFilterOpacity = 1
-  let cur: HTMLElement | null = el
-  while (cur) {
-    const style = window.getComputedStyle(cur)
-    const rawFilter = style.filter || (style as unknown as { webkitFilter?: string }).webkitFilter || ''
-    if (rawFilter && rawFilter !== 'none') {
-      const re = /opacity\(\s*([0-9.]+)(%?)\s*\)/gi
-      let match: RegExpExecArray | null
-      while ((match = re.exec(rawFilter)) !== null) {
-        const rawNum = Number.parseFloat(match[1])
-        if (!Number.isNaN(rawNum)) {
-          const factor = match[2] === '%' ? rawNum / 100 : rawNum
-          effectiveFilterOpacity *= Math.max(0, Math.min(1, factor))
-          if (effectiveFilterOpacity <= 0.01) return false
-        }
+function parseDisclosureColorAlpha(color: string | null | undefined): number {
+  if (!color) return 1
+  const trimmed = color.trim().toLowerCase()
+  if (!trimmed) return 1
+  if (trimmed === 'transparent' || trimmed === 'none') return 0
+  // Hex `#RGBA` / `#RRGGBBAA`
+  if (/^#[0-9a-f]{4}$/.test(trimmed)) {
+    return Number.parseInt(trimmed[4] + trimmed[4], 16) / 255
+  }
+  if (/^#[0-9a-f]{8}$/.test(trimmed)) {
+    return Number.parseInt(trimmed.slice(7, 9), 16) / 255
+  }
+  const slashMatch = trimmed.match(/\/\s*([0-9.]+%?)\s*\)$/)
+  if (slashMatch) {
+    const raw = slashMatch[1]
+    const val = raw.endsWith('%') ? Number.parseFloat(raw) / 100 : Number.parseFloat(raw)
+    return Number.isNaN(val) ? 1 : Math.max(0, Math.min(1, val))
+  }
+  const commaAlphaMatch = trimmed.match(/^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.]+%?)\s*\)$/)
+  if (commaAlphaMatch) {
+    const raw = commaAlphaMatch[1]
+    const val = raw.endsWith('%') ? Number.parseFloat(raw) / 100 : Number.parseFloat(raw)
+    return Number.isNaN(val) ? 1 : Math.max(0, Math.min(1, val))
+  }
+  return 1
+}
+
+function parseDisclosureColorLuminance(color: string): number {
+  const alpha = parseDisclosureColorAlpha(color)
+  if (alpha <= 0.01) return 0
+  const trimmed = color.trim().toLowerCase()
+  if (trimmed === 'black' || trimmed === '#000' || trimmed === '#000000') return 0
+  const rgbMatch = trimmed.match(/^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)/)
+  if (rgbMatch) {
+    const toUnit = (tok: string) =>
+      tok.endsWith('%') ? Number.parseFloat(tok) / 100 : Number.parseFloat(tok) / 255
+    const r = toUnit(rgbMatch[1])
+    const g = toUnit(rgbMatch[2])
+    const b = toUnit(rgbMatch[3])
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) * alpha
+    }
+  }
+  return alpha
+}
+
+function splitTopLevelCsv(value: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let inQuote: string | null = null
+  let start = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    if (inQuote) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inQuote) inQuote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch
+    } else if (ch === '(') {
+      depth += 1
+    } else if (ch === ')' && depth > 0) {
+      depth -= 1
+    } else if (ch === ',' && depth === 0) {
+      parts.push(value.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  const tail = value.slice(start).trim()
+  if (tail) parts.push(tail)
+  return parts
+}
+
+function isGradientLayerFullyTransparent(layer: string, luminanceMode: boolean): boolean {
+  const openIdx = layer.indexOf('(')
+  const closeIdx = layer.lastIndexOf(')')
+  if (openIdx < 0 || closeIdx <= openIdx) return false
+  const inner = layer.slice(openIdx + 1, closeIdx)
+  const args = splitTopLevelCsv(inner)
+  let colorStopCount = 0
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i].trim()
+    if (!arg) continue
+    // Skip gradient direction/shape prelude (`to right`, `45deg`, `circle at center`, `from 0deg`, `in srgb`).
+    if (i === 0 && /^(?:to\s+|at\s+|from\s+|in\s+|circle\b|ellipse\b|closest-|farthest-|[+-]?[0-9.]+(?:deg|rad|grad|turn)\b)/i.test(arg)) {
+      continue
+    }
+    // Extract the leading color token before optional stop positions (`0%`, `10px`).
+    const colorMatch = arg.match(
+      /^(?:(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\([^)]*\)|#[0-9a-f]{3,8}|[a-z]+)/i,
+    )
+    if (!colorMatch) continue
+    const token = colorMatch[0].toLowerCase()
+    if (/^(?:at|from|to|in|circle|ellipse|closest|farthest)$/.test(token)) continue
+    colorStopCount += 1
+    const vis = luminanceMode ? parseDisclosureColorLuminance(token) : parseDisclosureColorAlpha(token)
+    if (vis > 0.01) return false
+  }
+  return colorStopCount > 0
+}
+
+function isSvgMaskUrlFullyTransparent(layer: string): boolean {
+  const fragmentMatch = layer.match(/^url\(\s*["']?#([^"')]+)["']?\s*\)$/i)
+  if (fragmentMatch && typeof document !== 'undefined') {
+    const maskEl = document.getElementById(fragmentMatch[1])
+    if (maskEl && maskEl.tagName.toLowerCase() === 'mask') {
+      const shapes = maskEl.querySelectorAll('rect, circle, ellipse, polygon, path, line, polyline, text, image, use')
+      if (shapes.length === 0) return true
+      return Array.from(shapes).every((shape) => {
+        const s = window.getComputedStyle(shape)
+        if (s.display === 'none' || s.visibility === 'hidden') return true
+        const op = s.opacity !== '' ? Number.parseFloat(s.opacity) : 1
+        if (!Number.isNaN(op) && op <= 0.01) return true
+        const fill = (shape.getAttribute('fill') || s.fill || '').trim().toLowerCase()
+        return fill === 'none' || fill === 'transparent' || parseDisclosureColorAlpha(fill) <= 0.01
+      })
+    }
+    return false
+  }
+  const match = layer.match(/^url\(\s*["']?(data:image\/svg\+xml[^"')]+)["']?\s*\)$/i)
+  if (!match) return false
+  const dataUri = match[1]
+  const commaIdx = dataUri.indexOf(',')
+  if (commaIdx < 0) return false
+  const meta = dataUri.slice(0, commaIdx).toLowerCase()
+  const payload = dataUri.slice(commaIdx + 1)
+  let svg = ''
+  try {
+    svg = meta.includes(';base64')
+      ? (typeof atob === 'function' ? atob(payload) : '')
+      : decodeURIComponent(payload)
+  } catch {
+    return false
+  }
+  if (!svg) return false
+  const shapeTags = svg.match(/<(?:rect|circle|ellipse|polygon|path|line|polyline|text|image|use)\b[^>]*>/gi)
+  if (!shapeTags || shapeTags.length === 0) return true
+  return shapeTags.every(
+    (tag) =>
+      /\b(?:opacity|fill-opacity)\s*=\s*["']?0(?:\.0+)?["']?/i.test(tag)
+      || /\bfill\s*=\s*["']?(?:none|transparent)["']?/i.test(tag),
+  )
+}
+
+function isDisclosureMaskFullyTransparent(style: CSSStyleDeclaration): boolean {
+  const rawMask =
+    style.maskImage
+    || (style as unknown as { webkitMaskImage?: string }).webkitMaskImage
+    || style.getPropertyValue?.('mask-image')
+    || style.getPropertyValue?.('-webkit-mask-image')
+    || ''
+  const maskImage = rawMask.trim()
+  if (!maskImage || maskImage === 'none') return false
+
+  const rawMaskSize = (
+    style.maskSize
+    || (style as unknown as { webkitMaskSize?: string }).webkitMaskSize
+    || style.getPropertyValue?.('mask-size')
+    || style.getPropertyValue?.('-webkit-mask-size')
+    || ''
+  ).trim()
+  if (rawMaskSize) {
+    const sizeLayers = splitTopLevelCsv(rawMaskSize)
+    if (
+      sizeLayers.length > 0
+      && sizeLayers.every((s) =>
+        s.split(/\s+/).some((dim) => /^0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/i.test(dim)),
+      )
+    ) {
+      return true
+    }
+  }
+
+  const rawMaskMode = (
+    style.maskMode
+    || style.getPropertyValue?.('mask-mode')
+    || ''
+  ).trim().toLowerCase()
+  const maskModes = rawMaskMode ? splitTopLevelCsv(rawMaskMode) : []
+
+  const layers = splitTopLevelCsv(maskImage)
+  if (layers.length === 0) return false
+  return layers.every((layer, idx) => {
+    const lower = layer.toLowerCase()
+    if (lower === 'none') return true
+    const mode = maskModes[idx] ?? maskModes[0] ?? 'match-source'
+    if (/^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(lower)) {
+      return isGradientLayerFullyTransparent(layer, mode === 'luminance')
+    }
+    if (lower.startsWith('url(')) {
+      return isSvgMaskUrlFullyTransparent(layer)
+    }
+    return false
+  })
+}
+
+function isDisclosureClipPathCollapsed(style: CSSStyleDeclaration): boolean {
+  const rawClipPath = (
+    style.clipPath
+    || (style as unknown as { webkitClipPath?: string }).webkitClipPath
+    || style.getPropertyValue?.('clip-path')
+    || style.getPropertyValue?.('-webkit-clip-path')
+    || ''
+  ).trim().toLowerCase()
+  if (rawClipPath && rawClipPath !== 'none') {
+    const insetMatch = rawClipPath.match(/^inset\(\s*([^)]+)\)/)
+    if (insetMatch) {
+      const vals = insetMatch[1].split(/\s+round\b/)[0].trim().split(/\s+/)
+      const pct = (v: string | undefined) => (v && v.endsWith('%') ? Number.parseFloat(v) : Number.NaN)
+      const top = pct(vals[0])
+      const right = pct(vals[1] ?? vals[0])
+      const bottom = pct(vals[2] ?? vals[0])
+      const left = pct(vals[3] ?? vals[1] ?? vals[0])
+      if (
+        (!Number.isNaN(top) && !Number.isNaN(bottom) && top + bottom >= 99.9)
+        || (!Number.isNaN(left) && !Number.isNaN(right) && left + right >= 99.9)
+      ) {
+        return true
       }
     }
+    if (/^circle\(\s*0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\))/.test(rawClipPath)) return true
+    if (/^ellipse\(\s*(?:0(?:\.0+)?(?:px|%|em|rem|vw|vh)?\s|\S+\s+0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\)))/.test(rawClipPath)) {
+      return true
+    }
+  }
+  const rawClip = (style.clip || '').trim().toLowerCase()
+  const rectMatch = rawClip.match(/^rect\(\s*([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px\s*\)$/)
+  if (rectMatch) {
+    const top = Number.parseFloat(rectMatch[1])
+    const right = Number.parseFloat(rectMatch[2])
+    const bottom = Number.parseFloat(rectMatch[3])
+    const left = Number.parseFloat(rectMatch[4])
+    if (top >= bottom || left >= right) return true
+  }
+  return false
+}
+
+function getFilterVisibilityFactor(style: CSSStyleDeclaration): number {
+  const rawFilter =
+    style.filter
+    || (style as unknown as { webkitFilter?: string }).webkitFilter
+    || ''
+  if (!rawFilter || rawFilter === 'none') return 1
+  let factor = 1
+  const re = /(opacity|contrast)\(\s*([0-9.]+)(%?)\s*\)/gi
+  let match: RegExpExecArray | null
+  while ((match = re.exec(rawFilter)) !== null) {
+    const rawNum = Number.parseFloat(match[2])
+    if (!Number.isNaN(rawNum)) {
+      const val = match[3] === '%' ? rawNum / 100 : rawNum
+      factor *= Math.max(0, Math.min(1, val))
+      if (factor <= 0.01) return 0
+    }
+  }
+  return factor
+}
+
+function isDisclosureChainRenderable(node: HTMLElement): boolean {
+  let effectiveOpacity = 1
+  let effectiveFilter = 1
+  let cur: HTMLElement | null = node
+  while (cur) {
+    if (cur.hasAttribute('hidden')) return false
+    const style = window.getComputedStyle(cur)
+    if (style.display === 'none') return false
+    const contentVis = (
+      (style as unknown as { contentVisibility?: string }).contentVisibility
+      || style.getPropertyValue?.('content-visibility')
+      || ''
+    ).trim().toLowerCase()
+    if (contentVis === 'hidden') return false
+    if (cur === node && (style.visibility === 'hidden' || style.visibility === 'collapse')) {
+      return false
+    }
+    if (style.opacity !== '') {
+      const op = Number.parseFloat(style.opacity)
+      if (!Number.isNaN(op)) {
+        effectiveOpacity *= Math.max(0, Math.min(1, op))
+        if (effectiveOpacity <= 0.01) return false
+      }
+    }
+    effectiveFilter *= getFilterVisibilityFactor(style)
+    if (effectiveFilter <= 0.01) return false
+    if (isDisclosureMaskFullyTransparent(style)) return false
+    if (isDisclosureClipPathCollapsed(style)) return false
     if (cur === document.documentElement) break
     cur = cur.parentElement
   }
-  return effectiveFilterOpacity > 0.01
+  return true
+}
+
+function isDisclosureTextStyleReadable(node: HTMLElement): boolean {
+  const style = window.getComputedStyle(node)
+  if (style.color && parseDisclosureColorAlpha(style.color) <= 0.01) return false
+  const textFill = (
+    (style as unknown as { webkitTextFillColor?: string }).webkitTextFillColor
+    || style.getPropertyValue?.('-webkit-text-fill-color')
+    || ''
+  ).trim()
+  if (textFill && parseDisclosureColorAlpha(textFill) <= 0.01) return false
+  if (style.fontSize) {
+    const px = Number.parseFloat(style.fontSize)
+    if (Number.isFinite(px) && px <= 0.5) return false
+  }
+  return true
+}
+
+function hasDirectNonWhitespaceText(el: HTMLElement): boolean {
+  for (let n = el.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): boolean {
+  const rect = node.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return false
+  let left = rect.left
+  let top = rect.top
+  let right = rect.right
+  let bottom = rect.bottom
+
+  // Intersect with `host` and every overflow/paint-clipping ancestor between `node` and `host`.
+  let cur: HTMLElement | null = node.parentElement
+  while (cur) {
+    const style = window.getComputedStyle(cur)
+    const paintContained = Boolean(style.contain && /(paint|strict|content)/.test(style.contain))
+    const clipsBoth =
+      paintContained
+      || style.overflow === 'hidden'
+      || style.overflow === 'clip'
+      || style.overflow === 'auto'
+      || style.overflow === 'scroll'
+      || style.overflowX === 'hidden'
+      || style.overflowX === 'auto'
+      || style.overflowX === 'scroll'
+      || style.overflowY === 'hidden'
+      || style.overflowY === 'auto'
+      || style.overflowY === 'scroll'
+    const clipsX = cur === host || clipsBoth || style.overflowX === 'clip'
+    const clipsY = cur === host || clipsBoth || style.overflowY === 'clip'
+    if (clipsX || clipsY) {
+      const cr = cur.getBoundingClientRect()
+      if (clipsX) {
+        if (cr.width <= 0) return false
+        left = Math.max(left, cr.left)
+        right = Math.min(right, cr.right)
+      }
+      if (clipsY) {
+        if (cr.height <= 0) return false
+        top = Math.max(top, cr.top)
+        bottom = Math.min(bottom, cr.bottom)
+      }
+      if (right <= left || bottom <= top) return false
+    }
+    if (cur === host) break
+    cur = cur.parentElement
+  }
+  return right > left && bottom > top
+}
+
+function isDisclosureContentVisiblyRendered(el: HTMLElement, isRealBrowserLayout: boolean): boolean {
+  if (!isDisclosureChainRenderable(el)) return false
+
+  // Verify mandatory v1.2 disclosure nodes inside `AiDisclosureBanner` (R6 P1-01):
+  // if a wrapper or mandatory text node is hidden via `filter: opacity(0)`, `content-visibility: hidden`,
+  // transparent `mask-image`, zero `clip-path`, `opacity: 0`, `color: transparent`, `font-size: 0`,
+  // or collapsed geometry (`transform: scale(0)` / `width: 0; overflow: hidden`), block submission.
+  const mandatoryNodes = Array.from(
+    el.querySelectorAll<HTMLElement>(
+      '[data-testid="cs-ai-disclosure-notice"], [data-testid="cs-ai-disclosure-sensitive"], a[href*="/privacy"]',
+    ),
+  )
+
+  if (mandatoryNodes.length > 0) {
+    for (const node of mandatoryNodes) {
+      if (!isDisclosureChainRenderable(node)) return false
+      if (!isDisclosureTextStyleReadable(node)) return false
+      if (isRealBrowserLayout) {
+        const nStyle = window.getComputedStyle(node)
+        if (nStyle.display !== 'contents' && !hasPositiveClippedBoxWithinHost(node, el)) {
+          return false
+        }
+      }
+      // Also check every text-bearing element inside the mandatory node (e.g. inner `<span>` / `<a>`).
+      const descendants = Array.from(node.querySelectorAll<HTMLElement>('*'))
+      for (const desc of descendants) {
+        if (!hasDirectNonWhitespaceText(desc)) continue
+        if (!isDisclosureChainRenderable(desc)) return false
+        if (!isDisclosureTextStyleReadable(desc)) return false
+        if (isRealBrowserLayout) {
+          const dStyle = window.getComputedStyle(desc)
+          if (dStyle.display !== 'contents' && !hasPositiveClippedBoxWithinHost(desc, el)) {
+            return false
+          }
+        }
+      }
+    }
+    return true
+  }
+
+  // Fallback for generic non-`AiDisclosureBanner` elements in unit tests: if direct content children exist,
+  // require at least one direct child to remain renderable.
+  const directChildren = Array.from(el.children).filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && !SKIP_OCCLUSION_SUBTREE_TAGS.has(child.tagName.toUpperCase()),
+  )
+  if (directChildren.length > 0) {
+    return directChildren.some((child) => isDisclosureChainRenderable(child))
+  }
+  return true
 }
 
 /**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
- * not blocked by an active modal/drawer, in a visible tab, not CSS-hidden or
- * filter-transparent, visibly intersects `visualViewport` as well as every
- * clipping/scrollable ancestor in 2D, AND has at least one unoccluded point (not
- * completely covered by a fixed header, drawer, modal, or visually opaque
+ * not blocked by an active modal/drawer, in a visible tab, not CSS-hidden,
+ * content-visibility-hidden, mask-transparent, clip-collapsed, or filter-transparent
+ * (including its mandatory disclosure content subtree), visibly intersects `visualViewport`
+ * as well as every clipping/scrollable ancestor in 2D, AND has at least one unoccluded point
+ * (not completely covered by a fixed header, drawer, modal, or visually opaque
  * `pointer-events: none` element / descendant / pseudo-element painted above it).
  *
  * In non-layout test environments (e.g. jsdom with zero-sized `documentElement`
@@ -225,12 +618,16 @@ export function isDisclosureBannerActuallyVisible(
   if (options?.occludedByModal) return false
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
   if (!isElementCssVisible(el)) return false
-  if (!isDisclosureFilterVisible(el)) return false
   if (typeof window === 'undefined' || !el) return true
   const rootRect = document.documentElement.getBoundingClientRect()
   const rect = el.getBoundingClientRect()
   const hasRealLayout =
     rootRect.width > 0 || rootRect.height > 0 || rect.width > 0 || rect.height > 0
+  const isRealBrowserLayout =
+    rootRect.width > 0
+    && rootRect.height > 0
+    && !(typeof navigator !== 'undefined' && /\bjsdom\b/i.test(navigator.userAgent))
+  if (!isDisclosureContentVisiblyRendered(el, isRealBrowserLayout)) return false
   if (!hasRealLayout) return true
   if (rect.width <= 0 || rect.height <= 0) return false
 

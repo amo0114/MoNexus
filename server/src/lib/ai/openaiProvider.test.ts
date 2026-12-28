@@ -335,7 +335,8 @@ describe('OpenAI connection probe', () => {
       expect(connErr.upstreamError).toBeUndefined()
     }
 
-    // R5 P1-01 & P2-01: flat body with extra `detail` AND 403 explicit `invalid_parameters` with "Invalid model parameters" text
+    // R5 P1-01 & P2-01 + R6 P1-02: flat body with extra `detail`, nested `error.type` + top-level balance `message`,
+    // and 403 explicit `invalid_parameters` with "Invalid model parameters" text
     const r5Cases: Array<[number, Record<string, unknown>, string, string, string]> = [
       [
         400,
@@ -343,6 +344,20 @@ describe('OpenAI connection probe', () => {
         'insufficient_balance',
         'balance',
         'quota_not_enough',
+      ],
+      [
+        400,
+        { type: 'invalid_request_error', message: 'Your credit balance is too low', detail: 'rejected by gateway' },
+        'insufficient_balance',
+        'balance',
+        'invalid_request_error',
+      ],
+      [
+        400,
+        { error: { type: 'invalid_request_error' }, message: 'Your credit balance is too low' },
+        'insufficient_balance',
+        'balance',
+        'invalid_request_error',
       ],
       [
         403,
@@ -387,6 +402,24 @@ describe('OpenAI connection probe', () => {
       expect(connErr.probeCode).toBe(expectedCode)
       expect(connErr.upstreamError).toBeUndefined()
     }
+
+    // R6 P0-02: unrecognized JSON object MUST NOT leak nested credentials through SDK fallback
+    const unrecogJson = JSON.stringify({ debug: { 'x-api-key': 'synth-sdk-secret-999' } })
+    const unrecogErr = await createOpenAiProvider(
+      undefined,
+      'sk-test-R6_SDK_1234567890',
+      'https://gateway.example/v1',
+      { outputMode: 'json_schema', reasoningMode: 'default' },
+      {
+        captureUpstreamError: true,
+        fetcher: vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(unrecogJson, { status: 400, headers: { 'content-type': 'application/json' } }),
+        ),
+      },
+    ).generateStructured(request()).catch(e => e)
+    const unrecogClassified = classifyProbeError(unrecogErr, { apiKey: 'sk-test-R6_SDK_1234567890' })
+    expect(unrecogClassified.upstreamSummary).toBeNull()
+    expect(JSON.stringify(unrecogClassified)).not.toContain('synth-sdk-secret-999')
   })
 
   it('isolates pre-SDK captured errors across concurrent probe calls on the same OpenAI provider instance (R5 P2-02)', async () => {

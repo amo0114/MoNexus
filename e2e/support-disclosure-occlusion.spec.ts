@@ -272,14 +272,56 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(8)
       expect(submittedVersions[7]).toBeNull()
 
-      // 8. Remove all overlays/filters -> recovers and submits aiDisclosureVersion = "1.2"
+      // 8. R6 P1-01: direct content child filter:opacity(0) -> omits aiDisclosureVersion
       await page.evaluate(() => {
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
-        if (bannerEl) bannerEl.style.filter = ''
+        if (bannerEl) {
+          bannerEl.style.filter = ''
+          const contentChild = bannerEl.firstElementChild as HTMLElement | null
+          if (contentChild) contentChild.style.filter = 'opacity(0)'
+        }
+      })
+      await sendReply('正文子节点滤镜透明回复')
+      await expect.poll(() => submittedVersions.length).toBe(9)
+      expect(submittedVersions[8]).toBeNull()
+
+      // 9. R6 P1-01: host content-visibility:hidden -> omits aiDisclosureVersion
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (bannerEl) {
+          const contentChild = bannerEl.firstElementChild as HTMLElement | null
+          if (contentChild) contentChild.style.filter = ''
+          bannerEl.style.setProperty('content-visibility', 'hidden')
+        }
+      })
+      await sendReply('内容可见性隐藏回复')
+      await expect.poll(() => submittedVersions.length).toBe(10)
+      expect(submittedVersions[9]).toBeNull()
+
+      // 10. R6 P1-01: host fully transparent mask-image -> omits aiDisclosureVersion
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (bannerEl) {
+          bannerEl.style.removeProperty('content-visibility')
+          bannerEl.style.setProperty('mask-image', 'linear-gradient(transparent, transparent)')
+          bannerEl.style.setProperty('-webkit-mask-image', 'linear-gradient(transparent, transparent)')
+        }
+      })
+      await sendReply('透明蒙版遮盖回复')
+      await expect.poll(() => submittedVersions.length).toBe(11)
+      expect(submittedVersions[10]).toBeNull()
+
+      // 11. Remove all overlays/filters/masks -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (bannerEl) {
+          bannerEl.style.removeProperty('mask-image')
+          bannerEl.style.removeProperty('-webkit-mask-image')
+        }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(9)
-      expect(submittedVersions[8]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(12)
+      expect(submittedVersions[11]).toBe('1.2')
     } finally {
       await context.close()
     }

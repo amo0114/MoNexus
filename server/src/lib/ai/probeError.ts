@@ -21,6 +21,12 @@ export interface LlmUpstreamErrorSummary {
   param: string | null
   /** Sanitized, bounded single-line upstream error summary (<= 240 chars). */
   summary: string | null
+  /**
+   * Optional additional sanitized diagnostic signals extracted from sibling allowlisted fields
+   * (e.g. top-level `message` alongside `detail` or nested `error.type`) used strictly for
+   * internal classification and never persisted to `AdminLog` or exposed verbatim as a separate API field.
+   */
+  extraSignals?: string
 }
 
 export type ModelProbeErrorCode =
@@ -197,6 +203,28 @@ function hasExplicitCodeIn(
   return Boolean((c && set.has(c)) || (t && set.has(t)))
 }
 
+function isExplicitProtocolCode(code: string | null | undefined): boolean {
+  if (typeof code !== 'string') return false
+  const normalized = code.trim().toLowerCase()
+  return (
+    EXPLICIT_BALANCE_CODES.has(normalized)
+    || EXPLICIT_AUTH_CODES.has(normalized)
+    || EXPLICIT_RATE_LIMIT_CODES.has(normalized)
+    || EXPLICIT_MODEL_UNAVAILABLE_CODES.has(normalized)
+    || EXPLICIT_PARAMETER_CODES.has(normalized)
+  )
+}
+
+export function pickPreferredUpstreamCode(candidates: ReadonlyArray<string | null | undefined>): string | null {
+  for (const c of candidates) {
+    if (c && isExplicitProtocolCode(c)) return c
+  }
+  for (const c of candidates) {
+    if (c) return c
+  }
+  return null
+}
+
 const BALANCE_SIGNAL_RE =
   /(?:insufficient[_\s-]?(?:quota|balance|credit|credits|funds|user[_\s-]?quota)|quota[_\s-]?(?:exceeded|not[_\s-]?enough)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active)|payment[_\s-]?required|credit[_\s-]?balance[_\s-]?(?:is[_\s-]?)?too[_\s-]?low|balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|exhausted|zero)|out[_\s-]?of[_\s-]?credit|exceeded\s+your\s+current\s+quota|not\s+enough\s+(?:credit|credits|balance)|account\s+balance\s+(?:is\s+)?(?:insufficient|low|empty|zero)|余额不足|额度不足|额度已用尽|欠费|请充值)/i
 
@@ -211,6 +239,112 @@ const PARAMETER_SIGNAL_RE =
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// Universal mask-run pattern shared by both scrubbing and fail-closed residual leak detection
+// (R4/R5/R6 P0-01): matches contiguous AND space-separated single mask glyphs (`****`, `* * * *`,
+// `••••`, `• • • •`, `＊＊＊＊`, `★★★★`, `...`, `. . .`, `---`, `___`, `xxxx`), while excluding
+// CJK sentence/quote punctuation so ordinary Chinese error messages are never misclassified as masks.
+const NON_ASCII_MASK_CHAR = '[^\\x00-\\x7F\\p{L}\\p{N}\\s\\u3001\\u3002\\u3008-\\u3011\\u3014-\\u301F]'
+const STRONG_MASK_CHAR = `(?:[*#?~]|${NON_ASCII_MASK_CHAR})`
+const MASK_RUN_PATTERN = `(?:${STRONG_MASK_CHAR}(?:[ \\t]{0,2}${STRONG_MASK_CHAR}){1,32}|\\.(?:[ \\t]{0,2}\\.){1,32}|-(?:[ \\t]{0,2}-){2,32}|_(?:[ \\t]{0,2}_){2,32}|[xX](?:[ \\t]{0,2}[xX]){2,32})`
+const SUSPICIOUS_KEY_CONTEXT_RE = new RegExp(
+  `(?:${MASK_RUN_PATTERN}|\\b(?:api[\\s_-]?key|x[-_]?api[-_]?key|key|token|secret|auth|bearer|credential|header|masked|redacted|truncated|hidden|omitted)\\b\\s*[:=]?)`,
+  'iu',
+)
+
+function decodePercentSequencesLossy(input: string): string {
+  if (!input.includes('%')) return input
+  return input.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq)
+    } catch {
+      // Fallback byte-by-byte decoding so malformed UTF-8 mixed with ASCII %HH never throws or hides key bytes.
+      return seq.replace(/%([0-9A-Fa-f]{2})/g, (m, hex: string) => {
+        const code = Number.parseInt(hex, 16)
+        return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : m
+      })
+    }
+  })
+}
+
+function decodeEscapesLossy(input: string): string {
+  let out = input
+  if (out.includes('\\')) {
+    out = out
+      .replace(/\\u([0-9A-Fa-f]{4})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+      .replace(/\\x([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+  }
+  if (out.includes('&')) {
+    out = out
+      .replace(/&#x([0-9A-Fa-f]{1,6});/gi, (m, hex: string) => {
+        const cp = Number.parseInt(hex, 16)
+        return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m
+      })
+      .replace(/&#(\d{1,7});/g, (m, dec: string) => {
+        const cp = Number.parseInt(dec, 10)
+        return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m
+      })
+      .replace(/&ast;/gi, '*')
+      .replace(/&bull;/gi, '•')
+      .replace(/&middot;/gi, '·')
+      .replace(/&hellip;/gi, '...')
+  }
+  return out
+}
+
+function decodeEmbeddedBase64AndHex(input: string): string {
+  const decodedParts: string[] = []
+  const b64Candidates = new Set<string>([
+    ...(input.match(/[A-Za-z0-9+/]{12,}={0,2}/g) ?? []),
+    ...(input.match(/[A-Za-z0-9+/_-]{12,}={0,2}/g) ?? []),
+  ])
+  for (const tok of b64Candidates) {
+    try {
+      const norm = tok.replace(/-/g, '+').replace(/_/g, '/')
+      const pad = norm.length % 4 === 0 ? norm : `${norm}${'='.repeat(4 - (norm.length % 4))}`
+      const decoded = Buffer.from(pad, 'base64').toString('utf8')
+      if (decoded && /[\x20-\x7e]{6,}/.test(decoded)) {
+        decodedParts.push(decoded)
+      }
+    } catch {
+      // Ignore non-decodable tokens.
+    }
+  }
+  const hexTokens = input.match(/(?:[0-9A-Fa-f]{2}){6,}/g)
+  if (hexTokens) {
+    for (const tok of hexTokens) {
+      try {
+        const decoded = Buffer.from(tok, 'hex').toString('utf8')
+        if (decoded && /[\x20-\x7e]{6,}/.test(decoded)) {
+          decodedParts.push(decoded)
+        }
+      } catch {
+        // Ignore non-decodable tokens.
+      }
+    }
+  }
+  return decodedParts.join(' ')
+}
+
+function buildCanonicalLeakViews(text: string): string[] {
+  const v0 = text.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  const v1 = decodePercentSequencesLossy(v0).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  const v2 = decodePercentSequencesLossy(v1).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  const v3 = decodeEscapesLossy(v0).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  const v4 = decodePercentSequencesLossy(v3).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  const vEncoded = decodeEmbeddedBase64AndHex(v1).normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  const seen = new Set<string>()
+  const views: string[] = []
+  for (const candidate of [v0, v1, v2, v3, v4, vEncoded]) {
+    if (!candidate) continue
+    const lower = candidate.toLowerCase()
+    if (!seen.has(lower)) {
+      seen.add(lower)
+      views.push(lower)
+    }
+  }
+  return views
 }
 
 function buildKeyFragmentSet(keyLower: string, fragmentLen: number): Set<string> {
@@ -253,29 +387,40 @@ function sharesKeyFragment(
 }
 
 function hasResidualKnownKeyLeak(scrubbed: string, apiKey: string | null | undefined): boolean {
-  const key = typeof apiKey === 'string' ? apiKey.trim().normalize('NFKC') : ''
+  const key = typeof apiKey === 'string' ? apiKey.trim().normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '') : ''
   if (key.length < 8) return false
-  const textLower = scrubbed.normalize('NFKC').toLowerCase()
   const keyLower = key.toLowerCase()
-
-  // 1. Any residual contiguous key slice (6 chars for >=12-char keys, 4–5 for shorter keys)
   const fragmentLen = Math.min(6, Math.max(4, Math.floor(keyLower.length / 2)))
-  for (let i = 0; i <= keyLower.length - fragmentLen; i += 1) {
-    if (textLower.includes(keyLower.slice(i, i + fragmentLen))) return true
-  }
-
-  // 2. Both 4-char prefix AND 4-char suffix surviving anywhere in the summary (even without mask symbols)
   const p4 = keyLower.slice(0, 4)
   const s4 = keyLower.slice(-4)
-  const hasP4 = textLower.includes(p4)
-  const hasS4 = textLower.includes(s4)
-  if (hasP4 && hasS4) return true
 
-  // 3. Single-sided 4-char prefix/suffix surviving alongside mask/symbol or credential-assignment context
-  if (hasP4 || hasS4) {
-    const suspiciousContextRe =
-      /(?:[*#?~._-]{2,}|[^\x00-\x7F\p{L}\p{N}\s]{2,}|\b(?:api[\s_-]?key|x-api-key|key|token|secret|auth|bearer|credential)\b\s*[:=]?)/iu
-    if (suspiciousContextRe.test(textLower)) return true
+  const views = buildCanonicalLeakViews(scrubbed)
+  let anyHasP4 = false
+  let anyHasS4 = false
+  let anyHasSuspiciousContext = false
+
+  for (const textLower of views) {
+    // 1. Any residual contiguous key slice (6 chars for >=12-char keys, 4–5 for shorter keys)
+    for (let i = 0; i <= keyLower.length - fragmentLen; i += 1) {
+      if (textLower.includes(keyLower.slice(i, i + fragmentLen))) return true
+    }
+
+    const hasP4 = textLower.includes(p4)
+    const hasS4 = textLower.includes(s4)
+    if (hasP4) anyHasP4 = true
+    if (hasS4) anyHasS4 = true
+
+    // 2. Both 4-char prefix AND 4-char suffix surviving anywhere in the summary (even without mask symbols)
+    if (anyHasP4 && anyHasS4) return true
+
+    if (!anyHasSuspiciousContext && SUSPICIOUS_KEY_CONTEXT_RE.test(textLower)) {
+      anyHasSuspiciousContext = true
+    }
+  }
+
+  // 3. Single-sided 4-char prefix/suffix surviving alongside mask/symbol (contiguous OR spaced) or credential context
+  if ((anyHasP4 || anyHasS4) && anyHasSuspiciousContext) {
+    return true
   }
   return false
 }
@@ -295,35 +440,88 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
   }
 
   if (key.length >= 8) {
-    // R4/R5 P0-01: directly scrub masked prefix/suffix echoes BEFORE token scanning using
-    // universal mask-run matching (ASCII `*#?~._-`/`xxx` AND any 2+ consecutive non-ASCII
-    // symbol/punctuation glyphs like `••••`, `★★★★`, `●●●●`) with optional whitespace on BOTH
-    // two-sided AND one-sided patterns. Quantifiers stay strictly bounded.
+    const keyLower = key.toLowerCase()
+    const p4Lower = keyLower.slice(0, 4)
+    const s4Lower = keyLower.slice(-4)
+    const fragmentLen = Math.min(6, Math.max(4, Math.floor(keyLower.length / 2)))
+    const keyFragments = buildKeyFragmentSet(keyLower, fragmentLen)
+    const keyFragments5 = keyLower.length >= 10 && fragmentLen > 5 ? buildKeyFragmentSet(keyLower, 5) : new Set<string>()
+
+    // Scrub direct Base64 / Base64URL / Hex encodings of the full key (R6 P0-01).
+    const keyB64 = Buffer.from(key, 'utf8').toString('base64').replace(/=+$/, '')
+    const keyB64Url = Buffer.from(key, 'utf8').toString('base64url')
+    const keyHex = Buffer.from(key, 'utf8').toString('hex')
+    for (const encodedKey of new Set([keyB64, keyB64Url, keyHex])) {
+      if (encodedKey.length >= 11) {
+        out = out.replace(new RegExp(escapeRegExp(encodedKey), 'gi'), '[REDACTED]')
+      }
+    }
+
+    // R6 P0-01: scrub byte-by-byte / partial / double percent-encoded key tokens (`%73%6b...`, `%2573...`).
+    if (out.includes('%')) {
+      const hasContext =
+        SUSPICIOUS_KEY_CONTEXT_RE.test(out)
+        || SUSPICIOUS_KEY_CONTEXT_RE.test(decodePercentSequencesLossy(out).normalize('NFKC'))
+      out = out.replace(/[A-Za-z0-9%._~+/*-]+/g, (token) => {
+        if (!/%[0-9A-Fa-f]{2}/.test(token)) return token
+        const d1 = decodePercentSequencesLossy(token).normalize('NFKC').toLowerCase()
+        const d2 = decodePercentSequencesLossy(d1).normalize('NFKC').toLowerCase()
+        for (const decoded of d1 === d2 ? [d1] : [d1, d2]) {
+          if (
+            decoded.includes(keyLower)
+            || sharesKeyFragment(decoded, keyLower, fragmentLen, keyFragments, keyFragments5)
+            || (decoded.includes(p4Lower) && decoded.includes(s4Lower))
+            || (hasContext && (decoded.includes(p4Lower) || decoded.includes(s4Lower)))
+          ) {
+            return '[REDACTED]'
+          }
+        }
+        return token
+      })
+    }
+
+    // R6 P0-01: scrub backslash/HTML-entity encoded key tokens (`\u0073\u006b...`, `&#x73;...`).
+    if (out.includes('\\') || out.includes('&')) {
+      const hasContext = SUSPICIOUS_KEY_CONTEXT_RE.test(out)
+      out = out.replace(/(?:\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|&#x?[0-9A-Fa-f]+;|[A-Za-z0-9._~+/*-]){6,}/g, (token) => {
+        if (!token.includes('\\') && !token.includes('&')) return token
+        const decoded = decodeEscapesLossy(token).normalize('NFKC').toLowerCase()
+        if (
+          decoded.includes(keyLower)
+          || sharesKeyFragment(decoded, keyLower, fragmentLen, keyFragments, keyFragments5)
+          || (decoded.includes(p4Lower) && decoded.includes(s4Lower))
+          || (hasContext && (decoded.includes(p4Lower) || decoded.includes(s4Lower)))
+        ) {
+          return '[REDACTED]'
+        }
+        return token
+      })
+    }
+
+    // R4/R5/R6 P0-01: directly scrub masked prefix/suffix echoes BEFORE token scanning using
+    // universal mask-run matching (both contiguous AND space-separated glyphs like `• • • •`, `* * * *`)
+    // with optional whitespace on BOTH two-sided AND one-sided patterns. Quantifiers stay strictly bounded.
     const prefix3 = escapeRegExp(key.slice(0, 3))
     const suffix3 = escapeRegExp(key.slice(-3))
     const prefix4 = escapeRegExp(key.slice(0, 4))
     const suffix4 = escapeRegExp(key.slice(-4))
-    const maskRun = '(?:\\*{2,}|\\.{2,}|#{2,}|\\?{2,}|~{2,}|-{3,}|_{3,}|[xX]{3,}|[^\\x00-\\x7F\\p{L}\\p{N}\\s]{2,})'
     const keyChar = '(?:[A-Za-z0-9_~+/-]|\\.(?!\\.))'
+    const maskTailChar = `(?:[A-Za-z0-9_~+/*#-]|${NON_ASCII_MASK_CHAR})`
     out = out.replace(
-      new RegExp(`${prefix3}${keyChar}{0,24}\\s{0,2}${maskRun}\\s{0,2}${keyChar}{0,24}${suffix3}`, 'giu'),
+      new RegExp(`${prefix3}${keyChar}{0,24}[ \\t]{0,2}${MASK_RUN_PATTERN}[ \\t]{0,2}${keyChar}{0,24}${suffix3}`, 'giu'),
       '[REDACTED]',
     )
     out = out.replace(
-      new RegExp(`${prefix4}${keyChar}{0,24}\\s{0,2}${maskRun}(?:[A-Za-z0-9_~+/*#-]|[^\\x00-\\x7F\\p{L}\\p{N}\\s]){0,16}`, 'giu'),
+      new RegExp(`${prefix4}${keyChar}{0,24}[ \\t]{0,2}${MASK_RUN_PATTERN}(?:[ \\t]{0,2}${maskTailChar}){0,16}`, 'giu'),
       '[REDACTED]',
     )
     out = out.replace(
-      new RegExp(`(?:[A-Za-z0-9_~+/*#-]|[^\\x00-\\x7F\\p{L}\\p{N}\\s]){0,16}${maskRun}\\s{0,2}${keyChar}{0,24}${suffix4}`, 'giu'),
+      new RegExp(`(?:${maskTailChar}[ \\t]{0,2}){0,16}${MASK_RUN_PATTERN}[ \\t]{0,2}${keyChar}{0,24}${suffix4}`, 'giu'),
       '[REDACTED]',
     )
 
-    const keyLower = key.toLowerCase()
     // Match every 6-char contiguous slice (or 4–5 chars for shorter keys) at all even & odd offsets
     // so valid >=16-char admin keys never leak 6-, 7-, or 8-char middle fragments.
-    const fragmentLen = Math.min(6, Math.max(4, Math.floor(keyLower.length / 2)))
-    const keyFragments = buildKeyFragmentSet(keyLower, fragmentLen)
-    const keyFragments5 = keyLower.length >= 10 && fragmentLen > 5 ? buildKeyFragmentSet(keyLower, 5) : new Set<string>()
     out = out.replace(/[A-Za-z0-9._~+/*•●·∗…:=-]{5,}/g, (token) =>
       sharesKeyFragment(token.toLowerCase(), keyLower, fragmentLen, keyFragments, keyFragments5) ? '[REDACTED]' : token,
     )
@@ -360,10 +558,16 @@ export function scrubProbeErrorText(
     /([?&](?:api[-_]?key|apikey|key|token|access[-_]?token|auth|secret|sig|signature|password)=)[^&\s'"<>]+/gi,
     '$1[REDACTED]',
   )
-  // Redact explicit header / key-value credential assignments (`Authorization: ...`, `x-api-key: ...`).
+  // Redact explicit header / key-value credential assignments (both unquoted and JSON/quoted keys,
+  // e.g. `Authorization: ...`, `x-api-key: ...`, `"x-api-key": "..."`, `"client_secret": "..."`).
   out = out.replace(
-    /\b(authorization|x-api-key|api[\s_-]?key|access[-_]?token|secret[-_]?key|client[-_]?secret|password)\s*([:=])\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;'"`}\]]+)/gi,
-    '$1$2 [REDACTED]',
+    /(["']?)\b(authorization|proxy-authorization|x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie)\b\1\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;'"`}\]]+)/gi,
+    '$1$2$1$3 [REDACTED]',
+  )
+  // Redact quoted JSON/debug generic credential fields (`"secret": "..."`, `"token": "..."`, `"credentials": "..."`).
+  out = out.replace(
+    /(["'])(secret|token|credentials?|auth)\1\s*:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+    '$1$2$1: [REDACTED]',
   )
   // Redact Bearer tokens (`Bearer ...`).
   out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/*…=-]{6,}/gi, '$1 [REDACTED]')
@@ -427,55 +631,74 @@ function extractFastApiDetail(detail: unknown, apiKey?: string | null): LlmUpstr
   return { code: type, type, param, summary }
 }
 
+function hasDiagnosticTextSignal(text: string): boolean {
+  return (
+    BALANCE_SIGNAL_RE.test(text)
+    || AUTH_SIGNAL_RE.test(text)
+    || MODEL_UNAVAILABLE_SIGNAL_RE.test(text)
+    || PARAMETER_SIGNAL_RE.test(text)
+  )
+}
+
 function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): LlmUpstreamErrorSummary | null {
   const root = asRecord(parsed)
   if (!root) return null
 
-  const topCode = sanitizeUpstreamIdentifier(root.code, apiKey)
-  const topType = sanitizeUpstreamIdentifier(root.type, apiKey)
-  const topParam = sanitizeUpstreamIdentifier(root.param, apiKey)
-
-  // 1. OpenAI / Anthropic / OpenRouter / NewAPI nested `{ error: { message, type, code, param } }`
   const errObj = asRecord(root.error)
-  if (errObj) {
-    const code = sanitizeUpstreamIdentifier(errObj.code, apiKey) ?? topCode
-    const type = sanitizeUpstreamIdentifier(errObj.type, apiKey) ?? topType
-    const param = sanitizeUpstreamIdentifier(errObj.param, apiKey) ?? topParam
-    const rawMsg =
-      typeof errObj.message === 'string'
-        ? errObj.message
-        : typeof errObj.msg === 'string'
-          ? errObj.msg
-          : typeof errObj.detail === 'string'
-            ? errObj.detail
-            : null
-    const summary = rawMsg ? scrubProbeErrorText(rawMsg, apiKey) : null
-    if (code || type || param || summary) {
-      return { code, type, param, summary }
+  const errDetail = errObj && errObj.detail !== undefined ? extractFastApiDetail(errObj.detail, apiKey) : null
+  const rootDetail = root.detail !== undefined ? extractFastApiDetail(root.detail, apiKey) : null
+
+  // Merge allowlisted structured fields across nested `error`, top-level `root`, and `detail`
+  // WITHOUT early-returning so a generic `error.type` or boilerplate `detail` never masks
+  // explicit codes or balance/auth/model diagnostics on sibling allowlisted fields (R5 P1-01, R6 P1-02).
+  const code = pickPreferredUpstreamCode([
+    errObj ? sanitizeUpstreamIdentifier(errObj.code, apiKey) : null,
+    sanitizeUpstreamIdentifier(root.code, apiKey),
+    errDetail?.code,
+    rootDetail?.code,
+  ])
+  const type = pickPreferredUpstreamCode([
+    errObj ? sanitizeUpstreamIdentifier(errObj.type, apiKey) : null,
+    sanitizeUpstreamIdentifier(root.type, apiKey),
+    errDetail?.type,
+    rootDetail?.type,
+  ])
+  const param =
+    (errObj ? sanitizeUpstreamIdentifier(errObj.param, apiKey) : null)
+    ?? sanitizeUpstreamIdentifier(root.param, apiKey)
+    ?? errDetail?.param
+    ?? rootDetail?.param
+    ?? null
+
+  const rawTextCandidates: Array<string | null> = [
+    errObj && typeof errObj.message === 'string' ? scrubProbeErrorText(errObj.message, apiKey) : null,
+    errObj && typeof errObj.msg === 'string' ? scrubProbeErrorText(errObj.msg, apiKey) : null,
+    errDetail?.summary ?? null,
+    typeof root.message === 'string' ? scrubProbeErrorText(root.message, apiKey) : null,
+    typeof root.msg === 'string' ? scrubProbeErrorText(root.msg, apiKey) : null,
+    rootDetail?.summary ?? null,
+    typeof root.error === 'string' ? scrubProbeErrorText(root.error, apiKey) : null,
+  ]
+
+  const distinctTexts: string[] = []
+  for (const text of rawTextCandidates) {
+    if (text && !distinctTexts.includes(text)) {
+      distinctTexts.push(text)
     }
   }
 
-  // 2 & 3. Merge FastAPI / vLLM / SGLang `{ detail: [...] | "..." }` WITH top-level flat fields
-  // (`code`, `type`, `param`, `message`, `msg`, `error`) so extra `detail` never drops top-level codes (R5 P1-01).
-  const fastApi = root.detail !== undefined ? extractFastApiDetail(root.detail, apiKey) : null
-  const rawMsg =
-    typeof root.message === 'string'
-      ? root.message
-      : typeof root.msg === 'string'
-        ? root.msg
-        : typeof root.error === 'string'
-          ? root.error
-          : null
-  const topSummary = rawMsg ? scrubProbeErrorText(rawMsg, apiKey) : null
+  // Prefer the first candidate carrying a recognized diagnostic signal (balance/auth/model/params)
+  // for display `summary`, while preserving all remaining sanitized texts in `extraSignals` for classification.
+  const preferredIdx = distinctTexts.findIndex((text) => hasDiagnosticTextSignal(text))
+  const summaryIdx = preferredIdx >= 0 ? preferredIdx : 0
+  const summary = distinctTexts.length > 0 ? distinctTexts[summaryIdx] : null
+  const remainingSignals = distinctTexts.filter((_, idx) => idx !== summaryIdx)
+  const extraSignals = remainingSignals.length > 0 ? remainingSignals.join(' | ') : undefined
 
-  const code = topCode ?? fastApi?.code ?? null
-  const type = topType ?? fastApi?.type ?? null
-  const param = topParam ?? fastApi?.param ?? null
-  const summary = fastApi?.summary ?? topSummary ?? null
-  if (code || type || param || summary) {
-    return { code, type, param, summary }
-  }
-  return null
+  if (!code && !type && !param && !summary && !extraSignals) return null
+  return extraSignals
+    ? { code, type, param, summary, extraSignals }
+    : { code, type, param, summary }
 }
 
 function isLikelyHtml(text: string): boolean {
@@ -493,12 +716,26 @@ export function extractUpstreamErrorFromBody(
 ): LlmUpstreamErrorSummary | undefined {
   if (!rawBody || !rawBody.trim()) return undefined
 
+  let parsedJson: unknown
+  let isValidJson = false
   try {
-    const parsed: unknown = JSON.parse(rawBody)
-    const fromJson = extractSummaryFromParsedJson(parsed, apiKey)
-    if (fromJson) return fromJson
+    parsedJson = JSON.parse(rawBody)
+    isValidJson = true
   } catch {
     // Non-JSON upstream error body; fall through to HTML / plain-text extraction.
+  }
+
+  if (isValidJson) {
+    // Strict JSON boundary (R6 P0-02): when upstream returns valid JSON, ONLY extract from
+    // allowlisted diagnostic fields. Never fall back to scrubbing/exposing arbitrary JSON
+    // objects (e.g. `{ debug: { "x-api-key": "..." } }`) as plain text.
+    if (typeof parsedJson === 'string') {
+      const inner = parsedJson.trim()
+      if (!inner || inner.startsWith('{') || inner.startsWith('[')) return undefined
+      const summary = scrubProbeErrorText(inner, apiKey)
+      return summary ? { code: null, type: null, param: null, summary } : undefined
+    }
+    return extractSummaryFromParsedJson(parsedJson, apiKey) ?? undefined
   }
 
   if (isLikelyHtml(rawBody)) {
@@ -525,16 +762,20 @@ export function extractUpstreamErrorFromSdkError(
   },
   apiKey?: string | null,
 ): LlmUpstreamErrorSummary | undefined {
+  const errObjPayload = asRecord(err.error)
   const fromPayload = extractSummaryFromParsedJson(err.error, apiKey)
-  const code = sanitizeUpstreamIdentifier(err.code, apiKey) ?? fromPayload?.code ?? null
-  const type = sanitizeUpstreamIdentifier(err.type, apiKey) ?? fromPayload?.type ?? null
+  const code = pickPreferredUpstreamCode([sanitizeUpstreamIdentifier(err.code, apiKey), fromPayload?.code])
+  const type = pickPreferredUpstreamCode([sanitizeUpstreamIdentifier(err.type, apiKey), fromPayload?.type])
   const param = sanitizeUpstreamIdentifier(err.param, apiKey) ?? fromPayload?.param ?? null
 
   let summary = fromPayload?.summary ?? null
+  const extraSignals = fromPayload?.extraSignals
   if (!summary && typeof err.error === 'string') {
     summary = extractUpstreamErrorFromBody(err.error, apiKey)?.summary ?? null
   }
-  if (!summary && typeof err.message === 'string') {
+  // If `err.error` was already a parsed JSON object lacking any allowlisted diagnostic fields,
+  // do NOT fall back to scraping `err.message` (which is SDK's stringification of `err.error`, R6 P0-02).
+  if (!summary && !errObjPayload && typeof err.message === 'string') {
     // OpenAI SDK formats message as `"400 <upstream text>"`; strip the redundant status prefix.
     const stripped = err.message.replace(/^\d{3}\s+/, '')
     if (stripped && stripped.toLowerCase() !== 'status code (no body)') {
@@ -542,8 +783,10 @@ export function extractUpstreamErrorFromSdkError(
     }
   }
 
-  if (!code && !type && !param && !summary) return undefined
-  return { code, type, param, summary }
+  if (!code && !type && !param && !summary && !extraSignals) return undefined
+  return extraSignals
+    ? { code, type, param, summary, extraSignals }
+    : { code, type, param, summary }
 }
 
 /**
@@ -638,13 +881,18 @@ function sanitizeUpstreamSummaryObj(
   const type = sanitizeUpstreamIdentifier(raw.type, apiKey)
   const param = sanitizeUpstreamIdentifier(raw.param, apiKey)
   const summary = raw.summary ? scrubProbeErrorText(raw.summary, apiKey) : null
-  if (!code && !type && !param && !summary) return null
-  return { code, type, param, summary }
+  const extraSignals = raw.extraSignals
+    ? scrubProbeErrorText(raw.extraSignals, apiKey, MAX_UPSTREAM_SUMMARY_CHARS * 2) ?? undefined
+    : undefined
+  if (!code && !type && !param && !summary && !extraSignals) return null
+  return extraSignals
+    ? { code, type, param, summary, extraSignals }
+    : { code, type, param, summary }
 }
 
 function combinedSignalText(u: LlmUpstreamErrorSummary | null): string {
   if (!u) return ''
-  return [u.code, u.type, u.summary].filter(Boolean).join(' ')
+  return [u.code, u.type, u.summary, u.extraSignals].filter(Boolean).join(' ')
 }
 
 export function probeErrorCategoryOf(code: ModelProbeErrorCode): ModelProbeErrorCategory {

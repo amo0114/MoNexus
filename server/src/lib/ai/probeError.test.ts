@@ -55,6 +55,9 @@ describe('probeError scrubbing & upstream parsing', () => {
       `key=•••• ${s4}.`,
       `key=${p4}＊＊＊＊${s4}.`,
       `key=${p4} ★★★★ ${s4}.`,
+      `Rejected ${p4} • • • •`,
+      `Rejected • • • • ${s4}`,
+      `Rejected ${p4} * * * * ${s4}`,
     ]) {
       const scrubbedSample = scrubProbeErrorText(sample, customKey)!
       expect(scrubbedSample, sample).not.toContain(p4)
@@ -64,6 +67,63 @@ describe('probeError scrubbing & upstream parsing', () => {
     // Fail-closed drop when an exotic format leaves both prefix4 and suffix4 unmasked
     expect(scrubProbeErrorText(`prefix is ${p4} and suffix is ${s4}`, customKey)).toBeNull()
     expect(scrubProbeErrorText(`rejected key ${p4}`, customKey)).toBeNull()
+
+    // R6 P0-01: byte-by-byte %HH, double %25HH, mixed invalid %ZZ + %HH, Base64, Hex, and \uXXXX encodings MUST never leak
+    const pctAllBytes = Array.from(customKey)
+      .map((ch) => `%${ch.charCodeAt(0).toString(16).padStart(2, '0')}`)
+      .join('')
+    const pctDouble = pctAllBytes.replace(/%/g, '%25')
+    const pctMixedInvalid = `%ZZ${pctAllBytes.slice(0, 18)}raw${pctAllBytes.slice(18)}`
+    const keyB64 = Buffer.from(customKey, 'utf8').toString('base64')
+    const keyHex = Buffer.from(customKey, 'utf8').toString('hex')
+    const keyUnicode = Array.from(customKey)
+      .map((ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+      .join('')
+    const offsetB64 = Buffer.from(`Bearer ${customKey}`, 'utf8').toString('base64')
+    for (const encodedSample of [
+      `Auth failed for ${pctAllBytes}`,
+      `Auth failed for ${pctDouble}`,
+      `Auth failed for ${pctMixedInvalid}`,
+      `Auth failed for ${keyB64}`,
+      `Auth failed for ${keyHex}`,
+      `Auth failed for ${keyUnicode}`,
+      `Auth failed for ${offsetB64}`,
+    ]) {
+      const res = scrubProbeErrorText(encodedSample, customKey)
+      if (res !== null) {
+        expect(res, encodedSample).not.toContain(p4)
+        expect(res, encodedSample).not.toContain(s4)
+        expect(res, encodedSample).not.toContain(pctAllBytes)
+        expect(res, encodedSample).not.toContain(keyB64)
+        expect(res, encodedSample).not.toContain(keyHex)
+      }
+    }
+
+    // R6 P0-02: unrecognized valid JSON MUST NOT fall back to plain text (prevents leaking nested credentials),
+    // and quoted credential fields in plain/truncated text MUST still be redacted.
+    expect(
+      extractUpstreamErrorFromBody(
+        JSON.stringify({ debug: { 'x-api-key': 'synth-gateway-secret-999', traceId: 't-1' } }),
+        customKey,
+      ),
+    ).toBeUndefined()
+    expect(
+      extractUpstreamErrorFromSdkError(
+        {
+          status: 400,
+          error: { debug: { 'x-api-key': 'synth-gateway-secret-999' } },
+          message: '400 {"debug":{"x-api-key":"synth-gateway-secret-999"}}',
+        },
+        customKey,
+      ),
+    ).toBeUndefined()
+    const quotedRedacted = scrubProbeErrorText(
+      'upstream debug {"x-api-key": "synth-gateway-secret-999", "secret": "inner-sec-777"}',
+      customKey,
+    )!
+    expect(quotedRedacted).not.toContain('synth-gateway-secret-999')
+    expect(quotedRedacted).not.toContain('inner-sec-777')
+    expect(quotedRedacted).toContain('[REDACTED]')
 
     // R1/R2 P0 regression: 6-, 7-, and 8-char middle fragments at both odd & even offsets in error.code & error.message
     const synthKey = 'alphaBetaGammaDeltaEpsilon99'
@@ -524,8 +584,48 @@ describe('classifyProbeError', () => {
       category: 'balance',
       httpStatus: 400,
       upstreamCode: 'quota_not_enough',
-      upstreamSummary: 'rejected by gateway',
+      upstreamSummary: 'rejected',
     })
+
+    // R6 P1-02: generic `invalid_request_error` + boilerplate `detail` OR nested `error.type` MUST NOT hide
+    // a balance/auth/model diagnostic in sibling allowlisted fields (`message` / `detail`).
+    const r6Payloads: Array<[string, Record<string, unknown>]> = [
+      [
+        'flat generic type + balance message + boilerplate detail',
+        {
+          type: 'invalid_request_error',
+          message: 'Your credit balance is too low to access the API.',
+          detail: 'rejected by gateway',
+        },
+      ],
+      [
+        'nested error.type + top-level balance message',
+        {
+          error: { type: 'invalid_request_error' },
+          message: 'Your credit balance is too low to access the API.',
+        },
+      ],
+      [
+        'nested error.type + generic message + balance detail',
+        {
+          error: { type: 'invalid_request_error', message: 'rejected by gateway' },
+          detail: 'Your credit balance is too low to access the API.',
+        },
+      ],
+    ]
+    for (const [label, payload] of r6Payloads) {
+      const parsed = extractUpstreamErrorFromBody(JSON.stringify(payload))
+      expect(
+        classifyProbeError(new LlmError('bad_request', 400, undefined, parsed)),
+        label,
+      ).toMatchObject({
+        code: 'insufficient_balance',
+        category: 'balance',
+        httpStatus: 400,
+        upstreamCode: 'invalid_request_error',
+        upstreamSummary: 'Your credit balance is too low to access the API.',
+      })
+    }
 
     // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403
     const explicitParamWithModelText = extractUpstreamErrorFromBody(

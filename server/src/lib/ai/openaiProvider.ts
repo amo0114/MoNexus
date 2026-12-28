@@ -10,6 +10,7 @@ import {
   extractUpstreamErrorFromBody,
   extractUpstreamErrorFromSdkError,
   MAX_UPSTREAM_ERROR_BYTES,
+  pickPreferredUpstreamCode,
   type LlmUpstreamErrorSummary,
 } from './probeError.js'
 import { buildOpenAiResponsesWireBody, DEFAULT_AI_WIRE_SETTINGS, type AiWireSettings } from './protocol.js'
@@ -29,12 +30,21 @@ function mergeUpstreamErrors(
 ): LlmUpstreamErrorSummary | undefined {
   if (!preSdk) return fromSdk
   if (!fromSdk) return preSdk
-  const code = preSdk.code ?? fromSdk.code
-  const type = preSdk.type ?? fromSdk.type
+  const code = pickPreferredUpstreamCode([preSdk.code, fromSdk.code])
+  const type = pickPreferredUpstreamCode([preSdk.type, fromSdk.type])
   const param = preSdk.param ?? fromSdk.param
   const summary = preSdk.summary ?? fromSdk.summary
-  if (!code && !type && !param && !summary) return undefined
-  return { code, type, param, summary }
+  const extras: string[] = []
+  for (const part of [preSdk.extraSignals, fromSdk.summary, fromSdk.extraSignals]) {
+    if (part && part !== summary && !extras.includes(part)) {
+      extras.push(part)
+    }
+  }
+  const extraSignals = extras.length > 0 ? extras.join(' | ') : undefined
+  if (!code && !type && !param && !summary && !extraSignals) return undefined
+  return extraSignals
+    ? { code, type, param, summary, extraSignals }
+    : { code, type, param, summary }
 }
 
 function mapSdkError(

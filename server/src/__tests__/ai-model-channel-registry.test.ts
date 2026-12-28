@@ -2343,6 +2343,69 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'key=[REDACTED]. key=[REDACTED]. key=[REDACTED].',
         },
       },
+      {
+        name: '400 byte-by-byte percent-encoded saved API key and spaced bullet mask (R6 P0-01)',
+        status: 400,
+        body: {
+          error: {
+            message: `Rejected ${Array.from(TEST_AI_KEY).map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`).join('')} and ${TEST_AI_KEY.slice(0, 4)} • • • •`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'Rejected [REDACTED] and [REDACTED]',
+        },
+      },
+      {
+        name: '400 unrecognized valid JSON with nested debug.x-api-key returns empty summary without leak (R6 P0-02)',
+        status: 400,
+        body: {
+          debug: {
+            'x-api-key': 'synth-gateway-secret-999',
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 generic type + balance message + boilerplate detail preserves balance diagnosis (R6 P1-02)',
+        status: 400,
+        body: {
+          type: 'invalid_request_error',
+          message: 'Your credit balance is too low to access the API.',
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Your credit balance is too low to access the API.',
+        },
+      },
+      {
+        name: '400 nested error.type + top-level balance message preserves balance diagnosis (R6 P1-02)',
+        status: 400,
+        body: {
+          error: { type: 'invalid_request_error' },
+          message: 'Your credit balance is too low to access the API.',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Your credit balance is too low to access the API.',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2372,13 +2435,19 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(res.body.item.status).toBe('pending')
       expect(res.body.item.probeStatus).toBe('failed')
       expect(res.body.item.probeErrorCode).toBe(tc.expected.code)
-      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY)
-      expect(JSON.stringify(res.body)).not.toContain('MODEL_REGISTRY_SECRET')
-      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(9, 17))
-      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(7, 13))
-      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(10, 17))
-      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(0, 4))
-      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(-4))
+      const serialized = JSON.stringify(res.body)
+      const decodedSummary = typeof res.body.probeError?.upstreamSummary === 'string'
+        ? decodeURIComponent(res.body.probeError.upstreamSummary)
+        : ''
+      expect(serialized).not.toContain(TEST_AI_KEY)
+      expect(decodedSummary).not.toContain(TEST_AI_KEY)
+      expect(serialized).not.toContain('MODEL_REGISTRY_SECRET')
+      expect(serialized).not.toContain('synth-gateway-secret-999')
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(0, 4))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(-4))
       currentVersion = res.body.item.version
     }
 
@@ -2390,6 +2459,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(failureLogs).toHaveLength(cases.length)
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY)
     expect(JSON.stringify(failureLogs)).not.toContain('MODEL_REGISTRY_SECRET')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-gateway-secret-999')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2406,6 +2476,10 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['bad_request', 'parameters', 400, null],
       ['unauthorized', 'auth', 401, 'invalid_api_key'],
       ['unauthorized', 'auth', 401, 'invalid_api_key'],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
     ])
   })
 })

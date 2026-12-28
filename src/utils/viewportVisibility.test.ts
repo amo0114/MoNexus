@@ -296,6 +296,46 @@ describe('isDisclosureBannerActuallyVisible', () => {
       expect(getElement2DVisibilityState(banner)).toBe('visible')
       innerSolidCover.remove()
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      // 8. R6 P1-01 (disclosure-only): direct content wrapper filter:opacity(0), host content-visibility:hidden,
+      // host transparent mask-image, host collapsed clip-path, and transparent mandatory text color MUST all
+      // block disclosure while leaving merchant read-receipt `getElement2DVisibilityState` strictly at baseline!
+      const contentWrap = document.createElement('div')
+      noticeChild.remove()
+      noticeChild.textContent = '第三方 AI 模型可辅助回复'
+      contentWrap.appendChild(noticeChild)
+      banner.appendChild(contentWrap)
+
+      contentWrap.style.filter = 'opacity(0)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.filter = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      banner.style.setProperty('content-visibility', 'hidden')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      banner.style.removeProperty('content-visibility')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      banner.style.setProperty('mask-image', 'linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0))')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      banner.style.setProperty('mask-image', 'linear-gradient(rgb(0, 0, 0), rgba(0, 0, 0, 0))')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      banner.style.removeProperty('mask-image')
+
+      banner.style.clipPath = 'inset(100%)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      banner.style.clipPath = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      noticeChild.style.color = 'transparent'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      noticeChild.style.color = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
