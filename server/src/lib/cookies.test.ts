@@ -25,6 +25,10 @@ describe('readRefreshTokenCookie', () => {
       ['', undefined],
       [`${refreshTokenCookieName}=abc123`, 'abc123'],
       [`foo=bar; \t ${refreshTokenCookieName} = "tok-quoted" ; baz=1`, 'tok-quoted'],
+      [`${refreshTokenCookieName}="`, undefined],
+      [`${refreshTokenCookieName}="a"`, 'a'],
+      [`${refreshTokenCookieName}=a"`, 'a"'],
+      [`${refreshTokenCookieName}="a`, '"a'],
       [`a=1; ${refreshTokenCookieName}=tok%2B1%2F2`, 'tok+1/2'],
       [`${refreshTokenCookieName}=bad%E0%A4%A`, 'bad%E0%A4%A'],
       [`${refreshTokenCookieName}=first; ${refreshTokenCookieName}=second`, 'first'],
@@ -32,13 +36,14 @@ describe('readRefreshTokenCookie', () => {
       [`novalue; flag; ${refreshTokenCookieName}=valid-after-flag`, 'valid-after-flag'],
       [`a=1; ${refreshTokenCookieName}=foo=bar`, 'foo=bar'],
       [`my${refreshTokenCookieName}=wrong; ${refreshTokenCookieName}2=wrong`, undefined],
-      // R1 P2 parity: exact cookie-parser JSONCookies behavior on j: prefix
+      // R1/R2 P2 parity: exact cookie-parser JSONCookies string behavior on j: prefix
       [`${refreshTokenCookieName}=j:"unwrapped-token"`, 'unwrapped-token'],
       [`${refreshTokenCookieName}=j:%22encoded-json-token%22`, 'encoded-json-token'],
       [`${refreshTokenCookieName}=j:""`, 'j:""'],
       [`${refreshTokenCookieName}=j:0`, 'j:0'],
       [`${refreshTokenCookieName}=j:false`, 'j:false'],
       [`${refreshTokenCookieName}=j:null`, 'j:null'],
+      // Non-string truthy JSON payloads intentionally resolve to undefined (rejected cleanly as missing token)
       [`${refreshTokenCookieName}=j:true`, undefined],
       [`${refreshTokenCookieName}=j:[]`, undefined],
       [`${refreshTokenCookieName}=j:{"a":1}`, undefined],
@@ -52,6 +57,13 @@ describe('readRefreshTokenCookie', () => {
       expect(actual, `header=${String(header)}`).toBe(expected)
       expect(actual, `parity with cookie-parser for header=${String(header)}`).toBe(legacy)
     }
+
+    // Explicitly document the deliberate safety improvement over raw legacy req.cookies on non-string JSON cookies:
+    // legacy cookie-parser produced non-string objects/numbers (`{ a: 1 }` / `123`), whereas readRefreshTokenCookie returns undefined.
+    const rawLegacyObjReq = { headers: { cookie: `${refreshTokenCookieName}=j:{"a":1}` } } as unknown as Request
+    cookieParser()(rawLegacyObjReq, {} as Response, () => {})
+    expect(rawLegacyObjReq.cookies?.[refreshTokenCookieName]).toEqual({ a: 1 })
+    expect(readRefreshTokenCookie({ headers: { cookie: `${refreshTokenCookieName}=j:{"a":1}` } })).toBeUndefined()
 
     expect(
       readRefreshTokenCookie({

@@ -144,6 +144,69 @@ describe('isDisclosureBannerActuallyVisible', () => {
       overlay.style.backgroundColor = 'rgb(0, 0, 0)'
       document.body.appendChild(overlay)
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      overlay.remove()
+
+      // 5. R2 P1-03: Transparent pointer-events:none host whose ::before paints a full-screen opaque cover
+      const pseudoHost = document.createElement('div')
+      pseudoHost.style.position = 'fixed'
+      pseudoHost.style.pointerEvents = 'none'
+      pseudoHost.style.backgroundColor = 'transparent'
+      document.body.appendChild(pseudoHost)
+
+      const origGetComputedStyle = window.getComputedStyle.bind(window)
+      let pseudoZIndex = 'auto'
+      let pseudoBg = 'rgb(255, 255, 255)'
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+        if (el === pseudoHost && pseudo === '::before') {
+          return {
+            content: '""',
+            display: 'block',
+            visibility: 'visible',
+            opacity: '1',
+            pointerEvents: 'none',
+            backgroundColor: pseudoBg,
+            backgroundImage: 'none',
+            backdropFilter: 'none',
+            position: 'fixed',
+            top: '0px',
+            left: '0px',
+            right: '0px',
+            bottom: '0px',
+            width: '390px',
+            height: '844px',
+            boxSizing: 'border-box',
+            paddingLeft: '0px',
+            paddingRight: '0px',
+            paddingTop: '0px',
+            paddingBottom: '0px',
+            borderLeftWidth: '0px',
+            borderRightWidth: '0px',
+            borderTopWidth: '0px',
+            borderBottomWidth: '0px',
+            transform: 'none',
+            transformOrigin: '0px 0px',
+            filter: 'none',
+            isolation: 'auto',
+            zIndex: pseudoZIndex,
+          } as unknown as CSSStyleDeclaration
+        }
+        if (pseudo) {
+          return { content: 'none' } as unknown as CSSStyleDeclaration
+        }
+        return origGetComputedStyle(el)
+      })
+
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+
+      // Transparent ::before must NOT falsely block visibility
+      pseudoBg = 'transparent'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      // Opaque ::before placed behind banner (host z-index: -1) must NOT falsely block visibility
+      pseudoBg = 'rgb(255, 255, 255)'
+      pseudoHost.style.zIndex = '-1'
+      pseudoZIndex = '-1'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })

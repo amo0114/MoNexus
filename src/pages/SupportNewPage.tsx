@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
-import { createConversation, createTicket, getOpenConversationContext } from '../api/support'
+import { createConversation, createTicket, getMyTicket, getOpenConversationContext } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -30,6 +30,7 @@ interface PendingUnknownOrderCreate {
   category: string
   body: string
   filesSig: string
+  attachmentCount: number
   aiDisclosureVersion: string | undefined
   idempotencyKey: string
   requiresReconcileBeforeReplay?: boolean
@@ -74,6 +75,7 @@ export default function SupportNewPage() {
   const [body, setBody] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [conflictTicketNo, setConflictTicketNo] = useState<string | null>(null)
   const [orderContext, setOrderContext] = useState<{
     sessionKey: string | null
     orderId: number
@@ -106,6 +108,7 @@ export default function SupportNewPage() {
     intent.current.reset()
     pendingUnknownCreateRef.current = null
     setSubmitting(false)
+    setConflictTicketNo(null)
     setSubject('')
     setBody('')
     setFiles([])
@@ -213,15 +216,48 @@ export default function SupportNewPage() {
           }
           if (!ownsSubmit()) return
           if (ctx.ticketNo) {
-            pendingUnknownCreateRef.current = null
-            intent.current.reset()
-            showToast('上一条消息已发送', 'info')
-            navigate(`/support/${ctx.ticketNo}`, {
-              replace: true,
-              state: forwardedReturnStateRef.current,
-            })
+            // R2 P1-02: `getOpenConversationContext` only reports THAT an open conversation exists for this order;
+            // verify via `getMyTicket` that THIS draft was actually committed before announcing success or navigating.
+            if (typeof getMyTicket === 'function') {
+              try {
+                const detail = await getMyTicket(ctx.ticketNo)
+                if (!ownsSubmit()) return
+                const committedOurDraft =
+                  detail.category === matchingPending.category
+                  && detail.messages.some(
+                    (m) =>
+                      m.kind === 'message'
+                      && m.author === 'requester'
+                      && m.senderType !== 'ai'
+                      && m.senderType !== 'system'
+                      && m.body.trim() === matchingPending.body.trim()
+                      && m.attachments.length === matchingPending.attachmentCount
+                      && (m.aiDisclosureVersion ?? undefined) === matchingPending.aiDisclosureVersion,
+                  )
+                if (committedOurDraft) {
+                  pendingUnknownCreateRef.current = null
+                  intent.current.reset()
+                  setConflictTicketNo(null)
+                  showToast('上一条消息已发送', 'info')
+                  navigate(`/support/${ctx.ticketNo}`, {
+                    replace: true,
+                    state: forwardedReturnStateRef.current,
+                  })
+                  return
+                }
+              } catch {
+                if (!ownsSubmit()) return
+                matchingPending.requiresReconcileBeforeReplay = true
+                showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
+                return
+              }
+            }
+            matchingPending.requiresReconcileBeforeReplay = true
+            setConflictTicketNo(ctx.ticketNo)
+            showToast('该订单已有其他进行中的售后会话，请先核对已有会话内容，当前草稿已为你保留', 'info')
             return
           }
+          setConflictTicketNo(null)
           setOrderContext({ sessionKey: reqSessionKey, orderId: reqOrderId, ctx })
           const latestDisclosure = resolveSubmittedAiDisclosureVersion(ctx.aiEnabled, ctx.aiDisclosureVersion)
           if (latestDisclosure) {
@@ -245,18 +281,11 @@ export default function SupportNewPage() {
               showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
               return
             }
-          } else if (matchingPending.aiDisclosureVersion === undefined) {
-            submittedAiDisclosureVersion = undefined
-            key = matchingPending.idempotencyKey
           } else {
-            pendingUnknownCreateRef.current = null
-            submittedAiDisclosureVersion = undefined
-            key = intent.current.for({
-              toMerchant: reqToMerchant,
-              ...input,
-              aiDisclosureVersion: undefined,
-              files: filesKey,
-            })
+            // R2 P1-01: NEVER rotate Idempotency-Key when AI is disabled after an unknown-outcome create:
+            // keep exact original K1 + original disclosure snapshot so delayed K1 commits deduplicate cleanly.
+            submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+            key = matchingPending.idempotencyKey
           }
         } else {
           disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -288,6 +317,7 @@ export default function SupportNewPage() {
       if (!ownsSubmit()) return
       pendingUnknownCreateRef.current = null
       intent.current.reset()
+      setConflictTicketNo(null)
       showToast(reqToMerchant ? '已发送给店铺，店铺会尽快回复' : '工单已提交，平台客服会尽快处理', 'success')
       navigate(`/support/${ticket.ticketNo}`, {
         replace: true,
@@ -297,6 +327,14 @@ export default function SupportNewPage() {
       if (!ownsSubmit()) return
       const existing = existingConversation(err)
       if (existing) {
+        if (matchingPending) {
+          // R2 P1-02: server only returns 409 existingConversation when K1 did NOT match the existing ticket;
+          // retain the unsent draft and let the user inspect the other conversation instead of discarding it.
+          matchingPending.requiresReconcileBeforeReplay = true
+          setConflictTicketNo(existing)
+          showToast('该订单已有其他进行中的售后会话，请先核对已有会话内容，当前草稿已为你保留', 'info')
+          return
+        }
         pendingUnknownCreateRef.current = null
         intent.current.reset()
         navigate(`/support/${existing}`, {
@@ -305,16 +343,18 @@ export default function SupportNewPage() {
         })
         return
       }
-      if (reqToMerchant && reqOrderId != null && isUnknownSubmissionOutcome(err)) {
+      if (reqToMerchant && reqOrderId != null && (matchingPending || isUnknownSubmissionOutcome(err))) {
+        // R2 P1-01: preserve original K1 & disclosure snapshot across non-fatal retry errors (e.g. 429).
         pendingUnknownCreateRef.current = {
           visitGen: reqVisitGen,
           orderId: reqOrderId,
           category,
           body: input.body,
           filesSig,
-          aiDisclosureVersion: submittedAiDisclosureVersion,
-          idempotencyKey: key!,
-          requiresReconcileBeforeReplay: false,
+          attachmentCount: files.length,
+          aiDisclosureVersion: matchingPending ? matchingPending.aiDisclosureVersion : submittedAiDisclosureVersion,
+          idempotencyKey: matchingPending ? matchingPending.idempotencyKey : key!,
+          requiresReconcileBeforeReplay: Boolean(matchingPending && !isUnknownSubmissionOutcome(err)),
         }
       } else {
         pendingUnknownCreateRef.current = null
@@ -348,6 +388,22 @@ export default function SupportNewPage() {
           serviceHoursText={activeOrderCtx.serviceHoursText}
           bannerRef={disclosureBannerRef}
         />
+      )}
+      {conflictTicketNo && (
+        <div
+          role="status"
+          data-testid="support-existing-conversation-notice"
+          className="rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] px-3.5 py-2.5 text-xs text-[var(--color-text)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>该订单已有其他进行中的售后会话，当前草稿已保留，未自动覆盖。</span>
+          <Link
+            to={`/support/${conflictTicketNo}`}
+            state={forwardedReturnState}
+            className="font-semibold text-[var(--color-primary)] underline underline-offset-2 shrink-0"
+          >
+            查看已有会话（{conflictTicketNo}）
+          </Link>
+        </div>
       )}
       {isMerchant && (
         <fieldset className="flex flex-col gap-2">

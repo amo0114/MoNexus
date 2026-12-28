@@ -835,7 +835,10 @@ describe('SupportTicketPage AI disclosure 2D viewport gate', () => {
 
     const origGetComputedStyle = window.getComputedStyle
     const styleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
-      const base = origGetComputedStyle.call(window, el, pseudo)
+      if (pseudo) {
+        return { content: 'none' } as unknown as CSSStyleDeclaration
+      }
+      const base = origGetComputedStyle.call(window, el)
       if (el instanceof HTMLElement && el.className.includes('overflow-y-auto')) {
         return new Proxy(base, {
           get(target, prop, receiver) {
@@ -1055,6 +1058,103 @@ describe('SupportTicketPage AI disclosure 2D viewport gate', () => {
       await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(2))
       expect(api.replyToTicket.mock.calls[1][3]).toBe(humanK1)
       expect(api.replyToTicket.mock.calls[1]).toHaveLength(4)
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('preserves K1 across non-fatal 429 retry and when AI turns off during reconciliation (R2 P1-01)', async () => {
+    const t = aiMerchantTicket({
+      messages: [
+        { id: 10, kind: 'message', author: 'requester', senderType: 'human', body: '初始消息', eventCode: null, createdAt: '2026-12-24T01:00:00.000Z', attachments: [] },
+      ],
+    })
+    const aiOffTicket = aiMerchantTicket({
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      messages: t.messages,
+    })
+    const committedTicket = aiMerchantTicket({
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      messages: [
+        ...t.messages,
+        { id: 11, kind: 'message', author: 'requester', senderType: 'human', body: '防换键正文', eventCode: null, aiDisclosureVersion: '1.2', createdAt: '2026-12-24T01:01:00.000Z', attachments: [] },
+      ],
+    })
+
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    let bannerVisible = true
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return bannerVisible ? makeRect(12, 76, 366, 56) : makeRect(12, -100, 366, 56)
+      }
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      // Case 1: Timeout (K1, 1.2) -> Retry 429 (K1, 1.2) -> Banner scrolls offscreen -> MUST NOT rotate to K2;
+      // scrolling banner back in reconciles then replays exact K1 + 1.2.
+      api.getMyTicket.mockResolvedValue(t)
+      api.replyToTicket
+        .mockRejectedValueOnce(new Error('network timeout'))
+        .mockRejectedValueOnce({ response: { status: 429, data: { error: { message: '请求过于频繁' } } } })
+        .mockResolvedValueOnce(committedTicket)
+
+      const view1 = renderPage()
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      await userEvent.type(screen.getByLabelText('回复内容'), '防换键正文')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+      const k1 = api.replyToTicket.mock.calls[0][3]
+      expect(api.replyToTicket.mock.calls[0][4]).toEqual({ aiDisclosureVersion: '1.2' })
+
+      // Retry #2 while visible -> server rejects with 429 using same K1 + 1.2
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(2))
+      expect(api.replyToTicket.mock.calls[1][3]).toBe(k1)
+      expect(api.replyToTicket.mock.calls[1][4]).toEqual({ aiDisclosureVersion: '1.2' })
+
+      // Banner scrolls offscreen -> MUST NOT drop K1 or issue a new K2 POST!
+      bannerVisible = false
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.getMyTicket).toHaveBeenCalledTimes(2))
+      expect(api.replyToTicket).toHaveBeenCalledTimes(2)
+
+      // Banner back in view -> reconciles then replays exact K1 + 1.2
+      bannerVisible = true
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(3))
+      expect(api.replyToTicket.mock.calls[2][3]).toBe(k1)
+      expect(api.replyToTicket.mock.calls[2][4]).toEqual({ aiDisclosureVersion: '1.2' })
+      view1.unmount()
+
+      // Case 2: Timeout (K1, 1.2) -> Reconcile finds AI disabled while original K1 is still in-flight (not in GET yet)
+      // -> MUST replay exact K1 + 1.2 (NEVER rotate to K2!) so delayed commit deduplicates cleanly.
+      vi.clearAllMocks()
+      bannerVisible = true
+      api.getMyTicket.mockResolvedValueOnce(t).mockResolvedValueOnce(aiOffTicket)
+      api.replyToTicket
+        .mockRejectedValueOnce(new Error('network timeout'))
+        .mockResolvedValueOnce(committedTicket)
+
+      renderPage()
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      await userEvent.type(screen.getByLabelText('回复内容'), 'AI关闭保键重试')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+      const aiOffK1 = api.replyToTicket.mock.calls[0][3]
+
+      bannerVisible = false
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(2))
+      expect(api.replyToTicket.mock.calls[1][3]).toBe(aiOffK1)
+      expect(api.replyToTicket.mock.calls[1][4]).toEqual({ aiDisclosureVersion: '1.2' })
     } finally {
       rectSpy.mockRestore()
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })

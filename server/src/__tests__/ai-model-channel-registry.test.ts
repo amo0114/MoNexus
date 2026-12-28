@@ -2259,7 +2259,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         },
       },
       {
-        name: '400 odd-offset key middle fragment echoed in both code and message (R1 P0)',
+        name: '400 8-char odd-offset key middle fragment echoed in both code and message (R1 P0)',
         status: 400,
         body: {
           error: {
@@ -2273,6 +2273,40 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           httpStatus: 400,
           upstreamCode: null,
           upstreamSummary: 'rejected fragment [REDACTED] and custom_gateway_err',
+        },
+      },
+      {
+        name: '400 6-char odd-offset key middle fragment echoed in both code and message (R2 P0-01)',
+        status: 400,
+        body: {
+          error: {
+            code: `err_${TEST_AI_KEY.slice(7, 13)}`,
+            message: `gateway rejected 6-char slice ${TEST_AI_KEY.slice(7, 13)} from header`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected 6-char slice [REDACTED] from header',
+        },
+      },
+      {
+        name: '400 7-char even-offset key middle fragment echoed in both code and message (R2 P0-01)',
+        status: 400,
+        body: {
+          error: {
+            code: `err_${TEST_AI_KEY.slice(10, 17)}`,
+            message: `gateway rejected 7-char slice ${TEST_AI_KEY.slice(10, 17)} from header`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected 7-char slice [REDACTED] from header',
         },
       },
     ] as const
@@ -2307,6 +2341,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY)
       expect(JSON.stringify(res.body)).not.toContain('MODEL_REGISTRY_SECRET')
       expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(9, 17))
+      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(7, 13))
+      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(10, 17))
       currentVersion = res.body.item.version
     }
 
@@ -2319,6 +2355,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY)
     expect(JSON.stringify(failureLogs)).not.toContain('MODEL_REGISTRY_SECRET')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
     expect(JSON.stringify(failureLogs)).not.toContain('please top up')
     const loggedDetails = failureLogs.map((l) => JSON.parse(l.detail ?? '{}'))
     expect(loggedDetails.map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus, d.probeUpstreamCode])).toEqual([
@@ -2327,6 +2365,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['invalid_parameters', 'parameters', 422, 'extra_forbidden'],
       ['invalid_parameters', 'parameters', 400, 'unsupported_parameter'],
       ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
       ['bad_request', 'parameters', 400, null],
     ])
   })

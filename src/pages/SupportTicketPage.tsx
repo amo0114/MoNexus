@@ -1068,20 +1068,13 @@ export default function SupportTicketPage() {
               showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
               return false
             }
-          } else if (matchingPending.aiDisclosureVersion === undefined) {
-            submittedAiDisclosureVersion = undefined
-            key = matchingPending.idempotencyKey
           } else {
-            // Confirmed absent on server AND AI disclosure is now off: allocate a fresh human-only key.
-            pendingUnknownReplyRef.current = null
-            submittedAiDisclosureVersion = undefined
-            key = intent.current.for({
-              visitGen: reqVisitGen,
-              ticketNo: reqTicketNo,
-              body,
-              aiDisclosureVersion: undefined,
-              files: filesKey,
-            })
+            // R2 P1-01: NEVER rotate Idempotency-Key when AI is disabled after an unknown-outcome send:
+            // a plain GET miss does not prove the original K1 request is not still uploading attachments or
+            // waiting on DB locks. Replaying the exact original K1 + original disclosure snapshot keeps
+            // deduplication intact, avoids 409, and runs on the human path since server AI is off.
+            submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+            key = matchingPending.idempotencyKey
           }
         } catch (err) {
           if (!ownsTicket()) {
@@ -1240,17 +1233,20 @@ export default function SupportTicketPage() {
           )
           return false
         }
-        if (isUnknownSubmissionOutcome(err)) {
+        if (matchingPending || isUnknownSubmissionOutcome(err)) {
+          // R2 P1-01: a non-fatal retry rejection (e.g. 429 rate-limit) only proves THIS retry was rejected,
+          // NEVER that the prior unknown-outcome K1 failed to commit. Preserve K1, original disclosure snapshot,
+          // and initial priorMaxMessageId across non-fatal retries and require reconciliation before next replay.
           pendingUnknownReplyRef.current = {
             visitGen: reqVisitGen,
             ticketNo: reqTicketNo,
             body,
             filesSig,
             attachmentCount: files.length,
-            aiDisclosureVersion: submittedAiDisclosureVersion,
-            idempotencyKey: key,
+            aiDisclosureVersion: matchingPending ? matchingPending.aiDisclosureVersion : submittedAiDisclosureVersion,
+            idempotencyKey: matchingPending ? matchingPending.idempotencyKey : key,
             priorMaxMessageId: matchingPending ? matchingPending.priorMaxMessageId : priorMaxMessageId,
-            requiresReconcileBeforeReplay: false,
+            requiresReconcileBeforeReplay: Boolean(matchingPending && !isUnknownSubmissionOutcome(err)),
           }
         } else {
           pendingUnknownReplyRef.current = null

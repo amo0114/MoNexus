@@ -136,4 +136,20 @@ describe('refreshTokenMaxAgeDays runtime wiring', () => {
     expect(typeof refresh.body.accessToken).toBe('string')
     expect(refreshCookieFrom(refresh)).toContain(`${refreshTokenCookieName}=`)
   })
+
+  it('rejects malformed single-quote and non-string j: JSON cookies cleanly on refresh/logout without 500 (R2 P2-03)', async () => {
+    await clearRefreshTokenMaxAgeConfig()
+    for (const badCookie of [`${refreshTokenCookieName}="`, `${refreshTokenCookieName}=j:{"a":1}`, `${refreshTokenCookieName}=j:123`]) {
+      await api
+        .post('/api/auth/refresh')
+        .set('Cookie', badCookie)
+        .expect(401)
+
+      await api
+        .post('/api/auth/logout')
+        .set('Cookie', badCookie)
+        .send({ expectedSessionId: '00000000-0000-4000-8000-000000000000' })
+        .expect(200)
+    }
+  })
 })

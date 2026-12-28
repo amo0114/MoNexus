@@ -264,4 +264,24 @@ describe('OpenAI connection probe', () => {
     expect(err.upstreamError).toBeUndefined()
     expect(JSON.stringify(err)).not.toContain('SECRET-SENTINEL')
   })
+
+  it('classifies HTTP 200 model list missing target model as model_unavailable with NO synthetic HTTP 404 (R2 P2-02)', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ object: 'list', data: [{ id: 'other-model' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const err = await probeOpenAiConnection(
+      'sk-test-CONN_PROBE_1234567890',
+      'gpt-6-luna',
+      'https://gateway.example/v1',
+      undefined,
+      fetcher,
+    ).catch(e => e)
+
+    expect(err).toBeInstanceOf(LlmError)
+    expect(err.probeCode).toBe('model_unavailable')
+    expect(err.providerStatus).toBeUndefined()
+  })
 })

@@ -47,11 +47,17 @@ describe('probeError scrubbing & upstream parsing', () => {
     )!
     expect(customScrubbed).toBe('Key rejected: [REDACTED]')
 
-    // R1 P0 regression: odd-offset AND even-offset middle fragments of a custom key in BOTH error.code & error.message
+    // R1/R2 P0 regression: 6-, 7-, and 8-char middle fragments at both odd & even offsets in error.code & error.message
     const synthKey = 'alphaBetaGammaDeltaEpsilon99'
-    const oddMidFrag = synthKey.slice(7, 15) // odd starting index, 8 chars: 'taGammaD'
-    const evenMidFrag = synthKey.slice(6, 14) // even starting index, 8 chars: 'etaGamma'
-    for (const frag of [oddMidFrag, evenMidFrag]) {
+    const fragments = [
+      synthKey.slice(5, 11), // 6 chars, odd offset: 'BetaGa'
+      synthKey.slice(6, 12), // 6 chars, even offset: 'etaGam'
+      synthKey.slice(5, 12), // 7 chars, odd offset: 'BetaGam'
+      synthKey.slice(6, 13), // 7 chars, even offset: 'etaGamm'
+      synthKey.slice(7, 15), // 8 chars, odd offset: 'taGammaD'
+      synthKey.slice(6, 14), // 8 chars, even offset: 'etaGamma'
+    ]
+    for (const frag of fragments) {
       const parsed = extractUpstreamErrorFromBody(
         JSON.stringify({
           error: {
@@ -61,9 +67,9 @@ describe('probeError scrubbing & upstream parsing', () => {
         }),
         synthKey,
       )
-      expect(parsed?.code).toBeNull()
-      expect(parsed?.summary).toBe('upstream rejected fragment [REDACTED] at gateway')
-      expect(JSON.stringify(parsed)).not.toContain(frag)
+      expect(parsed?.code, `frag=${frag}`).toBeNull()
+      expect(parsed?.summary, `frag=${frag}`).toBe('upstream rejected fragment [REDACTED] at gateway')
+      expect(JSON.stringify(parsed), `frag=${frag}`).not.toContain(frag)
 
       const classified = classifyProbeError(
         new LlmError('bad_request', 400, undefined, {
@@ -74,16 +80,28 @@ describe('probeError scrubbing & upstream parsing', () => {
         }),
         { apiKey: synthKey },
       )
-      expect(classified.upstreamCode).toBeNull()
-      expect(classified.upstreamSummary).toBe('echo [REDACTED]')
-      expect(JSON.stringify(classified)).not.toContain(frag)
+      expect(classified.upstreamCode, `frag=${frag}`).toBeNull()
+      expect(classified.upstreamSummary, `frag=${frag}`).toBe('echo [REDACTED]')
+      expect(JSON.stringify(classified), `frag=${frag}`).not.toContain(frag)
     }
+
+    // Closed allowlist for StructuredProbeError.upstreamCode rejects even short custom codes
+    const customCodeClassified = classifyProbeError(
+      new LlmError('bad_request', 400, undefined, {
+        code: 'err_a9f3',
+        type: null,
+        param: null,
+        summary: 'custom error',
+      }),
+      { apiKey: synthKey },
+    )
+    expect(customCodeClassified.upstreamCode).toBeNull()
 
     // AdminLog upstreamCode closed allowlist rejects arbitrary custom codes
     expect(sanitizeAuditUpstreamCode('insufficient_quota')).toBe('insufficient_quota')
     expect(sanitizeAuditUpstreamCode('INVALID_API_KEY')).toBe('invalid_api_key')
     expect(sanitizeAuditUpstreamCode('custom_tenant_code_123')).toBeNull()
-    expect(sanitizeAuditUpstreamCode(oddMidFrag)).toBeNull()
+    expect(sanitizeAuditUpstreamCode(fragments[0])).toBeNull()
   })
 
   it('keeps human-readable error phrasing without false-scrubbing header names without values', () => {
@@ -205,6 +223,44 @@ describe('probeError scrubbing & upstream parsing', () => {
     expect(text).toBe('')
     expect(canceled).toBe(true)
     expect(elapsedMs).toBeLessThan(250)
+  })
+
+  it('does not hang when stream cancel() never settles on 16 KiB limit or pre-aborted signal (R2 P2-01)', async () => {
+    // 1. Reaches 16 KiB cap on a stream whose cancel() returns a never-settling promise
+    let capCanceled = false
+    const capStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(8192).fill(66))
+      },
+      cancel() {
+        capCanceled = true
+        return new Promise<void>(() => {})
+      },
+    })
+    const capStarted = Date.now()
+    const capText = await readBoundedErrorBodyText(new Response(capStream, { status: 400 }))
+    expect(Buffer.byteLength(capText, 'utf8')).toBe(MAX_UPSTREAM_ERROR_BYTES)
+    expect(capCanceled).toBe(true)
+    expect(Date.now() - capStarted).toBeLessThan(150)
+
+    // 2. Pre-aborted AbortSignal on a stream whose cancel() never settles
+    let preAbortCanceled = false
+    const preAbortStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise<void>(() => {})
+      },
+      cancel() {
+        preAbortCanceled = true
+        return new Promise<void>(() => {})
+      },
+    })
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const preStarted = Date.now()
+    const preText = await readBoundedErrorBodyText(new Response(preAbortStream, { status: 502 }), preAborted.signal)
+    expect(preText).toBe('')
+    expect(preAbortCanceled).toBe(true)
+    expect(Date.now() - preStarted).toBeLessThan(150)
   })
 })
 

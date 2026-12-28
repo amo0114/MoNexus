@@ -34,10 +34,10 @@ function tryDecodeCookieValue(value: string): string {
 }
 
 /**
- * Matches `cookie-parser`'s `JSONCookies` + non-empty string check semantics:
- * truthy `j:` JSON payloads replace the raw cookie value (so `j:"tok"` unwraps to `"tok"`,
- * while `j:{"a":1}` / `j:123` / `j:true` become non-strings -> `undefined`), whereas
- * falsy (`j:""`, `j:0`, `j:false`, `j:null`) or invalid JSON keeps the raw string.
+ * Matches `cookie-parser`'s `JSONCookies` string behavior (`j:"tok"` -> `"tok"`; falsy/invalid `j:`
+ * keeps raw string), while intentionally returning `undefined` for non-string JSON payloads
+ * (`j:{"a":1}`, `j:123`, `j:true`, `j:[]`) so auth controllers cleanly treat malformed non-string
+ * cookies as missing (401 on refresh, no-op on logout) instead of passing objects into token hashing.
  */
 function normalizeCookieParserStringValue(decoded: string): string | undefined {
   let value: unknown = decoded
@@ -87,7 +87,7 @@ export function readRefreshTokenCookie(req: { headers: { cookie?: string | strin
       let valStart = skipCookieLws(header, eqIdx + 1, endIdx)
       let valEnd = trimCookieLwsEnd(header, endIdx, valStart)
       if (
-        valEnd - valStart >= 2
+        valStart < valEnd
         && header.charCodeAt(valStart) === 0x22 /* " */
         && header.charCodeAt(valEnd - 1) === 0x22 /* " */
       ) {

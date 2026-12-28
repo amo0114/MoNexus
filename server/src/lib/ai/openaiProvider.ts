@@ -120,7 +120,7 @@ export async function probeOpenAiConnection(
   try {
     const sdk = client ?? createClient(apiKey, baseUrl, { boundedErrorBody: true, fetcher })
     const models = await sdk.models.list({ signal: controller.signal })
-    if (!models.data.some(item => item.id === model)) throw new LlmError('bad_request', 404, undefined, undefined, 'model_unavailable')
+    if (!models.data.some(item => item.id === model)) throw new LlmError('bad_request', undefined, undefined, undefined, 'model_unavailable')
   } catch (err) {
     if (controller.signal.aborted) throw new LlmError('timeout')
     const mapped = mapSdkError(err, { captureUpstreamError: true, apiKey })

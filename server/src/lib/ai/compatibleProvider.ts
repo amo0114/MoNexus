@@ -142,5 +142,5 @@ export async function probeAnthropicConnection(apiKey: string, model: string, ba
     }
     throw err
   }
-  if (typeof response.id !== 'string' || !response.id) throw new LlmError('bad_request', 404, undefined, undefined, 'model_unavailable')
+  if (typeof response.id !== 'string' || !response.id) throw new LlmError('bad_request', undefined, undefined, undefined, 'model_unavailable')
 }

@@ -203,6 +203,12 @@ describe('third-party protocol adapters', () => {
     expect(lowBalanceErr.upstreamError).toBeUndefined()
     expect(JSON.stringify(lowBalanceErr)).not.toContain('SECRET_SENTINEL')
     expect(JSON.stringify(lowBalanceErr)).not.toContain('credit balance')
+
+    // R2 P2-02: HTTP 200 payload missing model id classifies as model_unavailable with NO synthetic HTTP 404
+    const missingIdErr = await probeAnthropicConnection(key, req.model, base, mockFetch({ object: 'model' }, 200)).catch(err => err)
+    expect(missingIdErr).toBeInstanceOf(LlmError)
+    expect(missingIdErr.probeCode).toBe('model_unavailable')
+    expect(missingIdErr.providerStatus).toBeUndefined()
   })
 })
 

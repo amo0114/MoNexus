@@ -76,34 +76,48 @@ const SAFE_AUDIT_UPSTREAM_CODES: ReadonlySet<string> = new Set([
   'permission_error',
   'permission_denied',
   'forbidden',
+  'account_deactivated',
   'insufficient_quota',
   'insufficient_balance',
   'insufficient_user_quota',
   'billing_hard_limit_reached',
+  'billing_not_active',
   'credit_balance_too_low',
   'payment_required',
   'quota_exceeded',
+  'quota_not_enough',
   'rate_limit_exceeded',
   'rate_limit_error',
+  'too_many_requests',
   'requests',
   'tokens',
   'model_not_found',
+  'model_not_available',
+  'invalid_model',
   'not_found_error',
   'invalid_request_error',
   'unsupported_parameter',
   'unknown_parameter',
   'invalid_value',
   'missing_required_parameter',
+  'missing',
   'extra_forbidden',
   'value_error',
+  'type_error',
+  'string_type',
+  'json_invalid',
   'validation_error',
   'unprocessable_entity',
   'bad_request',
   'context_length_exceeded',
+  'content_policy_violation',
   'overloaded_error',
   'api_error',
   'server_error',
   'service_unavailable',
+  'bad_gateway',
+  'gateway_timeout',
+  'upstream_error',
   'internal_error',
   'timeout',
   'billing_error',
@@ -144,20 +158,27 @@ function sharesKeyFragment(
   keyLower: string,
   fragmentLen: number,
   keyFragments: ReadonlySet<string>,
+  keyFragments5: ReadonlySet<string>,
 ): boolean {
-  if (keyLower.length < 8 || tokenLower.length < 6) return false
-  const prefixLen = Math.min(8, keyLower.length)
+  if (keyLower.length < 8 || tokenLower.length < 5) return false
+  const prefixLen = Math.min(6, keyLower.length)
   if (tokenLower.length >= prefixLen && tokenLower.startsWith(keyLower.slice(0, prefixLen))) {
     return true
   }
   if (keyLower.length >= 10 && /(?:\*{3,}|\.{3}|…)/.test(tokenLower)) {
-    if (tokenLower.startsWith(keyLower.slice(0, 6)) || tokenLower.endsWith(keyLower.slice(-4))) {
+    if (tokenLower.startsWith(keyLower.slice(0, 4)) || tokenLower.endsWith(keyLower.slice(-4))) {
       return true
     }
   }
   if (tokenLower.length >= fragmentLen && keyFragments.size > 0) {
     for (let i = 0; i <= tokenLower.length - fragmentLen; i += 1) {
       if (keyFragments.has(tokenLower.slice(i, i + fragmentLen))) return true
+    }
+  }
+  // Catch 5-char custom key fragments containing digits or key punctuation without colliding on plain English words.
+  if (tokenLower.length >= 5 && keyFragments5.size > 0 && /[0-9._~+/*…:-]/.test(tokenLower)) {
+    for (let i = 0; i <= tokenLower.length - 5; i += 1) {
+      if (keyFragments5.has(tokenLower.slice(i, i + 5))) return true
     }
   }
   return false
@@ -177,10 +198,13 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
 
   if (key.length >= 8) {
     const keyLower = key.toLowerCase()
-    const fragmentLen = Math.min(8, Math.max(6, Math.floor(keyLower.length / 2)))
+    // Match every 6-char contiguous slice (or 4–5 chars for shorter keys) at all even & odd offsets
+    // so valid >=16-char admin keys never leak 6-, 7-, or 8-char middle fragments.
+    const fragmentLen = Math.min(6, Math.max(4, Math.floor(keyLower.length / 2)))
     const keyFragments = buildKeyFragmentSet(keyLower, fragmentLen)
-    out = out.replace(/[A-Za-z0-9._~+/*…=-]{6,}/g, (token) =>
-      sharesKeyFragment(token.toLowerCase(), keyLower, fragmentLen, keyFragments) ? '[REDACTED]' : token,
+    const keyFragments5 = keyLower.length >= 10 && fragmentLen > 5 ? buildKeyFragmentSet(keyLower, 5) : new Set<string>()
+    out = out.replace(/[A-Za-z0-9._~+/*…:=-]{5,}/g, (token) =>
+      sharesKeyFragment(token.toLowerCase(), keyLower, fragmentLen, keyFragments, keyFragments5) ? '[REDACTED]' : token,
     )
   }
 
@@ -407,7 +431,8 @@ export async function readBoundedErrorBodyText(
   maxBytes = MAX_UPSTREAM_ERROR_BYTES,
 ): Promise<string> {
   if (signal?.aborted) {
-    await response.body?.cancel().catch(() => {})
+    // Non-blocking cancel: an adversarial/stalled underlying cancel() MUST NOT stall an already-aborted probe.
+    void response.body?.cancel().catch(() => {})
     return ''
   }
   const reader = response.body?.getReader()
@@ -418,10 +443,17 @@ export async function readBoundedErrorBodyText(
   const abortPromise = new Promise<{ aborted: true }>((resolve) => {
     resolveAbort = () => resolve({ aborted: true })
   })
+  const triggerCancel = () => {
+    try {
+      void reader.cancel().catch(() => {})
+    } catch {
+      // Ignore synchronous cancel errors on already-errored streams.
+    }
+  }
   const onAbort = () => {
     aborted = true
     resolveAbort()
-    void reader.cancel().catch(() => {})
+    triggerCancel()
   }
   signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -431,7 +463,7 @@ export async function readBoundedErrorBodyText(
     while (!aborted) {
       if (signal?.aborted) {
         aborted = true
-        void reader.cancel().catch(() => {})
+        triggerCancel()
         break
       }
       const next = await Promise.race([
@@ -440,7 +472,7 @@ export async function readBoundedErrorBodyText(
       ])
       if (next.aborted || aborted || signal?.aborted) {
         aborted = true
-        void reader.cancel().catch(() => {})
+        triggerCancel()
         break
       }
       const { done, value } = next.res
@@ -450,14 +482,16 @@ export async function readBoundedErrorBodyText(
       if (value.byteLength >= remaining) {
         chunks.push(value.subarray(0, remaining))
         size = maxBytes
-        await reader.cancel().catch(() => {})
+        // Trigger stream teardown immediately without awaiting an unbounded cancel() promise (R2 P2-01).
+        triggerCancel()
+        await Promise.resolve()
         break
       }
       chunks.push(value)
       size += value.byteLength
     }
   } catch {
-    await reader.cancel().catch(() => {})
+    triggerCancel()
   } finally {
     signal?.removeEventListener('abort', onAbort)
     try {
@@ -542,7 +576,9 @@ export function classifyProbeError(
       ? probeErr.providerStatus
       : null
   const upstream = sanitizeUpstreamSummaryObj(probeErr?.upstreamError, options?.apiKey)
-  const upstreamCode = upstream?.code ?? upstream?.type ?? null
+  // Emit only closed-allowlist standard protocol codes in StructuredProbeError.upstreamCode (R2 P0-01)
+  // so arbitrary/custom upstream codes can never smuggle short key fragments into API responses or AdminLog.
+  const upstreamCode = sanitizeAuditUpstreamCode(upstream?.code) ?? sanitizeAuditUpstreamCode(upstream?.type)
   const upstreamSummary = upstream?.summary ?? null
   const signalText = combinedSignalText(upstream)
 

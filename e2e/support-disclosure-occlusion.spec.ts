@@ -1,0 +1,221 @@
+import { expect, test } from '@playwright/test'
+import { createMockAccessToken } from './auth-fixtures'
+
+const buyerProfile = {
+  id: 901,
+  email: 'disclosure-e2e@example.test',
+  role: 'user',
+  nickname: '告知回归买家',
+  status: 'active',
+  merchant: null,
+  points: 100,
+}
+
+const mockRegistry = {
+  productTypes: [],
+  productCategories: [],
+  orderStatuses: [],
+  capabilities: {},
+  memberTiers: [],
+}
+
+function makeTicket(messages: Array<{ id: number; body: string; aiDisclosureVersion?: string | null }>) {
+  return {
+    ticketNo: 'TK-DISC-E2E-1',
+    channel: 'merchant',
+    requesterRole: 'user',
+    category: 'delivery',
+    subject: '订单 #88',
+    status: 'open',
+    order: { id: 88, orderNo: 'ORD-88' },
+    merchantName: '测试店铺',
+    aiEnabled: true,
+    aiDisclosureVersion: '1.2',
+    serviceHoursText: '每日 09:00-21:00',
+    receptionStatus: 'unclaimed',
+    createdAt: '2026-12-28T01:00:00.000Z',
+    lastActivityAt: '2026-12-28T01:00:00.000Z',
+    lastVisibleActivityAt: '2026-12-28T01:00:00.000Z',
+    resolvedAt: null,
+    autoCloseAt: null,
+    closedAt: null,
+    closeReason: null,
+    appealOutcome: null,
+    escalatedAt: null,
+    firstResponseDueAt: '2026-12-29T01:00:00.000Z',
+    firstRespondedAt: null,
+    peerReadReceipt: null,
+    messages: messages.map((m) => ({
+      id: m.id,
+      kind: 'message',
+      author: 'requester',
+      senderType: 'human',
+      body: m.body,
+      eventCode: null,
+      aiDisclosureVersion: m.aiDisclosureVersion ?? null,
+      createdAt: '2026-12-28T01:00:00.000Z',
+      attachments: [],
+    })),
+  }
+}
+
+function parseMultipartField(rawBody: string, fieldName: string): string | null {
+  const escaped = fieldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = rawBody.match(new RegExp(`name="${escaped}"\\r?\\n\\r?\\n([^\\r\\n]*)`))
+  return match ? match[1] : null
+}
+
+/**
+ * Browser-only regression (R2 P1-03): verifies real Chromium layout, hit-testing,
+ * and `getComputedStyle(el, '::before' | '::after')` occlusion detection for the
+ * after-sales AI disclosure 2D viewport gate across both solid and pseudo-element overlays.
+ */
+test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('blocks aiDisclosureVersion when covered by fixed, pointer-events:none, or opaque ::before overlay, then recovers', async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext({
+      baseURL,
+      viewport: { width: 390, height: 844 },
+      serviceWorkers: 'block',
+    })
+    try {
+      const token = createMockAccessToken(buyerProfile)
+      await context.addInitScript(
+        ({ mock, accessToken }) => {
+          localStorage.setItem(
+            'monexus-auth',
+            JSON.stringify({
+              state: { user: mock, accessToken, isLoggedIn: true, sessionId: 'sess-e2e-disc', authEpoch: 1 },
+              version: 0,
+            }),
+          )
+        },
+        { mock: buyerProfile, accessToken: token },
+      )
+
+      const messages: Array<{ id: number; body: string; aiDisclosureVersion?: string | null }> = [
+        { id: 10, body: '初始订单咨询' },
+      ]
+      const submittedVersions: Array<string | null> = []
+
+      await context.route(
+        (url) => url.pathname.startsWith('/api/'),
+        async (route) => {
+          const url = new URL(route.request().url())
+          const path = url.pathname
+          const method = route.request().method()
+
+          if (path === '/api/auth/me') return route.fulfill({ json: buyerProfile })
+          if (path === '/api/config/registry') return route.fulfill({ json: mockRegistry })
+          if (path === '/api/announcements') return route.fulfill({ json: [] })
+          if (path === '/api/support/unread-summary') {
+            return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+          }
+          if (path === '/api/notifications/unread-count' || path === '/api/orders/attention-count') {
+            return route.fulfill({ json: { count: 0 } })
+          }
+          if (path === '/api/support/tickets/TK-DISC-E2E-1' && method === 'GET') {
+            return route.fulfill({ json: makeTicket(messages) })
+          }
+          if (path === '/api/support/tickets/TK-DISC-E2E-1/read' && method === 'POST') {
+            return route.fulfill({
+              json: { ticketNo: 'TK-DISC-E2E-1', lastReadMessageId: messages[messages.length - 1].id, lastReadAt: new Date().toISOString() },
+            })
+          }
+          if (path === '/api/support/tickets/TK-DISC-E2E-1/messages' && method === 'POST') {
+            const raw = route.request().postData() ?? ''
+            const bodyText = parseMultipartField(raw, 'body') ?? ''
+            const disclosure = parseMultipartField(raw, 'aiDisclosureVersion')
+            submittedVersions.push(disclosure)
+            messages.push({ id: messages[messages.length - 1].id + 1, body: bodyText, aiDisclosureVersion: disclosure })
+            return route.fulfill({ json: makeTicket(messages) })
+          }
+          return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'fixture' } } })
+        },
+      )
+
+      const page = await context.newPage()
+      await page.goto('/support/TK-DISC-E2E-1')
+      const banner = page.getByTestId('cs-ai-disclosure-banner')
+      await expect(banner).toBeVisible()
+
+      const sendReply = async (text: string) => {
+        const input = page.getByLabel('回复内容')
+        await input.fill(text)
+        const submitBtn = page.getByRole('button', { name: '发送回复' })
+        // Trigger form submit directly when full-screen overlays cover viewport pointer events.
+        await submitBtn.evaluate((btn: HTMLButtonElement) => btn.click())
+        await expect.poll(() => submittedVersions.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(messages.length - 1)
+      }
+
+      // 1. Unoccluded visible banner -> submits aiDisclosureVersion = "1.2"
+      await sendReply('正常可见回复')
+      await expect.poll(() => submittedVersions.length).toBe(1)
+      expect(submittedVersions[0]).toBe('1.2')
+
+      // 2. Opaque pointer-events:auto fixed overlay -> omits aiDisclosureVersion
+      await page.evaluate(() => {
+        const cover = document.createElement('div')
+        cover.id = 'e2e-disc-cover'
+        cover.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#fff;pointer-events:auto;'
+        document.body.appendChild(cover)
+      })
+      await sendReply('实体顶层遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(2)
+      expect(submittedVersions[1]).toBeNull()
+
+      // 3. Opaque pointer-events:none solid DOM overlay -> omits aiDisclosureVersion
+      await page.evaluate(() => {
+        const cover = document.getElementById('e2e-disc-cover')
+        if (cover) cover.style.pointerEvents = 'none'
+      })
+      await sendReply('穿透实体遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(3)
+      expect(submittedVersions[2]).toBeNull()
+
+      // 4. Transparent pointer-events:none host whose ::before paints opaque #fff -> omits aiDisclosureVersion (R2 P1-03)
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-cover')?.remove()
+        const style = document.createElement('style')
+        style.id = 'e2e-disc-pseudo-style'
+        style.textContent = `
+          #e2e-disc-pseudo-host {
+            position: fixed;
+            inset: 0;
+            z-index: 2147483647;
+            pointer-events: none;
+            background: transparent;
+          }
+          #e2e-disc-pseudo-host::before {
+            content: "";
+            position: fixed;
+            inset: 0;
+            background: #ffffff;
+          }
+        `
+        document.head.appendChild(style)
+        const host = document.createElement('div')
+        host.id = 'e2e-disc-pseudo-host'
+        document.body.appendChild(host)
+      })
+      await sendReply('伪元素穿透遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(4)
+      expect(submittedVersions[3]).toBeNull()
+
+      // 5. Remove pseudo overlay -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-pseudo-host')?.remove()
+        document.getElementById('e2e-disc-pseudo-style')?.remove()
+      })
+      await sendReply('移除遮挡恢复可见回复')
+      await expect.poll(() => submittedVersions.length).toBe(5)
+      expect(submittedVersions[4]).toBe('1.2')
+    } finally {
+      await context.close()
+    }
+  })
+})

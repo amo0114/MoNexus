@@ -239,7 +239,7 @@ export function isDisclosureBannerActuallyVisible(
       if (!top || (top !== el && !el.contains(top))) return false
     }
     if (pointerNoneOccluders === null) {
-      pointerNoneOccluders = getPointerNoneVisualOccluders(el, ixLeft, ixTop, ixRight, ixBottom)
+      pointerNoneOccluders = getPointerNoneVisualOccluders(el, ixLeft, ixTop, ixRight, ixBottom, true)
     }
     return !pointerNoneOccluders.some(
       (occ) => x >= occ.left && x <= occ.right && y >= occ.top && y <= occ.bottom,
@@ -420,29 +420,416 @@ function isPaintedAbove(candidate: Element, target: Element, targetChain: Elemen
   )
 }
 
+function parsePx(value: string | null | undefined): number | null {
+  if (!value || value === 'auto' || value === 'none') return null
+  if (!value.endsWith('px')) return null
+  const num = Number.parseFloat(value)
+  return Number.isFinite(num) ? num : null
+}
+
+function pxOrZero(value: string | null | undefined): number {
+  return parsePx(value) ?? 0
+}
+
+function parseSingleOpacity(value: string | null | undefined): number {
+  if (!value) return 1
+  const num = Number.parseFloat(value)
+  return Number.isNaN(num) ? 1 : Math.max(0, Math.min(1, num))
+}
+
+function hasGeneratedPseudoContent(style: CSSStyleDeclaration): boolean {
+  const content = style.content
+  return Boolean(content && content !== 'none' && content !== 'normal')
+}
+
+function isPseudoVisuallyOpaque(host: Element, pseudoStyle: CSSStyleDeclaration): boolean {
+  if (
+    pseudoStyle.display === 'none'
+    || pseudoStyle.visibility === 'hidden'
+    || pseudoStyle.visibility === 'collapse'
+  ) {
+    return false
+  }
+  const effectiveOpacity = getEffectiveOpacity(host) * parseSingleOpacity(pseudoStyle.opacity)
+  if (effectiveOpacity <= 0.05) return false
+
+  const bgAlpha = parseColorAlpha(pseudoStyle.backgroundColor)
+  if (bgAlpha * effectiveOpacity >= 0.2) return true
+  if (pseudoStyle.backgroundImage && pseudoStyle.backgroundImage !== 'none' && effectiveOpacity >= 0.2) {
+    return true
+  }
+  if (pseudoStyle.backdropFilter && pseudoStyle.backdropFilter !== 'none') return true
+  return false
+}
+
+function getViewportBoundsRect(): VisibleRect2D {
+  const vv = window.visualViewport
+  const hasValidVvX = Boolean(vv && typeof vv.width === 'number' && vv.width > 0)
+  const hasValidVvY = Boolean(vv && typeof vv.height === 'number' && vv.height > 0)
+  const left = hasValidVvX && typeof vv!.offsetLeft === 'number' ? vv!.offsetLeft : 0
+  const top = hasValidVvY && typeof vv!.offsetTop === 'number' ? vv!.offsetTop : 0
+  return {
+    left,
+    top,
+    right: left + (hasValidVvX ? vv!.width : window.innerWidth),
+    bottom: top + (hasValidVvY ? vv!.height : window.innerHeight),
+  }
+}
+
+function clipRectByElementOverflow(rect: VisibleRect2D, el: Element): VisibleRect2D | null {
+  const style = window.getComputedStyle(el)
+  const paintContained = Boolean(style.contain && /(paint|strict|content)/.test(style.contain))
+  const scrollsBoth =
+    paintContained
+    || style.overflow === 'auto'
+    || style.overflow === 'scroll'
+    || style.overflow === 'hidden'
+    || style.overflowX === 'auto'
+    || style.overflowX === 'scroll'
+    || style.overflowX === 'hidden'
+    || style.overflowY === 'auto'
+    || style.overflowY === 'scroll'
+    || style.overflowY === 'hidden'
+  const clipsX = scrollsBoth || style.overflow === 'clip' || style.overflowX === 'clip'
+  const clipsY = scrollsBoth || style.overflow === 'clip' || style.overflowY === 'clip'
+  if (!clipsX && !clipsY) return rect
+  const r = el.getBoundingClientRect()
+  const left = clipsX ? Math.max(rect.left, r.left) : rect.left
+  const right = clipsX ? Math.min(rect.right, r.right) : rect.right
+  const top = clipsY ? Math.max(rect.top, r.top) : rect.top
+  const bottom = clipsY ? Math.min(rect.bottom, r.bottom) : rect.bottom
+  if (right <= left || bottom <= top) return null
+  return { left, top, right, bottom }
+}
+
+function applyCssTransformToRect(rect: VisibleRect2D, style: CSSStyleDeclaration): VisibleRect2D | null {
+  const transform = style.transform
+  if (!transform || transform === 'none') return rect
+  let a = 1
+  let b = 0
+  let c = 0
+  let d = 1
+  let tx = 0
+  let ty = 0
+  const m2d = transform.match(/^matrix\(([^)]+)\)$/)
+  const m3d = transform.match(/^matrix3d\(([^)]+)\)$/)
+  if (m2d) {
+    const nums = m2d[1].split(',').map((s) => Number.parseFloat(s.trim()))
+    if (nums.length === 6 && nums.every(Number.isFinite)) {
+      ;[a, b, c, d, tx, ty] = nums
+    } else {
+      return rect
+    }
+  } else if (m3d) {
+    const nums = m3d[1].split(',').map((s) => Number.parseFloat(s.trim()))
+    if (nums.length === 16 && nums.every(Number.isFinite)) {
+      a = nums[0]
+      b = nums[1]
+      c = nums[4]
+      d = nums[5]
+      tx = nums[12]
+      ty = nums[13]
+    } else {
+      return rect
+    }
+  } else {
+    return rect
+  }
+
+  const originParts = (style.transformOrigin || '').split(/\s+/)
+  const ox = parsePx(originParts[0]) ?? (rect.right - rect.left) / 2
+  const oy = parsePx(originParts[1]) ?? (rect.bottom - rect.top) / 2
+  const originX = rect.left + ox
+  const originY = rect.top + oy
+
+  const corners: Array<[number, number]> = [
+    [rect.left, rect.top],
+    [rect.right, rect.top],
+    [rect.left, rect.bottom],
+    [rect.right, rect.bottom],
+  ]
+  let minX = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const [x, y] of corners) {
+    const dx = x - originX
+    const dy = y - originY
+    const nx = originX + a * dx + c * dy + tx
+    const ny = originY + b * dx + d * dy + ty
+    if (nx < minX) minX = nx
+    if (nx > maxX) maxX = nx
+    if (ny < minY) minY = ny
+    if (ny > maxY) maxY = ny
+  }
+  if (maxX <= minX || maxY <= minY) return null
+  return { left: minX, top: minY, right: maxX, bottom: maxY }
+}
+
+function findPseudoContainingBlock(host: Element, pos: string): Element | null {
+  let cur: Element | null = host
+  if (pos === 'fixed') {
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (establishesFixedContainingBlock(window.getComputedStyle(cur))) return cur
+      cur = cur.parentElement
+    }
+    return null
+  }
+  if (pos === 'absolute') {
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const s = window.getComputedStyle(cur)
+      if (s.position !== 'static' || establishesFixedContainingBlock(s)) return cur
+      cur = cur.parentElement
+    }
+    return null
+  }
+  return host
+}
+
+function getPseudoElementClippedRect(host: Element, pStyle: CSSStyleDeclaration): VisibleRect2D | null {
+  const pos = pStyle.position || 'static'
+  const rawW = parsePx(pStyle.width)
+  const rawH = parsePx(pStyle.height)
+  const isBorderBox = pStyle.boxSizing === 'border-box'
+  const padBorderX =
+    pxOrZero(pStyle.paddingLeft)
+    + pxOrZero(pStyle.paddingRight)
+    + pxOrZero(pStyle.borderLeftWidth)
+    + pxOrZero(pStyle.borderRightWidth)
+  const padBorderY =
+    pxOrZero(pStyle.paddingTop)
+    + pxOrZero(pStyle.paddingBottom)
+    + pxOrZero(pStyle.borderTopWidth)
+    + pxOrZero(pStyle.borderBottomWidth)
+  const outerW = rawW !== null ? (isBorderBox ? rawW : rawW + padBorderX) : null
+  const outerH = rawH !== null ? (isBorderBox ? rawH : rawH + padBorderY) : null
+
+  const hostRect = host.getBoundingClientRect()
+  let boxLeft: number
+  let boxRight: number
+  let boxTop: number
+  let boxBottom: number
+  let cbEl: Element | null = null
+
+  if (pos === 'fixed' || pos === 'absolute') {
+    cbEl = findPseudoContainingBlock(host, pos)
+    let cb: VisibleRect2D
+    if (cbEl) {
+      const r = cbEl.getBoundingClientRect()
+      const s = window.getComputedStyle(cbEl)
+      cb = {
+        left: r.left + pxOrZero(s.borderLeftWidth),
+        top: r.top + pxOrZero(s.borderTopWidth),
+        right: r.right - pxOrZero(s.borderRightWidth),
+        bottom: r.bottom - pxOrZero(s.borderBottomWidth),
+      }
+    } else {
+      cb = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+    }
+
+    const l = parsePx(pStyle.left)
+    const r = parsePx(pStyle.right)
+    const t = parsePx(pStyle.top)
+    const b = parsePx(pStyle.bottom)
+
+    if (l !== null && r !== null) {
+      boxLeft = cb.left + l
+      boxRight = outerW !== null ? Math.min(cb.right - r, boxLeft + outerW) : cb.right - r
+    } else if (l !== null) {
+      boxLeft = cb.left + l
+      boxRight = boxLeft + (outerW ?? 0)
+    } else if (r !== null) {
+      boxRight = cb.right - r
+      boxLeft = boxRight - (outerW ?? 0)
+    } else {
+      boxLeft = hostRect.left
+      boxRight = boxLeft + (outerW ?? 0)
+    }
+
+    if (t !== null && b !== null) {
+      boxTop = cb.top + t
+      boxBottom = outerH !== null ? Math.min(cb.bottom - b, boxTop + outerH) : cb.bottom - b
+    } else if (t !== null) {
+      boxTop = cb.top + t
+      boxBottom = boxTop + (outerH ?? 0)
+    } else if (b !== null) {
+      boxBottom = cb.bottom - b
+      boxTop = boxBottom - (outerH ?? 0)
+    } else {
+      boxTop = hostRect.top
+      boxBottom = boxTop + (outerH ?? 0)
+    }
+  } else {
+    const dx = pos === 'relative' ? (parsePx(pStyle.left) ?? -(parsePx(pStyle.right) ?? 0)) : 0
+    const dy = pos === 'relative' ? (parsePx(pStyle.top) ?? -(parsePx(pStyle.bottom) ?? 0)) : 0
+    boxLeft = hostRect.left + dx
+    boxTop = hostRect.top + dy
+    boxRight = outerW !== null ? boxLeft + outerW : hostRect.right + dx
+    boxBottom = outerH !== null ? boxTop + outerH : hostRect.bottom + dy
+    cbEl = host
+  }
+
+  if (boxRight <= boxLeft || boxBottom <= boxTop) return null
+  const transformed = applyCssTransformToRect(
+    { left: boxLeft, top: boxTop, right: boxRight, bottom: boxBottom },
+    pStyle,
+  )
+  if (!transformed) return null
+
+  const clipBounds =
+    pos === 'fixed' && !cbEl
+      ? getViewportBoundsRect()
+      : cbEl
+        ? getClipped2DVisibleBounds(cbEl)
+        : getViewportBoundsRect()
+  if (!clipBounds) return null
+
+  let clipped: VisibleRect2D | null = {
+    left: Math.max(transformed.left, clipBounds.left),
+    top: Math.max(transformed.top, clipBounds.top),
+    right: Math.min(transformed.right, clipBounds.right),
+    bottom: Math.min(transformed.bottom, clipBounds.bottom),
+  }
+  if (clipped.right <= clipped.left || clipped.bottom <= clipped.top) return null
+  if (cbEl) {
+    clipped = clipRectByElementOverflow(clipped, cbEl)
+  }
+  return clipped
+}
+
+function getPseudoLayerRank(
+  host: Element,
+  pStyle: CSSStyleDeclaration,
+): { layer: number; z: number } {
+  const pos = pStyle.position || 'static'
+  const isPositioned = pos !== 'static'
+  const hostDisplay = window.getComputedStyle(host).display
+  const isFlexOrGridChild = hostDisplay.includes('flex') || hostDisplay.includes('grid')
+  const zAllowed = isPositioned || isFlexOrGridChild
+  const parsedZ =
+    zAllowed && pStyle.zIndex !== '' && pStyle.zIndex !== 'auto'
+      ? Number.parseInt(pStyle.zIndex, 10)
+      : Number.NaN
+
+  if (!Number.isNaN(parsedZ)) {
+    if (parsedZ < 0) return { layer: 0, z: parsedZ }
+    if (parsedZ > 0) return { layer: 3, z: parsedZ }
+    return { layer: 2, z: 0 }
+  }
+  if (isPositioned) return { layer: 2, z: 0 }
+  const opacity = parseSingleOpacity(pStyle.opacity)
+  if (
+    opacity < 1
+    || (pStyle.transform && pStyle.transform !== 'none')
+    || (pStyle.filter && pStyle.filter !== 'none')
+    || (pStyle.backdropFilter && pStyle.backdropFilter !== 'none')
+    || pStyle.isolation === 'isolate'
+  ) {
+    return { layer: 2, z: 0 }
+  }
+  return { layer: 1, z: 0 }
+}
+
+function isPseudoPaintedAbove(
+  host: Element,
+  pseudo: '::before' | '::after',
+  pStyle: CSSStyleDeclaration,
+  target: Element,
+  targetChain: Element[],
+): boolean {
+  const pseudoRank = getPseudoLayerRank(host, pStyle)
+  if (host === target) {
+    if (pseudoRank.layer === 0) return false
+    return pseudoRank.layer >= 2 || pseudo === '::after'
+  }
+
+  const hostStyle = window.getComputedStyle(host)
+  const hostCreatesContext = createsStackingContext(host, hostStyle)
+  if (hostCreatesContext && !host.contains(target)) {
+    return isPaintedAbove(host, target, targetChain)
+  }
+
+  // Enclosing stacking-context chain for the pseudo-element:
+  // - If `host` creates a stacking context (and contains `target`), the pseudo participates inside `host`.
+  // - Otherwise, the pseudo participates in `host`'s nearest stacking-context ancestor.
+  const hostAncestors = getStackingChain(host)
+  const pseudoContextChain = hostCreatesContext ? hostAncestors : hostAncestors.slice(0, -1)
+
+  const minLen = Math.min(targetChain.length, pseudoContextChain.length)
+  let divergeIdx = 0
+  while (divergeIdx < minLen && targetChain[divergeIdx] === pseudoContextChain[divergeIdx]) {
+    divergeIdx += 1
+  }
+
+  // Diverged at a stacking ancestor above the pseudo's context -> host's outer stacking context decides.
+  if (divergeIdx < pseudoContextChain.length && divergeIdx < targetChain.length) {
+    const commonContext = divergeIdx > 0 ? targetChain[divergeIdx - 1] : null
+    const targetRank = getLayerRankInCommonContext(targetChain[divergeIdx], target, commonContext)
+    const hostEntryRank = getLayerRankInCommonContext(pseudoContextChain[divergeIdx], host, commonContext)
+    if (hostEntryRank.layer !== targetRank.layer) return hostEntryRank.layer > targetRank.layer
+    if (hostEntryRank.z !== targetRank.z) return hostEntryRank.z > targetRank.z
+    return Boolean(
+      targetRank.domRef.compareDocumentPosition(hostEntryRank.domRef) & Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+  }
+
+  // Same enclosing stacking context: compare pseudoRank directly against target's entry in that context.
+  const commonContext = divergeIdx > 0 ? targetChain[divergeIdx - 1] : null
+  const targetEntry = targetChain[divergeIdx] ?? target
+  const targetRank = getLayerRankInCommonContext(targetEntry, target, commonContext)
+  if (pseudoRank.layer !== targetRank.layer) return pseudoRank.layer > targetRank.layer
+  if (pseudoRank.z !== targetRank.z) return pseudoRank.z > targetRank.z
+
+  if (host.contains(target)) {
+    return pseudo === '::after'
+  }
+  return Boolean(
+    targetRank.domRef.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING,
+  )
+}
+
 /**
- * Finds visually opaque `pointer-events: none` elements painted ABOVE `target` that overlap the
- * candidate's clipped visible rect. `document.elementsFromPoint()` intentionally skips
- * `pointer-events: none` nodes per CSSOM View, so this catches full-screen or partial click-through
- * opaque overlays without falsely flagging transparent layout/toast containers or lower backdrops.
+ * Finds visually opaque `pointer-events: none` elements (and optionally `::before` / `::after`
+ * pseudo-elements for disclosure gates) painted ABOVE `target` that overlap the candidate's
+ * clipped visible rect. `document.elementsFromPoint()` intentionally skips `pointer-events: none`
+ * nodes per CSSOM View, so this catches full-screen or partial click-through opaque overlays
+ * without falsely flagging transparent layout/toast containers or lower backdrops.
  */
+function supportsPseudoComputedStyle(): boolean {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false
+  if (
+    typeof navigator !== 'undefined'
+    && /\bjsdom\b/i.test(navigator.userAgent)
+    && !('mock' in window.getComputedStyle)
+  ) {
+    return false
+  }
+  return true
+}
+
 function getPointerNoneVisualOccluders(
   target: HTMLElement,
   ixLeft: number,
   ixTop: number,
   ixRight: number,
   ixBottom: number,
+  includePseudoElements = false,
 ): Array<{ left: number; top: number; right: number; bottom: number }> {
   if (typeof document === 'undefined' || !document.body) return []
   const occluders: Array<{ left: number; top: number; right: number; bottom: number }> = []
+  const checkPseudos = includePseudoElements && supportsPseudoComputedStyle()
   let targetChain: Element[] | null = null
 
   const visit = (node: Element) => {
     if (SKIP_OCCLUSION_SUBTREE_TAGS.has(node.tagName.toUpperCase())) return
-    if (node === target) return
 
-    const isAncestorOfTarget = node.contains(target)
-    if (!isAncestorOfTarget) {
+    const style = window.getComputedStyle(node)
+    if (style.display === 'none') return
+
+    const isTarget = node === target
+    const isAncestorOfTarget = !isTarget && node.contains(target)
+
+    if (!isTarget && !isAncestorOfTarget) {
       const r = node.getBoundingClientRect()
       if (
         r.width > 0
@@ -452,8 +839,6 @@ function getPointerNoneVisualOccluders(
         && r.bottom > ixTop
         && r.top < ixBottom
       ) {
-        const style = window.getComputedStyle(node)
-        if (style.display === 'none') return
         if (style.pointerEvents === 'none' && isVisuallyOpaqueOccluder(node, style)) {
           const clipped = getClipped2DVisibleBounds(node)
           if (clipped) {
@@ -472,8 +857,43 @@ function getPointerNoneVisualOccluders(
       }
     }
 
+    if (checkPseudos) {
+      for (const pseudo of ['::before', '::after'] as const) {
+        const pStyle = window.getComputedStyle(node, pseudo)
+        if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
+        if (!isTarget && pStyle.pointerEvents !== 'none') continue
+        if (!isPseudoVisuallyOpaque(node, pStyle)) continue
+        const pRect = getPseudoElementClippedRect(node, pStyle)
+        if (!pRect) continue
+        if (pRect.right > ixLeft && pRect.left < ixRight && pRect.bottom > ixTop && pRect.top < ixBottom) {
+          if (!targetChain) targetChain = getStackingChain(target)
+          if (isPseudoPaintedAbove(node, pseudo, pStyle, target, targetChain)) {
+            occluders.push(pRect)
+          }
+        }
+      }
+    }
+
+    if (isTarget) return
     for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
       visit(child)
+    }
+  }
+
+  if (checkPseudos && document.documentElement) {
+    for (const pseudo of ['::before', '::after'] as const) {
+      const pStyle = window.getComputedStyle(document.documentElement, pseudo)
+      if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
+      if (pStyle.pointerEvents !== 'none') continue
+      if (!isPseudoVisuallyOpaque(document.documentElement, pStyle)) continue
+      const pRect = getPseudoElementClippedRect(document.documentElement, pStyle)
+      if (!pRect) continue
+      if (pRect.right > ixLeft && pRect.left < ixRight && pRect.bottom > ixTop && pRect.top < ixBottom) {
+        if (!targetChain) targetChain = getStackingChain(target)
+        if (isPseudoPaintedAbove(document.documentElement, pseudo, pStyle, target, targetChain)) {
+          occluders.push(pRect)
+        }
+      }
     }
   }
 
@@ -544,7 +964,7 @@ export function getElement2DVisibilityState(
       if (!top || (top !== el && !el.contains(top))) return false
     }
     if (pointerNoneOccluders === null) {
-      pointerNoneOccluders = getPointerNoneVisualOccluders(el, ixLeft, ixTop, ixRight, ixBottom)
+      pointerNoneOccluders = getPointerNoneVisualOccluders(el, ixLeft, ixTop, ixRight, ixBottom, true)
     }
     return !pointerNoneOccluders.some(
       (occ) => x >= occ.left && x <= occ.right && y >= occ.top && y <= occ.bottom,

@@ -8,6 +8,7 @@ import { useAuthStore } from '../stores/authStore'
 const supportApi = vi.hoisted(() => ({
   createConversation: vi.fn(),
   createTicket: vi.fn(),
+  getMyTicket: vi.fn(),
   getOpenConversationContext: vi.fn(),
 }))
 vi.mock('../api/support', () => supportApi)
@@ -326,6 +327,255 @@ describe('SupportNewPage AI disclosure 2D viewport gate', () => {
         aiDisclosureVersion: '1.2',
       })
       expect(await screen.findByTestId('ticket-detail-route')).toBeInTheDocument()
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('preserves K1 across 429 retry and AI-disabled reconcile on /support/new (R2 P1-01)', async () => {
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    let bannerVisible = true
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return bannerVisible ? makeRect(16, 120, 358, 64) : makeRect(16, -96, 358, 64)
+      }
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      // Subcase A: Timeout -> 429 -> offscreen retry must NOT rotate to K2; visible retry replays exact K1 + 1.2
+      supportApi.getOpenConversationContext.mockResolvedValue({
+        ticketNo: null,
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        serviceHoursText: '每日 09:00-21:00',
+      })
+      supportApi.createConversation
+        .mockRejectedValueOnce(new Error('network timeout'))
+        .mockRejectedValueOnce({ response: { status: 429, data: { error: { message: '请稍后再试' } } } })
+        .mockResolvedValueOnce({ ticketNo: 'TK-REPLAY-429' })
+
+      const viewA = render(
+        <MemoryRouter initialEntries={['/support/new?to=merchant&orderId=88']}>
+          <Routes>
+            <Route path="/support/new" element={<SupportNewPage />} />
+            <Route path="/support/:ticketNo" element={<div data-testid="ticket-detail-route">DETAIL</div>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByPlaceholderText(/发生了什么/), { target: { value: '新建超时429重试' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(1))
+      const k1 = supportApi.createConversation.mock.calls[0][2]
+
+      // Retry #2 -> 429 with same K1
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(2))
+      expect(supportApi.createConversation.mock.calls[1][2]).toBe(k1)
+
+      // Banner offscreen -> MUST reconcile and block, NEVER issue K2!
+      bannerVisible = false
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.getOpenConversationContext).toHaveBeenCalledTimes(2))
+      expect(supportApi.createConversation).toHaveBeenCalledTimes(2)
+
+      // Banner back visible -> reconciles and replays exact K1 + 1.2
+      bannerVisible = true
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(3))
+      expect(supportApi.createConversation.mock.calls[2][2]).toBe(k1)
+      expect(supportApi.createConversation.mock.calls[2][0]).toEqual({
+        orderId: 88,
+        category: 'delivery',
+        body: '新建超时429重试',
+        aiDisclosureVersion: '1.2',
+      })
+      viewA.unmount()
+
+      // Subcase B: Timeout -> Reconcile finds AI disabled -> MUST replay exact K1 + 1.2 (never K2!)
+      vi.clearAllMocks()
+      bannerVisible = true
+      supportApi.getOpenConversationContext
+        .mockResolvedValueOnce({
+          ticketNo: null,
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          serviceHoursText: '每日 09:00-21:00',
+        })
+        .mockResolvedValueOnce({
+          ticketNo: null,
+          aiEnabled: false,
+          aiDisclosureVersion: null,
+          serviceHoursText: '每日 09:00-21:00',
+        })
+      supportApi.createConversation
+        .mockRejectedValueOnce(new Error('network timeout'))
+        .mockResolvedValueOnce({ ticketNo: 'TK-AI-OFF-REPLAY' })
+
+      render(
+        <MemoryRouter initialEntries={['/support/new?to=merchant&orderId=88']}>
+          <Routes>
+            <Route path="/support/new" element={<SupportNewPage />} />
+            <Route path="/support/:ticketNo" element={<div data-testid="ticket-detail-route">DETAIL</div>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByPlaceholderText(/发生了什么/), { target: { value: '新建AI关闭保键' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(1))
+      const aiOffK1 = supportApi.createConversation.mock.calls[0][2]
+
+      bannerVisible = false
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(2))
+      expect(supportApi.createConversation.mock.calls[1][2]).toBe(aiOffK1)
+      expect(supportApi.createConversation.mock.calls[1][0]).toEqual({
+        orderId: 88,
+        category: 'delivery',
+        body: '新建AI关闭保键',
+        aiDisclosureVersion: '1.2',
+      })
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('retains draft and refuses to claim delivery when another client created a different conversation (R2 P1-02)', async () => {
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    let bannerVisible = true
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return bannerVisible ? makeRect(16, 120, 358, 64) : makeRect(16, -96, 358, 64)
+      }
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      // Subcase A: Another device opened TK-OTHER with different body -> MUST keep draft, NOT navigate, NOT claim sent!
+      supportApi.getOpenConversationContext
+        .mockResolvedValueOnce({
+          ticketNo: null,
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          serviceHoursText: '每日 09:00-21:00',
+        })
+        .mockResolvedValueOnce({
+          ticketNo: 'TK-OTHER-DEVICE',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          serviceHoursText: '每日 09:00-21:00',
+        })
+      supportApi.getMyTicket.mockResolvedValueOnce({
+        ticketNo: 'TK-OTHER-DEVICE',
+        category: 'delivery',
+        messages: [
+          {
+            id: 501,
+            kind: 'message',
+            author: 'requester',
+            senderType: 'human',
+            body: '另一台设备发送的不同内容',
+            aiDisclosureVersion: '1.2',
+            attachments: [],
+          },
+        ],
+      })
+      supportApi.createConversation.mockRejectedValueOnce(new Error('network timeout'))
+
+      const viewA = render(
+        <MemoryRouter initialEntries={['/support/new?to=merchant&orderId=88']}>
+          <Routes>
+            <Route path="/support/new" element={<SupportNewPage />} />
+            <Route path="/support/:ticketNo" element={<div data-testid="ticket-detail-route">DETAIL</div>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByPlaceholderText(/发生了什么/), { target: { value: '本页未送达的真实草稿' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(1))
+
+      bannerVisible = false
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.getMyTicket).toHaveBeenCalledWith('TK-OTHER-DEVICE'))
+
+      expect(screen.queryByTestId('ticket-detail-route')).toBeNull()
+      expect(screen.getByPlaceholderText(/发生了什么/)).toHaveValue('本页未送达的真实草稿')
+      expect(screen.getByTestId('support-existing-conversation-notice')).toHaveTextContent('TK-OTHER-DEVICE')
+      const toastMessagesA = useAppStore.getState().toasts.map((t) => t.message)
+      expect(toastMessagesA.some((m) => m.includes('已有其他进行中的售后会话'))).toBe(true)
+      expect(toastMessagesA.some((m) => m.includes('上一条消息已发送'))).toBe(false)
+      expect(supportApi.createConversation).toHaveBeenCalledTimes(1)
+      viewA.unmount()
+
+      // Subcase B: Server genuinely committed OUR draft in TK-MINE -> verifies via getMyTicket and navigates cleanly!
+      vi.clearAllMocks()
+      useAppStore.setState({ toasts: [] })
+      bannerVisible = true
+      supportApi.getOpenConversationContext
+        .mockResolvedValueOnce({
+          ticketNo: null,
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          serviceHoursText: '每日 09:00-21:00',
+        })
+        .mockResolvedValueOnce({
+          ticketNo: 'TK-MINE-COMMITTED',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          serviceHoursText: '每日 09:00-21:00',
+        })
+      supportApi.getMyTicket.mockResolvedValueOnce({
+        ticketNo: 'TK-MINE-COMMITTED',
+        category: 'delivery',
+        messages: [
+          {
+            id: 601,
+            kind: 'message',
+            author: 'requester',
+            senderType: 'human',
+            body: '本页已送达的草稿',
+            aiDisclosureVersion: '1.2',
+            attachments: [],
+          },
+        ],
+      })
+      supportApi.createConversation.mockRejectedValueOnce(new Error('network timeout'))
+
+      render(
+        <MemoryRouter initialEntries={['/support/new?to=merchant&orderId=88']}>
+          <Routes>
+            <Route path="/support/new" element={<SupportNewPage />} />
+            <Route path="/support/:ticketNo" element={<div data-testid="ticket-detail-route">DETAIL</div>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByPlaceholderText(/发生了什么/), { target: { value: '本页已送达的草稿' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(1))
+
+      bannerVisible = false
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      expect(await screen.findByTestId('ticket-detail-route')).toBeInTheDocument()
+      expect(useAppStore.getState().toasts.some((t) => t.message === '上一条消息已发送')).toBe(true)
+      expect(supportApi.createConversation).toHaveBeenCalledTimes(1)
     } finally {
       rectSpy.mockRestore()
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })

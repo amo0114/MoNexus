@@ -292,5 +292,22 @@ describe('admin AI settings', () => {
     })
     expect(JSON.stringify(res2.body)).not.toContain(ROTATED)
     expect(JSON.stringify(res2.body)).not.toContain('credit balance is too low')
+
+    // 3. R2 P2-02: HTTP 200 payload missing target model must report model_unavailable with httpStatus: null (never synthetic 404)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ object: 'model' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const res3 = await api.post('/api/admin/ai/test').set(authHeader(token)).send({ expectedVersion: 2 }).expect(200)
+    expectStrictOpenApiResponse(res3, 'POST', '/api/admin/ai/test')
+    expect(res3.body).toMatchObject({
+      ok: false,
+      code: 'model_unavailable',
+      category: 'model',
+      httpStatus: null,
+      testedVersion: 2,
+    })
   })
 })
