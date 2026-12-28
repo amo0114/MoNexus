@@ -708,9 +708,100 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(55)
       expect(submittedVersions[54]).toBeNull()
 
-      // 18. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      // 18. R17 P1-01: real Chromium regression for:
+      //  - 1px fixed element with outset `box-shadow: 0 0 0 100vmax white` (`pointer-events: none` & `auto`),
+      //  - 85px white `border-top` with `transform: scaleY(10); transform-origin: 0 0` AND CSS `scale: 1 10`,
+      //  - `html::after` fullscreen transparent background with `box-shadow: inset 0 0 0 100vmax white`,
+      //  - transformed parent `div { transform: scaleY(10) }` with `::after` white `border-top`,
+      //  - 1px fixed element with `outline: 100vmax solid white`.
       await page.evaluate(() => {
         document.getElementById('e2e-disc-border-cover')?.remove()
+        const cover = document.createElement('div')
+        cover.id = 'e2e-disc-r17-outset-shadow'
+        cover.style.cssText =
+          'position:fixed;left:0;top:0;width:100vw;height:1px;background:transparent;box-shadow:0 0 0 100vmax white;pointer-events:none;z-index:2147483647;'
+        document.body.appendChild(cover)
+      })
+      await sendReply('1px固定元素外阴影遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(56)
+      expect(submittedVersions[55]).toBeNull()
+
+      await page.evaluate(() => {
+        const cover = document.getElementById('e2e-disc-r17-outset-shadow') as HTMLElement | null
+        if (cover) cover.style.pointerEvents = 'auto'
+      })
+      await sendReply('1px交互元素外阴影遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(57)
+      expect(submittedVersions[56]).toBeNull()
+
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-r17-outset-shadow')?.remove()
+        const cover = document.createElement('div')
+        cover.id = 'e2e-disc-r17-scaled-border'
+        cover.style.cssText =
+          'position:fixed;left:0;top:0;width:100vw;height:85px;box-sizing:border-box;background:transparent;border-top:85px solid white;transform:scaleY(10);transform-origin:0 0;pointer-events:none;z-index:2147483647;'
+        document.body.appendChild(cover)
+      })
+      await sendReply('缩放上边框全屏遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(58)
+      expect(submittedVersions[57]).toBeNull()
+
+      await page.evaluate(() => {
+        const cover = document.getElementById('e2e-disc-r17-scaled-border') as HTMLElement | null
+        if (cover) {
+          cover.style.transform = ''
+          cover.style.setProperty('scale', '1 10')
+        }
+      })
+      await sendReply('独立scale属性缩放上边框遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(59)
+      expect(submittedVersions[58]).toBeNull()
+
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-r17-scaled-border')?.remove()
+        const styleEl = document.createElement('style')
+        styleEl.id = 'e2e-disc-r17-root-after-style'
+        styleEl.textContent =
+          'html::after { content: ""; position: fixed; inset: 0; background: transparent; box-shadow: inset 0 0 0 100vmax white; pointer-events: none; z-index: 2147483647; }'
+        document.head.appendChild(styleEl)
+      })
+      await sendReply('html伪元素内阴影全屏遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(60)
+      expect(submittedVersions[59]).toBeNull()
+
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-r17-root-after-style')?.remove()
+        const styleEl = document.createElement('style')
+        styleEl.id = 'e2e-disc-r17-scaled-parent-after-style'
+        styleEl.textContent =
+          '#e2e-disc-r17-scaled-parent::after { content: ""; position: absolute; inset: 0; box-sizing: border-box; background: transparent; border-top: 85px solid white; pointer-events: none; }'
+        document.head.appendChild(styleEl)
+        const host = document.createElement('div')
+        host.id = 'e2e-disc-r17-scaled-parent'
+        host.style.cssText =
+          'position:fixed;left:0;top:0;width:100vw;height:85px;background:transparent;transform:scaleY(10);transform-origin:0 0;pointer-events:none;z-index:2147483647;'
+        document.body.appendChild(host)
+      })
+      await sendReply('缩放父级伪元素上边框遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(61)
+      expect(submittedVersions[60]).toBeNull()
+
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-r17-scaled-parent')?.remove()
+        document.getElementById('e2e-disc-r17-scaled-parent-after-style')?.remove()
+        const cover = document.createElement('div')
+        cover.id = 'e2e-disc-r17-outline'
+        cover.style.cssText =
+          'position:fixed;left:0;top:0;width:100vw;height:1px;background:transparent;outline:100vmax solid white;pointer-events:none;z-index:2147483647;'
+        document.body.appendChild(cover)
+      })
+      await sendReply('1px固定元素外轮廓遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(62)
+      expect(submittedVersions[61]).toBeNull()
+
+      // 19. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-r17-outline')?.remove()
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         const contentChild = bannerEl?.firstElementChild as HTMLElement | null
         if (contentChild) {
@@ -725,8 +816,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(56)
-      expect(submittedVersions[55]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(63)
+      expect(submittedVersions[62]).toBe('1.2')
     } finally {
       await context.close()
     }

@@ -146,22 +146,42 @@ describe('probeError scrubbing & upstream parsing', () => {
       expect(JSON.stringify(classified), tc.msg).not.toContain(tc.secret)
     }
 
-    // R16 P0-01: non-standard Authorization schemes (`ApiKey`, `AWS4-HMAC-SHA256`, custom schemes) AND
-    // multi-item Cookie / Set-Cookie headers MUST be fully redacted without scheme enumeration or `;` stop.
-    const r16HeaderLeaks = [
+    // R16/R17 P0-01: non-standard Authorization schemes, multi-item/inline Cookie & Set-Cookie headers
+    // (including `]` / `|` delimiters), `X-Auth`, unquoted `token=`, bracketed header maps, custom
+    // space-separated Authorization schemes, quoted-key unquoted values, and percent-encoded headers
+    // MUST NEVER leak credentials (either cleanly redacted or discarded fail-closed).
+    const r16r17HeaderLeaks = [
       { msg: 'Authorization: ApiKey synth-r16-apikey-val-111', secret: 'synth-r16-apikey-val-111' },
       { msg: 'Authorization: AWS4-HMAC-SHA256 Credential=synth-aws-222/2026, Signature=synth-sig-333', secret: 'synth-sig-333' },
       { msg: 'Cookie: locale=zh; session=synth-r16-cookie-val-444; theme=dark', secret: 'synth-r16-cookie-val-444' },
       { msg: 'Set-Cookie: sid=synth-r16-setcookie-555; Path=/; HttpOnly', secret: 'synth-r16-setcookie-555' },
+      { msg: 'gateway rejected Cookie: prefs=[en]; session=synth-r17-bracket-666', secret: 'synth-r17-bracket-666' },
+      { msg: 'gateway rejected Cookie: locale=zh|CN; session=synth-r17-pipe-777', secret: 'synth-r17-pipe-777' },
+      { msg: 'X-Auth: synth-r17-xauth-888', secret: 'synth-r17-xauth-888' },
+      { msg: 'invalid request: token=synth-r17-token-999', secret: 'synth-r17-token-999' },
+      { msg: 'gateway rejected "Cookie": prefs=[en]; foo=synth-r17-qcookie-101', secret: 'synth-r17-qcookie-101' },
+      { msg: 'headers[Cookie]=prefs=[en]; foo=synth-r17-map-102', secret: 'synth-r17-map-102' },
+      { msg: 'Authorization GatewayScheme synth-r17-scheme-103', secret: 'synth-r17-scheme-103' },
+      { msg: 'rejected token "synth-r17-qtok-104"', secret: 'synth-r17-qtok-104' },
+      { msg: 'gateway rejected X-Gateway-Token: synth-r17-xgw-105', secret: 'synth-r17-xgw-105' },
+      { msg: 'gateway rejected my_token=synth-r17-mytok-106', secret: 'synth-r17-mytok-106' },
+      { msg: 'gateway rejected Cookie: [REDACTED]; foo=synth-r17-fake-107', secret: 'synth-r17-fake-107' },
+      { msg: 'Cookie%3A%20prefs%3D%5Ben%5D%3B%20session%3Dsynth-r17-pct-108', secret: 'synth-r17-pct-108' },
     ]
-    for (const tc of r16HeaderLeaks) {
+    for (const tc of r16r17HeaderLeaks) {
       const scrubbed = scrubProbeErrorText(tc.msg, customKey)
-      expect(scrubbed, tc.msg).not.toContain(tc.secret)
-      expect(scrubbed, tc.msg).toContain('[REDACTED]')
+      if (scrubbed !== null) {
+        expect(scrubbed, tc.msg).not.toContain(tc.secret)
+        expect(scrubbed, tc.msg).toContain('[REDACTED]')
+      }
     }
-    // Prose mentioning Authorization / Cookie without header assignment stays intact
+    // Prose mentioning Authorization / Cookie without header assignment AND LLM token-count params stay intact
     expect(scrubProbeErrorText('Authorization failed for account', customKey)).toBe('Authorization failed for account')
     expect(scrubProbeErrorText('Missing Cookie header', customKey)).toBe('Missing Cookie header')
+    expect(scrubProbeErrorText('body.max_tokens: Input should be <= 4096', customKey)).toBe(
+      'body.max_tokens: Input should be <= 4096',
+    )
+    expect(scrubProbeErrorText('invalid param max_tokens=8192', customKey)).toBe('invalid param max_tokens=8192')
     expect(
       extractUpstreamErrorFromSdkError(
         {
@@ -956,23 +976,36 @@ describe('classifyProbeError', () => {
       httpStatus: 422,
     })
 
-    // R16 P2-01: ordinary bracketed gateway prefixes like `[gateway] Insufficient balance` MUST retain
-    // classification signal & summary, while `[gateway] {"headers":[["X-Api-Key","..."]]}` still fails closed.
-    const bracketedBalance = extractUpstreamErrorFromBody(
-      JSON.stringify({ error: { message: '[gateway] Insufficient balance' } }),
-    )
-    expect(classifyProbeError(new LlmError('bad_request', 400, undefined, bracketedBalance))).toMatchObject({
-      code: 'insufficient_balance',
-      category: 'balance',
-      httpStatus: 400,
-      upstreamSummary: '[gateway] Insufficient balance',
-    })
-    const bracketedLeak = extractUpstreamErrorFromBody(
-      JSON.stringify({ error: { message: '[gateway] {"headers":[["X-Api-Key","synth-bracket-999"]]}' } }),
-    )
-    expect(classifyProbeError(new LlmError('bad_request', 400, undefined, bracketedLeak))).toMatchObject({
-      upstreamSummary: null,
-    })
+    // R16/R17 P2-01: ordinary bracketed gateway prefixes like `[gateway] Insufficient balance` MUST retain
+    // classification signal & summary consistently across ALL 3 entry points (JSON error.message,
+    // `text/plain` body, and top-level JSON string body), while malformed/truncated/sensitive JSON arrays
+    // and `[gateway] {"headers":[["X-Api-Key","..."]]}` still fail closed.
+    const bracketedVariants: Array<[string, string, { contentType?: string }?]> = [
+      ['JSON error.message', JSON.stringify({ error: { message: '[gateway] Insufficient balance' } }), { contentType: 'application/json' }],
+      ['text/plain body', '[gateway] Insufficient balance', { contentType: 'text/plain' }],
+      ['top-level JSON string', JSON.stringify('[gateway] Insufficient balance'), { contentType: 'application/json' }],
+    ]
+    for (const [label, rawBody, opts] of bracketedVariants) {
+      const parsed = extractUpstreamErrorFromBody(rawBody, undefined, opts)
+      expect(classifyProbeError(new LlmError('bad_request', 400, undefined, parsed)), label).toMatchObject({
+        code: 'insufficient_balance',
+        category: 'balance',
+        httpStatus: 400,
+        upstreamSummary: '[gateway] Insufficient balance',
+      })
+    }
+    for (const [label, rawBody, opts] of [
+      ['JSON error.message structured leak', JSON.stringify({ error: { message: '[gateway] {"headers":[["X-Api-Key","synth-bracket-999"]]}' } }), { contentType: 'application/json' }],
+      ['text/plain structured leak', '[gateway] {"headers":[["X-Api-Key","synth-bracket-999"]]}', { contentType: 'text/plain' }],
+      ['top-level JSON string structured leak', JSON.stringify('[gateway] {"headers":[["X-Api-Key","synth-bracket-999"]]}'), { contentType: 'application/json' }],
+      ['truncated JSON array plain text', '[["X-Api-Key","synth-bracket-999"', { contentType: 'text/plain' }],
+      ['malformed JSON string array plain text', '["X-Api-Key","synth-bracket-999"', { contentType: 'text/plain' }],
+    ] as const) {
+      const parsed = extractUpstreamErrorFromBody(rawBody, undefined, opts)
+      const classified = classifyProbeError(new LlmError('bad_request', 400, undefined, parsed))
+      expect(classified.upstreamSummary, label).toBeNull()
+      expect(JSON.stringify(classified), label).not.toContain('synth-bracket-999')
+    }
 
     // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403
     const explicitParamWithModelText = extractUpstreamErrorFromBody(

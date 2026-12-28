@@ -527,6 +527,36 @@ describe('isDisclosureBannerActuallyVisible', () => {
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
       expect(getElement2DVisibilityState(banner)).toBe('visible')
       borderCover.remove()
+
+      // R17 P1-01 (disclosure-only): outset `box-shadow` from a 1px fixed element, scaled `border-top`
+      // (`transform: scaleY(10); transform-origin: 0 0`), and `outline` MUST block disclosure while
+      // keeping merchant read-receipt `getElement2DVisibilityState` strictly at baseline.
+      const outsetShadowCover = document.createElement('div')
+      outsetShadowCover.style.cssText =
+        'position:fixed;left:0;top:0;width:390px;height:1px;background:transparent;box-shadow:0px 0px 0px 844px rgb(255, 255, 255);pointer-events:none;z-index:2147483647;'
+      outsetShadowCover.getBoundingClientRect = () => makeRect(0, 0, 390, 1)
+      document.body.appendChild(outsetShadowCover)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      outsetShadowCover.remove()
+
+      const scaledBorderCover = document.createElement('div')
+      scaledBorderCover.style.cssText =
+        'position:fixed;left:0;top:0;width:390px;height:85px;box-sizing:border-box;background:transparent;border-top:85px solid rgb(255, 255, 255);transform:scaleY(10);transform-origin:0px 0px;pointer-events:none;z-index:2147483647;'
+      scaledBorderCover.getBoundingClientRect = () => makeRect(0, 0, 390, 850)
+      document.body.appendChild(scaledBorderCover)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      scaledBorderCover.remove()
+
+      const outlineCover = document.createElement('div')
+      outlineCover.style.cssText =
+        'position:fixed;left:0;top:0;width:390px;height:1px;background:transparent;outline:844px solid rgb(255, 255, 255);pointer-events:none;z-index:2147483647;'
+      outlineCover.getBoundingClientRect = () => makeRect(0, 0, 390, 1)
+      document.body.appendChild(outlineCover)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      outlineCover.remove()
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
       noticeChild.style.color = 'transparent'

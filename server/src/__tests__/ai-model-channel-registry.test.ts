@@ -2768,6 +2768,78 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: null,
         },
       },
+      {
+        name: '400 inline Cookie with bracket delimiter MUST NOT leak session credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'gateway rejected Cookie: prefs=[en]; session=synth-r17-cookie-bracket-111' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected Cookie: [REDACTED]',
+        },
+      },
+      {
+        name: '400 inline Cookie with pipe delimiter MUST NOT leak session credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'gateway rejected Cookie: locale=zh|CN; session=synth-r17-cookie-pipe-222' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected Cookie: [REDACTED]',
+        },
+      },
+      {
+        name: '400 X-Auth header MUST NOT leak credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'X-Auth: synth-r17-xauth-333' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'X-Auth: [REDACTED]',
+        },
+      },
+      {
+        name: '400 unquoted token= assignment MUST NOT leak credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'invalid request: token=synth-r17-token-444' } },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'invalid request: token=[REDACTED]',
+        },
+      },
+      {
+        name: '400 bracketed header map headers[Cookie]=... MUST NOT leak credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'headers[Cookie]=prefs=[en]; foo=synth-r17-map-555' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'headers[Cookie]=[REDACTED]',
+        },
+      },
+      {
+        name: '400 top-level JSON string `[gateway] Insufficient balance` preserves balance classification (R17 P2-01)',
+        status: 400,
+        body: '[gateway] Insufficient balance',
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: '[gateway] Insufficient balance',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2814,6 +2886,11 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(serialized).not.toContain('synth-r15-nested-333')
       expect(serialized).not.toContain('synth-r16-apikey-777')
       expect(serialized).not.toContain('synth-r16-cookie-888')
+      expect(serialized).not.toContain('synth-r17-cookie-bracket-111')
+      expect(serialized).not.toContain('synth-r17-cookie-pipe-222')
+      expect(serialized).not.toContain('synth-r17-xauth-333')
+      expect(serialized).not.toContain('synth-r17-token-444')
+      expect(serialized).not.toContain('synth-r17-map-555')
       expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2837,6 +2914,11 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-nested-333')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r16-apikey-777')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r16-cookie-888')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-cookie-bracket-111')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-cookie-pipe-222')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-xauth-333')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-token-444')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-map-555')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2880,7 +2962,51 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['bad_request', 'parameters', 400, null],
       ['insufficient_balance', 'balance', 400, null],
       ['output_unparseable', 'output', 201, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['invalid_parameters', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['insufficient_balance', 'balance', 400, null],
     ])
+
+    // R17 P2-01: verify `text/plain` upstream body `[gateway] Insufficient balance` produces the exact
+    // same `insufficient_balance` classification, summary, and AdminLog entry as JSON error.message & top-level JSON string.
+    fetchSpy.mockResolvedValueOnce(
+      new Response('[gateway] Insufficient balance', {
+        status: 400,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      }),
+    )
+    const plainBracketRes = await api
+      .post(`/api/admin/ai/model-registry/${created.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: currentVersion, expectedRuntimeVersion: rt.body.version })
+      .expect(200)
+    expectStrictOpenApiResponse(plainBracketRes, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+    expect(plainBracketRes.body).toMatchObject({
+      ok: false,
+      promoted: false,
+      probeErrorCode: 'insufficient_balance',
+      probeError: {
+        code: 'insufficient_balance',
+        category: 'balance',
+        httpStatus: 400,
+        upstreamCode: null,
+        upstreamSummary: '[gateway] Insufficient balance',
+      },
+    })
+    currentVersion = plainBracketRes.body.item.version
+    const plainBracketLog = await prisma.adminLog.findFirstOrThrow({
+      where: { targetType: 'aiModelChannelRegistry', targetId: created.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'desc' },
+    })
+    expect(JSON.parse(plainBracketLog.detail ?? '{}')).toMatchObject({
+      probeErrorCode: 'insufficient_balance',
+      probeErrorCategory: 'balance',
+      probeHttpStatus: 400,
+      probeUpstreamCode: null,
+    })
 
     // R14 P2-01: verify FastAPI `loc: ["body", "model"]` vs `["model"]` vs `["body", "max_tokens"]`
     // through real PG16 `/verify` + `AdminLog` using a synthetic non-word API key (so `body.model` is

@@ -18,7 +18,8 @@
   - **R14 (`053d897c..7f6e07b8`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 1 P2）— [Astra 代码 R14 独立复审（053d897c..7f6e07b8）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r14-7f6e07b8)
   - **R15 (`053d897c..0f4d5c45`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 2 P2）— [Astra 代码 R15 独立复审（053d897c..0f4d5c45）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r15-0f4d5c45)
   - **R16 (`053d897c..32abb14a`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 3 P2）— [Astra 代码 R16 独立复审（053d897c..32abb14a）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r16-32abb14a)
-- **当前状态**: **待 Astra R17 独立复审**（Owner 已明确授权持续修复-复审至 Astra `APPROVE`，不限轮次；R16 全部 6 项发现（1 P0 / 2 P1 / 3 P2）已根因闭环并完成本地验证；尚未推送、未创建 PR、未合并）
+  - **R17 (`053d897c..076fa769`)**: `REQUEST_CHANGES`（1 P0 / 1 P1 / 1 P2）— [Astra 代码 R17 独立复审（053d897c..076fa769）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r17-076fa769)
+- **当前状态**: **待 Astra R18 独立复审**（Owner 已明确授权持续修复-复审至 Astra `APPROVE`，若 R18 仍无法 `APPROVE` 则按 Owner 指令直接移交 GPT 修复；R17 全部 3 项发现（1 P0 / 1 P1 / 1 P2）已根因闭环并完成本地验证；尚未推送、未创建 PR、未合并）
 - **写入负责人**: Antigravity（更新时间 2026-12-28）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
 - **Base**: `053d897cbb0c418acf355ea2edbb77e4278c86e7`
@@ -31,48 +32,45 @@
      - 严格全字符串递归 CSS 数学表达式求值器 `evalClipMathValue`（`calc`/`min`/`max`/`clamp` 与 `+`/`-`/`*`/`/`），任何未知单位/不可证明长度返回 `'unverified'`；
      - 变换坐标系守卫 `hasNonTranslationTransformInChain`：任何非纯平移变换（`scale`/`rotate`/`skew`/`matrix3d`/`zoom`）叠加 `clip-path` 或 `clip` 时在预变换本地尺寸上判塌陷并一律返回 `'unverified'`（`pointer-events: none` 下 fail-closed，单独缩放无裁剪仍放行）；
      - 保守白名单 CSS 蒙版几何与色标区间校验 `getDisclosureMaskVisibleRects`：按 `mask-origin`（`border-box`/`padding-box`/`content-box`）与 `mask-clip` 精确计算定位盒与裁切盒，在最终瓦片尺寸上解析绝对/相对色标（`round` 不再二次放大绝对 `px` 色标），完整支持 `no-repeat`/`repeat`/`space`/`round`，返回精确分离的 `VisibleRect2D[]` 列表并与 `clip-path`、祖先裁切及真实文本 `Range.getClientRects()` 行盒逐对求交；
-     - 告知专用 `pointer-events: none` 遮挡扫描覆盖透明背景下的实色边框与内阴影 `box-shadow: inset` 遮挡层，以及绘制在正文之上的全部不透明伪元素（含父级交互式 `.parent::after`）；
+     - 告知专用 `pointer-events: none` / 外溢绘制遮挡扫描统一覆盖常规 DOM 与根/节点伪元素（含 `html::after`），覆盖实色边框、内阴影/外阴影 `box-shadow`、实色 `outline`、`filter: drop-shadow(...)`、CSS 变换坐标映射（含 `transform` / 独立 `scale`/`rotate`/`translate` / 变换父容器伪元素与非仿射 3D 保守兜底），以及绘制在正文之上的全部不透明伪元素；
      - **严格保持**商家已读门禁 `getElement2DVisibilityState` 与 `053d897c` 基线一致。
    - [`SupportTicketPage.tsx`](../../src/pages/SupportTicketPage.tsx) 与 [`SupportNewPage.tsx`](../../src/pages/SupportNewPage.tsx) 完善未知结果幂等协调（跨非致命重试保键、AI 关闭不换键、首条创建消息核对、409 冲突锁定与带附件原键重放）。
-   - 回归覆盖：[`viewportVisibility.test.ts`](../../src/utils/viewportVisibility.test.ts)、[`SupportTicketPage.test.tsx`](../../src/pages/SupportTicketPage.test.tsx)、[`SupportNewPage.test.tsx`](../../src/pages/SupportNewPage.test.tsx) 与 56 步真实 Chromium Playwright 回归 [`e2e/support-disclosure-occlusion.spec.ts`](../../e2e/support-disclosure-occlusion.spec.ts)。
+   - 回归覆盖：[`viewportVisibility.test.ts`](../../src/utils/viewportVisibility.test.ts)、[`SupportTicketPage.test.tsx`](../../src/pages/SupportTicketPage.test.tsx)、[`SupportNewPage.test.tsx`](../../src/pages/SupportNewPage.test.tsx) 与 63 步真实 Chromium Playwright 回归 [`e2e/support-disclosure-occlusion.spec.ts`](../../e2e/support-disclosure-occlusion.spec.ts)。
 
 2. **小债 2：AI 模型探针结构化错误诊断（保留状态码与脱敏上游摘要）**
-   - [`server/src/lib/ai/probeError.ts`](../../server/src/lib/ai/probeError.ts)、[`provider.ts`](../../server/src/lib/ai/provider.ts)、[`endpoint.ts`](../../server/src/lib/ai/endpoint.ts)、[`compatibleProvider.ts`](../../server/src/lib/ai/compatibleProvider.ts)、[`openaiProvider.ts`](../../server/src/lib/ai/openaiProvider.ts) 与 [`aiModelRegistry.ts`](../../server/src/modules/admin/aiModelRegistry.ts) 完整覆盖多层脱敏（含任意认证方案 `Authorization`/`Proxy-Authorization` 与多段分号 `Cookie`/`Set-Cookie` 整值脱敏、结构化请求头/嵌套转义 JSON 拦截与 fail-closed 丢弃）、保留 `[gateway] Insufficient balance` 等普通方括号诊断前缀、严禁截断/畸形 JSON 回退自由文本、有界脱敏内部分类信号与 240 字符展示截断解耦、FastAPI `body.model` 与通用 `value_error` 处理，以及覆盖 `openai_chat`/`anthropic_messages`/`openai_responses` 与严格探针输出校验（200/201）的真实 2xx `probeHttpStatus` 透传。
+   - [`server/src/lib/ai/probeError.ts`](../../server/src/lib/ai/probeError.ts)、[`provider.ts`](../../server/src/lib/ai/provider.ts)、[`endpoint.ts`](../../server/src/lib/ai/endpoint.ts)、[`compatibleProvider.ts`](../../server/src/lib/ai/compatibleProvider.ts)、[`openaiProvider.ts`](../../server/src/lib/ai/openaiProvider.ts) 与 [`aiModelRegistry.ts`](../../server/src/modules/admin/aiModelRegistry.ts) 完整覆盖多层脱敏（含行内/行首任意敏感 HTTP 头、任意分隔符多段 `Cookie`/`Set-Cookie`、`X-Auth`/自定义 `X-*` 凭据头、未加引号 `token=`/复合凭据赋值、方括号头映射 `headers[Cookie]=...`、无冒号 `Authorization <scheme> <val>`、百分号/转义规范视图下的 fail-closed 兜底，同时保留 `max_tokens` 等 LLM 计数参数与不含赋值的普通散文）、三入口统一 `startsLikeStructuredJson` 保留 `[gateway] Insufficient balance` 诊断前缀并严禁截断/畸形 JSON 回退自由文本、有界脱敏内部分类信号与 240 字符展示截断解耦、FastAPI `body.model` 与通用 `value_error` 处理，以及覆盖 `openai_chat`/`anthropic_messages`/`openai_responses` 与严格探针输出校验（200/201）的真实 2xx `probeHttpStatus` 透传。
    - `StructuredProbeError.upstreamCode` 与 `AdminLog.probeUpstreamCode` 走封闭白名单（`extraSignals` 仅限内部分类，永不对外返回或写入 `AdminLog`）；业务 AI 默认 `captureUpstreamError = false`、`probeHttpStatus` 不产出、`LlmError.message === code` 保持不变。
 
 3. **小债 3：CodeQL Alert #24 存量误报根治**
    - 移除 [`server/src/app.ts`](../../server/src/app.ts) 全局 `app.use(cookieParser())`，全部 4 处认证 Cookie 读取替换为 [`server/src/lib/cookies.ts`](../../server/src/lib/cookies.ts) 的 `readRefreshTokenCookie(req)`，行为对齐旧解析器字符串语义并干净拒绝非字符串真值 JSON（`/refresh` 401、`/logout` 200）。
 
-4. **Astra R16 剩余 6 项发现根治闭环（6/6 全部修复并补回归测试）**
+4. **Astra R17 剩余 3 项发现根治闭环（3/3 全部修复并补回归测试）**
 
-| 级别 | R16 发现 | 修复位置与回归测试 |
+| 级别 | R17 发现 | 修复位置与回归测试 |
 |---|---|---|
-| P0-01 | `Authorization: ApiKey <token>` 非标准方案与 `Cookie: locale=zh; session=<token>` 多项分号 Cookie 在 `probeError.upstreamSummary` 泄露网关合成凭据 | `probeError.ts` 对 `Authorization`/`Proxy-Authorization`/`Cookie`/`Set-Cookie` 实施整行（换行折叠前）与整值（行内至 `|`/`}`/`]`/`)`）脱敏，彻底消除方案枚举与分号截断，同时保留不含 `:`/`=` 的普通散文（如 `Authorization failed for account`）；覆盖 `probeError.test.ts` 与 PG16 `/verify` + `AdminLog` 回归 `ai-model-channel-registry.test.ts` |
-| P1-01 | `mask-repeat: round` 先按原始 240px 解析渐变色标再同比缩放至 336px，导致绝对像素 `black 100px` 误放大为 140px，叠加 `inset(0 50% 0 110px)` 隐藏正文仍提交 `1.2` | `viewportVisibility.ts` 直接在最终圆整瓦片尺寸 `(effTileW, effTileH)` 上解析渐变方向、长度与色标，`projectAxisTileIntervals` 的 `round` 分支直接周期平铺不再二次缩放；`viewportVisibility.test.ts` + `e2e/support-disclosure-occlusion.spec.ts` 覆盖 `inset(0 50% 0 110px)` 隐藏与 `inset(0 75% 0 0)` 正例 |
-| P1-02 | 透明背景的 `pointer-events: none` 高层遮罩使用 `box-shadow: inset 0 0 0 100px white` 或全高白色实线 `border-top` 绕过告知门禁 | `viewportVisibility.ts` 新增告知专用 `getDisclosureBorderAndInsetShadowRects`（仅在 `includePseudoElements === true` 分支生效，商家已读 `getElement2DVisibilityState` 保持基线不变），精确提取实色边框条与内阴影实色覆盖区；`viewportVisibility.test.ts` + `e2e/support-disclosure-occlusion.spec.ts` 56 步真实 Chromium 回归 |
-| P2-01 | R15 `trimmed.startsWith('[')` 守卫误丢弃 `[gateway] Insufficient balance` 等普通方括号诊断前缀 | `probeError.ts` 将 JSON 数组入口收窄为 `/^\[[\s"'\[{]/`，保留 `[gateway] Insufficient balance` 正常分类与摘要，同时继续对 `[gateway] {"headers":...}` 与 `[["X-Api-Key",...]]` fail-closed；覆盖 `probeError.test.ts` 与 PG16 `/verify` + `AdminLog` 回归 `ai-model-channel-registry.test.ts` |
-| P2-02 | `openai_responses` 上游 HTTP 200 返回 `{"choices":[]}`、`{}` 或非法 JSON 时丢失状态码并误报 `unavailable / null` | `openaiProvider.ts` 加固 `readStructuredText` 对非对象/缺失 `output` 数组的校验，并在探针路径下对已收 2xx 后的 SDK 解析错误与结构异常统一映射为 `LlmError('output_unparseable', probeResponseStatus)`；覆盖 `openaiProvider.test.ts` 与 PG16 `/verify` + `AdminLog` 回归 `ai-model-channel-registry.test.ts` |
-| P2-03 | `aiModelRegistry.ts:1137` 严格输出校验失败硬编码 HTTP 200，导致 HTTP 201 返回 `{"ok":false}` 时接口与审计失真为 200 | `provider.ts` 为 `LlmStructuredResult` 增加探针专用可选字段 `probeHttpStatus`（仅 `captureUpstreamError: true` 时由 `compatibleProvider`/`openaiProvider` 填充，业务 AI 不变），`aiModelRegistry.ts` 改读真实 `result.probeHttpStatus`；覆盖 `openaiProvider.test.ts` 与 PG16 `/verify` + `AdminLog` 201 回归 `ai-model-channel-registry.test.ts` |
+| P0-01 | 行内 `Cookie: prefs=[en]; session=<标记>`、`Cookie: locale=zh\|CN; session=<标记>`、`X-Auth: <标记>` 与 `invalid request: token=<标记>` 在 `/verify` 响应 `probeError.upstreamSummary` 泄露凭据 | `probeError.ts` 引入统一 `isSensitiveCredentialName`（排除 `max_tokens` 等 LLM 计数参数）+ 逐行无跳过回调脱敏 `redactLineSensitiveAssignments`（行内/行首敏感 HTTP 头与凭据赋值及 `headers[...]` 一律脱敏至行尾，彻底消除 `]`/`\|` 提前截断与前缀跳过问题）+ `hasResidualUnredactedCredentialAssignment`（对原文及百分号/转义解码视图二次核查，无法证明完整脱敏即 fail-closed 舍弃摘要）；`probeError.test.ts` 与 PG16 `/verify` + `AdminLog` 回归 `ai-model-channel-registry.test.ts` 覆盖全部 4 组原复现及扩展变体 |
+| P1-01 | 顶部 1px 固定元素外阴影 `0 0 0 100vmax white`、85px 白色上边框叠加 `transform: scaleY(10)`（原点左上角）、以及 `html::after` 全屏透明背景白色 `inset 0 0 0 100vmax` 均绕过告知门禁提交 `1.2` | `viewportVisibility.ts` 统一常规节点与根/节点伪元素告知遮挡路径（`collectPseudoElementOccluders` 同时服务 `document.documentElement` 与 DOM 树），新增 `getDisclosureBorderAndShadowOccluders` + 累积 2D 仿射变换矩阵投影（支持 `transform`、独立 `scale`/`rotate`/`translate`、变换父级伪元素本地坐标先算后投影、非仿射 3D 保守兜底），覆盖实色边框、内/外 `box-shadow`、`outline` 与 `drop-shadow` 外溢绘制；商家已读 `getElement2DVisibilityState` 保持 `includePseudoElements = false` 与基线一致；`viewportVisibility.test.ts` 与 63 步真实 Chromium 回归 `e2e/support-disclosure-occlusion.spec.ts` 覆盖全部 3 组原复现及 `scale`/`outline`/交互外阴影/变换父级伪元素扩展用例 |
+| P2-01 | `[gateway] Insufficient balance` 在 `text/plain` 与顶层 JSON 字符串入口被 `startsWith('[')` 提前丢弃为 `bad_request / null` | `probeError.ts` 抽取共享 `startsLikeStructuredJson`，统一 `scrubSummaryAndSignal`、`isLikelyJsonPayload` 与顶层 JSON 字符串入口，保留 `[gateway] Insufficient balance` 三入口一致归类 `insufficient_balance` 与摘要，同时继续拒绝畸形、截断及敏感结构化 JSON 数组；`probeError.test.ts` 与 PG16 `/verify` + `AdminLog` 回归 `ai-model-channel-registry.test.ts` 覆盖全部 3 入口 |
 
 5. **红线守卫**
    - 未触碰 `AiDisclosureBanner.tsx`、单向已读回执/800ms dwell/商家已读水印逻辑（`getElement2DVisibilityState` 与基线一致）、业务 AI 默认脱敏边界、支付/充值开关、`prisma/schema.prisma`、迁移、CI workflow、Dockerfile 或依赖版本。
 
 ## 待完成
 
-- 提交本次 R16 修复快照并交由 **Astra（gpt-6.3-astra high + priority）** 进行 R17 独立复审，直至 `APPROVE`。
+- 提交本次 R17 修复快照并交由 **Astra（gpt-6.3-astra high + priority）** 进行 R18 独立复审；若 R18 仍无法 `APPROVE`，按 Owner 指令直接移交 GPT 修复。
 - Astra `APPROVE` 后：追加终态交接段落、清理临时 PG16 容器、推送分支并创建独立 PR（`base: develop`，创建即带 `run-e2e` 标签），逐项核对 GitHub Actions CI 与 CodeQL Alert #24 全绿后停等 Owner 批准合入。
 
 ## 已批准的设计决策
 
 - 全部范围、红线与验收见 [`docs/handoffs/fix-debt-disclosure-probe-codeql.contract.md`](fix-debt-disclosure-probe-codeql.contract.md)。
-- Owner 已于 2026-12-28 明确授权持续修复-复审直至 Astra `APPROVE`（不限轮次），撞 limit 只报告停下、不换渠道。
+- Owner 已于 2026-12-28 明确授权持续修复-复审直至 Astra `APPROVE`，且在最近指示中明确“如果还是无法 approve 就直接交给 gpt 修复”；撞 limit 只报告停下。
 
 ## 风险与阻断
 
-- 当前无本地阻断；待 Astra R17 独立复审确认。
+- 当前无本地阻断；待 Astra R18 独立复审确认。
 - CodeQL Alert #24 消除状态与全量 E2E 回归将在带 `run-e2e` 标签的 PR CI 中逐项核实。
 
-## 验证记录（R16 修复提交前，基于 `32abb14a` + 全部 R16 修复）
+## 验证记录（R17 修复提交前，基于 `076fa769` + 全部 R17 修复）
 
 | 命令 | 结果（exit code） | 备注 |
 |---|---|---|
@@ -81,9 +79,9 @@
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | PASS (0) | 后端 `tsc` + `check:build` |
 | `npm run lint` | PASS (0) | 0 errors，64 warnings（<= 65 上限） |
 | `npm run test:architecture && npm run check:architecture && npm run check:migrations` | PASS (0) | 23/23 架构单测、Compose/边界/OpenAPI 与迁移安全全过 |
-| `NODE_OPTIONS="--max-old-space-size=4096" npm test -- --maxWorkers=3` | PASS (0) | **335/335 测试文件，3,092/3,092 用例全通过**（172.13s） |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 npx playwright test e2e/support-disclosure-occlusion.spec.ts --reporter=list --retries=0` | PASS (0) | 真实 Chromium 56 步连续遮挡/滤镜/白名单分离矩形蒙版（含 `round` 绝对像素色标）/透明背景内阴影与实色边框遮挡/变换裁剪/父级伪元素正反例与恢复回归通过（18.3s） |
-| 9 套受影响后端单元与 PG16 集成套件（隔离 tmpfs PG16，`probeError`, `openaiProvider`, `compatibleProvider`, `endpoint`, `cookies`, `ai-model-channel-registry`, `admin-ai-settings`, `refresh-token-wiring`, `support-after-sales-ai`） | PASS (0) | **9/9 测试文件，123/123 用例全通过**（141.03s） |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm test -- --maxWorkers=3` | PASS (0) | **335/335 测试文件，3,092/3,092 用例全通过**（184.12s） |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 npx playwright test e2e/support-disclosure-occlusion.spec.ts --reporter=list --retries=0` | PASS (0) | 真实 Chromium 63 步连续遮挡/滤镜/白名单分离矩形蒙版/1px 外阴影（穿透与交互）/缩放上边框（`transform` 与 `scale`）/`html::after` 内阴影/缩放父级伪元素/`outline` 正反例与恢复回归通过（20.7s） |
+| 9 套受影响后端单元与 PG16 集成套件（隔离 tmpfs PG16，`probeError`, `openaiProvider`, `compatibleProvider`, `endpoint`, `cookies`, `ai-model-channel-registry`, `admin-ai-settings`, `refresh-token-wiring`, `support-after-sales-ai`） | PASS (0) | **9/9 测试文件，123/123 用例全通过**（104.15s） |
 
 ## 未运行 / 无法验证
 
@@ -91,4 +89,4 @@
 
 ## 下一步
 
-- 启动 Astra R17 独立复审。
+- 启动 Astra R18 独立复审。

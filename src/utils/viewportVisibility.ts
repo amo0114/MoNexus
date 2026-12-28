@@ -35,8 +35,19 @@ export function isElementCssVisible(el: HTMLElement | null): boolean {
   return true
 }
 
-function establishesFixedContainingBlock(style: CSSStyleDeclaration): boolean {
+function hasAnyCssTransform(style: CSSStyleDeclaration): boolean {
   if (style.transform && style.transform !== 'none') return true
+  const rawScale = ((style as unknown as { scale?: string }).scale || style.getPropertyValue?.('scale') || '').trim().toLowerCase()
+  if (rawScale && rawScale !== 'none') return true
+  const rawRotate = ((style as unknown as { rotate?: string }).rotate || style.getPropertyValue?.('rotate') || '').trim().toLowerCase()
+  if (rawRotate && rawRotate !== 'none') return true
+  const rawTranslate = ((style as unknown as { translate?: string }).translate || style.getPropertyValue?.('translate') || '').trim().toLowerCase()
+  if (rawTranslate && rawTranslate !== 'none') return true
+  return false
+}
+
+function establishesFixedContainingBlock(style: CSSStyleDeclaration): boolean {
+  if (hasAnyCssTransform(style)) return true
   if (style.perspective && style.perspective !== 'none') return true
   if (style.filter && style.filter !== 'none') return true
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
@@ -1687,14 +1698,19 @@ function getFilterVisibilityFactor(style: CSSStyleDeclaration): number {
     || ''
   if (!rawFilter || rawFilter === 'none') return 1
   let factor = 1
-  const re = /(opacity|contrast)\(\s*([0-9.]+)(%?)\s*\)/gi
+  const re = /(opacity|contrast|brightness)\(\s*([0-9.]+)(%?)\s*\)/gi
   let match: RegExpExecArray | null
   while ((match = re.exec(rawFilter)) !== null) {
+    const fn = match[1].toLowerCase()
     const rawNum = Number.parseFloat(match[2])
     if (!Number.isNaN(rawNum)) {
       const val = match[3] === '%' ? rawNum / 100 : rawNum
-      factor *= Math.max(0, Math.min(1, val))
-      if (factor <= 0.01) return 0
+      if (fn === 'brightness') {
+        if (val <= 0.01 || val >= 20) return 0
+      } else {
+        factor *= Math.max(0, Math.min(1, val))
+        if (factor <= 0.01) return 0
+      }
     }
   }
   return factor
@@ -2099,7 +2115,7 @@ export function isDisclosureBannerActuallyVisible(
   const hasElementFromPoint =
     typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
 
-  let pointerNoneOccluders: Array<{ left: number; top: number; right: number; bottom: number }> | null = null
+  let pointerNoneOccluders: DisclosureVisualOccluder[] | null = null
   let bannerStackChain: Element[] | null = null
   const hostPointerNone = window.getComputedStyle(el).pointerEvents === 'none'
 
@@ -2136,7 +2152,12 @@ export function isDisclosureBannerActuallyVisible(
       )
     }
     return !pointerNoneOccluders.some(
-      (occ) => x >= occ.left && x <= occ.right && y >= occ.top && y <= occ.bottom,
+      (occ) =>
+        x >= occ.left
+        && x <= occ.right
+        && y >= occ.top
+        && y <= occ.bottom
+        && (!occ.containsPoint || occ.containsPoint(x, y)),
     )
   }
 
@@ -2215,7 +2236,7 @@ function createsStackingContext(node: Element, style: CSSStyleDeclaration): bool
   if (pos !== 'static' && hasIntegerZ) return true
   const opacity = Number.parseFloat(style.opacity || '1')
   if (!Number.isNaN(opacity) && opacity < 1) return true
-  if (style.transform && style.transform !== 'none') return true
+  if (hasAnyCssTransform(style)) return true
   if (style.filter && style.filter !== 'none') return true
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
   if (style.isolation === 'isolate') return true
@@ -2396,37 +2417,213 @@ function clipRectByElementOverflow(rect: VisibleRect2D, el: Element): VisibleRec
   return { left, top, right, bottom }
 }
 
-function applyCssTransformToRect(rect: VisibleRect2D, style: CSSStyleDeclaration): VisibleRect2D | null {
-  const transform = style.transform
-  if (!transform || transform === 'none') return rect
+function parseTransform2DMatrix(
+  style: CSSStyleDeclaration,
+): { kind: 'affine'; a: number; b: number; c: number; d: number; tx: number; ty: number } | { kind: 'unverified' } {
+  // Compose CSS Transforms Level 2 linear + translation parts: zoom * translate * rotate * scale * transform.
   let a = 1
   let b = 0
   let c = 0
   let d = 1
   let tx = 0
   let ty = 0
-  const m2d = transform.match(/^matrix\(([^)]+)\)$/)
-  const m3d = transform.match(/^matrix3d\(([^)]+)\)$/)
-  if (m2d) {
-    const nums = m2d[1].split(',').map((s) => Number.parseFloat(s.trim()))
-    if (nums.length === 6 && nums.every(Number.isFinite)) {
-      ;[a, b, c, d, tx, ty] = nums
+
+  const mul = (na: number, nb: number, nc: number, nd: number, ntx = 0, nty = 0) => {
+    const ra = a * na + c * nb
+    const rb = b * na + d * nb
+    const rc = a * nc + c * nd
+    const rd = b * nc + d * nd
+    const rtx = a * ntx + c * nty + tx
+    const rty = b * ntx + d * nty + ty
+    a = ra
+    b = rb
+    c = rc
+    d = rd
+    tx = rtx
+    ty = rty
+  }
+
+  const rawZoom = ((style as unknown as { zoom?: string }).zoom || style.getPropertyValue?.('zoom') || '').trim().toLowerCase()
+  if (rawZoom && rawZoom !== 'normal' && rawZoom !== '1') {
+    const z = rawZoom.endsWith('%') ? Number.parseFloat(rawZoom) / 100 : Number.parseFloat(rawZoom)
+    if (!Number.isFinite(z) || z <= 0) return { kind: 'unverified' }
+    mul(z, 0, 0, z)
+  }
+
+  const rawTranslate = ((style as unknown as { translate?: string }).translate || style.getPropertyValue?.('translate') || '').trim().toLowerCase()
+  if (rawTranslate && rawTranslate !== 'none') {
+    const parts = splitTopLevelWhitespace(rawTranslate)
+    if (parts.length > 2) return { kind: 'unverified' }
+    const xPx = parsePx(parts[0])
+    const yPx = parts[1] ? parsePx(parts[1]) : 0
+    if (xPx === null || yPx === null) return { kind: 'unverified' }
+    mul(1, 0, 0, 1, xPx, yPx)
+  }
+
+  const rawRotate = ((style as unknown as { rotate?: string }).rotate || style.getPropertyValue?.('rotate') || '').trim().toLowerCase()
+  if (rawRotate && rawRotate !== 'none') {
+    const deg = parseCssAngleDeg(rawRotate)
+    if (deg === null) return { kind: 'unverified' }
+    const rad = (deg * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+    mul(cos, sin, -sin, cos)
+  }
+
+  const rawScale = ((style as unknown as { scale?: string }).scale || style.getPropertyValue?.('scale') || '').trim().toLowerCase()
+  if (rawScale && rawScale !== 'none') {
+    const parts = splitTopLevelWhitespace(rawScale)
+    if (parts.length === 0 || parts.length > 2) return { kind: 'unverified' }
+    const sx = parts[0].endsWith('%') ? Number.parseFloat(parts[0]) / 100 : Number.parseFloat(parts[0])
+    const sy = parts[1] ? (parts[1].endsWith('%') ? Number.parseFloat(parts[1]) / 100 : Number.parseFloat(parts[1])) : sx
+    if (!Number.isFinite(sx) || !Number.isFinite(sy)) return { kind: 'unverified' }
+    mul(sx, 0, 0, sy)
+  }
+
+  const transform = (style.transform || '').trim()
+  if (transform && transform !== 'none') {
+    const m2d = transform.match(/^matrix\(([^)]+)\)$/)
+    const m3d = transform.match(/^matrix3d\(([^)]+)\)$/)
+    if (m2d) {
+      const nums = m2d[1].split(',').map((s) => Number.parseFloat(s.trim()))
+      if (nums.length !== 6 || !nums.every(Number.isFinite)) return { kind: 'unverified' }
+      mul(nums[0], nums[1], nums[2], nums[3], nums[4], nums[5])
+    } else if (m3d) {
+      const nums = m3d[1].split(',').map((s) => Number.parseFloat(s.trim()))
+      if (nums.length !== 16 || !nums.every(Number.isFinite)) return { kind: 'unverified' }
+      const is2dProjectable =
+        Math.abs(nums[3]) < 1e-4
+        && Math.abs(nums[7]) < 1e-4
+        && Math.abs(nums[11]) < 1e-4
+        && Math.abs(nums[15] - 1) < 1e-4
+        && style.transformStyle !== 'preserve-3d'
+      if (!is2dProjectable) return { kind: 'unverified' }
+      mul(nums[0], nums[1], nums[4], nums[5], nums[12], nums[13])
     } else {
-      return rect
+      // Support uncomputed CSS transform function lists (e.g. jsdom `scaleY(10)`, `scale(2, 3)`, `rotate(90deg)`, `translateX(5px)`).
+      const fnTokens = splitTopLevelWhitespace(transform)
+      if (fnTokens.length === 0) return { kind: 'unverified' }
+      for (const tok of fnTokens) {
+        const lower = tok.toLowerCase()
+        const scaleMatch = lower.match(/^scale\(\s*([^)]+)\s*\)$/)
+        const scaleXMatch = lower.match(/^scalex\(\s*([^)]+)\s*\)$/)
+        const scaleYMatch = lower.match(/^scaley\(\s*([^)]+)\s*\)$/)
+        const rotMatch = lower.match(/^rotate\(\s*([^)]+)\s*\)$/)
+        const trMatch = lower.match(/^translate\(\s*([^)]+)\s*\)$/)
+        const trXMatch = lower.match(/^translatex\(\s*([^)]+)\s*\)$/)
+        const trYMatch = lower.match(/^translatey\(\s*([^)]+)\s*\)$/)
+        if (scaleMatch) {
+          const args = splitTopLevelCsv(scaleMatch[1]).map((s) =>
+            s.endsWith('%') ? Number.parseFloat(s) / 100 : Number.parseFloat(s),
+          )
+          if (args.length < 1 || args.length > 2 || !args.every(Number.isFinite)) return { kind: 'unverified' }
+          mul(args[0], 0, 0, args[1] ?? args[0])
+        } else if (scaleXMatch) {
+          const sx = scaleXMatch[1].endsWith('%')
+            ? Number.parseFloat(scaleXMatch[1]) / 100
+            : Number.parseFloat(scaleXMatch[1])
+          if (!Number.isFinite(sx)) return { kind: 'unverified' }
+          mul(sx, 0, 0, 1)
+        } else if (scaleYMatch) {
+          const sy = scaleYMatch[1].endsWith('%')
+            ? Number.parseFloat(scaleYMatch[1]) / 100
+            : Number.parseFloat(scaleYMatch[1])
+          if (!Number.isFinite(sy)) return { kind: 'unverified' }
+          mul(1, 0, 0, sy)
+        } else if (rotMatch) {
+          const deg = parseCssAngleDeg(rotMatch[1])
+          if (deg === null) return { kind: 'unverified' }
+          const rad = (deg * Math.PI) / 180
+          const cos = Math.cos(rad)
+          const sin = Math.sin(rad)
+          mul(cos, sin, -sin, cos)
+        } else if (trMatch) {
+          const args = splitTopLevelCsv(trMatch[1])
+          const xPx = parsePx(args[0]) ?? (args[0] === '0' ? 0 : null)
+          const yPx = args[1] ? (parsePx(args[1]) ?? (args[1] === '0' ? 0 : null)) : 0
+          if (xPx === null || yPx === null) return { kind: 'unverified' }
+          mul(1, 0, 0, 1, xPx, yPx)
+        } else if (trXMatch) {
+          const xPx = parsePx(trXMatch[1]) ?? (trXMatch[1] === '0' ? 0 : null)
+          if (xPx === null) return { kind: 'unverified' }
+          mul(1, 0, 0, 1, xPx, 0)
+        } else if (trYMatch) {
+          const yPx = parsePx(trYMatch[1]) ?? (trYMatch[1] === '0' ? 0 : null)
+          if (yPx === null) return { kind: 'unverified' }
+          mul(1, 0, 0, 1, 0, yPx)
+        } else {
+          return { kind: 'unverified' }
+        }
+      }
     }
-  } else if (m3d) {
-    const nums = m3d[1].split(',').map((s) => Number.parseFloat(s.trim()))
-    if (nums.length === 16 && nums.every(Number.isFinite)) {
-      a = nums[0]
-      b = nums[1]
-      c = nums[4]
-      d = nums[5]
-      tx = nums[12]
-      ty = nums[13]
-    } else {
-      return rect
+  }
+
+  return { kind: 'affine', a, b, c, d, tx, ty }
+}
+
+function getCumulative2DLinearTransform(
+  node: Element,
+  pseudoStyle?: CSSStyleDeclaration,
+): { kind: 'affine'; a: number; b: number; c: number; d: number } | { kind: 'unverified' } {
+  const stylesToCompose: CSSStyleDeclaration[] = []
+  if (pseudoStyle) {
+    stylesToCompose.push(pseudoStyle)
+    const pPos = pseudoStyle.position || 'static'
+    const startHost = pPos === 'fixed' ? findPseudoContainingBlock(node, 'fixed') : node
+    let cur: Element | null = startHost
+    while (cur) {
+      stylesToCompose.push(window.getComputedStyle(cur))
+      if (cur === document.documentElement) break
+      cur = cur.parentElement
+    }
+    if (!startHost && document.documentElement) {
+      stylesToCompose.push(window.getComputedStyle(document.documentElement))
     }
   } else {
+    let cur: Element | null = node
+    while (cur) {
+      stylesToCompose.push(window.getComputedStyle(cur))
+      if (cur === document.documentElement) break
+      cur = cur.parentElement
+    }
+  }
+
+  // Compose from outermost ancestor down to the element (`parent * child`).
+  let a = 1
+  let b = 0
+  let c = 0
+  let d = 1
+  for (let i = stylesToCompose.length - 1; i >= 0; i -= 1) {
+    const m = parseTransform2DMatrix(stylesToCompose[i])
+    if (m.kind === 'unverified') return { kind: 'unverified' }
+    const ra = a * m.a + c * m.b
+    const rb = b * m.a + d * m.b
+    const rc = a * m.c + c * m.d
+    const rd = b * m.c + d * m.d
+    a = ra
+    b = rb
+    c = rc
+    d = rd
+  }
+  return { kind: 'affine', a, b, c, d }
+}
+
+function applyCssTransformToRect(
+  rect: VisibleRect2D,
+  style: CSSStyleDeclaration,
+  allowZeroArea = false,
+): VisibleRect2D | null {
+  const parsed = parseTransform2DMatrix(style)
+  if (parsed.kind === 'unverified') return rect
+  const { a, b, c, d, tx, ty } = parsed
+  if (
+    Math.abs(a - 1) < 1e-6
+    && Math.abs(b) < 1e-6
+    && Math.abs(c) < 1e-6
+    && Math.abs(d - 1) < 1e-6
+    && Math.abs(tx) < 1e-6
+    && Math.abs(ty) < 1e-6
+  ) {
     return rect
   }
 
@@ -2456,21 +2653,50 @@ function applyCssTransformToRect(rect: VisibleRect2D, style: CSSStyleDeclaration
     if (ny < minY) minY = ny
     if (ny > maxY) maxY = ny
   }
-  if (maxX <= minX || maxY <= minY) return null
+  if (!allowZeroArea && (maxX <= minX || maxY <= minY)) return null
   return { left: minX, top: minY, right: maxX, bottom: maxY }
+}
+
+function parseOutlineProps(style: CSSStyleDeclaration): { width: number; style: string; color: string } {
+  let width = pxOrZero(style.outlineWidth)
+  let outlineStyle = (style.outlineStyle || '').trim().toLowerCase()
+  let color = (style.outlineColor || '').trim()
+  if ((!outlineStyle || width <= 0.5) && style.outline && style.outline !== 'none') {
+    const tokens = splitTopLevelWhitespace(style.outline.trim())
+    for (const tok of tokens) {
+      const low = tok.toLowerCase()
+      const px = parsePx(low)
+      if (px !== null) {
+        if (width <= 0.5) width = px
+      } else if (/^(?:none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset|auto)$/.test(low)) {
+        if (!outlineStyle) outlineStyle = low
+      } else if (!color) {
+        color = tok
+      }
+    }
+  }
+  return { width, style: outlineStyle, color: color || style.color || '' }
+}
+
+function hasOverflowingVisualPaint(style: CSSStyleDeclaration): boolean {
+  if (style.boxShadow && style.boxShadow !== 'none') return true
+  const outline = parseOutlineProps(style)
+  if (outline.style && outline.style !== 'none' && outline.width > 0.5) return true
+  if (style.filter && /drop-shadow/i.test(style.filter)) return true
+  return false
 }
 
 function findPseudoContainingBlock(host: Element, pos: string): Element | null {
   let cur: Element | null = host
   if (pos === 'fixed') {
-    while (cur && cur !== document.body && cur !== document.documentElement) {
+    while (cur && cur !== document.documentElement) {
       if (establishesFixedContainingBlock(window.getComputedStyle(cur))) return cur
       cur = cur.parentElement
     }
     return null
   }
   if (pos === 'absolute') {
-    while (cur && cur !== document.body && cur !== document.documentElement) {
+    while (cur && cur !== document.documentElement) {
       const s = window.getComputedStyle(cur)
       if (s.position !== 'static' || establishesFixedContainingBlock(s)) return cur
       cur = cur.parentElement
@@ -2480,7 +2706,49 @@ function findPseudoContainingBlock(host: Element, pos: string): Element | null {
   return host
 }
 
-function getPseudoElementClippedRect(host: Element, pStyle: CSSStyleDeclaration): VisibleRect2D | null {
+interface PseudoElementGeometry {
+  box: VisibleRect2D
+  localW: number
+  localH: number
+  clipBounds: VisibleRect2D
+  clippedBox: VisibleRect2D | null
+  unverifiedTransform?: boolean
+}
+
+function getElementPreTransformSize(
+  el: Element,
+  rect: VisibleRect2D,
+  linear: { kind: 'affine'; a: number; b: number; c: number; d: number } | { kind: 'unverified' },
+): { w: number; h: number } {
+  const boxW = Math.max(0, rect.right - rect.left)
+  const boxH = Math.max(0, rect.bottom - rect.top)
+  if (linear.kind === 'affine' && Math.abs(linear.b) < 1e-4 && Math.abs(linear.c) < 1e-4 && Math.abs(linear.a) > 1e-4 && Math.abs(linear.d) > 1e-4) {
+    return { w: boxW / Math.abs(linear.a), h: boxH / Math.abs(linear.d) }
+  }
+  if (linear.kind === 'affine' && Math.abs(linear.a) < 1e-4 && Math.abs(linear.d) < 1e-4 && Math.abs(linear.b) > 1e-4 && Math.abs(linear.c) > 1e-4) {
+    return { w: boxH / Math.abs(linear.b), h: boxW / Math.abs(linear.c) }
+  }
+  const htmlEl = el as HTMLElement
+  return {
+    w: typeof htmlEl.offsetWidth === 'number' && htmlEl.offsetWidth > 0 ? htmlEl.offsetWidth : boxW,
+    h: typeof htmlEl.offsetHeight === 'number' && htmlEl.offsetHeight > 0 ? htmlEl.offsetHeight : boxH,
+  }
+}
+
+function isIdentity2DLinear(m: { a: number; b: number; c: number; d: number }): boolean {
+  return (
+    Math.abs(m.a - 1) < 1e-4
+    && Math.abs(m.b) < 1e-4
+    && Math.abs(m.c) < 1e-4
+    && Math.abs(m.d - 1) < 1e-4
+  )
+}
+
+function getPseudoElementGeometry(
+  host: Element,
+  pStyle: CSSStyleDeclaration,
+  allowZeroArea = false,
+): PseudoElementGeometry | null {
   const pos = pStyle.position || 'static'
   const rawW = parsePx(pStyle.width)
   const rawH = parsePx(pStyle.height)
@@ -2498,15 +2766,93 @@ function getPseudoElementClippedRect(host: Element, pStyle: CSSStyleDeclaration)
   const outerW = rawW !== null ? (isBorderBox ? rawW : rawW + padBorderX) : null
   const outerH = rawH !== null ? (isBorderBox ? rawH : rawH + padBorderY) : null
 
+  const cbEl = pos === 'fixed' || pos === 'absolute' ? findPseudoContainingBlock(host, pos) : host
+  const cbLinear = cbEl ? getCumulative2DLinearTransform(cbEl) : { kind: 'affine' as const, a: 1, b: 0, c: 0, d: 1 }
+  const selfParsed = parseTransform2DMatrix(pStyle)
+  const isUnverifiedTransform = cbLinear.kind === 'unverified' || selfParsed.kind === 'unverified'
+
+  let clipBounds =
+    pos === 'fixed' && !cbEl
+      ? getViewportBoundsRect()
+      : cbEl
+        ? getClipped2DVisibleBounds(cbEl)
+        : getViewportBoundsRect()
+  if (!clipBounds) return null
+  if (cbEl) {
+    clipBounds = clipRectByElementOverflow(clipBounds, cbEl)
+    if (!clipBounds) return null
+  }
+
   const hostRect = host.getBoundingClientRect()
+  const cbHasNonIdentityTransform = Boolean(cbEl && cbLinear.kind === 'affine' && !isIdentity2DLinear(cbLinear))
+
   let boxLeft: number
   let boxRight: number
   let boxTop: number
   let boxBottom: number
-  let cbEl: Element | null = null
+  let cbLocalW = 0
+  let cbLocalH = 0
+  let cbCenterX = 0
+  let cbCenterY = 0
 
-  if (pos === 'fixed' || pos === 'absolute') {
-    cbEl = findPseudoContainingBlock(host, pos)
+  if (cbHasNonIdentityTransform && cbEl && cbLinear.kind === 'affine') {
+    // Compute pseudo-element rect in `cbEl`'s PRE-transform local coordinate space so `top`/`left`/`width`/`height`
+    // are NOT mixed with `cbEl`'s post-transform viewport rect (R17 P1-01).
+    const cbRect = cbEl.getBoundingClientRect()
+    const cbLocal = getElementPreTransformSize(cbEl, cbRect, cbLinear)
+    cbLocalW = cbLocal.w
+    cbLocalH = cbLocal.h
+    cbCenterX = (cbRect.left + cbRect.right) * 0.5
+    cbCenterY = (cbRect.top + cbRect.bottom) * 0.5
+    if (pos === 'fixed' || pos === 'absolute') {
+      const s = window.getComputedStyle(cbEl)
+      const cb: VisibleRect2D = {
+        left: pxOrZero(s.borderLeftWidth),
+        top: pxOrZero(s.borderTopWidth),
+        right: cbLocalW - pxOrZero(s.borderRightWidth),
+        bottom: cbLocalH - pxOrZero(s.borderBottomWidth),
+      }
+      const l = parsePx(pStyle.left)
+      const r = parsePx(pStyle.right)
+      const t = parsePx(pStyle.top)
+      const b = parsePx(pStyle.bottom)
+
+      if (l !== null && r !== null) {
+        boxLeft = cb.left + l
+        boxRight = outerW !== null ? Math.min(cb.right - r, boxLeft + outerW) : cb.right - r
+      } else if (l !== null) {
+        boxLeft = cb.left + l
+        boxRight = boxLeft + (outerW ?? 0)
+      } else if (r !== null) {
+        boxRight = cb.right - r
+        boxLeft = boxRight - (outerW ?? 0)
+      } else {
+        boxLeft = cb.left
+        boxRight = boxLeft + (outerW ?? 0)
+      }
+
+      if (t !== null && b !== null) {
+        boxTop = cb.top + t
+        boxBottom = outerH !== null ? Math.min(cb.bottom - b, boxTop + outerH) : cb.bottom - b
+      } else if (t !== null) {
+        boxTop = cb.top + t
+        boxBottom = boxTop + (outerH ?? 0)
+      } else if (b !== null) {
+        boxBottom = cb.bottom - b
+        boxTop = boxBottom - (outerH ?? 0)
+      } else {
+        boxTop = cb.top
+        boxBottom = boxTop + (outerH ?? 0)
+      }
+    } else {
+      const dx = pos === 'relative' ? (parsePx(pStyle.left) ?? -(parsePx(pStyle.right) ?? 0)) : 0
+      const dy = pos === 'relative' ? (parsePx(pStyle.top) ?? -(parsePx(pStyle.bottom) ?? 0)) : 0
+      boxLeft = dx
+      boxTop = dy
+      boxRight = outerW !== null ? boxLeft + outerW : cbLocalW + dx
+      boxBottom = outerH !== null ? boxTop + outerH : cbLocalH + dy
+    }
+  } else if (pos === 'fixed' || pos === 'absolute') {
     let cb: VisibleRect2D
     if (cbEl) {
       const r = cbEl.getBoundingClientRect()
@@ -2560,35 +2906,59 @@ function getPseudoElementClippedRect(host: Element, pStyle: CSSStyleDeclaration)
     boxTop = hostRect.top + dy
     boxRight = outerW !== null ? boxLeft + outerW : hostRect.right + dx
     boxBottom = outerH !== null ? boxTop + outerH : hostRect.bottom + dy
-    cbEl = host
   }
 
-  if (boxRight <= boxLeft || boxBottom <= boxTop) return null
-  const transformed = applyCssTransformToRect(
-    { left: boxLeft, top: boxTop, right: boxRight, bottom: boxBottom },
-    pStyle,
-  )
+  if (!allowZeroArea && !isUnverifiedTransform && (boxRight <= boxLeft || boxBottom <= boxTop)) return null
+  if (boxRight < boxLeft || boxBottom < boxTop) return null
+  const localW = Math.max(0, boxRight - boxLeft)
+  const localH = Math.max(0, boxBottom - boxTop)
+
+  let transformed: VisibleRect2D | null
+  if (cbHasNonIdentityTransform && cbLinear.kind === 'affine') {
+    const localAfterSelf = applyCssTransformToRect(
+      { left: boxLeft, top: boxTop, right: boxRight, bottom: boxBottom },
+      pStyle,
+      allowZeroArea || isUnverifiedTransform,
+    )
+    if (!localAfterSelf) return null
+    const halfCbW = cbLocalW * 0.5
+    const halfCbH = cbLocalH * 0.5
+    const corners: Array<[number, number]> = [
+      [localAfterSelf.left - halfCbW, localAfterSelf.top - halfCbH],
+      [localAfterSelf.right - halfCbW, localAfterSelf.top - halfCbH],
+      [localAfterSelf.left - halfCbW, localAfterSelf.bottom - halfCbH],
+      [localAfterSelf.right - halfCbW, localAfterSelf.bottom - halfCbH],
+    ]
+    let minX = Number.POSITIVE_INFINITY
+    let maxX = Number.NEGATIVE_INFINITY
+    let minY = Number.POSITIVE_INFINITY
+    let maxY = Number.NEGATIVE_INFINITY
+    for (const [dx, dy] of corners) {
+      const vx = cbCenterX + cbLinear.a * dx + cbLinear.c * dy
+      const vy = cbCenterY + cbLinear.b * dx + cbLinear.d * dy
+      if (vx < minX) minX = vx
+      if (vx > maxX) maxX = vx
+      if (vy < minY) minY = vy
+      if (vy > maxY) maxY = vy
+    }
+    if (!allowZeroArea && !isUnverifiedTransform && (maxX <= minX || maxY <= minY)) return null
+    transformed = { left: minX, top: minY, right: maxX, bottom: maxY }
+  } else {
+    transformed = applyCssTransformToRect(
+      { left: boxLeft, top: boxTop, right: boxRight, bottom: boxBottom },
+      pStyle,
+      allowZeroArea || isUnverifiedTransform,
+    )
+  }
   if (!transformed) return null
 
-  const clipBounds =
-    pos === 'fixed' && !cbEl
-      ? getViewportBoundsRect()
-      : cbEl
-        ? getClipped2DVisibleBounds(cbEl)
-        : getViewportBoundsRect()
-  if (!clipBounds) return null
-
-  let clipped: VisibleRect2D | null = {
-    left: Math.max(transformed.left, clipBounds.left),
-    top: Math.max(transformed.top, clipBounds.top),
-    right: Math.min(transformed.right, clipBounds.right),
-    bottom: Math.min(transformed.bottom, clipBounds.bottom),
-  }
-  if (clipped.right <= clipped.left || clipped.bottom <= clipped.top) return null
-  if (cbEl) {
-    clipped = clipRectByElementOverflow(clipped, cbEl)
-  }
-  return clipped
+  const cl = Math.max(transformed.left, clipBounds.left)
+  const ct = Math.max(transformed.top, clipBounds.top)
+  const cr = Math.min(transformed.right, clipBounds.right)
+  const cbRight = Math.min(transformed.bottom, clipBounds.bottom)
+  const clippedBox = cr > cl && cbRight > ct ? { left: cl, top: ct, right: cr, bottom: cbRight } : null
+  if (!allowZeroArea && !isUnverifiedTransform && !clippedBox) return null
+  return { box: transformed, localW, localH, clipBounds, clippedBox, unverifiedTransform: isUnverifiedTransform }
 }
 
 function getPseudoLayerRank(
@@ -2614,7 +2984,7 @@ function getPseudoLayerRank(
   const opacity = parseSingleOpacity(pStyle.opacity)
   if (
     opacity < 1
-    || (pStyle.transform && pStyle.transform !== 'none')
+    || hasAnyCssTransform(pStyle)
     || (pStyle.filter && pStyle.filter !== 'none')
     || (pStyle.backdropFilter && pStyle.backdropFilter !== 'none')
     || pStyle.isolation === 'isolate'
@@ -2651,7 +3021,7 @@ function isPseudoPaintedAbove(
       cur = cur.parentElement
     }
     const pos = pStyle.position || 'static'
-    return pos !== 'static' || Boolean(pStyle.transform && pStyle.transform !== 'none')
+    return pos !== 'static' || hasAnyCssTransform(pStyle)
   }
 
   const hostStyle = window.getComputedStyle(host)
@@ -2731,95 +3101,468 @@ function isDescendantPaintedAboveTargetContent(node: Element, target: Element): 
   return true
 }
 
-function getDisclosureBorderAndInsetShadowRects(
+interface DisclosureVisualOccluder {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  containsPoint?: (x: number, y: number) => boolean
+}
+
+function parseDisclosureOccluderAlpha(color: string | null | undefined, fallbackColor?: string | null): number {
+  if (!color) return 0
+  const trimmed = color.trim().toLowerCase()
+  if (!trimmed || trimmed === 'transparent' || trimmed === 'none') return 0
+  if (trimmed === 'currentcolor') {
+    return fallbackColor ? parseDisclosureOccluderAlpha(fallbackColor) : 1
+  }
+  if (/^#[0-9a-f]{4}$/.test(trimmed)) {
+    return Number.parseInt(trimmed[4] + trimmed[4], 16) / 255
+  }
+  if (/^#[0-9a-f]{8}$/.test(trimmed)) {
+    return Number.parseInt(trimmed.slice(7, 9), 16) / 255
+  }
+  return parseColorAlpha(trimmed)
+}
+
+function subtractRectStrips(outer: VisibleRect2D, inner: VisibleRect2D): VisibleRect2D[] {
+  if (outer.right <= outer.left + 0.5 || outer.bottom <= outer.top + 0.5) return []
+  if (
+    inner.right <= inner.left
+    || inner.bottom <= inner.top
+    || inner.right <= outer.left
+    || inner.left >= outer.right
+    || inner.bottom <= outer.top
+    || inner.top >= outer.bottom
+  ) {
+    return [outer]
+  }
+  const strips: VisibleRect2D[] = []
+  const topB = Math.min(outer.bottom, inner.top)
+  if (topB > outer.top + 0.5) {
+    strips.push({ left: outer.left, top: outer.top, right: outer.right, bottom: topB })
+  }
+  const botT = Math.max(outer.top, inner.bottom)
+  if (outer.bottom > botT + 0.5) {
+    strips.push({ left: outer.left, top: botT, right: outer.right, bottom: outer.bottom })
+  }
+  const midT = Math.max(outer.top, inner.top)
+  const midB = Math.min(outer.bottom, inner.bottom)
+  if (midB > midT + 0.5) {
+    const leftR = Math.min(outer.right, inner.left)
+    if (leftR > outer.left + 0.5) {
+      strips.push({ left: outer.left, top: midT, right: leftR, bottom: midB })
+    }
+    const rightL = Math.max(outer.left, inner.right)
+    if (outer.right > rightL + 0.5) {
+      strips.push({ left: rightL, top: midT, right: outer.right, bottom: midB })
+    }
+  }
+  return strips
+}
+
+function extractAllCssFunctionArgs(raw: string, fnName: string): string[] {
+  const results: string[] = []
+  const lower = raw.toLowerCase()
+  const needle = `${fnName.toLowerCase()}(`
+  let searchFrom = 0
+  while (searchFrom < raw.length) {
+    const idx = lower.indexOf(needle, searchFrom)
+    if (idx < 0) break
+    if (idx > 0 && /[a-z0-9_-]/i.test(lower[idx - 1])) {
+      searchFrom = idx + needle.length
+      continue
+    }
+    const openIdx = idx + needle.length - 1
+    let depth = 0
+    let inQuote: string | null = null
+    let endIdx = -1
+    for (let i = openIdx; i < raw.length; i += 1) {
+      const ch = raw[i]
+      if (inQuote) {
+        if (ch === '\\') {
+          i += 1
+          continue
+        }
+        if (ch === inQuote) inQuote = null
+        continue
+      }
+      if (ch === '"' || ch === "'") inQuote = ch
+      else if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0) {
+          endIdx = i
+          break
+        }
+      }
+    }
+    if (endIdx < 0) break
+    results.push(raw.slice(openIdx + 1, endIdx).trim())
+    searchFrom = endIdx + 1
+  }
+  return results
+}
+
+function projectLocalRectToDisclosureOccluder(
+  localRect: VisibleRect2D,
+  localW: number,
+  localH: number,
+  box: VisibleRect2D,
+  linear: { a: number; b: number; c: number; d: number },
+  clipBounds: VisibleRect2D,
+): DisclosureVisualOccluder | null {
+  if (localRect.right <= localRect.left + 0.01 || localRect.bottom <= localRect.top + 0.01) {
+    return null
+  }
+  const { a, b, c, d } = linear
+  const cx = (box.left + box.right) * 0.5
+  const cy = (box.top + box.bottom) * 0.5
+  const halfW = localW * 0.5
+  const halfH = localH * 0.5
+  const corners: Array<[number, number]> = [
+    [localRect.left - halfW, localRect.top - halfH],
+    [localRect.right - halfW, localRect.top - halfH],
+    [localRect.left - halfW, localRect.bottom - halfH],
+    [localRect.right - halfW, localRect.bottom - halfH],
+  ]
+  let minX = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const [dx, dy] of corners) {
+    const vx = cx + a * dx + c * dy
+    const vy = cy + b * dx + d * dy
+    if (vx < minX) minX = vx
+    if (vx > maxX) maxX = vx
+    if (vy < minY) minY = vy
+    if (vy > maxY) maxY = vy
+  }
+  const ol = Math.max(minX, clipBounds.left)
+  const or = Math.min(maxX, clipBounds.right)
+  const ot = Math.max(minY, clipBounds.top)
+  const ob = Math.min(maxY, clipBounds.bottom)
+  if (or <= ol + 0.01 || ob <= ot + 0.01) return null
+
+  const isAxisAligned =
+    (Math.abs(b) < 1e-4 && Math.abs(c) < 1e-4)
+    || (Math.abs(a) < 1e-4 && Math.abs(d) < 1e-4)
+  if (isAxisAligned) {
+    return { left: ol, top: ot, right: or, bottom: ob }
+  }
+  const det = a * d - b * c
+  if (Math.abs(det) < 1e-6) {
+    return { left: ol, top: ot, right: or, bottom: ob }
+  }
+  const lx1 = localRect.left
+  const ly1 = localRect.top
+  const lx2 = localRect.right
+  const ly2 = localRect.bottom
+  return {
+    left: ol,
+    top: ot,
+    right: or,
+    bottom: ob,
+    containsPoint: (x: number, y: number) => {
+      const rx = x - cx
+      const ry = y - cy
+      const lx = (d * rx - c * ry) / det + halfW
+      const ly = (-b * rx + a * ry) / det + halfH
+      return lx >= lx1 - 0.01 && lx <= lx2 + 0.01 && ly >= ly1 - 0.01 && ly <= ly2 + 0.01
+    },
+  }
+}
+
+function getDisclosureBorderAndShadowOccluders(
   node: Element,
   style: CSSStyleDeclaration,
-  r: VisibleRect2D,
-  extraOpacityMultiplier = 1,
-): VisibleRect2D[] {
+  box: VisibleRect2D,
+  clipBounds: VisibleRect2D,
+  options: {
+    includeInterior: boolean
+    includeExterior: boolean
+    fullOpaque: boolean
+    extraOpacityMultiplier?: number
+    pseudoStyle?: CSSStyleDeclaration
+    localSize?: { w: number; h: number }
+    inwardOutlineOnly?: boolean
+  },
+): DisclosureVisualOccluder[] {
   if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
     return []
   }
-  const effectiveOpacity = getEffectiveOpacity(node) * extraOpacityMultiplier
+  const effectiveOpacity = getEffectiveOpacity(node) * (options.extraOpacityMultiplier ?? 1)
   if (effectiveOpacity <= 0.05) return []
 
-  const rects: VisibleRect2D[] = []
+  const linear = getCumulative2DLinearTransform(node, options.pseudoStyle)
+  const boxW = Math.max(0, box.right - box.left)
+  const boxH = Math.max(0, box.bottom - box.top)
+  let localW: number
+  let localH: number
+  if (options.localSize) {
+    localW = options.localSize.w
+    localH = options.localSize.h
+  } else if (linear.kind === 'affine' && Math.abs(linear.b) < 1e-4 && Math.abs(linear.c) < 1e-4 && Math.abs(linear.a) > 1e-4 && Math.abs(linear.d) > 1e-4) {
+    localW = boxW / Math.abs(linear.a)
+    localH = boxH / Math.abs(linear.d)
+  } else if (linear.kind === 'affine' && Math.abs(linear.a) < 1e-4 && Math.abs(linear.d) < 1e-4 && Math.abs(linear.b) > 1e-4 && Math.abs(linear.c) > 1e-4) {
+    localW = boxH / Math.abs(linear.b)
+    localH = boxW / Math.abs(linear.c)
+  } else {
+    const htmlEl = node as HTMLElement
+    localW = typeof htmlEl.offsetWidth === 'number' && htmlEl.offsetWidth > 0 ? htmlEl.offsetWidth : boxW
+    localH = typeof htmlEl.offsetHeight === 'number' && htmlEl.offsetHeight > 0 ? htmlEl.offsetHeight : boxH
+  }
+
   const isSolidBorderStyle = (bs: string | undefined) => {
     const s = (bs || '').trim().toLowerCase()
     return s === 'solid' || s === 'double' || s === 'groove' || s === 'ridge' || s === 'inset' || s === 'outset'
   }
+  const hasOpaqueBorderImage = Boolean(
+    style.borderImageSource && style.borderImageSource !== 'none' && effectiveOpacity >= 0.2,
+  )
 
-  // 1. Opaque solid border strips (R16 P1-02: e.g. transparent-background overlay with thick `border-top`).
+  const localInteriorRects: VisibleRect2D[] = []
+  const localExteriorRects: VisibleRect2D[] = []
+
   const bTop = pxOrZero(style.borderTopWidth)
   const bRight = pxOrZero(style.borderRightWidth)
   const bBottom = pxOrZero(style.borderBottomWidth)
   const bLeft = pxOrZero(style.borderLeftWidth)
-  if (bTop > 0.5 && isSolidBorderStyle(style.borderTopStyle) && parseColorAlpha(style.borderTopColor) * effectiveOpacity >= 0.2) {
-    rects.push({ left: r.left, top: r.top, right: r.right, bottom: Math.min(r.bottom, r.top + bTop) })
-  }
-  if (bBottom > 0.5 && isSolidBorderStyle(style.borderBottomStyle) && parseColorAlpha(style.borderBottomColor) * effectiveOpacity >= 0.2) {
-    rects.push({ left: r.left, top: Math.max(r.top, r.bottom - bBottom), right: r.right, bottom: r.bottom })
-  }
-  if (bLeft > 0.5 && isSolidBorderStyle(style.borderLeftStyle) && parseColorAlpha(style.borderLeftColor) * effectiveOpacity >= 0.2) {
-    rects.push({ left: r.left, top: r.top, right: Math.min(r.right, r.left + bLeft), bottom: r.bottom })
-  }
-  if (bRight > 0.5 && isSolidBorderStyle(style.borderRightStyle) && parseColorAlpha(style.borderRightColor) * effectiveOpacity >= 0.2) {
-    rects.push({ left: Math.max(r.left, r.right - bRight), top: r.top, right: r.right, bottom: r.bottom })
+
+  // 1. Opaque solid border strips in local coordinates (R16/R17 P1-01: supports CSS scale/rotate/flip!).
+  if (!options.inwardOutlineOnly && localW > 0.5 && localH > 0.5) {
+    if (
+      bTop > 0.5
+      && isSolidBorderStyle(style.borderTopStyle)
+      && (parseDisclosureOccluderAlpha(style.borderTopColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+    ) {
+      localInteriorRects.push({ left: 0, top: 0, right: localW, bottom: Math.min(localH, bTop) })
+    }
+    if (
+      bBottom > 0.5
+      && isSolidBorderStyle(style.borderBottomStyle)
+      && (parseDisclosureOccluderAlpha(style.borderBottomColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+    ) {
+      localInteriorRects.push({ left: 0, top: Math.max(0, localH - bBottom), right: localW, bottom: localH })
+    }
+    if (
+      bLeft > 0.5
+      && isSolidBorderStyle(style.borderLeftStyle)
+      && (parseDisclosureOccluderAlpha(style.borderLeftColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+    ) {
+      localInteriorRects.push({ left: 0, top: 0, right: Math.min(localW, bLeft), bottom: localH })
+    }
+    if (
+      bRight > 0.5
+      && isSolidBorderStyle(style.borderRightStyle)
+      && (parseDisclosureOccluderAlpha(style.borderRightColor) * effectiveOpacity >= 0.2 || hasOpaqueBorderImage)
+    ) {
+      localInteriorRects.push({ left: Math.max(0, localW - bRight), top: 0, right: localW, bottom: localH })
+    }
   }
 
-  // 2. Opaque `box-shadow: inset ...` coverage inside padding box (R16 P1-02: e.g. `inset 0 0 0 100px white`).
+  // 2. Opaque `box-shadow` (BOTH `inset` inside padding-box AND `outset` outside border-box, R16/R17 P1-01).
   const rawShadow = (style.boxShadow || '').trim()
-  if (rawShadow && rawShadow !== 'none' && /\binset\b/i.test(rawShadow)) {
-    const pbLeft = r.left + bLeft
-    const pbRight = r.right - bRight
-    const pbTop = r.top + bTop
-    const pbBottom = r.bottom - bBottom
-    if (pbRight > pbLeft + 0.5 && pbBottom > pbTop + 0.5) {
-      for (const layer of splitTopLevelCsv(rawShadow)) {
-        const tokens = splitTopLevelWhitespace(layer)
-        if (!tokens.some((t) => t.toLowerCase() === 'inset')) continue
-        let colorToken: string | null = null
-        const lengthPx: number[] = []
-        for (const tok of tokens) {
-          const low = tok.toLowerCase()
-          if (low === 'inset') continue
-          const pxMatch = low.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:px)?$/)
-          if (pxMatch) {
-            lengthPx.push(Number.parseFloat(pxMatch[1]))
-          } else if (!colorToken) {
-            colorToken = tok
+  if (!options.inwardOutlineOnly && rawShadow && rawShadow !== 'none') {
+    const pbLeft = bLeft
+    const pbRight = localW - bRight
+    const pbTop = bTop
+    const pbBottom = localH - bBottom
+    const localBorderBox: VisibleRect2D = { left: 0, top: 0, right: localW, bottom: localH }
+
+    for (const layer of splitTopLevelCsv(rawShadow)) {
+      const tokens = splitTopLevelWhitespace(layer)
+      const isInset = tokens.some((t) => t.toLowerCase() === 'inset')
+      let colorToken: string | null = null
+      const lengthPx: number[] = []
+      for (const tok of tokens) {
+        const low = tok.toLowerCase()
+        if (low === 'inset') continue
+        const pxMatch = low.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:px)?$/)
+        if (pxMatch) {
+          lengthPx.push(Number.parseFloat(pxMatch[1]))
+        } else if (!colorToken) {
+          colorToken = tok
+        }
+      }
+      if (lengthPx.length < 2) continue
+      const alpha = colorToken
+        ? parseDisclosureOccluderAlpha(colorToken, style.color)
+        : parseDisclosureOccluderAlpha(style.color)
+      if (alpha * effectiveOpacity < 0.2) continue
+      const offX = lengthPx[0]
+      const offY = lengthPx[1]
+      const blur = Math.max(0, lengthPx[2] ?? 0)
+      const spread = lengthPx[3] ?? 0
+      const solidSpread = spread - blur * 0.5
+
+      if (isInset) {
+        if (pbRight > pbLeft + 0.5 && pbBottom > pbTop + 0.5) {
+          const topReach = solidSpread + offY
+          if (topReach > 0.5) {
+            localInteriorRects.push({ left: pbLeft, top: pbTop, right: pbRight, bottom: Math.min(pbBottom, pbTop + topReach) })
+          }
+          const bottomReach = solidSpread - offY
+          if (bottomReach > 0.5) {
+            localInteriorRects.push({ left: pbLeft, top: Math.max(pbTop, pbBottom - bottomReach), right: pbRight, bottom: pbBottom })
+          }
+          const leftReach = solidSpread + offX
+          if (leftReach > 0.5) {
+            localInteriorRects.push({ left: pbLeft, top: pbTop, right: Math.min(pbRight, pbLeft + leftReach), bottom: pbBottom })
+          }
+          const rightReach = solidSpread - offX
+          if (rightReach > 0.5) {
+            localInteriorRects.push({ left: Math.max(pbLeft, pbRight - rightReach), top: pbTop, right: pbRight, bottom: pbBottom })
           }
         }
-        if (lengthPx.length < 2) continue
-        const alpha = colorToken ? parseColorAlpha(colorToken) : parseColorAlpha(style.color)
-        if (alpha * effectiveOpacity < 0.2) continue
-        const offX = lengthPx[0]
-        const offY = lengthPx[1]
-        const blur = Math.max(0, lengthPx[2] ?? 0)
-        const spread = lengthPx[3] ?? 0
-        const solidSpread = spread - blur * 0.5
-        // Top, bottom, left, right solid inset shadow strips inside padding box:
-        const topReach = solidSpread + offY
-        if (topReach > 0.5) {
-          rects.push({ left: pbLeft, top: pbTop, right: pbRight, bottom: Math.min(pbBottom, pbTop + topReach) })
-        }
-        const bottomReach = solidSpread - offY
-        if (bottomReach > 0.5) {
-          rects.push({ left: pbLeft, top: Math.max(pbTop, pbBottom - bottomReach), right: pbRight, bottom: pbBottom })
-        }
-        const leftReach = solidSpread + offX
-        if (leftReach > 0.5) {
-          rects.push({ left: pbLeft, top: pbTop, right: Math.min(pbRight, pbLeft + leftReach), bottom: pbBottom })
-        }
-        const rightReach = solidSpread - offX
-        if (rightReach > 0.5) {
-          rects.push({ left: Math.max(pbLeft, pbRight - rightReach), top: pbTop, right: pbRight, bottom: pbBottom })
+      } else if (options.includeExterior) {
+        // Outset `box-shadow`: paints in `shadowRect \ borderBox` (even for `1x1` or `0x0` elements).
+        const sL = offX - solidSpread
+        const sR = localW + offX + solidSpread
+        const sT = offY - solidSpread
+        const sB = localH + offY + solidSpread
+        if (sR > sL + 0.5 && sB > sT + 0.5) {
+          for (const strip of subtractRectStrips({ left: sL, top: sT, right: sR, bottom: sB }, localBorderBox)) {
+            localExteriorRects.push(strip)
+          }
         }
       }
     }
   }
 
-  return rects
+  // 3. Opaque solid `outline` (R17 P1-01: paints outside `borderBox + outlineOffset`, or inward when negative offset).
+  if (options.includeExterior || options.inwardOutlineOnly) {
+    const outline = parseOutlineProps(style)
+    const outW = outline.width
+    if (
+      outW > 0.5
+      && isSolidBorderStyle(outline.style)
+      && parseDisclosureOccluderAlpha(outline.color, style.color) * effectiveOpacity >= 0.2
+    ) {
+      const outOff = parsePx(style.outlineOffset) ?? 0
+      if (!options.inwardOutlineOnly || outOff < -0.5) {
+        const midX = localW * 0.5
+        const midY = localH * 0.5
+        const inL = Math.min(midX, -outOff)
+        const inR = Math.max(midX, localW + outOff)
+        const inT = Math.min(midY, -outOff)
+        const inB = Math.max(midY, localH + outOff)
+        const outer: VisibleRect2D = {
+          left: inL - outW,
+          top: inT - outW,
+          right: inR + outW,
+          bottom: inB + outW,
+        }
+        const inner: VisibleRect2D = { left: inL, top: inT, right: inR, bottom: inB }
+        for (const strip of subtractRectStrips(outer, inner)) {
+          if (options.inwardOutlineOnly) {
+            const cl = Math.max(0, strip.left)
+            const ct = Math.max(0, strip.top)
+            const cr = Math.min(localW, strip.right)
+            const cb = Math.min(localH, strip.bottom)
+            if (cr > cl + 0.5 && cb > ct + 0.5) {
+              localExteriorRects.push({ left: cl, top: ct, right: cr, bottom: cb })
+            }
+          } else {
+            localExteriorRects.push(strip)
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Opaque `filter: drop-shadow(...)` projecting an opaque element/border onto the disclosure region.
+  if (!options.inwardOutlineOnly && options.includeExterior && style.filter && /drop-shadow/i.test(style.filter)) {
+    const sourceLocalRects: VisibleRect2D[] =
+      options.fullOpaque && localW > 0.5 && localH > 0.5
+        ? [{ left: 0, top: 0, right: localW, bottom: localH }]
+        : localInteriorRects
+    if (sourceLocalRects.length > 0) {
+      for (const dsArgs of extractAllCssFunctionArgs(style.filter, 'drop-shadow')) {
+        const tokens = splitTopLevelWhitespace(dsArgs)
+        let colorToken: string | null = null
+        const lengthPx: number[] = []
+        for (const tok of tokens) {
+          const pxMatch = tok.toLowerCase().match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:px)?$/)
+          if (pxMatch) lengthPx.push(Number.parseFloat(pxMatch[1]))
+          else if (!colorToken) colorToken = tok
+        }
+        if (lengthPx.length < 2) continue
+        const alpha = colorToken
+          ? parseDisclosureOccluderAlpha(colorToken)
+          : parseDisclosureOccluderAlpha(style.color)
+        if (alpha * effectiveOpacity < 0.2) continue
+        const offX = lengthPx[0]
+        const offY = lengthPx[1]
+        const blur = Math.max(0, lengthPx[2] ?? 0)
+        const shrink = blur * 0.5
+        for (const src of sourceLocalRects) {
+          const sl = src.left + offX + shrink
+          const sr = src.right + offX - shrink
+          const st = src.top + offY + shrink
+          const sb = src.bottom + offY - shrink
+          if (sr > sl + 0.5 && sb > st + 0.5) {
+            localExteriorRects.push({ left: sl, top: st, right: sr, bottom: sb })
+          }
+        }
+      }
+    }
+  }
+
+  const targetLocalRects: VisibleRect2D[] = []
+  if (options.includeInterior) {
+    for (const r of localInteriorRects) targetLocalRects.push(r)
+  }
+  if (options.includeExterior || options.inwardOutlineOnly) {
+    for (const r of localExteriorRects) targetLocalRects.push(r)
+  }
+  if (targetLocalRects.length === 0) return []
+
+  const results: DisclosureVisualOccluder[] = []
+  if (linear.kind === 'unverified') {
+    // Conservative fallback for non-affine 3D/perspective transforms when opaque borders/shadows/outlines exist (R17 P1-01).
+    const scaleEst = Math.max(
+      1,
+      localW > 0.5 ? boxW / localW : 1,
+      localH > 0.5 ? boxH / localH : 1,
+    )
+    if (options.includeInterior && localInteriorRects.length > 0 && boxW > 0.5 && boxH > 0.5) {
+      const ol = Math.max(box.left, clipBounds.left)
+      const or = Math.min(box.right, clipBounds.right)
+      const ot = Math.max(box.top, clipBounds.top)
+      const ob = Math.min(box.bottom, clipBounds.bottom)
+      if (or > ol + 0.01 && ob > ot + 0.01) {
+        results.push({ left: ol, top: ot, right: or, bottom: ob })
+      }
+    }
+    if ((options.includeExterior || options.inwardOutlineOnly) && localExteriorRects.length > 0) {
+      let minL = 0
+      let minT = 0
+      let maxR = localW
+      let maxB = localH
+      for (const r of localExteriorRects) {
+        if (r.left < minL) minL = r.left
+        if (r.top < minT) minT = r.top
+        if (r.right > maxR) maxR = r.right
+        if (r.bottom > maxB) maxB = r.bottom
+      }
+      const ol = Math.max(box.left + minL * scaleEst, clipBounds.left)
+      const ot = Math.max(box.top + minT * scaleEst, clipBounds.top)
+      const or = Math.min(box.right + (maxR - localW) * scaleEst, clipBounds.right)
+      const ob = Math.min(box.bottom + (maxB - localH) * scaleEst, clipBounds.bottom)
+      if (or > ol + 0.01 && ob > ot + 0.01) {
+        results.push({ left: ol, top: ot, right: or, bottom: ob })
+      }
+    }
+    return results
+  }
+
+  for (const lr of targetLocalRects) {
+    const projected = projectLocalRectToDisclosureOccluder(lr, localW, localH, box, linear, clipBounds)
+    if (projected) results.push(projected)
+  }
+  return results
 }
 
 function getPointerNoneVisualOccluders(
@@ -2829,11 +3572,55 @@ function getPointerNoneVisualOccluders(
   ixRight: number,
   ixBottom: number,
   includePseudoElements = false,
-): Array<{ left: number; top: number; right: number; bottom: number }> {
+): DisclosureVisualOccluder[] {
   if (typeof document === 'undefined' || !document.body) return []
-  const occluders: Array<{ left: number; top: number; right: number; bottom: number }> = []
+  const occluders: DisclosureVisualOccluder[] = []
   const checkPseudos = includePseudoElements && supportsPseudoComputedStyle()
   let targetChain: Element[] | null = null
+
+  const overlapsTargetRegion = (cand: DisclosureVisualOccluder) =>
+    cand.right > ixLeft && cand.left < ixRight && cand.bottom > ixTop && cand.top < ixBottom
+
+  // Shared disclosure-only pseudo-element occluder collector (R12 P1-03, R16 P1-02, R17 P1-01):
+  // invoked identically for BOTH `document.documentElement` (`html::before`/`html::after`) AND every
+  // DOM element in the tree, supporting opaque fill, borders, inset/outset shadows, outlines, drop-shadows,
+  // and CSS transforms. Merchant read-receipt `getElement2DVisibilityState` keeps `checkPseudos = false`.
+  const collectPseudoElementOccluders = (host: Element) => {
+    for (const pseudo of ['::before', '::after'] as const) {
+      const pStyle = window.getComputedStyle(host, pseudo)
+      if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
+      const hasOverflowPaint = hasOverflowingVisualPaint(pStyle)
+      const geom = getPseudoElementGeometry(host, pStyle, hasOverflowPaint)
+      if (!geom) continue
+      const fullOpaque = isPseudoVisuallyOpaque(host, pStyle)
+      const candidates: DisclosureVisualOccluder[] = []
+      if (fullOpaque) {
+        if (geom.unverifiedTransform && overlapsTargetRegion(geom.clipBounds)) {
+          candidates.push(geom.clipBounds)
+        } else if (geom.clippedBox && overlapsTargetRegion(geom.clippedBox)) {
+          candidates.push(geom.clippedBox)
+        }
+      }
+      if (!fullOpaque || hasOverflowPaint) {
+        const extra = getDisclosureBorderAndShadowOccluders(host, pStyle, geom.box, geom.clipBounds, {
+          includeInterior: !fullOpaque,
+          includeExterior: hasOverflowPaint,
+          fullOpaque,
+          extraOpacityMultiplier: parseSingleOpacity(pStyle.opacity),
+          pseudoStyle: pStyle,
+          localSize: { w: geom.localW, h: geom.localH },
+        })
+        for (const cand of extra) {
+          if (overlapsTargetRegion(cand)) candidates.push(cand)
+        }
+      }
+      if (candidates.length === 0) continue
+      if (!targetChain) targetChain = getStackingChain(target)
+      if (isPseudoPaintedAbove(host, pseudo, pStyle, target, targetChain)) {
+        for (const cand of candidates) occluders.push(cand)
+      }
+    }
+  }
 
   const visit = (node: Element, insideTarget = false) => {
     if (SKIP_OCCLUSION_SUBTREE_TAGS.has(node.tagName.toUpperCase())) return
@@ -2848,50 +3635,103 @@ function getPointerNoneVisualOccluders(
 
     if (!isTarget && !insideTarget && !isAncestorOfTarget) {
       const r = node.getBoundingClientRect()
-      if (
-        r.width > 0
-        && r.height > 0
+      const hasPositiveBox = r.width > 0 && r.height > 0
+      const boxOverlaps =
+        hasPositiveBox
         && r.right > ixLeft
         && r.left < ixRight
         && r.bottom > ixTop
         && r.top < ixBottom
-      ) {
-        if (style.pointerEvents === 'none') {
-          const fullOpaque = isVisuallyOpaqueOccluder(node, style)
-          const extraRects =
-            !fullOpaque && includePseudoElements
-              ? getDisclosureBorderAndInsetShadowRects(node, style, r)
-              : []
-          if (fullOpaque || extraRects.length > 0) {
-            const clipped = getClipped2DVisibleBounds(node)
-            if (clipped) {
-              const candidateRects = fullOpaque
-                ? [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }]
-                : extraRects
-              let paintedAbove: boolean | null = null
-              for (const cand of candidateRects) {
-                const ol = Math.max(cand.left, clipped.left)
-                const or = Math.min(cand.right, clipped.right)
-                const ot = Math.max(cand.top, clipped.top)
-                const ob = Math.min(cand.bottom, clipped.bottom)
-                if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
-                  if (paintedAbove === null) {
-                    if (!targetChain) targetChain = getStackingChain(target)
-                    paintedAbove = isPaintedAbove(node, target, targetChain)
-                  }
-                  if (paintedAbove) {
-                    occluders.push({ left: ol, top: ot, right: or, bottom: ob })
-                  }
-                }
+
+      if (!includePseudoElements) {
+        // Red line (R3 P1-01): keep merchant read-receipt occlusion scan strictly at baseline.
+        if (boxOverlaps && style.pointerEvents === 'none' && isVisuallyOpaqueOccluder(node, style)) {
+          const clipped = getClipped2DVisibleBounds(node)
+          if (clipped) {
+            const ol = Math.max(r.left, clipped.left)
+            const or = Math.min(r.right, clipped.right)
+            const ot = Math.max(r.top, clipped.top)
+            const ob = Math.min(r.bottom, clipped.bottom)
+            if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+              if (!targetChain) targetChain = getStackingChain(target)
+              if (isPaintedAbove(node, target, targetChain)) {
+                occluders.push({ left: ol, top: ot, right: or, bottom: ob })
+              }
+            }
+          }
+        }
+      } else {
+        // Disclosure-only path (R16/R17 P1-01):
+        // - `pointer-events: none` nodes: check full opaque box, transformed borders, inset/outset shadows, outlines, drop-shadows.
+        // - `pointer-events: auto` nodes: `elementsFromPoint` hits interior border-box, but NEVER hits outset `box-shadow`,
+        //   `outline`, or `filter: drop-shadow(...)`, so check exterior-only paint when `hasOverflowingVisualPaint(style)`.
+        const isPointerNone = style.pointerEvents === 'none'
+        const hasOverflowPaint = hasOverflowingVisualPaint(style)
+        if ((isPointerNone && (boxOverlaps || hasOverflowPaint)) || (!isPointerNone && hasOverflowPaint)) {
+          const clipped = getClipped2DVisibleBounds(node)
+          if (clipped) {
+            const fullOpaque = hasPositiveBox && isVisuallyOpaqueOccluder(node, style)
+            const candidates: DisclosureVisualOccluder[] = []
+            if (isPointerNone && fullOpaque && boxOverlaps) {
+              const ol = Math.max(r.left, clipped.left)
+              const or = Math.min(r.right, clipped.right)
+              const ot = Math.max(r.top, clipped.top)
+              const ob = Math.min(r.bottom, clipped.bottom)
+              if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+                candidates.push({ left: ol, top: ot, right: or, bottom: ob })
+              }
+            }
+            const extra = getDisclosureBorderAndShadowOccluders(
+              node,
+              style,
+              { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+              clipped,
+              {
+                includeInterior: isPointerNone && !fullOpaque && boxOverlaps,
+                includeExterior: hasOverflowPaint,
+                fullOpaque,
+              },
+            )
+            for (const cand of extra) {
+              if (overlapsTargetRegion(cand)) candidates.push(cand)
+            }
+            if (candidates.length > 0) {
+              if (!targetChain) targetChain = getStackingChain(target)
+              if (isPaintedAbove(node, target, targetChain)) {
+                for (const cand of candidates) occluders.push(cand)
               }
             }
           }
         }
       }
+    } else if (includePseudoElements && isAncestorOfTarget) {
+      // Inward-pulled negative `outline-offset` on an ancestor paints over non-stacking descendants per CSS 2.2 Appendix E.
+      const ancOutline = parseOutlineProps(style)
+      if (
+        ancOutline.style
+        && ancOutline.style !== 'none'
+        && ancOutline.width > 0.5
+        && (parsePx(style.outlineOffset) ?? 0) < -0.5
+      ) {
+        const r = node.getBoundingClientRect()
+        const clipped = getClipped2DVisibleBounds(node)
+        if (clipped && r.width > 0 && r.height > 0) {
+          const extra = getDisclosureBorderAndShadowOccluders(
+            node,
+            style,
+            { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+            clipped,
+            { includeInterior: false, includeExterior: false, fullOpaque: false, inwardOutlineOnly: true },
+          )
+          for (const cand of extra) {
+            if (overlapsTargetRegion(cand)) occluders.push(cand)
+          }
+        }
+      }
     } else if (includePseudoElements && insideTarget) {
-      // R5/R16 P1-02 (disclosure-only): detect a positioned opaque solid descendant inside `target`
-      // (including opaque border / inset box-shadow overlays) that paints over the disclosure text
-      // while leaving legitimate static icons/text untouched.
+      // R5/R16/R17 P1-01 (disclosure-only): detect a positioned opaque solid descendant inside `target`
+      // (including transformed borders, inset/outset box-shadow, outline, and drop-shadow overlays)
+      // that paints over the disclosure text while leaving legitimate static icons/text untouched.
       const pos = style.position || 'static'
       const isOverlayPositioned =
         pos === 'fixed'
@@ -2899,31 +3739,40 @@ function getPointerNoneVisualOccluders(
         || (style.pointerEvents === 'none' && (pos !== 'static' || Boolean(style.transform && style.transform !== 'none')))
       if (isOverlayPositioned && isDescendantPaintedAboveTargetContent(node, target)) {
         const r = node.getBoundingClientRect()
-        if (
-          r.width > 0
-          && r.height > 0
+        const hasPositiveBox = r.width > 0 && r.height > 0
+        const boxOverlaps =
+          hasPositiveBox
           && r.right > ixLeft
           && r.left < ixRight
           && r.bottom > ixTop
           && r.top < ixBottom
-        ) {
-          const fullOpaque = isVisuallyOpaqueOccluder(node, style)
-          const extraRects = !fullOpaque ? getDisclosureBorderAndInsetShadowRects(node, style, r) : []
-          if (fullOpaque || extraRects.length > 0) {
-            const clipped = getClipped2DVisibleBounds(node)
-            if (clipped) {
-              const candidateRects = fullOpaque
-                ? [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }]
-                : extraRects
-              for (const cand of candidateRects) {
-                const ol = Math.max(cand.left, clipped.left)
-                const or = Math.min(cand.right, clipped.right)
-                const ot = Math.max(cand.top, clipped.top)
-                const ob = Math.min(cand.bottom, clipped.bottom)
-                if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
-                  occluders.push({ left: ol, top: ot, right: or, bottom: ob })
-                }
+        const hasOverflowPaint = hasOverflowingVisualPaint(style)
+        if (boxOverlaps || hasOverflowPaint) {
+          const clipped = getClipped2DVisibleBounds(node)
+          if (clipped) {
+            const fullOpaque = hasPositiveBox && isVisuallyOpaqueOccluder(node, style)
+            if (fullOpaque && boxOverlaps) {
+              const ol = Math.max(r.left, clipped.left)
+              const or = Math.min(r.right, clipped.right)
+              const ot = Math.max(r.top, clipped.top)
+              const ob = Math.min(r.bottom, clipped.bottom)
+              if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+                occluders.push({ left: ol, top: ot, right: or, bottom: ob })
               }
+            }
+            const extra = getDisclosureBorderAndShadowOccluders(
+              node,
+              style,
+              { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+              clipped,
+              {
+                includeInterior: !fullOpaque && boxOverlaps,
+                includeExterior: hasOverflowPaint,
+                fullOpaque,
+              },
+            )
+            for (const cand of extra) {
+              if (overlapsTargetRegion(cand)) occluders.push(cand)
             }
           }
         }
@@ -2931,37 +3780,7 @@ function getPointerNoneVisualOccluders(
     }
 
     if (checkPseudos) {
-      // R12 P1-03 & R16 P1-02: check ALL visually opaque `::before`/`::after` pseudo-elements painted ABOVE
-      // `target` (including opaque solid border / inset box-shadow pseudo-elements) regardless of `pointer-events`.
-      // Merchant read-receipt `getElement2DVisibilityState` keeps `includePseudoElements = false` (`checkPseudos = false`).
-      for (const pseudo of ['::before', '::after'] as const) {
-        const pStyle = window.getComputedStyle(node, pseudo)
-        if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
-        const pRect = getPseudoElementClippedRect(node, pStyle)
-        if (!pRect) continue
-        if (pRect.right <= ixLeft || pRect.left >= ixRight || pRect.bottom <= ixTop || pRect.top >= ixBottom) continue
-        const fullOpaque = isPseudoVisuallyOpaque(node, pStyle)
-        const extraRects = !fullOpaque
-          ? getDisclosureBorderAndInsetShadowRects(node, pStyle, pRect, parseSingleOpacity(pStyle.opacity))
-          : []
-        if (!fullOpaque && extraRects.length === 0) continue
-        if (!targetChain) targetChain = getStackingChain(target)
-        if (isPseudoPaintedAbove(node, pseudo, pStyle, target, targetChain)) {
-          if (fullOpaque) {
-            occluders.push(pRect)
-          } else {
-            for (const cand of extraRects) {
-              const ol = Math.max(cand.left, pRect.left)
-              const or = Math.min(cand.right, pRect.right)
-              const ot = Math.max(cand.top, pRect.top)
-              const ob = Math.min(cand.bottom, pRect.bottom)
-              if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
-                occluders.push({ left: ol, top: ot, right: or, bottom: ob })
-              }
-            }
-          }
-        }
-      }
+      collectPseudoElementOccluders(node)
     }
 
     const childInsideTarget = insideTarget || isTarget
@@ -2971,19 +3790,7 @@ function getPointerNoneVisualOccluders(
   }
 
   if (checkPseudos && document.documentElement) {
-    for (const pseudo of ['::before', '::after'] as const) {
-      const pStyle = window.getComputedStyle(document.documentElement, pseudo)
-      if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
-      if (!isPseudoVisuallyOpaque(document.documentElement, pStyle)) continue
-      const pRect = getPseudoElementClippedRect(document.documentElement, pStyle)
-      if (!pRect) continue
-      if (pRect.right > ixLeft && pRect.left < ixRight && pRect.bottom > ixTop && pRect.top < ixBottom) {
-        if (!targetChain) targetChain = getStackingChain(target)
-        if (isPseudoPaintedAbove(document.documentElement, pseudo, pStyle, target, targetChain)) {
-          occluders.push(pRect)
-        }
-      }
-    }
+    collectPseudoElementOccluders(document.documentElement)
   }
 
   visit(document.body)

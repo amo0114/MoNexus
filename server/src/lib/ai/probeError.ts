@@ -532,11 +532,69 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
   return out
 }
 
+const LLM_TOKEN_COUNT_PARAM_RE =
+  /^(?:(?:max|min|prompt|completion|input|output|total|context|cached|reasoning|num|billed|used|remaining|available)[-_]?(?:completion[-_]?|output[-_]?|input[-_]?|prompt[-_]?)?tokens?|token[-_]?(?:limit|count|budget|usage|size|window|length))$/i
+
+const SENSITIVE_X_HEADER_INNER_RE =
+  /(?:api[-_]?key|auth(?:orization|enticate|token)?|secret|token|cookie|session|passwd|password|passphrase|cred(?:ential)?s?|csrf|xsrf|jwt|bearer|hmac|signature|(?:^|[-_])(?:api|access|key|sid|sig)(?:[-_]|$))/i
+
+const SENSITIVE_SEGMENT_RE =
+  /^(?:apikey|api[-_]?key|authorization|authenticate|auth|cookie|secret|token|password|passwd|passphrase|credentials?|session|session[-_]?id|sid|jwt|bearer|signature|sig|hmac|csrf|xsrf|key)$/i
+
+const AUTHORIZATION_KNOWN_SCHEMES_RE =
+  /^(?:bearer|basic|digest|apikey|api-key|aws4-hmac-sha256|hoba|mutual|negotiate|oauth|scram-sha-256|vapid|hmac|mac|sigv4|signature)$/i
+
+const AUTHORIZATION_PROSE_WORDS: ReadonlySet<string> = new Set([
+  'failed', 'required', 'error', 'denied', 'invalid', 'missing', 'header', 'headers', 'check',
+  'rejected', 'expired', 'succeeded', 'is', 'was', 'has', 'not', 'disabled', 'enabled', 'for',
+  'of', 'to', 'by', 'from', 'with', 'without', 'must', 'cannot', 'could', 'did', 'does',
+  'unavailable', 'unsupported', 'refused', 'blocked', 'revoked', 'needed', 'expected', 'provided',
+  'given', 'mismatch', 'timeout', 'scheme', 'method', 'type', 'format', 'scope', 'permission',
+  'access', 'code', 'value', 'field', 'parameter', 'param', 'credentials', 'credential', 'service',
+  'server', 'gateway', 'endpoint', 'request', 'response', 'client', 'user', 'account', 'policy',
+  'rule', 'mode', 'level', 'status', 'state', 'result', 'info', 'details', 'message', 'reason',
+  'issue', 'problem', 'failure', 'warning', 'notice', 'unknown', 'unrecognized', 'incorrect',
+  'malformed', 'empty', 'null', 'none', 'key', 'token', '[redacted]',
+])
+
+const AUTHORIZATION_PROSE_FOLLOW_WORDS: ReadonlySet<string> = new Set([
+  'is', 'was', 'has', 'not', 'are', 'were', 'must', 'cannot', 'could', 'did', 'does', 'failed',
+  'required', 'error', 'denied', 'invalid', 'missing', 'rejected', 'expired', 'revoked', 'disabled',
+  'mismatch', 'not', 'empty', 'null', 'none', 'for', 'of', 'to', 'by', 'from', 'with', 'without',
+  'header', 'headers', 'parameter', 'param', 'field', 'value', 'format', 'type', '[redacted]',
+])
+
+function isSensitiveCredentialName(rawName: string): boolean {
+  const normalized = rawName.trim().toLowerCase().replace(/^["'\\]+|["'\\]+$/g, '')
+  if (!normalized) return false
+  const dotParts = normalized.split('.')
+  const leaf = dotParts[dotParts.length - 1] || normalized
+  if (LLM_TOKEN_COUNT_PARAM_RE.test(normalized) || LLM_TOKEN_COUNT_PARAM_RE.test(leaf)) {
+    return false
+  }
+  if (/^api(?:\s+key(?:\s+provided)?|\s+secret|\s+token)$/.test(normalized)) return true
+  if (/^(?:proxy-|www-)?auth(?:orization|enticate)?$/.test(leaf)) return true
+  if (/^(?:set-)?cookie$/.test(leaf)) return true
+  if (/^x[-_]/.test(leaf) && SENSITIVE_X_HEADER_INNER_RE.test(leaf.slice(2))) return true
+  const segments = leaf.split(/[-_]+/).filter(Boolean)
+  if (segments.length === 0) return false
+  if (SENSITIVE_SEGMENT_RE.test(leaf)) return true
+  const lastSeg = segments[segments.length - 1]
+  if (SENSITIVE_SEGMENT_RE.test(lastSeg)) return true
+  if (segments.length >= 2 && /^(?:auth|cookie|secret|token|password|passwd|credential|credentials|session|jwt|bearer|csrf|xsrf|hmac|signature|apikey)$/.test(segments[0])) {
+    return true
+  }
+  return false
+}
+
 const SENSITIVE_HEADER_OR_KEY_NAME =
-  '(?:authorization|proxy-authorization|x[-_]?(?:api|auth|access|secret|token)[-_]?(?:key|token|secret)?|api[\\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie|credentials?)'
+  '(?:(?:proxy-|www-)?auth(?:orization|enticate)?|(?:set-)?cookie|x[-_](?:[a-z0-9]+[-_]){0,3}(?:api|auth|access|secret|token|key|session|cookie|cred(?:ential)?s?|sig(?:nature)?|pass(?:word|wd|phrase)?|csrf|xsrf|jwt|bearer)(?:[-_][a-z0-9]+){0,3}|(?:[a-z0-9]+[-_]){0,3}(?:api[-_]?key|subscription[-_]?key|auth[-_]?token|access[-_]?token|secret[-_]?key|security[-_]?token|session[-_]?token|session[-_]?id|csrf[-_]?token|xsrf[-_]?token|client[-_]?secret|api[-_]?secret|signing[-_]?key|private[-_]?token)|api[\\s_-]?(?:key(?:\\s+provided)?|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer|oauth|csrf|xsrf|security|gateway|proxy|client|app|service|private|signing|master|encryption|webhook)[-_]?(?:key|token|secret)|pass(?:word|wd|phrase)|credentials?)'
+
+const SENSITIVE_KV_NAME_SRC =
+  `(?:${SENSITIVE_HEADER_OR_KEY_NAME}|secret|token|auth|session|sid|jwt|signature|sig|hmac|key)`
 
 const STRUCTURED_SENSITIVE_KEYWORD_RE = new RegExp(
-  `\\b(?:${SENSITIVE_HEADER_OR_KEY_NAME}|headers|request[-_]?headers|raw[-_]?headers|secret)\\b`,
+  `(?<![A-Za-z0-9_-])(?:${SENSITIVE_HEADER_OR_KEY_NAME}|headers|request[-_]?headers|raw[-_]?headers|secret|token)(?![A-Za-z0-9_-])`,
   'i',
 )
 
@@ -556,12 +614,145 @@ function hasResidualStructuredSensitivePayload(scrubbed: string): boolean {
   // structured header container (`"headers": ...`, tuples, name/value objects, escaped nested JSON,
   // or unredacted fields alongside credential keywords) fails closed.
   const withoutRedactedPairs = unescaped.replace(
-    new RegExp(`["'](?:${SENSITIVE_HEADER_OR_KEY_NAME}|secret|token|auth)["']\\s*[:=]\\s*\\[REDACTED\\]`, 'gi'),
-    '',
+    /["']([^"'\r\n]{1,64})["']\s*[:=]\s*\[REDACTED\]/gi,
+    (m, keyName: string) => (isSensitiveCredentialName(keyName) ? '' : m),
   )
   // If any escaped quote or quoted literal / non-trivial value still remains inside `{...}` / `[...]` / `(...)`:
   if (/\\["']/.test(scrubbed)) return true
   if (/["'][^"']+["']/.test(withoutRedactedPairs)) return true
+  return false
+}
+
+function isMultiTokenHeaderName(rawName: string): boolean {
+  const normalized = rawName.trim().toLowerCase().replace(/^["'\\]+|["'\\]+$/g, '')
+  const leaf = normalized.split('.').pop() || normalized
+  return /^(?:(?:proxy-|www-)?auth(?:orization|enticate)?|(?:set-)?cookie)$/.test(leaf)
+}
+
+function isRedactedEndValue(rest: string): boolean {
+  return /^\[REDACTED\][.,;]?$/.test(rest.trim())
+}
+
+function isAlreadySafelyRedactedKvValue(keyName: string, rest: string): boolean {
+  const trimmed = rest.trim()
+  if (isRedactedEndValue(trimmed)) return true
+  if (isMultiTokenHeaderName(keyName)) return false
+  // Allow an already-redacted single-token KV value terminated by sentence punctuation (e.g.
+  // `Rejected key=[REDACTED]. Also [REDACTED].`), while the loop continues scanning the remainder
+  // of the line for any subsequent sensitive assignment (`token=...`).
+  return /^\[REDACTED\]\.\s+/.test(trimmed)
+}
+
+function redactLineSensitiveAssignments(line: string): string {
+  // 1. Bracketed header/cookie map assignments (`headers[Cookie]=...`, `cookies['sid']: ...`).
+  // Match ONLY the prefix (never consuming rest-of-line on non-sensitive keys) so an earlier
+  // non-sensitive assignment never skips a later sensitive assignment on the same line.
+  const bracketPrefixRe = /\b(headers?|cookies?|meta|req|request)\s*\[\s*["']?([^\]\r\n]{1,64})["']?\s*\]\s*(?:=>|[:=])\s*/gi
+  let bm: RegExpExecArray | null
+  while ((bm = bracketPrefixRe.exec(line)) !== null) {
+    const container = bm[1].toLowerCase()
+    const keyName = bm[2]
+    if (!container.startsWith('header') && !container.startsWith('cookie') && !isSensitiveCredentialName(keyName)) {
+      continue
+    }
+    const rest = line.slice(bracketPrefixRe.lastIndex)
+    if (!rest.trim() || isRedactedEndValue(rest)) continue
+    return `${line.slice(0, bracketPrefixRe.lastIndex)}[REDACTED]`
+  }
+
+  // 2. Unquoted sensitive HTTP headers & credential assignments (`Cookie: ...`, `X-Auth: ...`, `token=...`).
+  // Stop at the FIRST unquoted unredacted sensitive assignment on the line and redact through end-of-line,
+  // skipping URL query parameters (`?api_key=...`, `&token=...`) handled cleanly below.
+  const unquotedPrefixRe = /(?<![A-Za-z0-9_"'\\-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z][A-Za-z0-9_.-]{0,63})\s*(?:=>|[:=])\s*/gi
+  let um: RegExpExecArray | null
+  while ((um = unquotedPrefixRe.exec(line)) !== null) {
+    const prevChar = um.index > 0 ? line[um.index - 1] : ''
+    if (prevChar === '?' || prevChar === '&') continue
+    const keyName = um[1]
+    if (!isSensitiveCredentialName(keyName)) continue
+    const rest = line.slice(unquotedPrefixRe.lastIndex)
+    if (!rest.trim() || isAlreadySafelyRedactedKvValue(keyName, rest)) continue
+    return `${line.slice(0, unquotedPrefixRe.lastIndex)}[REDACTED]`
+  }
+
+  return line
+}
+
+/**
+ * Fail-closed check (R17 P0-01): after all scrubbing passes, inspect BOTH the scrubbed string and
+ * its percent-/escape-decoded canonical views. If ANY sensitive header, bracketed header map,
+ * space-separated Authorization credential, or key/value credential assignment cannot be reliably
+ * proved fully redacted, discard the summary conservatively (`null`).
+ */
+function hasResidualUnredactedCredentialAssignment(scrubbed: string): boolean {
+  const views = new Set<string>([
+    scrubbed,
+    decodePercentSequencesLossy(scrubbed).normalize('NFKC'),
+    decodeEscapesLossy(scrubbed).normalize('NFKC'),
+  ])
+  for (const view of views) {
+    // 1. Check bracketed header/cookie containers (`headers[Cookie]=...`, `cookies['sid']: ...`).
+    const bracketRe = /\b(headers?|cookies?|meta|req|request)\s*\[\s*["']?([^\]\r\n]{1,64})["']?\s*\]\s*(?:=>|[:=])\s*/gi
+    let bm: RegExpExecArray | null
+    while ((bm = bracketRe.exec(view)) !== null) {
+      const container = bm[1].toLowerCase()
+      const key = bm[2]
+      const rest = view.slice(bracketRe.lastIndex)
+      if ((container.startsWith('header') || container.startsWith('cookie') || isSensitiveCredentialName(key)) && rest.trim() && !isRedactedEndValue(rest)) {
+        return true
+      }
+    }
+
+    // 2. Check quoted sensitive key assignments (`"Cookie": ...`, `'X-Auth': ...`).
+    const quotedRe = /(["'])([^"'\r\n]{1,64})\1\s*(?:=>|[:=])\s*/gi
+    let qm: RegExpExecArray | null
+    while ((qm = quotedRe.exec(view)) !== null) {
+      const keyName = qm[2]
+      if (!isSensitiveCredentialName(keyName)) continue
+      const rest = view.slice(quotedRe.lastIndex).trim()
+      if (!rest) continue
+      // Valid if value is strictly `[REDACTED]` (or `"[REDACTED]"`) followed by end-of-string,
+      // JSON closing delimiter, period, OR (for non-multi-token headers) plain prose without `;=:[]{}'"`.
+      if (isMultiTokenHeaderName(keyName)) {
+        if (!/^(?:["']?\[REDACTED\]["']?)(?:\s*$|\s*[.,}\])](?:\s|$))/.test(rest)) return true
+      } else if (
+        !/^(?:["']?\[REDACTED\]["']?)(?:\s*$|\s*[.,}\])](?:\s|$)|\s+[^;=:'"`[\]{}]+$)/.test(rest)
+      ) {
+        return true
+      }
+    }
+
+    // 3. Check unquoted sensitive header & key=value assignments (`Cookie: ...`, `X-Auth: ...`, `token=...`, `?api_key=...`).
+    const unquotedRe = /(?<![A-Za-z0-9_"'\\-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z][A-Za-z0-9_.-]{0,63})\s*(?:=>|[:=])\s*/gi
+    let um: RegExpExecArray | null
+    while ((um = unquotedRe.exec(view)) !== null) {
+      const keyName = um[1]
+      if (!isSensitiveCredentialName(keyName)) continue
+      const rest = view.slice(unquotedRe.lastIndex).trim()
+      if (!rest) continue
+      const prevChar = um.index > 0 ? view[um.index - 1] : ''
+      if (prevChar === '?' || prevChar === '&') {
+        if (!/^\[REDACTED\](?:$|&|\s|[.,;)'"<>])/.test(rest)) return true
+        continue
+      }
+      if (!isAlreadySafelyRedactedKvValue(keyName, rest)) {
+        return true
+      }
+    }
+
+    // 4. Check space-separated `Authorization <scheme> <val>` without colon/equals.
+    const authSpaceRe = /\b(?:proxy-)?authorization\s+([A-Za-z0-9._-]+)\s+(\S+)/gi
+    let am: RegExpExecArray | null
+    while ((am = authSpaceRe.exec(view)) !== null) {
+      const w1 = am[1].toLowerCase()
+      const w2 = am[2]
+      if (w2 === '[REDACTED]' || w1 === '[redacted]') continue
+      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(w1)) return true
+      if (!AUTHORIZATION_PROSE_WORDS.has(w1) && !AUTHORIZATION_PROSE_FOLLOW_WORDS.has(w2.toLowerCase())) {
+        return true
+      }
+    }
+  }
   return false
 }
 
@@ -582,61 +773,92 @@ export function scrubProbeErrorText(
 
   // Replace PEM blocks before collapsing newlines so multi-line blocks are fully removed.
   out = out.replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi, '[REDACTED]')
-  // R16 P0-01: redact full Authorization / Proxy-Authorization / Cookie / Set-Cookie header lines
-  // BEFORE collapsing newlines so arbitrary auth schemes and multi-item cookies never leak.
-  out = out.replace(
-    /^([ \t]*(?:["']?)\b(?:(?:proxy-)?authorization|set-cookie|cookie)\b(?:["']?)\s*[:=]\s*).+$/gim,
-    '$1[REDACTED]',
-  )
+  // R16/R17 P0-01: BEFORE collapsing newlines, scan each line cleanly without skipping past
+  // non-sensitive prefixes (e.g. `invalid request: token=...`) and redact bracketed header maps
+  // and ALL unquoted sensitive HTTP headers / credential assignments through end-of-line.
+  out = out
+    .split(/\r?\n/)
+    .map((line) => redactLineSensitiveAssignments(line))
+    .join('\n')
   // Strip control characters and normalize whitespace to a single line.
   out = out.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim()
   if (!out) return null
 
   // Redact URL userinfo credentials (`https://user:pass@host`).
   out = out.replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
-  // Redact sensitive URL query parameters (`?api_key=...`, `&token=...`).
+  // Redact ALL sensitive URL query parameters via shared `isSensitiveCredentialName` (`?api_key=`, `&token=`, `&x-api-key=`, `&cookie=`, `&session=`, etc.).
   out = out.replace(
-    /([?&](?:api[-_]?key|apikey|key|token|access[-_]?token|auth|secret|sig|signature|password)=)[^&\s'"<>]+/gi,
-    '$1[REDACTED]',
+    /([?&])([A-Za-z0-9_.-]+)=([^&\s'"<>]+)/g,
+    (match, sep: string, paramName: string) =>
+      isSensitiveCredentialName(paramName) ? `${sep}${paramName}=[REDACTED]` : match,
   )
-  // R16 P0-01: redact inline Authorization / Proxy-Authorization / Cookie / Set-Cookie headers
-  // across arbitrary auth schemes (`ApiKey`, `AWS4-HMAC-SHA256`, `Digest`, custom schemes) AND
-  // semicolon-separated multi-cookie values without relying on scheme enumeration or single delimiters.
+  // Redact quoted/JSON sensitive keys (including escaped JSON keys `\"X-Api-Key\":\"...\"`,
+  // scalar values AND JSON array values, R14/R15 P0-01). When a quoted sensitive key has an
+  // UNQUOTED value (e.g. `"Cookie": prefs=[en]; foo=...`), consume to end-of-string.
   out = out.replace(
-    /(?:\\*["'])?\b(authorization|proxy-authorization|set-cookie|cookie)\b(?:\\*["'])?\s*([:=])\s*(?:\[[^\]]*\]|\\*"(?:\\.|[^"\\])*\\*"|\\*'(?:\\.|[^'\\])*\\*'|[^|\r\n}\])]+)/gi,
-    (match, keyName: string, sep: string) => {
-      const quoted = match.startsWith('"') ? '"' : match.startsWith("'") ? "'" : ''
-      return `${quoted}${keyName}${quoted}${sep} [REDACTED]`
+    /(\\*["'])([^"'\r\n]{1,64})\1(\s*(?:=>|[:=])\s*)(?:(?:bearer|basic|token)\s+)?(\[[^\]]*\]|\\*"(?:\\.|[^"\\])*\\*"|\\*'(?:\\.|[^'\\])*\\*'|[^\r\n]+)/gi,
+    (match, quote: string, keyName: string, sep: string, val: string) => {
+      if (!isSensitiveCredentialName(keyName)) return match
+      const cleanQuote = quote.endsWith('"') ? '"' : quote.endsWith("'") ? "'" : ''
+      const cleanSep = sep.trim() === '=>' ? ' => ' : `${sep.trim()} `
+      // Quoted string or JSON array value inside a JSON object: redact just that value so sibling JSON keys stay parseable.
+      if (
+        val.startsWith('[')
+        || val.startsWith('"')
+        || val.startsWith("'")
+        || val.startsWith('\\"')
+        || val.startsWith("\\'")
+      ) {
+        return `${cleanQuote}${keyName}${cleanQuote}${cleanSep}[REDACTED]`
+      }
+      if (isRedactedEndValue(val)) return match
+      return `${cleanQuote}${keyName}${cleanQuote}${cleanSep}[REDACTED]`
     },
-  )
-  // Redact explicit header / key-value credential assignments (both unquoted and JSON/quoted keys,
-  // escaped JSON keys `\"X-Api-Key\":\"...\"`, scalar values AND JSON array values, R14/R15 P0-01).
-  out = out.replace(
-    /(?:\\*["'])?\b(x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd)\b(?:\\*["'])?\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:\[[^\]]*\]|\\*"(?:\\.|[^"\\])*\\*"|\\*'(?:\\.|[^'\\])*\\*'|[^\s,;'"`}\]]+)/gi,
-    (match, keyName: string, sep: string) => {
-      const quoted = match.startsWith('"') ? '"' : match.startsWith("'") ? "'" : ''
-      return `${quoted}${keyName}${quoted}${sep} [REDACTED]`
-    },
-  )
-  // Redact quoted JSON/debug generic credential fields (`"secret": "..."` / `"token": [...]` / `"credentials": "..."`).
-  out = out.replace(
-    /(["'])(secret|token|credentials?|auth)\1\s*:\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
-    '$1$2$1: [REDACTED]',
   )
   // Redact header tuple pairs (`["X-Api-Key", "..."]`, `('X-Api-Key', '...')`) and name/value objects (R15 P0-01).
   out = out.replace(
-    new RegExp(`([\\[(]\\s*["']${SENSITIVE_HEADER_OR_KEY_NAME}["']\\s*,\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')`, 'gi'),
-    '$1"[REDACTED]"',
+    /([\[(]\s*["']([^"'\r\n]{1,64})["']\s*,\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+    (match, prefix: string, keyName: string) =>
+      isSensitiveCredentialName(keyName) ? `${prefix}"[REDACTED]"` : match,
   )
   out = out.replace(
-    new RegExp(`(["'](?:name|key|header)["']\\s*:\\s*["']${SENSITIVE_HEADER_OR_KEY_NAME}["']\\s*,\\s*["'](?:value|val)["']\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\[[^\\]]*\\])`, 'gi'),
-    '$1"[REDACTED]"',
+    /(["'](?:name|key|header)["']\s*:\s*["']([^"'\r\n]{1,64})["']\s*,\s*["'](?:value|val)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[[^\]]*\])/gi,
+    (match, prefix: string, keyName: string) =>
+      isSensitiveCredentialName(keyName) ? `${prefix}"[REDACTED]"` : match,
   )
   out = out.replace(
-    new RegExp(`(["'](?:value|val)["']\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\[[^\\]]*\\])(\\s*,\\s*["'](?:name|key|header)["']\\s*:\\s*["']${SENSITIVE_HEADER_OR_KEY_NAME}["'])`, 'gi'),
-    '$1"[REDACTED]"$2',
+    /(["'](?:value|val)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[[^\]]*\])(\s*,\s*["'](?:name|key|header)["']\s*:\s*["']([^"'\r\n]{1,64})["'])/gi,
+    (match, prefix: string, suffix: string, keyName: string) =>
+      isSensitiveCredentialName(keyName) ? `${prefix}"[REDACTED]"${suffix}` : match,
   )
-  // Redact Bearer tokens (`Bearer ...`).
+  // Redact space-separated `Authorization <scheme> <credential>` (any non-prose auth scheme) and
+  // space-separated `<sensitive-name> "<val>"` / `<sensitive-name> '<val>'` (e.g. `rejected token "..."`).
+  out = out.replace(
+    /(\b(?:proxy-)?authorization\s+)([A-Za-z0-9._-]+)(\s+)(.+)$/gi,
+    (match, prefix: string, w1: string, sp: string, rest: string) => {
+      const low1 = w1.toLowerCase()
+      const firstRest = rest.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(low1)) {
+        return `${prefix}${w1}${sp}[REDACTED]`
+      }
+      if (
+        (low1 === 'token' || low1 === 'key')
+        && firstRest
+        && !AUTHORIZATION_PROSE_FOLLOW_WORDS.has(firstRest)
+      ) {
+        return `${prefix}${w1}${sp}[REDACTED]`
+      }
+      if (!AUTHORIZATION_PROSE_WORDS.has(low1) && firstRest && !AUTHORIZATION_PROSE_FOLLOW_WORDS.has(firstRest)) {
+        return `${prefix}[REDACTED]`
+      }
+      return match
+    },
+  )
+  out = out.replace(
+    /((?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{0,63})\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+    (match, prefix: string, keyName: string) =>
+      isSensitiveCredentialName(keyName) ? `${prefix}[REDACTED]` : match,
+  )
   out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/*…=-]{6,}/gi, '$1 [REDACTED]')
   // Redact well-known provider key prefixes (including partially masked echoes with `*`, `…`, or bullet chars).
   out = out.replace(
@@ -652,10 +874,12 @@ export function scrubProbeErrorText(
 
   out = out.replace(/\s+/g, ' ').trim()
   if (!out) return null
-  // R5/R15 P0-01 fail-closed safety nets: if ANY residual known-key fragment OR unredacted structured
-  // credential/header payload still survives after all redaction passes, discard the free-text summary.
+  // R5/R15/R17 P0-01 fail-closed safety nets: if ANY residual known-key fragment, unredacted structured
+  // credential/header payload, OR unredacted credential/header assignment survives after all redaction
+  // passes (including percent-/escape-decoded views), discard the free-text summary conservatively.
   if (hasResidualKnownKeyLeak(out, apiKey)) return null
   if (hasResidualStructuredSensitivePayload(out)) return null
+  if (hasResidualUnredactedCredentialAssignment(out)) return null
   if (out.length > maxChars) {
     return `${out.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
   }
@@ -679,18 +903,29 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+/**
+ * Shared structured-JSON prefix detector (R16/R17 P2-01): identifies JSON object/array dumps
+ * (valid, malformed, or truncated) while preserving ordinary bracketed diagnostic prefixes like
+ * `[gateway] Insufficient balance` or `[402] Insufficient balance` across ALL entry points
+ * (`error.message`, `text/plain` response body, and top-level JSON string response body).
+ */
+function startsLikeStructuredJson(text: string): boolean {
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith('{')) return true
+  if (!trimmed.startsWith('[')) return false
+  return /^\[(?:\s*["'\[{\]]|\s+(?=\S)|\s*(?:null|true|false|-?\d+(?:\.\d+)?)\s*(?:,|\s*\]\s*$))/i.test(trimmed)
+}
+
 function scrubSummaryAndSignal(
   raw: string,
   apiKey?: string | null,
   allowNestedJsonExtract = true,
 ): { display: string; signal: string } | null {
   const trimmed = raw.trim()
-  // R15 P0-01 & R16 P2-01: if an upstream stuffs a raw JSON object/array dump inside an allowlisted
+  // R15 P0-01 & R16/R17 P2-01: if an upstream stuffs a raw JSON object/array dump inside an allowlisted
   // message field (e.g. `{"headers":[["X-Api-Key","..."]]}` or `[["X-Api-Key","..."]]`), NEVER treat
   // the raw JSON dump as free text — only extract allowlisted inner prose message (depth 1).
-  // Preserve ordinary bracketed gateway prefixes like `[gateway] Insufficient balance` (not starting
-  // with `{`, `["`, `['`, `[[`, `[{`, or `[ `).
-  if (trimmed.startsWith('{') || /^\[[\s"'\[{]/.test(trimmed)) {
+  if (startsLikeStructuredJson(trimmed)) {
     if (!allowNestedJsonExtract) return null
     try {
       const inner = JSON.parse(trimmed)
@@ -843,8 +1078,7 @@ export interface ExtractUpstreamErrorOptions {
 }
 
 function isLikelyJsonPayload(rawBody: string, contentType?: string | null): boolean {
-  const trimmed = rawBody.trimStart()
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return true
+  if (startsLikeStructuredJson(rawBody)) return true
   if (contentType && /\bjson\b/i.test(contentType)) return true
   return false
 }
@@ -870,12 +1104,13 @@ export function extractUpstreamErrorFromBody(
   }
 
   if (isValidJson) {
-    // Strict JSON boundary (R6 P0-02): when upstream returns valid JSON, ONLY extract from
-    // allowlisted diagnostic fields. Never fall back to scrubbing/exposing arbitrary JSON
-    // objects (e.g. `{ debug: { "x-api-key": "..." } }`) as plain text.
+    // Strict JSON boundary (R6 P0-02 & R17 P2-01): when upstream returns valid JSON, ONLY extract from
+    // allowlisted diagnostic fields. Never fall back to scrubbing/exposing arbitrary JSON objects
+    // (e.g. `{ debug: { "x-api-key": "..." } }`) as plain text, while allowing ordinary bracketed
+    // diagnostic prefixes inside top-level JSON strings (e.g. `"[gateway] Insufficient balance"`).
     if (typeof parsedJson === 'string') {
       const inner = parsedJson.trim()
-      if (!inner || inner.startsWith('{') || inner.startsWith('[')) return undefined
+      if (!inner || startsLikeStructuredJson(inner)) return undefined
       const pair = scrubSummaryAndSignal(inner, apiKey)
       if (!pair) return undefined
       return pair.signal !== pair.display
