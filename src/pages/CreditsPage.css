@@ -28,7 +28,7 @@
   --sanc-ink: var(--color-text);
   --sanc-muted: var(--color-text-muted);
   --sanc-niche-shadow: 0 24px 52px -22px rgba(12, 10, 18, 0.5);
-  --sanc-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, 'Times New Roman', serif;
+  --sanc-serif: 'Noto Serif SC', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, 'Times New Roman', serif;
   --sanc-roman: 'Cinzel', 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
 
   background-color: var(--sanc-bg);
@@ -95,6 +95,599 @@
 
 .sanctuary-roman {
   font-family: var(--sanc-roman);
+}
+
+.credits-hero-copy-short {
+  display: none;
+}
+
+/* ================= DESKTOP ROMAN ROTUNDA STAGE ================= */
+
+.sanctuary-rotunda,
+.credits-foreground-beam {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .sanctuary-root.credits-root {
+    background-image: none;
+  }
+
+  .credits-header {
+    background-color: rgba(246, 240, 231, 0.96) !important;
+    border-bottom-color: rgba(140, 102, 56, 0.14) !important;
+  }
+
+  .credits-header a,
+  .credits-header .credits-jump-notes {
+    color: #231912 !important;
+  }
+
+  .credits-header a.rounded-full {
+    background-color: rgba(251, 239, 221, 0.92) !important;
+    color: #231912 !important;
+    border-color: rgba(140, 102, 56, 0.28) !important;
+  }
+
+  .credits-main {
+    max-width: none !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  .credits-main > section[aria-labelledby='inscription-heading'],
+  .credits-main > footer[data-testid='credits-attribution'] {
+    max-width: 80rem;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    padding-left: 2.5rem;
+    padding-right: 2.5rem;
+  }
+
+  .credits-main > section[aria-labelledby='inscription-heading'] {
+    padding-top: 3.5rem;
+  }
+
+  .credits-main > footer[data-testid='credits-attribution'] {
+    padding-bottom: 2.5rem;
+  }
+
+  /* Stage wrapper: rotunda image sits on top, cream chronicle base underneath */
+  .credits-rotunda-stage {
+    --rotunda-h: calc(100vw * 941 / 1672);
+    --fig-h: clamp(192px, calc(var(--rotunda-h) * 0.268), 232px);
+    --plaque-block-h: 44px;
+    --sanc-gold: #8a5d2b;
+    --sanc-gold-bright: #70492f;
+    --sanc-gold-line: rgba(140, 102, 56, 0.32);
+    --sanc-gold-line-soft: rgba(140, 102, 56, 0.16);
+    --sanc-surface-elevated: #fffbf4;
+    --sanc-ink: #2c2017;
+    --sanc-muted: #7a6552;
+    position: relative;
+    isolation: isolate;
+    background-color: #f6f0e7;
+    color: #2c2017;
+  }
+
+  .sanctuary-rotunda {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--rotunda-h);
+    z-index: -1;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .sanctuary-rotunda .credits-rotunda-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center top;
+    user-select: none;
+  }
+
+  /* Hero occupies the upper dome down to just above the figure heads */
+  /* Foreground light shaft: pure feathered gradients (no blend mode, no mask/blur filters)
+     composited beneath the continuously animating particle canvas to avoid repaint thrashing. */
+  .credits-rotunda-stage .credits-foreground-beam {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--rotunda-h);
+    pointer-events: none;
+    z-index: 5;
+    opacity: 0.2;
+    transform: rotate(14deg);
+    transform-origin: 54% 0%;
+    background: radial-gradient(
+      ellipse 11% 48% at 57.5% 40%,
+      rgba(255, 246, 214, 0.95) 0%,
+      rgba(255, 238, 186, 0.62) 34%,
+      rgba(255, 232, 174, 0.28) 62%,
+      rgba(255, 230, 168, 0.08) 80%,
+      rgba(255, 230, 168, 0) 94%
+    );
+  }
+
+  .credits-rotunda-stage .credits-foreground-beam::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(circle at 58% 42%, rgba(255, 232, 176, 0.22) 0%, transparent 11%),
+      radial-gradient(circle at 61% 60%, rgba(255, 226, 164, 0.2) 0%, transparent 10%),
+      radial-gradient(circle at 52% 52%, rgba(255, 236, 188, 0.14) 0%, transparent 9%);
+  }
+
+  .credits-rotunda-stage .credits-hero-intro {
+    height: calc(var(--rotunda-h) * 0.778 - var(--fig-h));
+    padding: calc(var(--rotunda-h) * 0.048) clamp(40px, 7.8vw, 112px) 0 !important;
+    text-align: left;
+    overflow: visible;
+  }
+
+  /* Soft radial light veil behind the title so coffered stone texture never fights the glyphs */
+  .credits-hero-intro::before {
+    content: '';
+    position: absolute;
+    left: calc(clamp(40px, 7.8vw, 112px) - 56px);
+    top: calc(var(--rotunda-h) * 0.048 - 28px);
+    width: 620px;
+    height: 290px;
+    border-radius: 50%;
+    background: radial-gradient(
+      ellipse 50% 50% at 50% 50%,
+      rgba(255, 244, 229, 0.52) 0%,
+      rgba(255, 240, 220, 0.3) 42%,
+      rgba(255, 238, 216, 0) 76%
+    );
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .credits-hero-intro > .credits-hero-copy-block {
+    position: relative;
+    z-index: 1;
+  }
+
+  .credits-rotunda-stage .credits-hero-intro .will-change-transform {
+    top: -4%;
+    left: 52%;
+    z-index: 0;
+  }
+
+  /* Keep AI atmosphere tint inside the rotunda stage only so the cream notes area stays clean */
+  .credits-root > .sanctuary-atmosphere-layer {
+    position: absolute;
+    bottom: auto;
+    height: calc(100vw * 941 / 1672);
+    z-index: 12;
+  }
+
+  .credits-root > .sanctuary-atmosphere-layer[data-active='true'] {
+    opacity: 0.14;
+  }
+
+  .credits-root > div.pointer-events-none.fixed.inset-0.z-0,
+  .credits-root > canvas[aria-hidden='true'] {
+    z-index: 13;
+  }
+
+  .credits-pillars .credits-figure-stage[data-mode='chibi'] .credits-figure-img {
+    height: calc(var(--fig-h) * 0.88) !important;
+  }
+
+  .credits-hero-copy-block {
+    margin: 0;
+    max-width: 640px !important;
+    text-align: left;
+  }
+
+  .credits-hero-crest {
+    display: none;
+  }
+
+  .credits-hero-copy-block h1 {
+    font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', serif !important;
+    color: #1f150e !important;
+    font-size: clamp(44px, 3.8vw, 56px) !important;
+    letter-spacing: 0.26em !important;
+    font-weight: 900 !important;
+    line-height: 1.18;
+    text-shadow:
+      0 0 14px rgba(248, 240, 225, 0.85),
+      0 1px 0 rgba(255, 244, 226, 0.6),
+      0 2px 22px rgba(255, 236, 208, 0.7);
+  }
+
+  .credits-hero-copy-block .sanctuary-enter-subtitle {
+    margin-top: 14px !important;
+    font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', serif !important;
+    color: #352417 !important;
+    font-size: 16px !important;
+    letter-spacing: 0.38em !important;
+    font-weight: 700 !important;
+    text-shadow:
+      0 0 12px rgba(248, 240, 225, 0.88),
+      0 1px 0 rgba(255, 244, 226, 0.65),
+      0 0 24px rgba(255, 238, 214, 0.7);
+  }
+
+  .credits-hero-copy-long {
+    display: none !important;
+  }
+
+  .credits-rotunda-stage .credits-hero-copy-short {
+    display: block !important;
+    margin: 14px 0 0 !important;
+    max-width: none !important;
+    font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', serif !important;
+    color: #2d1f14 !important;
+    font-size: 15px !important;
+    line-height: 1.6 !important;
+    letter-spacing: 0.1em;
+    font-weight: 600 !important;
+    text-shadow:
+      0 0 12px rgba(248, 240, 225, 0.9),
+      0 1px 0 rgba(255, 246, 232, 0.85),
+      0 0 22px rgba(248, 240, 225, 0.85),
+      0 1px 3px rgba(255, 246, 232, 0.7);
+  }
+
+  .credits-act-two {
+    display: flex !important;
+    flex-direction: column !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: transparent;
+  }
+
+  .credits-pillars {
+    order: 1;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    padding-left: 11.16% !important;
+    padding-right: 11.16% !important;
+    gap: 0 !important;
+    height: auto !important;
+    margin: 0 !important;
+  }
+
+  /* Strip arch card chrome so figures stand inside the four rotunda arches */
+  .credits-pillars .sanctuary-pillar-slot {
+    height: auto;
+    display: flex !important;
+    justify-content: center !important;
+  }
+
+  .credits-pillars .sanctuary-niche,
+  .credits-pillars .sanctuary-niche:hover,
+  .credits-pillars .sanctuary-niche[data-active='true'],
+  .credits-pillars .sanctuary-niche[data-hovered='true'] {
+    width: auto;
+    height: auto;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    transform: none !important;
+    contain: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    overflow: visible !important;
+  }
+
+  .credits-pillars .sanctuary-niche::before,
+  .credits-pillars .sanctuary-keystone,
+  .credits-pillars .sanctuary-lamp-source,
+  .credits-pillars .sanctuary-spotlight-cone,
+  .credits-pillars .sanctuary-spotlight-core,
+  .credits-pillars .sanctuary-subject-glow,
+  .credits-pillars .sanctuary-floor-pool,
+  .credits-pillars .sanctuary-figure-fade,
+  .credits-pillars .sanctuary-niche-veil,
+  .credits-pillars .sanctuary-halo-wrap,
+  .credits-pillars .credits-plinth-sub,
+  .credits-pillars .credits-plinth-motto,
+  .credits-pillars .credits-plinth-bar {
+    display: none !important;
+  }
+
+  .credits-pillars .credits-figure-stage {
+    position: relative;
+    height: var(--fig-h) !important;
+    width: auto !important;
+    flex: 0 0 var(--fig-h) !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    display: flex !important;
+    align-items: flex-end !important;
+  }
+
+  /* Arch back-light / niche halo: lifts active companion out of the stone arch */
+  .credits-pillars .credits-arch-spotlight {
+    --arch-w: min(18.6vw, 268px);
+    bottom: -12px;
+    left: 50%;
+    width: var(--arch-w);
+    height: calc(var(--fig-h) * 1.62);
+    transform: translateX(-50%);
+    z-index: 0;
+    opacity: 0.42;
+    background:
+      radial-gradient(
+        ellipse 46% 48% at 50% 58%,
+        rgba(255, 232, 184, 0.38) 0%,
+        color-mix(in srgb, var(--pillar-accent) 24%, rgba(255, 228, 182, 0.22)) 36%,
+        rgba(255, 232, 188, 0.08) 64%,
+        transparent 80%
+      ),
+      radial-gradient(
+        ellipse 36% 22% at 50% 98%,
+        rgba(255, 236, 190, 0.5) 0%,
+        color-mix(in srgb, var(--pillar-accent) 30%, rgba(255, 236, 190, 0.18)) 45%,
+        transparent 76%
+      );
+    transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1), transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .credits-pillars .sanctuary-niche[data-active='true'] .credits-arch-spotlight,
+  .credits-pillars .sanctuary-niche[data-hovered='true'] .credits-arch-spotlight {
+    opacity: 1;
+  }
+
+  /* Ground contact shadow: tight core contact + wider soft cast shadow on marble floor */
+  .credits-pillars .credits-figure-stage::before {
+    content: '';
+    position: absolute;
+    bottom: -6px;
+    left: 50%;
+    width: 94%;
+    height: 22px;
+    transform: translateX(-50%);
+    border-radius: 50%;
+    filter: blur(5px);
+    background: radial-gradient(
+      ellipse 50% 50% at 50% 50%,
+      rgba(42, 23, 10, 0.58) 0%,
+      rgba(58, 32, 14, 0.36) 38%,
+      rgba(64, 36, 16, 0.12) 68%,
+      transparent 84%
+    );
+    pointer-events: none;
+    z-index: 0;
+    transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+  }
+
+  .credits-pillars .credits-figure-stage::after {
+    content: '';
+    position: absolute;
+    bottom: -3px;
+    left: 50%;
+    width: 44%;
+    height: 11px;
+    transform: translateX(-50%);
+    border-radius: 50%;
+    filter: blur(1.5px);
+    background: radial-gradient(
+      ellipse 50% 50% at 50% 50%,
+      rgba(24, 12, 4, 0.74) 0%,
+      rgba(34, 18, 7, 0.5) 45%,
+      rgba(46, 25, 10, 0.18) 72%,
+      transparent 88%
+    );
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .credits-pillars .sanctuary-niche:hover .credits-figure-stage::before,
+  .credits-pillars .sanctuary-niche[data-active='true'] .credits-figure-stage::before {
+    transform: translateX(-50%) scaleX(1.1);
+  }
+
+  .credits-pillars .credits-figure-stage > .sanctuary-chronicle-enter {
+    position: relative;
+    z-index: 2;
+  }
+
+  /* Warm ambient light blend: sepia/warmth pulls cool 2D linework into the sandstone palette */
+  .credits-pillars .credits-figure-img,
+  .credits-pillars .sanctuary-niche[data-hovered='true'] .credits-figure-img,
+  .credits-pillars .sanctuary-niche[data-active='true']:not([data-hovered='true']) .credits-figure-img {
+    height: var(--fig-h) !important;
+    width: auto !important;
+    margin: 0 !important;
+    animation: none !important;
+    filter:
+      sepia(0.22) saturate(0.92) hue-rotate(-8deg) brightness(1.03)
+      drop-shadow(0 6px 8px rgba(48, 28, 12, 0.22)) !important;
+    opacity: 0.86;
+    transform: none !important;
+    transition:
+      transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+      filter 0.45s ease,
+      opacity 0.45s ease !important;
+  }
+
+  /* Focus hierarchy: active / hovered companion fully lit, non-hovered siblings recede slightly */
+  .credits-pillars[data-has-hover='false'] .sanctuary-niche[data-active='true'] .credits-figure-img {
+    opacity: 1;
+    filter:
+      sepia(0.18) saturate(1.02) brightness(1.08)
+      drop-shadow(0 0 18px rgba(255, 218, 152, 0.34))
+      drop-shadow(0 10px 14px rgba(40, 22, 8, 0.28)) !important;
+    transform: translate3d(0, -5px, 0) scale(1.035) !important;
+  }
+
+  .credits-pillars[data-has-hover='false'] .sanctuary-niche:not([data-active='true']) .credits-figure-img {
+    opacity: 0.86;
+  }
+
+  .credits-pillars[data-has-hover='true'] .sanctuary-niche[data-hovered='true'] .credits-figure-img {
+    opacity: 1;
+    filter:
+      sepia(0.18) saturate(1.02) brightness(1.08)
+      drop-shadow(0 0 20px rgba(255, 218, 152, 0.38))
+      drop-shadow(0 12px 16px rgba(40, 22, 8, 0.3)) !important;
+    transform: translate3d(0, -7px, 0) scale(1.04) !important;
+  }
+
+  .credits-pillars[data-has-hover='true'] .sanctuary-niche:not([data-hovered='true']) .credits-figure-img {
+    opacity: 0.68;
+    filter: sepia(0.28) saturate(0.78) brightness(0.94) drop-shadow(0 5px 7px rgba(48, 28, 12, 0.2)) !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .credits-pillars .credits-figure-img,
+    .credits-pillars .credits-figure-stage::before,
+    .credits-pillars .credits-arch-spotlight {
+      transition: none !important;
+    }
+  }
+
+  .credits-pillars .credits-plinth {
+    border: 0 !important;
+    padding: 12px 0 0 !important;
+    margin: 0 !important;
+    width: auto !important;
+  }
+
+  .credits-plinth-name {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 92px;
+    height: 30px;
+    padding: 0 13px;
+    border: 1px solid rgba(114, 79, 49, 0.32);
+    background: rgba(251, 239, 221, 0.96);
+    color: #2b1f16 !important;
+    font-size: 15px !important;
+    font-weight: 600;
+    letter-spacing: 0.05em !important;
+    box-shadow: 0 3px 10px rgba(64, 38, 18, 0.12);
+    transition: background-color 0.25s ease, color 0.25s ease;
+  }
+
+  .credits-pillars .sanctuary-niche[data-active='true'] .credits-plinth-name {
+    background: #70492f;
+    border-color: #70492f;
+    color: #f7e8d2 !important;
+  }
+
+  .credits-pillars .sanctuary-niche:focus-visible {
+    outline: 2px solid #70492f;
+    outline-offset: 6px;
+    border-radius: 8px !important;
+  }
+
+  /* Notes section starts below the rotunda marble floor */
+  .credits-act-two-head {
+    scroll-margin-top: 4.5rem;
+    order: 2;
+    margin: calc(var(--rotunda-h) * 0.222 - var(--plaque-block-h)) 0 0 !important;
+    padding: clamp(24px, 2.2vw, 32px) clamp(40px, 7.8vw, 112px) 0;
+  }
+
+  .credits-act-two-titles h2 {
+    color: #231912 !important;
+    font-size: 28px !important;
+    font-weight: 700;
+    letter-spacing: 0.14em !important;
+  }
+
+  .credits-notes-tabs {
+    order: 3;
+  }
+
+  .credits-lectern-wrap {
+    order: 4;
+  }
+
+  .credits-act-two-titles p {
+    display: none;
+  }
+
+  .credits-mode-toggle {
+    background: transparent !important;
+    border-color: rgba(112, 73, 47, 0.32) !important;
+    padding: 3px !important;
+  }
+
+  .credits-mode-toggle button {
+    color: #5d4939 !important;
+  }
+
+  .credits-mode-toggle button[aria-pressed='true'] {
+    background: #70492f !important;
+    color: #fbf1e4 !important;
+  }
+
+  .credits-notes-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 20px clamp(40px, 7.8vw, 112px) 0 !important;
+    gap: 24px;
+  }
+
+  .credits-notes-tab {
+    padding: 11px 16px;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-align: center;
+    color: #6d5948;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  .credits-notes-tab:hover {
+    color: #2b1f16;
+    background: rgba(255, 251, 245, 0.7);
+  }
+
+  .credits-notes-tab[data-active='true'] {
+    background: #fffbf4;
+    color: #70492f;
+  }
+
+  .credits-lectern-wrap {
+    display: block !important;
+    padding: 8px clamp(40px, 7.8vw, 112px) 56px;
+  }
+
+  .credits-lectern-wrap article {
+    max-width: none !important;
+    border-color: rgba(112, 73, 47, 0.2) !important;
+    background: #fffbf4 !important;
+    box-shadow: 0 8px 24px rgba(80, 52, 30, 0.06) !important;
+  }
+
+  .credits-lectern-wrap article h3 {
+    color: #2c2017 !important;
+  }
+
+  .credits-lectern-wrap article .sanctuary-serif {
+    color: #3b2b1f;
+  }
+}
+
+@media (max-width: 1023.98px) {
+  .credits-notes-tabs {
+    display: none !important;
+  }
 }
 
 /* ================= REACTIVE AI ATMOSPHERE (PURE OPACITY CROSS-FADE) ================= */
