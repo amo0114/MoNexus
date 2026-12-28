@@ -6,7 +6,6 @@ import { getMailRuntimeConfig } from '../../lib/mailer/runtimeConfig.js'
 import { renderMail } from '../../lib/mailer/templates/index.js'
 import { SMTP_TOTAL_DEADLINE_MS } from '../../lib/mailer/types.js'
 import {
-  registrationMailBacklog,
   registrationMailJobsTotal,
   registrationMailWorkerInflight,
 } from '../../lib/metrics.js'
@@ -21,6 +20,10 @@ import {
   lockRegistrationEmail,
   REGISTRATION_MAIL_NOTIFY_CHANNEL,
 } from './registrationLock.js'
+import {
+  recordRegistrationMailWorkerHeartbeat,
+  refreshRegistrationMailMetrics,
+} from './registrationMailMetrics.js'
 
 /**
  * Lease duration strictly exceeds `SMTP_TOTAL_DEADLINE_MS` (30s) so an
@@ -70,23 +73,8 @@ export function classifyRegistrationMailError(err: unknown): RegistrationMailFai
   return 'UNKNOWN'
 }
 
-async function refreshRegistrationMailBacklog(now: Date = new Date()): Promise<void> {
-  try {
-    const count = await prisma.pendingRegistration.count({
-      where: {
-        consumedAt: null,
-        expiresAt: { gt: now },
-        deliveryAttempts: { lt: REGISTRATION_MAIL_MAX_ATTEMPTS },
-        OR: [
-          { deliveryStatus: 'pending', nextAttemptAt: { lte: now } },
-          { deliveryStatus: 'leased', leaseUntil: { lte: now } },
-        ],
-      },
-    })
-    registrationMailBacklog.set(count)
-  } catch {
-    // Non-fatal metric update.
-  }
+async function refreshRegistrationMailBacklog(): Promise<void> {
+  await refreshRegistrationMailMetrics(true)
 }
 
 /**
@@ -192,7 +180,7 @@ export async function claimNextRegistrationMailJob(options: {
     }
   })
 
-  await refreshRegistrationMailBacklog(now)
+  await refreshRegistrationMailBacklog()
   return claimed
 }
 
@@ -548,12 +536,16 @@ const registrationMailWorker = createPgRowLeaseWorker<ClaimedRegistrationMailJob
   // Vitest never imports main.ts; real servers (including NODE_ENV=test E2E stacks)
   // invoke startRegistrationMailWorker() explicitly and need the worker active.
   skipInTest: false,
-  claimNext: () => claimNextRegistrationMailJob(),
+  claimNext: async () => {
+    recordRegistrationMailWorkerHeartbeat()
+    return claimNextRegistrationMailJob()
+  },
   process: (item, signal) => processRegistrationMailJob(item, signal),
   onInflightChange: count => registrationMailWorkerInflight.set(count),
 })
 
 export function startRegistrationMailWorker(): void {
+  recordRegistrationMailWorkerHeartbeat()
   registrationMailWorker.start()
 }
 

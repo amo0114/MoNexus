@@ -13,12 +13,18 @@ const {
   loginWithPassword,
   startRegistration,
   getMeWithAccessToken,
+  startMfaEnrollment,
+  confirmMfaEnrollment,
+  finalizePendingAuthSession,
 } = vi.hoisted(() => ({
   getRegistrationStatus: vi.fn(),
   getLoginVerification: vi.fn(),
   loginWithPassword: vi.fn(),
   startRegistration: vi.fn(),
   getMeWithAccessToken: vi.fn(),
+  startMfaEnrollment: vi.fn(),
+  confirmMfaEnrollment: vi.fn(),
+  finalizePendingAuthSession: vi.fn(),
 }))
 
 vi.mock('../api/auth', async (importOriginal) => {
@@ -30,6 +36,9 @@ vi.mock('../api/auth', async (importOriginal) => {
     loginWithPassword,
     startRegistration,
     getMeWithAccessToken,
+    startMfaEnrollment,
+    confirmMfaEnrollment,
+    finalizePendingAuthSession,
   }
 })
 
@@ -451,5 +460,64 @@ describe('LoginPage', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it('displays an inline error alert inside RecoveryCodeConfirmation when MFA finalization fails and allows retry (P2-02)', async () => {
+    const enrolledToken = createJwt(19, 'sid-mfa-rec')
+    loginWithPassword.mockResolvedValueOnce({
+      status: 'mfa_enrollment_required',
+      challengeId: 'chal-rec-1',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    })
+    startMfaEnrollment.mockResolvedValueOnce({
+      provisioningUri: 'otpauth://totp/MoNexus:admin@test.local?secret=JBSWY3DPEHPK3PXP&issuer=MoNexus',
+      manualKey: 'JBSWY3DPEHPK3PXP',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    })
+    confirmMfaEnrollment.mockImplementationOnce(async (_payload, _epoch, onConfirmed) => {
+      onConfirmed(
+        { user: { id: 19, email: 'admin@test.local', role: 'admin', status: '正常', points: 0, merchant: null }, accessToken: enrolledToken, recoveryCodes: ['REC-AAAA-1111'] },
+        beginPendingAuthSessionCommit(enrolledToken),
+      )
+    })
+    finalizePendingAuthSession
+      .mockImplementationOnce(async (token, _epoch, proof, cb) => {
+        await cb(token, proof)
+      })
+      .mockImplementationOnce(async (token, _epoch, proof, cb) => {
+        await cb(token, proof)
+      })
+    getMeWithAccessToken
+      .mockRejectedValueOnce({ response: { data: { error: { message: '同步个人资料失败' } } } })
+      .mockResolvedValueOnce({ id: 19, email: 'admin@test.local', role: 'admin', status: '正常', points: 0, merchant: null })
+
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/" element={<p data-testid="home-landed">storefront</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'admin@test.local' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'admin-pass' } })
+    fireEvent.submit(screen.getByLabelText('密码').closest('form')!)
+
+    expect(await screen.findByTestId('mfa-enrollment')).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('mfa-factor-code'), { target: { value: '123456' } })
+    fireEvent.click(screen.getByTestId('mfa-enrollment-confirm'))
+
+    expect(await screen.findByTestId('mfa-recovery-confirmation')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('mfa-recovery-acknowledgement'))
+    fireEvent.click(screen.getByTestId('mfa-recovery-continue'))
+
+    // Failure surfaces inline inside RecoveryCodeConfirmation instead of disappearing silently.
+    expect(await screen.findByRole('alert')).toHaveTextContent('同步个人资料失败')
+
+    // Retrying succeeds and navigates home.
+    fireEvent.click(screen.getByTestId('mfa-recovery-continue'))
+    expect(await screen.findByTestId('home-landed')).toBeInTheDocument()
   })
 })

@@ -5,6 +5,11 @@ import { registerUserTwoPhaseViaApi } from './support/authRegistration'
 const endpoint = '/api/me/browsing-history'
 const useRealQueue = process.env.E2E_HISTORY_REAL_QUEUE === 'true'
 
+// Keep real two-phase registration credentials & tokens out of failure artifacts.
+if (useRealQueue) {
+  test.use({ trace: 'off', screenshot: 'off', video: 'off' })
+}
+
 // The ordinary release suite has the feature flag off and no durable dedicated
 // Redis. Keep the browser journey covered there with a narrow history fixture;
 // local opt-in uses production API, Redis consumer and PostgreSQL end to end.

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, ChevronDown, Loader2, MailCheck, XCircle } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, ChevronDown, Loader2, MailCheck, RefreshCw, XCircle } from 'lucide-react'
 import {
   completeRegistration,
   getMeWithAccessToken,
@@ -8,10 +8,20 @@ import {
   inspectRegistration,
   logoutCurrentSession,
   type RegisterInspectResponse,
+  type RegistrationStatus,
 } from '../api/auth'
+import { readPersistedAuthSnapshot } from '../api/authRefresh'
 import { getApiErrorCode, getApiErrorMessage, getApiFieldErrors } from '../api/error'
 import { agreementVersionsOf, LEGAL_PAGE_PATHS, type LegalRequirement } from '../api/legal'
-import { AuthSessionChangedError, getAuthSessionContext } from '../auth/sessionContext'
+import {
+  PENDING_AUTH_SESSION_STORAGE_KEY,
+  readPendingAuthSessionCommit,
+} from '../auth/pendingAuthSession'
+import {
+  AuthSessionChangedError,
+  getAuthSessionContext,
+  type AuthSessionContext,
+} from '../auth/sessionContext'
 import AuthField, { combineDescribedBy } from '../components/auth/AuthField'
 import AuthFormAlert from '../components/auth/AuthFormAlert'
 import AuthShell from '../components/auth/AuthShell'
@@ -21,7 +31,7 @@ import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT, passwordLengthIssue } from '..
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 
-type PagePhase = 'loading' | 'ready' | 'invalid' | 'disabled' | 'created_relogin'
+type PagePhase = 'loading' | 'ready' | 'invalid' | 'disabled' | 'service_error' | 'created_relogin'
 type InviteMode = 'keep' | 'clear' | 'replace'
 
 type FieldErrors = {
@@ -33,7 +43,14 @@ type FieldErrors = {
   switchConfirm?: string
 }
 
+type BrowserSessionState =
+  | { kind: 'none'; key: null }
+  | { kind: 'local'; key: string; context: AuthSessionContext; maskedEmail: string }
+  | { kind: 'external'; key: string; maskedEmail: string }
+  | { kind: 'uncertain'; key: 'uncertain' }
+
 const INVITE_CODE_PATTERN = /^[A-Za-z0-9]{8}$/
+const AUTH_STORAGE_KEY = 'monexus-auth'
 
 function takeRegistrationTokenFromLocation(): string | null {
   const url = new URL(window.location.href)
@@ -58,6 +75,88 @@ function maskEmailForBanner(email: string | undefined): string {
   return `${visible}***@${domain}`
 }
 
+function readPersistedEmailForDisplay(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const raw = window.localStorage.getItem(AUTH_STORAGE_KEY)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as { state?: { user?: { email?: unknown } | null } }
+    return typeof parsed?.state?.user?.email === 'string' ? parsed.state.user.email : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Reconciles the local Zustand auth state with the browser-wide persisted
+ * session (`monexus-auth`) and any in-flight cross-tab session commit marker.
+ *
+ * Cross-tab session sync invalidates this tab's local store to `null` when
+ * another tab logs in or switches accounts; relying solely on local store
+ * state would silently lose the switch-confirmation guardrail.
+ */
+function readEffectiveBrowserSession(authState: {
+  user?: { id: number; email?: string } | null
+  accessToken: string | null | undefined
+  authEpoch: number
+}): BrowserSessionState {
+  const localContext = getAuthSessionContext(authState)
+  const persisted = readPersistedAuthSnapshot()
+  const pendingCommit = readPendingAuthSessionCommit()
+
+  if (persisted.status === 'corrupted' || persisted.status === 'unavailable') {
+    return { kind: 'uncertain', key: 'uncertain' }
+  }
+
+  if (
+    pendingCommit
+    && (!localContext || pendingCommit.userId !== localContext.userId || pendingCommit.sessionId !== localContext.sessionId)
+  ) {
+    return {
+      kind: 'external',
+      key: `pending:${pendingCommit.userId}:${pendingCommit.sessionId}:${pendingCommit.transitionId}`,
+      maskedEmail: '其他标签页正在登录的账号',
+    }
+  }
+
+  if (persisted.identity) {
+    if (
+      localContext
+      && localContext.userId === persisted.identity.userId
+      && localContext.sessionId === persisted.identity.sessionId
+    ) {
+      return {
+        kind: 'local',
+        key: `local:${localContext.userId}:${localContext.sessionId}:${localContext.authEpoch}`,
+        context: localContext,
+        maskedEmail: maskEmailForBanner(authState.user?.email),
+      }
+    }
+    const persistedEmail = readPersistedEmailForDisplay()
+    return {
+      kind: 'external',
+      key: `external:${persisted.identity.userId}:${persisted.identity.sessionId}`,
+      maskedEmail: persistedEmail ? maskEmailForBanner(persistedEmail) : '其他标签页已登录账号',
+    }
+  }
+
+  if (localContext) {
+    return {
+      kind: 'local',
+      key: `local:${localContext.userId}:${localContext.sessionId}:${localContext.authEpoch}`,
+      context: localContext,
+      maskedEmail: maskEmailForBanner(authState.user?.email),
+    }
+  }
+
+  return { kind: 'none', key: null }
+}
+
+function isTransientPreflightError(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } } | null)?.response?.status
+  return status == null || status === 429 || status >= 500
+}
+
 export default function RegisterCompletePage() {
   const navigate = useNavigate()
   const showToast = useAppStore((state) => state.showToast)
@@ -70,6 +169,11 @@ export default function RegisterCompletePage() {
 
   const tokenRef = useRef<string | null>(null)
   const locationHandledRef = useRef(false)
+  const preflightRef = useRef<{
+    token: string
+    attempt: number
+    promise: Promise<[RegisterInspectResponse, RegistrationStatus]>
+  } | null>(null)
   const accountCreatedRef = useRef(false)
   const passwordInputRef = useRef<HTMLInputElement>(null)
   const confirmInputRef = useRef<HTMLInputElement>(null)
@@ -79,10 +183,12 @@ export default function RegisterCompletePage() {
   const switchConfirmRef = useRef<HTMLInputElement>(null)
 
   const [phase, setPhase] = useState<PagePhase>('loading')
+  const [preflightAttempt, setPreflightAttempt] = useState(0)
   const [inspectInfo, setInspectInfo] = useState<RegisterInspectResponse | null>(null)
   const [inviteRequired, setInviteRequired] = useState(false)
   const [legalRequirement, setLegalRequirement] = useState<LegalRequirement | null>(null)
   const [terminalMessage, setTerminalMessage] = useState<string | null>(null)
+  const [serviceErrorMessage, setServiceErrorMessage] = useState<string | null>(null)
 
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -93,25 +199,57 @@ export default function RegisterCompletePage() {
   const [agreementsChecked, setAgreementsChecked] = useState(false)
   const [confirmedSwitchSessionKey, setConfirmedSwitchSessionKey] = useState<string | null>(null)
   const [loggingOut, setLoggingOut] = useState(false)
+  const [browserStorageTick, setBrowserStorageTick] = useState(0)
 
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [networkUncertain, setNetworkUncertain] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  const currentSessionContext = getAuthSessionContext({ user, accessToken, authEpoch })
-  const currentSessionKey = currentSessionContext
-    ? `${currentSessionContext.userId}:${currentSessionContext.sessionId}:${currentSessionContext.authEpoch}`
-    : null
-  const switchConfirmed = Boolean(currentSessionKey && confirmedSwitchSessionKey === currentSessionKey)
+  // Observe cross-tab auth storage & focus transitions so an external login/switch
+  // in another tab immediately updates the browser-session guardrail.
+  useEffect(() => {
+    const bump = () => setBrowserStorageTick((tick) => tick + 1)
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === null
+        || event.key === AUTH_STORAGE_KEY
+        || event.key === PENDING_AUTH_SESSION_STORAGE_KEY
+      ) {
+        bump()
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') bump()
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', bump)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', bump)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
+
+  // Re-evaluated whenever local auth state or cross-tab storage changes.
+  void browserStorageTick
+  const browserSession = readEffectiveBrowserSession({ user, accessToken, authEpoch })
+  const currentSessionKey = browserSession.key
+  const switchConfirmed = Boolean(
+    currentSessionKey
+    && browserSession.kind !== 'uncertain'
+    && confirmedSwitchSessionKey === currentSessionKey,
+  )
 
   // Clear existing-session switch confirmation immediately whenever the active
-  // browser identity changes (Astra R3 guardrail).
+  // browser identity (local OR cross-tab) changes.
   useEffect(() => {
     setConfirmedSwitchSessionKey((prev) => (prev && prev === currentSessionKey ? prev : null))
   }, [currentSessionKey])
 
-  // Extract `#token=` once, scrub URL, then preflight inspect + registration status.
+  // Extract `#token=` once, scrub URL, then preflight inspect + registration status
+  // reusing a single in-flight Promise across React StrictMode double-invocations.
   useEffect(() => {
     if (!locationHandledRef.current) {
       tokenRef.current = takeRegistrationTokenFromLocation()
@@ -127,7 +265,21 @@ export default function RegisterCompletePage() {
 
     let active = true
     setPhase('loading')
-    Promise.all([inspectRegistration(token), getRegistrationStatus()])
+    setServiceErrorMessage(null)
+
+    if (
+      !preflightRef.current
+      || preflightRef.current.token !== token
+      || preflightRef.current.attempt !== preflightAttempt
+    ) {
+      preflightRef.current = {
+        token,
+        attempt: preflightAttempt,
+        promise: Promise.all([inspectRegistration(token), getRegistrationStatus()]),
+      }
+    }
+
+    preflightRef.current.promise
       .then(([inspected, status]) => {
         if (!active) return
         if (!status.registrationEnabled) {
@@ -149,6 +301,14 @@ export default function RegisterCompletePage() {
           setPhase('disabled')
           return
         }
+        if (isTransientPreflightError(err)) {
+          // Preserve the in-memory token across temporary 5xx / 429 / network errors
+          // so the user can retry in place without burning daily registration email quotas.
+          preflightRef.current = null
+          setServiceErrorMessage(getApiErrorMessage(err, '服务暂时繁忙或网络异常，请稍后重试。'))
+          setPhase('service_error')
+          return
+        }
         tokenRef.current = null
         setTerminalMessage(getApiErrorMessage(err, '注册确认链接无效或已过期，请重新申请注册。'))
         setPhase('invalid')
@@ -157,9 +317,9 @@ export default function RegisterCompletePage() {
     return () => {
       active = false
     }
-  }, [])
+  }, [preflightAttempt])
 
-  // Ensure token is cleared when reaching terminal states.
+  // Ensure token is cleared when reaching terminal states (never on transient `service_error`).
   useEffect(() => {
     if (phase === 'invalid' || phase === 'disabled' || phase === 'created_relogin') {
       tokenRef.current = null
@@ -167,13 +327,14 @@ export default function RegisterCompletePage() {
   }, [phase])
 
   async function handleLogoutCurrentAccount() {
-    if (!currentSessionContext || loggingOut) return
+    if (browserSession.kind !== 'local' || loggingOut) return
     setLoggingOut(true)
     setFormError(null)
     try {
-      await logoutCurrentSession(currentSessionContext)
-      logout(currentSessionContext)
+      await logoutCurrentSession(browserSession.context)
+      logout(browserSession.context)
       setConfirmedSwitchSessionKey(null)
+      setBrowserStorageTick((tick) => tick + 1)
     } catch (err) {
       setFormError(getApiErrorMessage(err, '退出当前账号失败，请刷新页面后重试'))
     } finally {
@@ -206,6 +367,14 @@ export default function RegisterCompletePage() {
     if (!token) {
       setTerminalMessage('注册确认链接已失效，请重新申请注册。')
       setPhase('invalid')
+      return
+    }
+
+    const liveBrowserSession = readEffectiveBrowserSession(useAuthStore.getState())
+    if (liveBrowserSession.key !== browserSession.key) {
+      setConfirmedSwitchSessionKey(null)
+      setBrowserStorageTick((tick) => tick + 1)
+      setFormError('当前浏览器登录身份已变化，请重新确认后再提交')
       return
     }
 
@@ -260,7 +429,12 @@ export default function RegisterCompletePage() {
       nextErrors.agreements = '请先阅读并同意相关协议'
     }
 
-    if (currentSessionContext && !switchConfirmed) {
+    if (liveBrowserSession.kind === 'uncertain') {
+      setFormError('无法确认当前浏览器的登录状态，请检查浏览器存储权限或退出其他标签页账号后重试')
+      return
+    }
+
+    if (liveBrowserSession.kind !== 'none' && !switchConfirmed) {
       nextErrors.switchConfirm = '请先确认切换当前浏览器的登录身份，或退出当前账号'
     }
 
@@ -280,7 +454,7 @@ export default function RegisterCompletePage() {
     }
 
     const requestAuthEpoch = useAuthStore.getState().authEpoch
-    const expectedSwitchKey = currentSessionKey
+    const expectedSwitchKey = liveBrowserSession.key
     accountCreatedRef.current = false
     setSubmitting(true)
 
@@ -314,12 +488,20 @@ export default function RegisterCompletePage() {
         },
         {
           assertBeforeSubmit: () => {
-            // Re-verify active session identity inside the cross-tab cookie mutation lock.
-            const liveContext = getAuthSessionContext(useAuthStore.getState())
-            if (!liveContext) return
-            const liveKey = `${liveContext.userId}:${liveContext.sessionId}:${liveContext.authEpoch}`
-            if (liveKey !== expectedSwitchKey || liveKey !== confirmedSwitchSessionKey) {
+            // Re-verify BOTH local and cross-tab persisted browser identity inside
+            // the cross-tab cookie mutation lock before sending POST /register/complete.
+            const liveSession = readEffectiveBrowserSession(useAuthStore.getState())
+            if (liveSession.kind === 'uncertain') {
               throw new AuthSessionChangedError()
+            }
+            if (liveSession.kind !== 'none') {
+              if (
+                expectedSwitchKey === null
+                || liveSession.key !== expectedSwitchKey
+                || liveSession.key !== confirmedSwitchSessionKey
+              ) {
+                throw new AuthSessionChangedError()
+              }
             }
           },
         },
@@ -336,6 +518,7 @@ export default function RegisterCompletePage() {
 
       if (err instanceof AuthSessionChangedError) {
         setConfirmedSwitchSessionKey(null)
+        setBrowserStorageTick((tick) => tick + 1)
         setFormError('当前浏览器登录身份已变化，请重新确认后再提交')
         return
       }
@@ -437,6 +620,31 @@ export default function RegisterCompletePage() {
         </div>
       )}
 
+      {phase === 'service_error' && (
+        <div className="py-4 text-center" data-testid="register-complete-service-error">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-warning-bg)]">
+            <RefreshCw className="h-7 w-7 text-[var(--color-warning-accent)]" aria-hidden="true" />
+          </div>
+          <h1 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">服务暂时不可用</h1>
+          <p className="mb-6 text-sm leading-relaxed text-[var(--color-text-muted)]" role="alert">
+            {serviceErrorMessage ?? '服务暂时繁忙或网络异常，请稍后重试。你的注册链接仍有效，无需重新发送邮件。'}
+          </p>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setPreflightAttempt((count) => count + 1)}
+              className="btn-primary w-full"
+              data-testid="register-complete-retry"
+            >
+              重试加载
+            </button>
+            <Link to="/login" className="btn-secondary inline-flex w-full items-center justify-center">
+              返回登录
+            </Link>
+          </div>
+        </div>
+      )}
+
       {phase === 'invalid' && (
         <div className="py-4 text-center" data-testid="register-complete-invalid">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-danger-bg)]">
@@ -502,11 +710,27 @@ export default function RegisterCompletePage() {
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="space-y-4">
-            {currentSessionContext && (
+            {browserSession.kind === 'uncertain' && (
+              <AuthFormAlert tone="warning" testId="register-uncertain-session-warning">
+                <p>
+                  当前无法读取浏览器的本地登录状态。为避免误替换其他标签页的已登录账号，请先检查浏览器存储权限或在其他标签页退出登录，再重新打开注册确认链接。
+                </p>
+              </AuthFormAlert>
+            )}
+
+            {(browserSession.kind === 'local' || browserSession.kind === 'external') && (
               <AuthFormAlert tone="warning" testId="register-existing-session-warning">
                 <div className="space-y-2.5">
                   <p>
-                    当前浏览器已登录账号 <strong className="font-semibold">{maskEmailForBanner(user?.email)}</strong>，完成新账号 <strong className="font-semibold">{inspectInfo.maskedEmail}</strong> 注册将切换当前浏览器的登录身份。
+                    {browserSession.kind === 'local' ? (
+                      <>
+                        当前浏览器已登录账号 <strong className="font-semibold">{browserSession.maskedEmail}</strong>，完成新账号 <strong className="font-semibold">{inspectInfo.maskedEmail}</strong> 注册将切换当前浏览器的登录身份。
+                      </>
+                    ) : (
+                      <>
+                        检测到当前浏览器的其他标签页已登录账号 <strong className="font-semibold">{browserSession.maskedEmail}</strong>，完成新账号 <strong className="font-semibold">{inspectInfo.maskedEmail}</strong> 注册将切换当前浏览器的登录身份。
+                      </>
+                    )}
                   </p>
                   <label className="flex cursor-pointer items-start gap-2 text-xs font-medium text-[var(--color-warning-text)]">
                     <input
@@ -530,16 +754,18 @@ export default function RegisterCompletePage() {
                       {fieldErrors.switchConfirm}
                     </p>
                   )}
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => void handleLogoutCurrentAccount()}
-                      disabled={submitting || loggingOut}
-                      className="text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
-                    >
-                      {loggingOut ? '正在退出当前账号…' : '先退出当前账号'}
-                    </button>
-                  </div>
+                  {browserSession.kind === 'local' && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => void handleLogoutCurrentAccount()}
+                        disabled={submitting || loggingOut}
+                        className="text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        {loggingOut ? '正在退出当前账号…' : '先退出当前账号'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </AuthFormAlert>
             )}
@@ -836,7 +1062,7 @@ export default function RegisterCompletePage() {
 
             <button
               type="submit"
-              disabled={submitting || loggingOut}
+              disabled={submitting || loggingOut || browserSession.kind === 'uncertain'}
               className="btn-primary mt-1 w-full"
             >
               {submitting ? '正在创建账号…' : '完成注册'}

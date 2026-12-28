@@ -130,6 +130,17 @@ public-registration switch, written through `PUT /api/admin/config/registrationE
   deploy backend and frontend together. Before rolling back to an older image that still serves
   single-step `POST /api/auth/register`, operators **must** disable public registration first
   (`registrationEnabled = 0`) and only reopen registration after confirming the compatible release.
+- **Registration mail worker metrics, alerts & remediation**: `registrationMailMetrics.ts` exposes
+  DB-backed scrape-time gauges (`monexus_registration_mail_backlog`,
+  `monexus_registration_mail_oldest_due_age_seconds`, `monexus_registration_mail_worker_expected`,
+  15s cached so `PROCESS_ROLE=api` replicas report queue health even if workers stop) alongside
+  worker-side `monexus_registration_mail_worker_heartbeat_timestamp_seconds`,
+  `monexus_registration_mail_worker_inflight`, and `monexus_registration_mail_jobs_total{outcome}`.
+  Alert rules (`MoNexusRegistrationMailBacklog`, `MoNexusRegistrationMailFailures`,
+  `MoNexusRegistrationMailWorkerAbsent`) and manual remediation steps live in
+  `docs/operations/background-alerts.rules.yml` and `docs/operations/background-alerts.md`.
+  Never edit or replay `PendingRegistration` rows manually; pause `registrationEnabled = 0` during
+  prolonged SMTP outages and let `authSessionRetention` purge expired rows 24h after expiry.
 - Enforcement lives in the service, not the route, so CLI and in-process callers share the same
   boundary. Closing registration by deleting the route is forbidden: reopening would need a
   redeploy and would leave no operational audit trail.

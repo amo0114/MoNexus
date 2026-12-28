@@ -14,7 +14,15 @@ import {
   processRegistrationMailJob,
   REGISTRATION_MAIL_LEASE_MS,
   REGISTRATION_MAIL_MAX_ATTEMPTS,
+  startRegistrationMailWorker,
+  stopRegistrationMailWorker,
 } from '../modules/auth/registrationMailWorker.js'
+import {
+  refreshRegistrationMailMetrics,
+  registrationMailBacklog,
+  registrationMailOldestDueAgeSeconds,
+  registrationMailWorkerExpected,
+} from '../modules/auth/registrationMailMetrics.js'
 import { evaluateRegistrationMailReady } from '../modules/auth/registrationLock.js'
 import { completeRegistration } from '../modules/auth/service.js'
 import {
@@ -54,6 +62,7 @@ describe('two-phase email-proof registration, async mail worker, and concurrency
   })
 
   afterEach(async () => {
+    await stopRegistrationMailWorker()
     vi.restoreAllMocks()
     __setMailerForTesting(null)
     __resetRedisForTests()
@@ -204,39 +213,311 @@ describe('two-phase email-proof registration, async mail worker, and concurrency
     expect(failedRow.leaseToken).toBeNull()
   })
 
-  it('prevents an older delayed delivery from invalidating a newer active link (monotonic newest-wins)', async () => {
-    const mailer = new CaptureMailer()
-    __setMailerForTesting(mailer)
+  it('prevents an older in-flight SMTP delivery from invalidating a newer active link inside the post-SMTP transaction (P1-03)', async () => {
+    let job1SentEntered!: () => void
+    const job1InSmtp = new Promise<void>(resolve => { job1SentEntered = resolve })
+    let releaseJob1Smtp!: () => void
+    const job1Gate = new Promise<void>(resolve => { releaseJob1Smtp = resolve })
 
-    await api.post('/api/auth/register/start').send({ email: 'out-of-order@test.local' }).expect(202)
-    await api.post('/api/auth/register/start').send({ email: 'out-of-order@test.local' }).expect(202)
+    const captured: MailMessage[] = []
+    let sendCount = 0
+    const controlledMailer: Mailer = {
+      async send(msg: MailMessage) {
+        sendCount += 1
+        const seq = sendCount
+        captured.push(msg)
+        if (seq === 1) {
+          // Pause Job #1 AFTER newerBeforeSend while SMTP is genuinely in flight.
+          job1SentEntered()
+          await job1Gate
+        }
+      },
+    }
+    __setMailerForTesting(controlledMailer)
 
-    // Claim both jobs in order; finish job #2 BEFORE job #1.
+    await api.post('/api/auth/register/start').send({ email: 'inflight-order@test.local' }).expect(202)
+    await api.post('/api/auth/register/start').send({ email: 'inflight-order@test.local' }).expect(202)
+
     const job1 = await claimNextRegistrationMailJob()
     const job2 = await claimNextRegistrationMailJob()
     expect(job1).not.toBeNull()
     expect(job2).not.toBeNull()
     expect(job2!.id).toBeGreaterThan(job1!.id)
 
-    await processRegistrationMailJob(job2!)
-    const newestMail = mailer.sent[mailer.sent.length - 1]!
-    const newestToken = extractRegistrationTokenFromMail(newestMail)
+    // Start Job #1 so it passes newerBeforeSend and pauses mid-SMTP.
+    const job1Promise = processRegistrationMailJob(job1!)
+    await job1InSmtp
 
-    // Now delayed job #1 finishes after job #2 is already active.
-    await processRegistrationMailJob(job1!)
+    // While Job #1 is still in SMTP, Job #2 sends and commits activation.
+    await processRegistrationMailJob(job2!)
+    const token1 = extractRegistrationTokenFromMail(captured[0]!)
+    const token2 = extractRegistrationTokenFromMail(captured[1]!)
+
+    // Now release Job #1's SMTP -> post-SMTP tx must hit `newerAfter` under lockRegistrationEmail.
+    releaseJob1Smtp()
+    await job1Promise
 
     const row1 = await prisma.pendingRegistration.findUniqueOrThrow({ where: { id: job1!.id } })
     const row2 = await prisma.pendingRegistration.findUniqueOrThrow({ where: { id: job2!.id } })
     expect(row1.deliveryStatus).toBe('suppressed')
+    expect(row1.lastDeliveryError).toBe('SUPERSEDED')
     expect(row1.active).toBe(false)
     expect(row2.deliveryStatus).toBe('delivered')
     expect(row2.active).toBe(true)
 
-    // The newer link still completes registration cleanly.
-    await api
-      .post('/api/auth/register/complete')
-      .send({ token: newestToken, password: 'New#Order-2026' })
-      .expect(201)
+    await api.post('/api/auth/register/complete').send({ token: token1, password: 'Old#Token-2026!' }).expect(400)
+    await api.post('/api/auth/register/complete').send({ token: token2, password: 'New#Order-2026!' }).expect(201)
+    expect(await prisma.user.count({ where: { email: 'inflight-order@test.local' } })).toBe(1)
+  })
+
+  it('serializes resend activation against completing the older active link via lockRegistrationEmail (P1-03)', async () => {
+    const email = 'resend-vs-complete@test.local'
+    const first = await issueRegistrationTokenViaApi({ email })
+
+    let resendEnteredSmtp!: () => void
+    const resendInSmtp = new Promise<void>(resolve => { resendEnteredSmtp = resolve })
+    let releaseResendSmtp!: () => void
+    const resendGate = new Promise<void>(resolve => { releaseResendSmtp = resolve })
+    let resendMail: MailMessage | null = null
+
+    __setMailerForTesting({
+      async send(msg: MailMessage) {
+        resendMail = msg
+        resendEnteredSmtp()
+        await resendGate
+      },
+    })
+
+    await api.post('/api/auth/register/start').send({ email }).expect(202)
+    const resendJob = await claimNextRegistrationMailJob()
+    expect(resendJob).not.toBeNull()
+
+    // Start resend worker until paused mid-SMTP, then race its activation commit against completeRegistration(first.token).
+    const resendPromise = processRegistrationMailJob(resendJob!)
+    await resendInSmtp
+
+    let releaseRace!: () => void
+    const raceBarrier = new Promise<void>(resolve => { releaseRace = resolve })
+    const completeAttempt = (async () => {
+      await raceBarrier
+      return completeRegistration({ token: first.token, password: 'Race#Complete-2026!' })
+    })()
+    const resendCommit = (async () => {
+      await raceBarrier
+      releaseResendSmtp()
+      await resendPromise
+    })()
+    releaseRace()
+
+    const [completeSettled] = await Promise.allSettled([completeAttempt, resendCommit])
+    const resendRow = await prisma.pendingRegistration.findUniqueOrThrow({ where: { id: resendJob!.id } })
+    const resendToken = extractRegistrationTokenFromMail(resendMail!)
+
+    if (completeSettled.status === 'fulfilled') {
+      // Old token won first -> user created, resend suppressed as EMAIL_REGISTERED_CONCURRENTLY, resendToken rejected.
+      expect(await prisma.user.count({ where: { email } })).toBe(1)
+      expect(resendRow.deliveryStatus).toBe('suppressed')
+      expect(resendRow.lastDeliveryError).toBe('EMAIL_REGISTERED_CONCURRENTLY')
+      expect(resendRow.active).toBe(false)
+      await api.post('/api/auth/register/complete').send({ token: resendToken, password: 'Second#Fail-2026!' }).expect(400)
+    } else {
+      // Resend activated first -> old token rejected, 0 users yet, resendToken succeeds cleanly for exactly 1 user.
+      expect(await prisma.user.count({ where: { email } })).toBe(0)
+      expect(resendRow.deliveryStatus).toBe('delivered')
+      expect(resendRow.active).toBe(true)
+      await api.post('/api/auth/register/complete').send({ token: resendToken, password: 'Second#Win-2026!' }).expect(201)
+      expect(await prisma.user.count({ where: { email } })).toBe(1)
+    }
+  })
+
+  it('prevents a stale worker whose non-final lease expired from overwriting a reclaimed delivery (P1-03)', async () => {
+    let worker1Entered!: () => void
+    const worker1InSmtp = new Promise<void>(resolve => { worker1Entered = resolve })
+    let releaseWorker1!: () => void
+    const worker1Gate = new Promise<void>(resolve => { releaseWorker1 = resolve })
+
+    const captured: MailMessage[] = []
+    let calls = 0
+    __setMailerForTesting({
+      async send(msg: MailMessage) {
+        calls += 1
+        captured.push(msg)
+        if (calls === 1) {
+          worker1Entered()
+          await worker1Gate
+        }
+      },
+    })
+
+    const email = 'lease-reclaim@test.local'
+    await api.post('/api/auth/register/start').send({ email }).expect(202)
+    const firstClaim = await claimNextRegistrationMailJob()
+    expect(firstClaim).not.toBeNull()
+    expect(firstClaim!.deliveryAttempts).toBe(1)
+
+    // Worker 1 stalls inside SMTP.
+    const worker1Promise = processRegistrationMailJob(firstClaim!)
+    await worker1InSmtp
+
+    // Lease expires on non-final attempt 1 -> Worker 2 reclaims on attempt 2 and finishes cleanly.
+    await prisma.pendingRegistration.update({
+      where: { id: firstClaim!.id },
+      data: { leaseUntil: new Date(Date.now() - 1_000) },
+    })
+    const secondClaim = await claimNextRegistrationMailJob()
+    expect(secondClaim).not.toBeNull()
+    expect(secondClaim!.id).toBe(firstClaim!.id)
+    expect(secondClaim!.deliveryAttempts).toBe(2)
+    expect(secondClaim!.leaseToken).not.toBe(firstClaim!.leaseToken)
+
+    await processRegistrationMailJob(secondClaim!)
+    const rowAfterWorker2 = await prisma.pendingRegistration.findUniqueOrThrow({ where: { id: firstClaim!.id } })
+    expect(rowAfterWorker2.deliveryStatus).toBe('delivered')
+    expect(rowAfterWorker2.active).toBe(true)
+    const token2Hash = rowAfterWorker2.tokenHash
+
+    // Now stale Worker 1 wakes up and tries to commit its own tokenHash under expired leaseToken1.
+    releaseWorker1()
+    await worker1Promise
+
+    const rowAfterStale = await prisma.pendingRegistration.findUniqueOrThrow({ where: { id: firstClaim!.id } })
+    expect(rowAfterStale.deliveryStatus).toBe('delivered')
+    expect(rowAfterStale.active).toBe(true)
+    expect(rowAfterStale.tokenHash).toBe(token2Hash)
+
+    const token1 = extractRegistrationTokenFromMail(captured[0]!)
+    const token2 = extractRegistrationTokenFromMail(captured[1]!)
+    await api.post('/api/auth/register/complete').send({ token: token1, password: 'Stale#Pass-2026!' }).expect(400)
+    await api.post('/api/auth/register/complete').send({ token: token2, password: 'Fresh#Pass-2026!' }).expect(201)
+  })
+
+  it('suppresses activation when registration is disabled or candidate expires mid-SMTP (P1-03)', async () => {
+    // Subcase A: registrationEnabled flipped to 0 while SMTP is in flight.
+    {
+      let entered!: () => void
+      const inSmtp = new Promise<void>(resolve => { entered = resolve })
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let mail: MailMessage | null = null
+      __setMailerForTesting({
+        async send(msg: MailMessage) {
+          mail = msg
+          entered()
+          await gate
+        },
+      })
+
+      await api.post('/api/auth/register/start').send({ email: 'mid-smtp-disabled@test.local' }).expect(202)
+      const job = await claimNextRegistrationMailJob()
+      const promise = processRegistrationMailJob(job!)
+      await inSmtp
+
+      await prisma.systemConfig.upsert({
+        where: { key: 'registrationEnabled' },
+        update: { value: 0 },
+        create: { key: 'registrationEnabled', value: 0 },
+      })
+      release()
+      await promise
+
+      const row = await prisma.pendingRegistration.findUniqueOrThrow({ where: { id: job!.id } })
+      expect(row.deliveryStatus).toBe('suppressed')
+      expect(row.lastDeliveryError).toBe('REGISTRATION_DISABLED')
+      expect(row.active).toBe(false)
+      expect(extractRegistrationTokenFromMail(mail!)).toBeTruthy()
+
+      await prisma.systemConfig.upsert({
+        where: { key: 'registrationEnabled' },
+        update: { value: 1 },
+        create: { key: 'registrationEnabled', value: 1 },
+      })
+    }
+
+    // Subcase B: candidate expires while SMTP is in flight.
+    {
+      let entered!: () => void
+      const inSmtp = new Promise<void>(resolve => { entered = resolve })
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let mail: MailMessage | null = null
+      __setMailerForTesting({
+        async send(msg: MailMessage) {
+          mail = msg
+          entered()
+          await gate
+        },
+      })
+
+      await api.post('/api/auth/register/start').send({ email: 'mid-smtp-expired@test.local' }).expect(202)
+      const job = await claimNextRegistrationMailJob()
+      const promise = processRegistrationMailJob(job!)
+      await inSmtp
+
+      await prisma.pendingRegistration.update({
+        where: { id: job!.id },
+        data: { expiresAt: new Date(Date.now() - 1_000) },
+      })
+      release()
+      await promise
+
+      const row = await prisma.pendingRegistration.findUniqueOrThrow({ where: { id: job!.id } })
+      expect(row.deliveryStatus).toBe('suppressed')
+      expect(row.lastDeliveryError).toBe('EXPIRED')
+      expect(row.active).toBe(false)
+      await api
+        .post('/api/auth/register/complete')
+        .send({ token: extractRegistrationTokenFromMail(mail!), password: 'Expired#Pass-2026!' })
+        .expect(400)
+    }
+  })
+
+  it('starts real worker loop, drains in-flight SMTP cleanly on stop(), and refreshes DB-backed scrape metrics (P1-03, P2-04)', async () => {
+    let entered!: () => void
+    const inSmtp = new Promise<void>(resolve => { entered = resolve })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+
+    __setMailerForTesting({
+      async send(_msg: MailMessage) {
+        entered()
+        await gate
+      },
+    })
+
+    const email = 'graceful-shutdown@test.local'
+    await api.post('/api/auth/register/start').send({ email }).expect(202)
+
+    // Before worker starts, DB-backed scrape collector reports backlog=1 directly from PostgreSQL.
+    await prisma.pendingRegistration.updateMany({
+      where: { email },
+      data: { nextAttemptAt: new Date(Date.now() - 150_000) },
+    })
+    await refreshRegistrationMailMetrics(true)
+    expect((await registrationMailBacklog.get()).values[0]?.value).toBe(1)
+    expect((await registrationMailOldestDueAgeSeconds.get()).values[0]?.value).toBeGreaterThanOrEqual(140)
+    expect((await registrationMailWorkerExpected.get()).values[0]?.value).toBe(1)
+
+    // Start the real background worker; wait until it claims the row and enters SMTP.
+    startRegistrationMailWorker()
+    await inSmtp
+
+    // Request graceful shutdown while SMTP is in flight; stop() must wait for completion.
+    let stopResolved = false
+    const stopPromise = stopRegistrationMailWorker().then(() => { stopResolved = true })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(stopResolved).toBe(false)
+
+    release()
+    await stopPromise
+    expect(stopResolved).toBe(true)
+
+    const row = await prisma.pendingRegistration.findFirstOrThrow({ where: { email } })
+    expect(row.deliveryStatus).toBe('delivered')
+    expect(row.active).toBe(true)
+
+    await refreshRegistrationMailMetrics(true)
+    expect((await registrationMailBacklog.get()).values[0]?.value).toBe(0)
+    expect((await registrationMailOldestDueAgeSeconds.get()).values[0]?.value).toBe(0)
   })
 
   it('allows only one winner under concurrent double completeRegistration on the same token', async () => {

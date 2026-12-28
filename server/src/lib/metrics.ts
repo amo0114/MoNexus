@@ -616,9 +616,3 @@ export const registrationMailWorkerInflight = new client.Gauge({
   help: 'Current in-flight registration mail jobs in this process',
   registers: [registry],
 })
-
-export const registrationMailBacklog = new client.Gauge({
-  name: 'monexus_registration_mail_backlog',
-  help: 'Current count of due pending/reclaimable registration mail jobs',
-  registers: [registry],
-})

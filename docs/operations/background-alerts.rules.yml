@@ -162,6 +162,30 @@ groups:
           routing: governance-p1
         annotations:
           summary: "Leased cron {{ $labels.job }} has not succeeded for three intervals; inspect its logs and lease row."
+      - alert: MoNexusRegistrationMailBacklog
+        expr: max(monexus_registration_mail_backlog) >= 20 or max(monexus_registration_mail_oldest_due_age_seconds) > 120
+        for: 5m
+        labels:
+          severity: P1
+          routing: governance-p1
+        annotations:
+          summary: "Registration confirmation mail queue is backed up or due jobs are older than 2 minutes; inspect worker replicas and SMTP health."
+      - alert: MoNexusRegistrationMailFailures
+        expr: sum(increase(monexus_registration_mail_jobs_total{outcome="failed"}[15m])) >= 5
+        for: 5m
+        labels:
+          severity: P1
+          routing: governance-p1
+        annotations:
+          summary: "Registration mail jobs are reaching terminal failure; inspect redacted failure categories and SMTP credentials."
+      - alert: MoNexusRegistrationMailWorkerAbsent
+        expr: (max(monexus_registration_mail_worker_expected) == 1) and (absent(monexus_registration_mail_worker_heartbeat_timestamp_seconds) or (time() - max(monexus_registration_mail_worker_heartbeat_timestamp_seconds)) > 120)
+        for: 3m
+        labels:
+          severity: P1
+          routing: governance-p1
+        annotations:
+          summary: "Public registration is enabled but no registration mail worker heartbeat has been observed for 2 minutes; restore worker replicas or pause registration."
   - name: monexus-browsing-history
     rules:
       - alert: MoNexusHistoryEnqueueDegraded

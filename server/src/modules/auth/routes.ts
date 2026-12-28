@@ -7,6 +7,7 @@ import { authenticate, requireActiveUser } from '../../middlewares/auth.js'
 import { config } from '../../config/index.js'
 import { clientIpRateLimitKey } from '../../lib/clientIp.js'
 import { refreshTokenCookieName } from '../../lib/cookies.js'
+import './registrationMailMetrics.js'
 import {
   registerStartSchema,
   registerInspectSchema,

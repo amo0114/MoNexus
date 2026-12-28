@@ -649,6 +649,7 @@ export default function LoginPage() {
     const expectedAuthEpoch = pendingAuthEpochRef.current
     if (expectedAuthEpoch === null) return
 
+    setFormError(null)
     try {
       await finalizePendingAuthSession(
         pendingRecovery.accessToken,
@@ -666,7 +667,7 @@ export default function LoginPage() {
       )
     } catch (error) {
       if (useAuthStore.getState().authEpoch === expectedAuthEpoch) {
-        setFormError(getApiErrorMessage(error, '登录状态已变化，请重新开始登录'))
+        setFormError((prev) => prev ?? getApiErrorMessage(error, '登录状态已变化，请重新开始登录'))
       }
     }
   }
@@ -677,6 +678,7 @@ export default function LoginPage() {
         <RecoveryCodeConfirmation
           recoveryCodes={pendingRecovery.recoveryCodes}
           loading={finalizing}
+          error={formError}
           onConfirm={handleRecoveryConfirmation}
         />
       </AuthShell>

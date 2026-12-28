@@ -102,5 +102,29 @@ export const BACKGROUND_ALERTS = [
   "routing": "governance-p1",
   "severity": "P1",
   "summary": "Wallet integrity scans have not completed for two scheduled rounds; inspect leases and checkpoints."
+},
+{
+  "name": "MoNexusRegistrationMailBacklog",
+  "expr": "max(monexus_registration_mail_backlog) >= 20 or max(monexus_registration_mail_oldest_due_age_seconds) > 120",
+  "for_": "5m",
+  "routing": "governance-p1",
+  "severity": "P1",
+  "summary": "Registration confirmation mail queue is backed up or due jobs are older than 2 minutes; inspect worker replicas and SMTP health."
+},
+{
+  "name": "MoNexusRegistrationMailFailures",
+  "expr": "sum(increase(monexus_registration_mail_jobs_total{outcome=\"failed\"}[15m])) >= 5",
+  "for_": "5m",
+  "routing": "governance-p1",
+  "severity": "P1",
+  "summary": "Registration mail jobs are reaching terminal failure; inspect redacted failure categories and SMTP credentials."
+},
+{
+  "name": "MoNexusRegistrationMailWorkerAbsent",
+  "expr": "(max(monexus_registration_mail_worker_expected) == 1) and (absent(monexus_registration_mail_worker_heartbeat_timestamp_seconds) or (time() - max(monexus_registration_mail_worker_heartbeat_timestamp_seconds)) > 120)",
+  "for_": "3m",
+  "routing": "governance-p1",
+  "severity": "P1",
+  "summary": "Public registration is enabled but no registration mail worker heartbeat has been observed for 2 minutes; restore worker replicas or pause registration."
 }
 ] as const

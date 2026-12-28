@@ -242,17 +242,31 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
     '/restore-setup',
   ] as const
 
-  test('passes axe-core WCAG 2.1 AA + best-practice across all auth routes and all 4 themes with crisp dark primary CTA', async ({ page }) => {
+  test('passes axe-core WCAG 2.1 AA + best-practice across all auth routes (including /register/complete) and all 4 themes with crisp dark primary CTA and preserved password padding (#12, #16, P2-05, P3-01)', async ({ page, request }) => {
+    await clearCapturedEmails(request)
+    const auditEmail = `e2e-4theme-complete-${Date.now()}@test.local`
+    const startedAt = Date.now() - 1_000
+    const start = await request.post(`${API_BASE}/api/auth/register/start`, { data: { email: auditEmail } })
+    expect(start.status()).toBe(202)
+    const mail = await waitForCapturedEmail(request, auditEmail, { sinceMs: startedAt })
+    const { relativePath: registerCompletePath } = extractRegisterCompletePathAndToken(mail)
+
+    const allRoutes = [...AUTH_ROUTES, registerCompletePath] as const
+
     for (const theme of THEMES) {
       await page.addInitScript((selectedTheme) => {
         localStorage.setItem('theme', selectedTheme)
       }, theme)
 
-      for (const route of AUTH_ROUTES) {
+      for (const route of allRoutes) {
         await page.goto(route)
         await page.addStyleTag({ content: NO_MOTION })
         await expect(page.getByRole('main')).toHaveCount(1)
         await expect(page.locator('h1')).toHaveCount(1)
+
+        if (route === registerCompletePath) {
+          await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
+        }
 
         const violations = await runAxeAudit(page)
         expect(
@@ -264,21 +278,48 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
       if (theme === 'dark') {
         await page.goto('/login')
         await page.addStyleTag({ content: NO_MOTION })
+        await expect(page.locator('html')).toHaveClass(/\bdark\b/)
         const ctaStyle = await page.getByRole('button', { name: '登录' }).evaluate((el) => {
           const cs = getComputedStyle(el)
           return { bg: cs.backgroundColor, color: cs.color }
         })
         expect(ctaStyle.bg).toBe('rgb(79, 70, 229)')
         expect(ctaStyle.color).toBe('rgb(255, 255, 255)')
+
+        // P3-01: PasswordInput keeps its 48px (pr-12) right padding for the toggle button.
+        const pwPaddingRight = await page.getByLabel('密码', { exact: true }).evaluate((el) =>
+          parseFloat(getComputedStyle(el).paddingRight),
+        )
+        expect(pwPaddingRight, 'PasswordInput right padding reserved for eye toggle').toBeGreaterThanOrEqual(48)
+
+        // Verify dark CTA styling on /register/complete as well.
+        await page.goto(registerCompletePath)
+        await page.addStyleTag({ content: NO_MOTION })
+        await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
+        const completeCtaStyle = await page.getByRole('button', { name: '完成注册' }).evaluate((el) => {
+          const cs = getComputedStyle(el)
+          return { bg: cs.backgroundColor, color: cs.color }
+        })
+        expect(completeCtaStyle.bg).toBe('rgb(79, 70, 229)')
+        expect(completeCtaStyle.color).toBe('rgb(255, 255, 255)')
       }
     }
   })
 
-  test('enforces zero horizontal overflow, compact mobile brand header (<72px), above-fold CTA, and >=16px/44px touch inputs at 768px (#5, #15)', async ({ browser }) => {
+  test('enforces zero horizontal overflow, compact mobile brand header (<72px), above-fold CTA, and >=16px/44px touch inputs across portrait, tablet, and phone landscape (#5, #15, P2-05)', async ({ browser, request }) => {
+    await clearCapturedEmails(request)
+    const vpEmail = `e2e-vp-complete-${Date.now()}@test.local`
+    const startedAt = Date.now() - 1_000
+    const start = await request.post(`${API_BASE}/api/auth/register/start`, { data: { email: vpEmail } })
+    expect(start.status()).toBe(202)
+    const mail = await waitForCapturedEmail(request, vpEmail, { sinceMs: startedAt })
+    const { relativePath: registerCompletePath } = extractRegisterCompletePathAndToken(mail)
+
     const viewports = [
       { width: 320, height: 568, isMobile: true, hasTouch: true },
       { width: 375, height: 667, isMobile: true, hasTouch: true },
       { width: 390, height: 844, isMobile: true, hasTouch: true },
+      { width: 844, height: 390, isMobile: true, hasTouch: true }, // Phone landscape (#5, P2-05)
       { width: 768, height: 1024, isMobile: true, hasTouch: true },
       { width: 1280, height: 900, isMobile: false, hasTouch: false },
     ] as const
@@ -291,10 +332,14 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
       })
       const page = await ctx.newPage()
       try {
-        for (const route of ['/login', '/register', '/forgot-password', '/reset-password#token=vp-sample']) {
+        const routes = ['/login', '/register', registerCompletePath, '/forgot-password', '/reset-password#token=vp-sample']
+        for (const route of routes) {
           await page.goto(route)
           await page.addStyleTag({ content: NO_MOTION })
           await expect(page.getByRole('main')).toHaveCount(1)
+          if (route === registerCompletePath) {
+            await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
+          }
 
           const overflow = await page.evaluate(
             () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -303,17 +348,29 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
         }
 
         if (vp.width === 390 && vp.height === 844) {
+          // Phase 1 login & register CTAs above fold + compact brand header <72px.
           await page.goto('/login')
           await page.addStyleTag({ content: NO_MOTION })
           const brandHeader = page.getByTestId('auth-brand-header')
           const brandBox = await brandHeader.boundingBox()
           expect(brandBox!.height, 'mobile brand header height').toBeLessThan(72)
 
-          const ctaBox = await page.getByRole('button', { name: '登录' }).boundingBox()
-          expect(ctaBox!.y + ctaBox!.height, 'mobile login primary CTA above fold').toBeLessThanOrEqual(844)
+          const loginCtaBox = await page.getByRole('button', { name: '登录' }).boundingBox()
+          expect(loginCtaBox!.y + loginCtaBox!.height, 'mobile login primary CTA above fold').toBeLessThanOrEqual(844)
+
+          await page.goto('/register')
+          await page.addStyleTag({ content: NO_MOTION })
+          const regCtaBox = await page.getByRole('button', { name: '发送注册确认邮件' }).boundingBox()
+          expect(regCtaBox!.y + regCtaBox!.height, 'mobile phase-1 register CTA above fold').toBeLessThanOrEqual(844)
+
+          await page.goto(registerCompletePath)
+          await page.addStyleTag({ content: NO_MOTION })
+          await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
+          const completeCtaBox = await page.getByRole('button', { name: '完成注册' }).boundingBox()
+          expect(completeCtaBox!.y + completeCtaBox!.height, 'mobile phase-2 register CTA above fold').toBeLessThanOrEqual(844)
         }
 
-        if (vp.width === 768 && vp.hasTouch) {
+        if ((vp.width === 768 || vp.width === 844) && vp.hasTouch) {
           await page.goto('/login')
           await page.addStyleTag({ content: NO_MOTION })
           const inputMetrics = await page.getByLabel('邮箱地址').evaluate((el) => {
@@ -321,8 +378,8 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
             const rect = el.getBoundingClientRect()
             return { fontSize: parseFloat(cs.fontSize), height: rect.height }
           })
-          expect(inputMetrics.fontSize, '768px touch input font-size').toBeGreaterThanOrEqual(16)
-          expect(inputMetrics.height, '768px touch input height').toBeGreaterThanOrEqual(44)
+          expect(inputMetrics.fontSize, `${vp.width}px touch input font-size`).toBeGreaterThanOrEqual(16)
+          expect(inputMetrics.height, `${vp.width}px touch input height`).toBeGreaterThanOrEqual(44)
         }
       } finally {
         await ctx.close()
@@ -330,18 +387,22 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
     }
   })
 
-  test('verifies dark/mobile layout & axe on real /register/complete page', async ({ page, request }) => {
+  test('verifies explicit dark theme on mobile /register/complete with axe-core zero violations (P2-05)', async ({ page, request }) => {
     await clearCapturedEmails(request)
-    const email = `e2e-complete-audit-${Date.now()}@test.local`
+    const email = `e2e-complete-dark-mobile-${Date.now()}@test.local`
     const startedAt = Date.now() - 1_000
     const start = await request.post(`${API_BASE}/api/auth/register/start`, { data: { email } })
     expect(start.status()).toBe(202)
     const mail = await waitForCapturedEmail(request, email, { sinceMs: startedAt })
     const { relativePath } = extractRegisterCompletePathAndToken(mail)
 
+    await page.addInitScript(() => {
+      localStorage.setItem('theme', 'dark')
+    })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(relativePath)
     await page.addStyleTag({ content: NO_MOTION })
+    await expect(page.locator('html')).toHaveClass(/\bdark\b/)
     await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible()
 
     const overflow = await page.evaluate(
@@ -349,7 +410,14 @@ test.describe('4-theme, multi-viewport, touch sizing & axe-core audit (#5, #7, #
     )
     expect(overflow).toBeLessThanOrEqual(1)
 
+    const ctaStyle = await page.getByRole('button', { name: '完成注册' }).evaluate((el) => {
+      const cs = getComputedStyle(el)
+      return { bg: cs.backgroundColor, color: cs.color }
+    })
+    expect(ctaStyle.bg).toBe('rgb(79, 70, 229)')
+    expect(ctaStyle.color).toBe('rgb(255, 255, 255)')
+
     const violations = await runAxeAudit(page)
-    expect(violations, `axe violations on /register/complete: ${JSON.stringify(violations)}`).toEqual([])
+    expect(violations, `axe violations on dark mobile /register/complete: ${JSON.stringify(violations)}`).toEqual([])
   })
 })

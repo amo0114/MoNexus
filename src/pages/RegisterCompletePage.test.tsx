@@ -4,6 +4,8 @@ import { axe } from 'vitest-axe'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import { AuthSessionChangedError } from '../auth/sessionContext'
+import { subscribeToAuthSessionChanges } from '../auth/sessionStorageSync'
 import { useAuthStore } from '../stores/authStore'
 
 const mocks = vi.hoisted(() => ({
@@ -92,6 +94,7 @@ describe('RegisterCompletePage', () => {
     )
 
     expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    expect(mocks.inspectRegistration).toHaveBeenCalledTimes(1)
     expect(window.location.hash).toBe('')
     expect(screen.getByRole('main')).toBeInTheDocument()
     expect(screen.getByText(/ne\*\*\*@test\.local/)).toBeInTheDocument()
@@ -296,5 +299,127 @@ describe('RegisterCompletePage', () => {
     expect(await screen.findByTestId('register-complete-invalid')).toBeInTheDocument()
     expect(mocks.inspectRegistration).not.toHaveBeenCalled()
     expect(window.location.search).toBe('')
+  })
+
+  it('preserves token and offers in-place retry when preflight hits a transient 503 error (P2-01)', async () => {
+    mocks.inspectRegistration.mockResolvedValue({
+      maskedEmail: 're***@test.local',
+      hasInviteCode: false,
+      expiresAt: new Date(Date.now() + 25 * 60_000).toISOString(),
+    })
+    mocks.getRegistrationStatus
+      .mockRejectedValueOnce({ response: { status: 503, data: { error: { message: '服务暂不可用' } } } })
+      .mockResolvedValueOnce({
+        registrationEnabled: true,
+        registrationAvailable: true,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: null,
+      })
+
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('register-complete-service-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('register-complete-invalid')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('register-complete-retry'))
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    expect(screen.getByText(/re\*\*\*@test\.local/)).toBeInTheDocument()
+  })
+
+  it('keeps cross-tab switch confirmation active when another tab logs in or switches identity via StorageEvent (P1-01)', async () => {
+    const unsubscribe = subscribeToAuthSessionChanges()
+    try {
+      // 1. Start logged in as User A and confirm switch.
+      const tokenA = createJwt(201, 'sid-tab-a')
+      const epochA = useAuthStore.getState().beginIdentityTransition()
+      useAuthStore.getState().login(
+        { id: 201, email: 'tab-a@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+        tokenA,
+        epochA,
+        beginPendingAuthSessionCommit(tokenA),
+      )
+
+      render(
+        <MemoryRouter initialEntries={['/register/complete']}>
+          <RegisterCompletePage />
+        </MemoryRouter>,
+      )
+
+      expect(await screen.findByTestId('register-existing-session-warning')).toBeInTheDocument()
+      const checkbox = screen.getByTestId('register-confirm-switch') as HTMLInputElement
+      fireEvent.click(checkbox)
+      expect(checkbox.checked).toBe(true)
+
+      // 2. Another tab logs in as User B, writes monexus-auth, and fires StorageEvent.
+      // sessionStorageSync invalidates this tab's local Zustand store to null,
+      // yet RegisterCompletePage MUST retain the warning banner for User B and clear confirmation.
+      const tokenB = createJwt(202, 'sid-tab-b')
+      const nextPersisted = JSON.stringify({
+        state: {
+          user: { id: 202, email: 'tab-b@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+          accessToken: tokenB,
+          isLoggedIn: true,
+        },
+        version: 0,
+      })
+      const prevPersisted = localStorage.getItem('monexus-auth')
+      localStorage.setItem('monexus-auth', nextPersisted)
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', {
+          key: 'monexus-auth',
+          oldValue: prevPersisted,
+          newValue: nextPersisted,
+        }))
+      })
+
+      // Local Zustand store was invalidated to null by sessionStorageSync...
+      expect(useAuthStore.getState().isLoggedIn).toBe(false)
+      // ...yet the warning banner stays visible for external User B and checkbox is reset!
+      expect(await screen.findByTestId('register-existing-session-warning')).toHaveTextContent('ta***@test.local')
+      expect((screen.getByTestId('register-confirm-switch') as HTMLInputElement).checked).toBe(false)
+
+      // 3. Even if another tab logs in right before assertBeforeSubmit inside the lock, submit aborts.
+      fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+      fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+      fireEvent.click(screen.getByTestId('register-confirm-switch'))
+
+      mocks.completeRegistration.mockImplementationOnce(async (_payload, _epoch, _onAuth, options?: { assertBeforeSubmit?: () => void }) => {
+        const tokenC = createJwt(203, 'sid-tab-c')
+        localStorage.setItem('monexus-auth', JSON.stringify({
+          state: {
+            user: { id: 203, email: 'tab-c@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+            accessToken: tokenC,
+            isLoggedIn: true,
+          },
+          version: 0,
+        }))
+        options?.assertBeforeSubmit?.()
+        return { accessToken: 'should-never-reach' }
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+      expect(await screen.findByText('当前浏览器登录身份已变化，请重新确认后再提交')).toBeInTheDocument()
+      expect((screen.getByTestId('register-confirm-switch') as HTMLInputElement).checked).toBe(false)
+      expect(AuthSessionChangedError).toBeDefined()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('blocks submission when browser auth storage is corrupted/uncertain (P1-01)', async () => {
+    localStorage.setItem('monexus-auth', '{not-valid-json')
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('register-uncertain-session-warning')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '完成注册' })).toBeDisabled()
   })
 })

@@ -43,7 +43,7 @@ const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
   /^(\/+i\/+)([^/]+)(\/*)$/i,
 ]
 
-const SENSITIVE_BODY_URL_PATTERN = /(?:^|\/)api\/(?:auth|portable-restore|ban-appeal)(?:\/|\?|$)/i
+const SENSITIVE_BODY_URL_PATTERN = /(?:^|\/)(?:api\/)?(?:auth|portable-restore|ban-appeal)(?:\/|\?|$)/i
 
 function isSensitiveKey(key: string): boolean {
   return SENSITIVE_QUERY_KEYS.has(key.toLowerCase())
@@ -51,6 +51,23 @@ function isSensitiveKey(key: string): boolean {
 
 function isSensitiveObjectKey(key: string): boolean {
   return SENSITIVE_OBJECT_KEYS.has(key.toLowerCase())
+}
+
+function resolveEffectiveRequestUrl(record: Record<string, unknown>): string | null {
+  const rawUrl = typeof record.url === 'string' ? record.url.trim() : ''
+  const rawBase = typeof record.baseURL === 'string'
+    ? record.baseURL.trim()
+    : typeof record.baseUrl === 'string'
+      ? record.baseUrl.trim()
+      : ''
+  if (!rawUrl && !rawBase) return null
+  if (rawUrl && /^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl)) return rawUrl
+  if (rawBase) {
+    const trimmedBase = rawBase.replace(/\/+$/, '')
+    const normalizedPath = rawUrl ? (rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`) : ''
+    return `${trimmedBase}${normalizedPath}`
+  }
+  return rawUrl
 }
 
 function isSensitiveBodyUrl(url: unknown): boolean {
@@ -160,7 +177,8 @@ function scrubUnknown(value: unknown, seen = new WeakSet<object>()): unknown {
   }
 
   const record = value as Record<string, unknown>
-  const redactRequestBody = isSensitiveBodyUrl(record.url)
+  const effectiveUrl = resolveEffectiveRequestUrl(record)
+  const redactRequestBody = isSensitiveBodyUrl(effectiveUrl)
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(record)) {
     const lower = k.toLowerCase()

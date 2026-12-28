@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Copy, KeyRound, Loader2, ShieldCheck } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
@@ -25,6 +25,7 @@ function isTerminalChallengeError(error: unknown) {
 }
 
 export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onCompleted, onCancel }: Props) {
+  const inputRef = useRef<HTMLInputElement>(null)
   const [enrollment, setEnrollment] = useState<MfaEnrollmentStartResponse | null>(null)
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
@@ -79,13 +80,25 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
-    if (!code.trim() || submitting || challengeExpired) return
+    if (submitting || challengeExpired) return
+
+    const trimmed = code.trim()
+    if (!trimmed) {
+      setError('请输入 6 位 MFA 验证码')
+      inputRef.current?.focus()
+      return
+    }
+    if (!/^\d{6}$/.test(trimmed)) {
+      setError('请输入 6 位数字验证码')
+      inputRef.current?.focus()
+      return
+    }
 
     setSubmitting(true)
     setError('')
     try {
       await confirmMfaEnrollment(
-        { challengeId, code: code.trim() },
+        { challengeId, code: trimmed },
         expectedAuthEpoch,
         (result, commitProof) => {
           clearSecrets()
@@ -98,6 +111,8 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
       if (isTerminalChallengeError(requestError)) {
         clearSecrets()
         setChallengeExpired(true)
+      } else {
+        inputRef.current?.focus()
       }
     } finally {
       setSubmitting(false)
@@ -113,9 +128,9 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
     return (
       <section className="text-left" data-testid="mfa-enrollment">
         <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-[var(--color-danger)]">
-          <KeyRound className="h-6 w-6" />
+          <KeyRound className="h-6 w-6" aria-hidden="true" />
         </div>
-        <h2 className="font-heading text-center text-2xl font-semibold text-[var(--color-text)]">需要重新登录</h2>
+        <h1 className="font-heading text-center text-2xl font-semibold text-[var(--color-text)]">需要重新登录</h1>
         <p className="mt-3 text-center text-sm text-[var(--color-text-muted)]" role="alert">{error || 'MFA 绑定请求已失效，请重新输入账号和密码。'}</p>
         <button type="button" className="btn-primary mt-6 w-full" onClick={handleCancel}>
           返回登录
@@ -127,9 +142,9 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
   if (loading || !enrollment) {
     return (
       <section className="py-10 text-center" data-testid="mfa-enrollment" aria-busy="true">
-        <Loader2 className="mx-auto h-6 w-6 animate-spin text-[var(--color-primary)]" />
-        <p className="mt-3 text-sm text-[var(--color-text-muted)]">正在准备安全验证器…</p>
-        {error && <p className="mt-3 text-sm text-[var(--color-danger)]" role="alert">{error}</p>}
+        <Loader2 className="mx-auto h-6 w-6 animate-spin text-[var(--color-primary)]" aria-hidden="true" />
+        <h1 className="mt-3 font-heading text-lg font-semibold text-[var(--color-text)]">正在准备安全验证器…</h1>
+        {error && <div className="mt-3"><AuthFormAlert tone="error">{error}</AuthFormAlert></div>}
       </section>
     )
   }
@@ -137,9 +152,9 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
   return (
     <section className="text-left" data-testid="mfa-enrollment">
       <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] text-[var(--color-primary)]">
-        <ShieldCheck className="h-6 w-6" />
+        <ShieldCheck className="h-6 w-6" aria-hidden="true" />
       </div>
-      <h2 className="font-heading text-center text-2xl font-semibold text-[var(--color-text)]">绑定验证器</h2>
+      <h1 className="font-heading text-center text-2xl font-semibold text-[var(--color-text)]">绑定验证器</h1>
       <p className="mt-2 text-center text-sm leading-6 text-[var(--color-text-muted)]">
         使用验证器 App 扫描二维码，然后输入显示的 6 位验证码。
       </p>
@@ -166,7 +181,7 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
             className="icon-btn shrink-0"
             aria-label="复制手动密钥"
           >
-            <Copy className="h-4 w-4" />
+            <Copy className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
         {copied && <p className="mt-2 text-xs text-[var(--color-cta)]">已复制，请在安全位置完成绑定。</p>}
@@ -178,6 +193,7 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
           MFA 验证码
         </label>
         <input
+          ref={inputRef}
           id="mfa-enrollment-code"
           className="input text-center font-mono tracking-[0.35em]"
           value={code}
@@ -197,7 +213,7 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
         />
         <p id="mfa-enrollment-hint" className="text-xs text-[var(--color-text-muted)]">验证码每 30 秒更新一次。</p>
         <button type="submit" className="btn-primary w-full" disabled={submitting} data-testid="mfa-enrollment-confirm">
-          {submitting ? <><Loader2 className="mr-2 inline h-4 w-4 animate-spin" />正在验证…</> : '确认并启用 MFA'}
+          {submitting ? <><Loader2 className="mr-2 inline h-4 w-4 animate-spin" aria-hidden="true" />正在验证…</> : '确认并启用 MFA'}
         </button>
       </form>
 

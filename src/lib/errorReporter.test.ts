@@ -1,6 +1,8 @@
 import * as Sentry from '@sentry/react'
 import { createTransport } from '@sentry/core'
+import { AxiosError, type AxiosAdapter } from 'axios'
 import { afterEach, describe, expect, it } from 'vitest'
+import api from '../api/client'
 import {
   createSentryInitOptions,
   sanitizeSensitiveUrl,
@@ -76,6 +78,49 @@ describe('errorReporter credential scrubbing', () => {
     expect(serialized).not.toContain('boot-secret')
     expect(serialized).not.toContain('Admin#Password-12')
     expect((scrubbed as { request?: { data?: unknown } }).request?.data).toBe('[REDACTED]')
+  })
+
+  it('unconditionally redacts Axios relative-URL config.data for auth, portable-restore, and ban-appeal endpoints (P1-02)', async () => {
+    const endpoints = [
+      '/auth/register/complete',
+      '/portable-restore/bootstrap',
+      '/ban-appeal/submit',
+    ]
+
+    for (const url of endpoints) {
+      const canary = `arbitrary-unlisted-secret-${url.replace(/\W+/g, '')}`
+      const adapter: AxiosAdapter = async (config) => {
+        throw new AxiosError('Request failed', 'ERR_BAD_RESPONSE', config)
+      }
+      let caught: AxiosError | null = null
+      try {
+        await api.post(url, { unlistedField: canary }, { adapter, skipAuthRefresh: true })
+      } catch (err) {
+        caught = err as AxiosError
+      }
+      expect(caught).not.toBeNull()
+      expect(caught!.config?.baseURL).toBe('/api')
+      expect(caught!.config?.url).toBe(url)
+
+      const scrubbed = scrubSentryEvent({
+        extra: {
+          axiosConfig: {
+            baseURL: caught!.config?.baseURL,
+            url: caught!.config?.url,
+            data: caught!.config?.data,
+          },
+          relativeOnlyConfig: {
+            url: caught!.config?.url,
+            data: caught!.config?.data,
+          },
+        },
+      } as never)
+
+      const extra = (scrubbed as { extra?: Record<string, { data?: unknown }> }).extra
+      expect(extra?.axiosConfig?.data, `baseURL+url ${url}`).toBe('[REDACTED]')
+      expect(extra?.relativeOnlyConfig?.data, `relative url ${url}`).toBe('[REDACTED]')
+      expect(JSON.stringify(scrubbed)).not.toContain(canary)
+    }
   })
 
   it('scrubs percent-encoded reset-password route tokens in actual Sentry payloads', async () => {

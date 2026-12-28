@@ -1,80 +1,89 @@
 /* =========================================================
    Auth Shell & Unified Auth Form Primitives (#3, #4, #5, #12, #15, #16, #17)
-   Scoped strictly to `.auth-shell` so non-auth `.input` density and root
-   theme tokens remain completely unchanged.
+   Scoped strictly to `.auth-shell` inside `@layer components` so non-auth
+   `.input` density, unrelated `[aria-invalid]` inputs, and Tailwind utilities
+   such as `pr-12` on `PasswordInput` remain completely intact.
    ========================================================= */
 
-.auth-shell .input {
-  min-height: 44px;
-  padding: 11px 14px;
-  font-size: 16px;
-  line-height: 1.4;
-}
+@layer components {
+  .auth-shell .input {
+    min-height: 44px;
+    padding-top: 11px;
+    padding-bottom: 11px;
+    padding-left: 14px;
+    font-size: 16px;
+    line-height: 1.4;
+  }
 
-.input[aria-invalid="true"] {
-  border-color: var(--color-danger);
-}
+  .auth-shell .input:not(.pr-12) {
+    padding-right: 14px;
+  }
 
-.input[aria-invalid="true"]:focus {
-  border-color: var(--color-danger);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 24%, transparent);
-}
+  .auth-shell .input[aria-invalid="true"] {
+    border-color: var(--color-danger);
+  }
 
-/* #16: Dark-mode primary CTA inside auth shell uses deep indigo-600/700 with
-   pure white text (6.29:1 AA / 7.90:1 AAA) instead of bright indigo-400 + dark text,
-   while preserving root `--color-primary` for links and focus indicators. */
-:root.dark .auth-shell .btn-primary,
-:root[data-theme="dark"] .auth-shell .btn-primary {
-  background: #4F46E5;
-  color: #FFFFFF;
-}
+  .auth-shell .input[aria-invalid="true"]:focus {
+    border-color: var(--color-danger);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 24%, transparent);
+  }
 
-:root.dark .auth-shell .btn-primary:hover:not(:disabled),
-:root[data-theme="dark"] .auth-shell .btn-primary:hover:not(:disabled) {
-  background: #4338CA;
-}
+  /* #16: Dark-mode primary CTA inside auth shell uses deep indigo-600/700 with
+     pure white text (6.29:1 AA / 7.90:1 AAA) instead of bright indigo-400 + dark text,
+     while preserving root `--color-primary` for links and focus indicators. */
+  :root.dark .auth-shell .btn-primary,
+  :root[data-theme="dark"] .auth-shell .btn-primary {
+    background: #4F46E5;
+    color: #FFFFFF;
+  }
 
-.auth-brand-link:focus-visible {
-  outline: none;
-  box-shadow: var(--shadow-focus);
-}
+  :root.dark .auth-shell .btn-primary:hover:not(:disabled),
+  :root[data-theme="dark"] .auth-shell .btn-primary:hover:not(:disabled) {
+    background: #4338CA;
+  }
 
-.auth-tablist {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.25rem;
-  padding: 0.25rem;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-background);
-}
+  .auth-brand-link:focus-visible {
+    outline: none;
+    box-shadow: var(--shadow-focus);
+  }
 
-.auth-tab {
-  min-height: 40px;
-  border-radius: calc(var(--radius-md) - 2px);
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--color-text-muted);
-  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
-  cursor: pointer;
-}
+  .auth-tablist {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
+    background: var(--color-background);
+  }
 
-.auth-tab:hover:not(:disabled) {
-  color: var(--color-text);
-}
+  .auth-tab {
+    min-height: 40px;
+    border-radius: calc(var(--radius-md) - 2px);
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--color-text-muted);
+    transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+    cursor: pointer;
+  }
 
-.auth-tab:focus-visible {
-  outline: none;
-  box-shadow: var(--shadow-focus);
-}
+  .auth-tab:hover:not(:disabled) {
+    color: var(--color-text);
+  }
 
-.auth-tab[aria-selected="true"] {
-  background: var(--color-surface);
-  color: var(--color-text);
-  box-shadow: var(--shadow-sm);
-}
+  .auth-tab:focus-visible {
+    outline: none;
+    box-shadow: var(--shadow-focus);
+  }
 
-.auth-tab:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+  .auth-tab[aria-selected="true"] {
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .auth-tab:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 }
