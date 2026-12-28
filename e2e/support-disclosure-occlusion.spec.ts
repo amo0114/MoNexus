@@ -836,6 +836,14 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['可交互元素外扩边带', 'div', `pointer-events:auto;bottom:auto;height:1px;border-image:${white} 10 / 0 0 100vh / 0 0 100vh`, null],
         ['根伪元素填充', 'html::after', `border-image:${white} fill 0`, null],
         ['主体伪元素填充', 'body::before', `border-image:${white} fill 0`, null],
+        ['百分比切片自动宽度', 'div', `border-image:${white} 100% 0 0 / auto`, null],
+        ['空中心零边宽', 'div', `border-image:${white} fill 100% / 0`, '1.2'],
+        ['空中心窄边带', 'div', `border-image:${white} fill 60% / 1px`, '1.2'],
+        ['零切片空目标', 'div', `border-image:${white} fill 0 / 100% 0 0`, '1.2'],
+        ['裁空背景', 'div', 'background:white;clip-path:inset(100%)', '1.2'],
+        ['圆形裁空', 'div', 'background:white;clip-path:circle(0)', '1.2'],
+        ['伪元素裁空', 'html::after', 'background:white;clip-path:inset(100%)', '1.2'],
+        ['透明蒙版', 'div', 'background:white;mask-image:linear-gradient(transparent,transparent)', '1.2'],
         ['移除边框图像', '', '', '1.2'],
       ] as const
       for (const [label, selector, paint, version] of imageCases) {
@@ -853,6 +861,45 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await sendReply(label + '回复')
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], label).toBe(version)
+      }
+
+      for (const [kind, version] of [
+        ['shadow', null], ['shadow-clipped', '1.2'], ['shadow-behind', '1.2'],
+        ['popover', null], ['popover-transparent', '1.2'], ['popover-clipped', '1.2'],
+        ['shadow-popover', null], ['popover-border', null], ['popover-body', null], ['removed', '1.2'],
+      ] as const) {
+        await page.evaluate((kind) => {
+          document.getElementById('e2e-disc-host')?.remove()
+          if (kind === 'removed') return
+          const host = document.createElement('div')
+          host.id = 'e2e-disc-host'
+          document.body.appendChild(host)
+          const root = kind.startsWith('shadow') ? host.attachShadow({ mode: 'open' }) : host
+          const cover = document.createElement('div')
+          root.appendChild(cover)
+          if (!kind.includes('popover')) {
+            cover.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;background:white'
+            if (kind === 'shadow-clipped') host.style.clipPath = 'inset(100%)'
+            if (kind === 'shadow-behind') host.style.cssText = 'position:relative;z-index:-1'
+            return
+          }
+          cover.setAttribute('popover', 'manual')
+          cover.style.cssText = 'position:fixed;inset:0 auto auto 0;width:1px;height:1px;margin:0;padding:0;border:0;pointer-events:none;z-index:-1'
+          const style = document.createElement('style')
+          let paint = 'background:white'
+          if (kind === 'popover-transparent' || kind === 'popover-body') paint = 'background:transparent'
+          if (kind === 'popover-clipped') paint += ';clip-path:inset(100%)'
+          if (kind === 'popover-border') paint = 'border-image:linear-gradient(white,white) fill 0'
+          if (kind === 'popover-body') cover.style.cssText += ';width:100vw;height:100vh;background:white'
+          style.textContent = '[popover]::backdrop {pointer-events:none;' + paint + '}'
+          root.appendChild(style)
+          cover.showPopover()
+          if (!cover.matches(':popover-open')) throw new Error('popover did not enter the top layer')
+        }, kind)
+        const index = submittedVersions.length
+        await sendReply(kind + '遮挡测试')
+        await expect.poll(() => submittedVersions.length).toBe(index + 1)
+        expect(submittedVersions[index], kind).toBe(version)
       }
     } finally {
       await context.close()

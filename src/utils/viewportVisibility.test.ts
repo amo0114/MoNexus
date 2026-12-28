@@ -1,3 +1,5 @@
+import { act, renderHook } from '@testing-library/react'
+import { useMerchantReadReceiptDwell } from '../hooks/useMerchantReadReceiptDwell'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getElement2DVisibilityState, isDisclosureBannerActuallyVisible } from './viewportVisibility'
 
@@ -99,6 +101,120 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
+  it.each(['translate:0px', 'rotate:0deg', 'scale:1'])(
+    'keeps baseline merchant z-order and 800ms receipt under %s while gating disclosure',
+    async (transform) => {
+      vi.useFakeTimers()
+      const ancestor = document.createElement('div')
+      ancestor.style.cssText = transform
+      const bubble = document.createElement('div')
+      bubble.style.cssText = 'position:relative;z-index:20'
+      ancestor.appendChild(bubble)
+      const overlay = document.createElement('div')
+      overlay.style.cssText = 'position:fixed;z-index:10;pointer-events:none;background:white'
+      document.body.append(ancestor, overlay)
+      bubble.getBoundingClientRect = () => makeRect(20, 60, 300, 40)
+      ancestor.getBoundingClientRect = overlay.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+      const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [bubble] })
+      const commit = vi.fn().mockResolvedValue('ok')
+      const hook = renderHook(() => useMerchantReadReceiptDwell({
+        enabled: true, scopeKey: 'merchant:12', candidates: [{ id: 12, eligible: true }],
+        scrollContainerRef: { current: ancestor }, onCommitReceipt: commit,
+      }))
+      try {
+        expect(getElement2DVisibilityState(bubble)).toBe('visible')
+        expect(isDisclosureBannerActuallyVisible(bubble)).toBe(false)
+        hook.result.current.registerMessageElement(12, bubble)
+        hook.result.current.recheckVisibility()
+        await act(async () => { vi.advanceTimersByTime(799) })
+        expect(commit).not.toHaveBeenCalled()
+        await act(async () => { vi.advanceTimersByTime(1) })
+        expect(commit.mock.calls).toEqual([[12]])
+        ancestor.style.cssText = 'transform:translateX(0)'
+        expect(getElement2DVisibilityState(bubble)).toBe('occluded')
+      } finally {
+        hook.unmount()
+        vi.useRealTimers()
+        if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+        else Reflect.deleteProperty(document, 'elementsFromPoint')
+      }
+    },
+  )
+
+  it('follows open shadow hosts, their stacking contexts and clipping only for disclosure', () => {
+    const banner = document.createElement('div')
+    const host = document.createElement('div')
+    document.body.append(banner, host)
+    const cover = document.createElement('div')
+    host.attachShadow({ mode: 'open' }).appendChild(cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    host.getBoundingClientRect = cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+    cover.style.cssText = 'position:fixed;z-index:100;pointer-events:none;background:white'
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    try {
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      for (const css of ['opacity:0', 'position:relative;z-index:-1', 'clip-path:inset(100%)',
+        'clip-path:inset(0 0 90% 0)', 'mask-image:linear-gradient(transparent, transparent)']) {
+        host.style.cssText = css
+        expect(isDisclosureBannerActuallyVisible(banner), css).toBe(true)
+      }
+      host.style.cssText = 'transform:translateX(0);overflow:hidden'
+      host.getBoundingClientRect = () => makeRect(0, 0, 390, 50)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      host.style.cssText = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      host.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
+  it.each(['popover', 'dialog'])('handles an active %s backdrop independently of its host', (kind) => {
+    const banner = document.createElement('div')
+    const panel = document.createElement(kind === 'dialog' ? 'dialog' : 'div')
+    if (kind === 'popover') panel.setAttribute('popover', 'manual')
+    panel.style.cssText = 'display:block;position:fixed;opacity:0;z-index:-1'
+    document.body.append(banner, panel)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    panel.getBoundingClientRect = () => makeRect(0, 0, 1, 1)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    const computed = window.getComputedStyle.bind(window)
+    const backdrop = document.createElement('div')
+    const activeSelector = kind === 'popover' ? ':popover-open' : ':modal'
+    let active = true
+    vi.spyOn(panel, 'matches').mockImplementation((selector) => active && selector === activeSelector)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
+      if (node === panel && pseudo === '::backdrop') return backdrop.style
+      if (pseudo) return { content: 'none' } as CSSStyleDeclaration
+      return computed(node)
+    })
+    try {
+      for (const [css, visible] of [
+        ['background:white', false], ['background:white;opacity:0', true],
+        ['background:white;clip-path:inset(100%)', true], ['background:white;display:none', true],
+        ['background:white;transform:translateY(2000px)', true],
+        ['background:white;top:0;left:0;width:1px;height:1px', true],
+        ['border-image:linear-gradient(white,white) fill 0', false],
+        ['box-shadow:inset 0 0 0 2000px white', false],
+      ] as const) {
+        backdrop.style.cssText = 'position:fixed;pointer-events:none;' + css
+        expect(isDisclosureBannerActuallyVisible(banner), css).toBe(visible)
+        expect(getElement2DVisibilityState(banner), css).toBe('visible')
+      }
+      active = false
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
   it('projects border-image fill, strips and outsets only for disclosure (R18 P1-01)', () => {
     const banner = document.createElement('div')
     const cover = document.createElement('div')
@@ -111,6 +227,15 @@ describe('isDisclosureBannerActuallyVisible', () => {
     const full = makeRect(0, 0, 390, 400)
     const thin = makeRect(0, 0, 390, 1)
     const cases: Array<[string, DOMRect, boolean]> = [
+      [`border-image: ${gradient} 100% 0 0 / auto`, full, false],
+      [`border-image: ${gradient} fill 100% / 0`, full, true],
+      [`border-image: ${gradient} fill 60% / 1px`, full, true],
+      [`border-image: ${gradient} fill 0 / 100% 0 0`, full, true],
+      [`border-image: ${gradient} fill 10% / 1px`, full, false],
+      [`border-image: ${gradient} fill 0;clip-path:inset(100%)`, full, true],
+      [`border-image: ${gradient} fill 0;clip-path:circle(0)`, full, true],
+      [`border-image: ${gradient} fill 0;clip-path:polygon(0 0,0 0,0 0)`, full, true],
+      [`border-image: ${gradient} fill 0;mask-image:linear-gradient(transparent,transparent)`, full, true],
       [`border-image: ${gradient} fill 0`, full, false],
       ['border-image: linear-gradient(transparent, transparent) fill 0', full, true],
       ['border-image: linear-gradient(to right, #fff0, rgba(255, 255, 255, 0)) 0 fill', full, true],

@@ -322,6 +322,31 @@ describe('probeError scrubbing & upstream parsing', () => {
     }
   })
 
+  it('separates token quantities from authentication failures in HTTP 400 diagnostics', () => {
+    const classify = (message: string, param?: string, code?: string, status = 400) => {
+      const upstream = extractUpstreamErrorFromBody(JSON.stringify({
+        error: { type: 'invalid_request_error', message, param, code },
+      }))
+      return classifyProbeError(new LlmError('bad_request', status, undefined, upstream))
+    }
+    for (const message of [
+      'Invalid token count for max_tokens', 'Invalid token length', 'Token limit exceeded',
+      'Invalid tokens', 'Missing token budget', 'Invalid token parameters', 'Invalid token size',
+    ]) {
+      for (const param of [undefined, 'max_tokens', 'body.max_tokens', 'maxTokens', 'max_completion_tokens',
+        'max_output_tokens', 'max_input_tokens', 'tokenBudget']) {
+        expect(classify(message, param), message).toMatchObject({ code: 'invalid_parameters', category: 'parameters' })
+      }
+    }
+    for (const message of ['Invalid token', 'Invalid access token', 'Token expired', 'Invalid API key']) {
+      expect(classify(message, 'max_tokens'), message).toMatchObject({ code: 'unauthorized', category: 'auth' })
+    }
+    for (const code of ['invalid_api_key', 'authentication_error', 'unauthorized']) {
+      expect(classify('Invalid token count', 'max_tokens', code).code).toBe('unauthorized')
+    }
+    expect(classify('Invalid token count', 'max_tokens', undefined, 401).code).toBe('unauthorized')
+  })
+
   it('keeps human-readable error phrasing without false-scrubbing header names without values', () => {
     expect(scrubProbeErrorText('invalid x-api-key', TEST_KEY)).toBe('invalid x-api-key')
     expect(scrubProbeErrorText("Unsupported parameter: 'reasoning_effort' is not supported", TEST_KEY)).toBe(

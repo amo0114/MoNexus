@@ -228,7 +228,10 @@ const BALANCE_SIGNAL_RE =
   /(?:insufficient[_\s-]?(?:(?:account|user|credit|credits|billing|wallet|remaining|available|current|api|token)[_\s-]+)?(?:quota|balance|credit|credits|funds)|quota[_\s-]?(?:exceeded|exhausted|depleted|not[_\s-]?enough|insufficient|limit[_\s-]?reached|used[_\s-]?up)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|inactive|suspended|disabled|required|issue|error)|payment[_\s-]?required|(?:credit|account|wallet|user|remaining|available)?[_\s-]?balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|low|exhausted|depleted|empty|zero|not[_\s-]?enough)|(?:credit|credits|funds|quota)[_\s-]?(?:is|are|has|have)?[_\s-]?(?:insufficient|too[_\s-]?low|exhausted|depleted|used[_\s-]?up|run[_\s-]?out|zero)|out[_\s-]?of[_\s-]?(?:credit|credits|quota|balance|funds)|(?:exceeded|reached)[_\s]+(?:your[_\s]+|the[_\s]+)?(?:current[_\s]+|monthly[_\s]+|spending[_\s]+|usage[_\s]+|hard[_\s]+|billing[_\s]+)?(?:quota|credits?|spending[_\s-]+limit|billing[_\s-]+limit|usage[_\s-]+limit)|not[_\s]+enough[_\s]+(?:(?:account|user|remaining|available)[_\s]+)?(?:credit|credits|balance|quota|funds)|no[_\s]+(?:remaining[_\s]+)?(?:credits?|quota|balance|funds)|account[_\s]+(?:has[_\s]+)?(?:insufficient|no|zero)[_\s]+(?:balance|credits?|funds?|quota)|please[_\s]+(?:top[_\s-]*up|recharge|add[_\s]+(?:credits?|funds?|balance))|余额不足|账户余额不足|可用余额不足|额度不足|额度已用尽|额度耗尽|配额不足|欠费|请充值|积分不足)/i
 
 const AUTH_SIGNAL_RE =
-  /(?:invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|token|credentials?|access[_\s-]?token|bearer[_\s-]?token|secret[_\s-]?key)|incorrect[_\s-]?(?:api[_\s-]?key|credentials?|token)|authentication[_\s-]?(?:error|failed|required|invalid)|unauthorized|unauthenticated|(?:expired|revoked|disabled|missing|malformed)[_\s-]?(?:api[_\s-]?key|token|credentials?)|(?:api[_\s-]?key|token|credentials?)[_\s-]?(?:is[_\s-]?)?(?:invalid|incorrect|missing|expired|revoked|disabled|not[_\s-]?found|unrecognized)|invalid\s+x-api-key|missing\s+(?:authorization|bearer|x-api-key)|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|密钥错误|密钥已过期|鉴权失败|认证失败|身份验证失败|未授权)/i
+  /(?:(?:invalid|incorrect|expired|revoked|disabled|missing|malformed)[_\s-]?token(?![a-z0-9]|[_\s-]+(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?)(?![a-z0-9]))|invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|credentials?|access[_\s-]?token|bearer[_\s-]?token|secret[_\s-]?key)|incorrect[_\s-]?(?:api[_\s-]?key|credentials?)|authentication[_\s-]?(?:error|failed|required|invalid)|unauthorized|unauthenticated|(?:expired|revoked|disabled|missing|malformed)[_\s-]?(?:api[_\s-]?key|credentials?)|(?:api[_\s-]?key|token|credentials?)[_\s-]?(?:is[_\s-]?)?(?:invalid|incorrect|missing|expired|revoked|disabled|not[_\s-]?found|unrecognized)|invalid\s+x-api-key|missing\s+(?:authorization|bearer|x-api-key)|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|密钥错误|密钥已过期|鉴权失败|认证失败|身份验证失败|未授权)/i
+
+const TOKEN_QUANTITY_SIGNAL_RE =
+  /\btokens?[_\s-]+(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?)(?![a-z0-9])|\b(?:invalid|incorrect|missing)\s+tokens\b/i
 
 const RATE_LIMIT_SIGNAL_RE =
   /(?:rate[_\s-]?limit(?:ed|[_\s-]?(?:exceeded|reached|error))?|too[_\s-]?many[_\s-]?requests|requests[_\s-]+per[_\s-]+(?:minute|second|day)[_\s-]+limit|tokens[_\s-]+per[_\s-]+(?:minute|second|day)[_\s-]+limit|触发限流|请求过于频繁)/i
@@ -998,6 +1001,7 @@ function hasDiagnosticTextSignal(text: string): boolean {
     || AUTH_SIGNAL_RE.test(text)
     || RATE_LIMIT_SIGNAL_RE.test(text)
     || MODEL_UNAVAILABLE_SIGNAL_RE.test(text)
+    || TOKEN_QUANTITY_SIGNAL_RE.test(text)
     || PARAMETER_SIGNAL_RE.test(text)
   )
 }
@@ -1452,6 +1456,12 @@ export function classifyProbeError(
     }
     if (httpStatus === 429 || (signalText && RATE_LIMIT_SIGNAL_RE.test(signalText))) {
       return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
+    }
+    // Distinguish LLM token quantities from authentication tokens. Explicit codes,
+    // real credential errors and rate limits above retain their existing precedence.
+    const paramLeaf = upstream?.param?.split('.').pop()?.replace(/[-_]/g, '')
+    if ((paramLeaf && LLM_TOKEN_COUNT_PARAM_RE.test(paramLeaf)) || TOKEN_QUANTITY_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
     }
     // R8 P1-02 & R14 P2-01: a structured non-model `upstream.param` (e.g. `max_tokens`, `body.max_tokens`,
     // `temperature`, `response_format`) identifies a parameter incompatibility and MUST beat fuzzy

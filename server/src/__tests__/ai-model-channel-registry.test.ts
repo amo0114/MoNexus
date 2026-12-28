@@ -2863,6 +2863,18 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'invalid param maxTokens=8192 accessToken=[REDACTED]',
         },
       },
+      ...[
+        ['Invalid token count for max_tokens', 'invalid_parameters', 'parameters'],
+        ['Invalid token', 'unauthorized', 'auth'],
+        ['Invalid access token', 'unauthorized', 'auth'],
+        ['Token expired', 'unauthorized', 'auth'],
+        ['Invalid API key', 'unauthorized', 'auth'],
+      ].map(([message, code, category]) => ({
+        name: 'R19 token classification: ' + message,
+        status: 400,
+        body: { error: { type: 'invalid_request_error', param: 'max_tokens', message } },
+        expected: { code, category, httpStatus: 400, upstreamCode: 'invalid_request_error', upstreamSummary: message },
+      })),
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2892,6 +2904,12 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(res.body.item.status).toBe('pending')
       expect(res.body.item.probeStatus).toBe('failed')
       expect(res.body.item.probeErrorCode).toBe(tc.expected.code)
+      if (tc.name.startsWith('R19')) {
+        const stored = await prisma.aiModelChannelRegistry.findUniqueOrThrow({
+          where: { id: created.id }, select: { probeErrorCode: true },
+        })
+        expect(stored.probeErrorCode, tc.name).toBe(tc.expected.code)
+      }
       const serialized = JSON.stringify(res.body)
       const decodedSummary = typeof res.body.probeError?.upstreamSummary === 'string'
         ? decodeURIComponent(res.body.probeError.upstreamSummary)
@@ -2996,6 +3014,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['insufficient_balance', 'balance', 400, null],
       ...compoundFields.map(() => ['bad_request', 'parameters', 400, null]),
       ['invalid_parameters', 'parameters', 400, null],
+      ['invalid_parameters', 'parameters', 400, 'invalid_request_error'],
+      ...Array.from({ length: 4 }, () => ['unauthorized', 'auth', 400, 'invalid_request_error']),
     ])
 
     // R17 P2-01: verify `text/plain` upstream body `[gateway] Insufficient balance` produces the exact

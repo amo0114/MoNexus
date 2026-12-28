@@ -46,8 +46,60 @@ function hasAnyCssTransform(style: CSSStyleDeclaration): boolean {
   return false
 }
 
-function establishesFixedContainingBlock(style: CSSStyleDeclaration): boolean {
-  if (hasAnyCssTransform(style)) return true
+// Only disclosure follows the composed tree and native top layer. Keep the default
+// containing-block, stacking and hit-test behavior of merchant receipt dwell.
+function isActiveTopLayer(node: Element): boolean {
+  try {
+    if (node.hasAttribute('popover') && node.matches(':popover-open')) return true
+  } catch { /* Unsupported selector. */ }
+  try {
+    return node.tagName === 'DIALOG' && node.matches(':modal')
+  } catch {
+    return false
+  }
+}
+
+function topLayerAncestor(node: Element): Element | null {
+  for (let cur: Element | null = node; cur; cur = visibilityParent(cur, true)) {
+    if (isActiveTopLayer(cur)) return cur
+  }
+  return null
+}
+
+function visibilityParent(node: Element, disclosureMode: boolean): HTMLElement | null {
+  if (!disclosureMode) return node.parentElement
+  if (isActiveTopLayer(node)) return null
+  if (node.assignedSlot) return node.assignedSlot
+  if (node.parentElement) return node.parentElement
+  const root = node.getRootNode()
+  return root instanceof ShadowRoot ? root.host as HTMLElement : null
+}
+
+function disclosureContains(parent: Element, node: Element): boolean {
+  for (let cur: Element | null = node; cur; cur = visibilityParent(cur, true)) {
+    if (cur === parent) return true
+  }
+  return false
+}
+
+// Compare siblings in the nearest shared tree. A shadow subtree occupies its host's
+// position in the outer document even when the host isn't itself a stacking context.
+function followsInComposedTree(target: Element, candidate: Element): boolean {
+  const path = (node: Element) => {
+    const ancestors: Element[] = []
+    for (let cur: Element | null = node; cur; cur = visibilityParent(cur, true)) ancestors.push(cur)
+    return ancestors.reverse()
+  }
+  const a = path(target)
+  const b = path(candidate)
+  let i = 0
+  while (i < a.length && i < b.length && a[i] === b[i]) i++
+  if (i === a.length || i === b.length) return i < b.length
+  return Boolean(a[i].compareDocumentPosition(b[i]) & Node.DOCUMENT_POSITION_FOLLOWING)
+}
+
+function establishesFixedContainingBlock(style: CSSStyleDeclaration, disclosureMode = false): boolean {
+  if (disclosureMode ? hasAnyCssTransform(style) : style.transform && style.transform !== 'none') return true
   if (style.perspective && style.perspective !== 'none') return true
   if (style.filter && style.filter !== 'none') return true
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
@@ -67,25 +119,25 @@ function establishesFixedContainingBlock(style: CSSStyleDeclaration): boolean {
  *   fixed-CB ancestor; non-positioned intermediate `overflow: hidden` wrappers do NOT clip it.
  * - `static` / `relative` / `sticky`: direct `parentElement`.
  */
-function getContainingBlockAncestor(el: Element): HTMLElement | null {
+function getContainingBlockAncestor(el: Element, disclosureMode = false): HTMLElement | null {
   const pos = window.getComputedStyle(el).position
-  let cur = el.parentElement
+  let cur = visibilityParent(el, disclosureMode)
   if (pos === 'fixed') {
     while (cur && cur !== document.body && cur !== document.documentElement) {
-      if (establishesFixedContainingBlock(window.getComputedStyle(cur))) {
+      if (establishesFixedContainingBlock(window.getComputedStyle(cur), disclosureMode)) {
         return cur
       }
-      cur = cur.parentElement
+      cur = visibilityParent(cur, disclosureMode)
     }
     return null
   }
   if (pos === 'absolute') {
     while (cur && cur !== document.body && cur !== document.documentElement) {
       const style = window.getComputedStyle(cur)
-      if (style.position !== 'static' || establishesFixedContainingBlock(style)) {
+      if (style.position !== 'static' || establishesFixedContainingBlock(style, disclosureMode)) {
         return cur
       }
-      cur = cur.parentElement
+      cur = visibilityParent(cur, disclosureMode)
     }
     return null
   }
@@ -102,6 +154,7 @@ function getContainingBlockAncestor(el: Element): HTMLElement | null {
 export function getClipped2DVisibleBounds(
   anchorEl: Element,
   extraClipAncestors?: ReadonlyArray<HTMLElement | null | undefined>,
+  disclosureMode = false,
 ): VisibleRect2D | null {
   if (typeof window === 'undefined') return null
   const vv = window.visualViewport
@@ -129,7 +182,7 @@ export function getClipped2DVisibleBounds(
 
   let current: Element = anchorEl
   while (true) {
-    const parent = getContainingBlockAncestor(current)
+    const parent = getContainingBlockAncestor(current, disclosureMode)
     if (!parent) break
     const pStyle = window.getComputedStyle(parent)
     // Per CSS Overflow Module Level 3, setting `auto`, `scroll`, or `hidden` on either axis
@@ -372,7 +425,7 @@ function hasNonTranslationTransformInChain(node: HTMLElement): boolean {
       }
     }
     if (cur === document.documentElement) break
-    cur = cur.parentElement
+    cur = visibilityParent(cur, true)
   }
   return false
 }
@@ -656,6 +709,7 @@ type DisclosureMaskResult = VisibleRect2D[] | 'unmasked' | 'invisible'
 function getDisclosureMaskVisibleRects(
   node: HTMLElement,
   style: CSSStyleDeclaration,
+  paintBox?: DOMRect,
 ): DisclosureMaskResult {
   if (style.display === 'contents') return 'unmasked'
   const rawMask = (
@@ -667,7 +721,11 @@ function getDisclosureMaskVisibleRects(
   ).trim()
   if (!rawMask || rawMask.toLowerCase() === 'none') return 'unmasked'
 
-  if (hasNonTranslationTransformInChain(node)) return 'invisible'
+  // The banner must prove visibility. An overlay must prove absence of paint.
+  // Unsupported masks must not turn a potentially opaque cover into a transparent one.
+  const unknown = paintBox ? 'unmasked' : 'invisible'
+  if (paintBox && !hasDisclosureImagePaint(rawMask, style.color)) return 'invisible'
+  if (hasNonTranslationTransformInChain(node)) return unknown
 
   const rawMaskOrigin = (
     style.maskOrigin
@@ -678,7 +736,7 @@ function getDisclosureMaskVisibleRects(
   ).trim().toLowerCase()
   const maskOrigins = rawMaskOrigin ? splitTopLevelCsv(rawMaskOrigin) : []
   if (maskOrigins.some((o) => !/^(?:border-box|padding-box|content-box)$/.test(o))) {
-    return 'invisible'
+    return unknown
   }
 
   const rawMaskClip = (
@@ -690,11 +748,13 @@ function getDisclosureMaskVisibleRects(
   ).trim().toLowerCase()
   const maskClips = rawMaskClip ? splitTopLevelCsv(rawMaskClip) : []
   if (maskClips.some((c) => !/^(?:border-box|padding-box|content-box|no-clip)$/.test(c))) {
-    return 'invisible'
+    return unknown
   }
 
   const layers = splitTopLevelCsv(rawMask)
-  if (layers.length === 0) return 'invisible'
+  if (paintBox && layers.length !== 1) return 'unmasked'
+  let resolvedLayer = false
+  if (layers.length === 0) return unknown
 
   const rawComposite = (
     style.maskComposite
@@ -705,7 +765,7 @@ function getDisclosureMaskVisibleRects(
   ).trim().toLowerCase()
   if (layers.length > 1 && rawComposite) {
     const comps = splitTopLevelCsv(rawComposite)
-    if (comps.some((c) => c !== 'add' && c !== 'source-over')) return 'invisible'
+    if (comps.some((c) => c !== 'add' && c !== 'source-over')) return unknown
   }
 
   const rawMaskMode = (
@@ -752,7 +812,7 @@ function getDisclosureMaskVisibleRects(
   ).trim().toLowerCase()
   const maskRepeats = rawMaskRepeat ? splitTopLevelCsv(rawMaskRepeat) : []
 
-  const rect = node.getBoundingClientRect()
+  const rect = paintBox ?? node.getBoundingClientRect()
   const hasBox = rect.width > 0 && rect.height > 0
   const borderBox: VisibleRect2D = hasBox
     ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
@@ -946,7 +1006,10 @@ function getDisclosureMaskVisibleRects(
 
     const minSpanPx = hasBox ? 1 : 0.01 * gradLen
     const meaningfulIntervals = visIntervals.filter(([a, b]) => (b - a) * gradLen >= minSpanPx)
-    if (meaningfulIntervals.length === 0) continue
+    if (meaningfulIntervals.length === 0) {
+      resolvedLayer = true
+      continue
+    }
 
     let xIntervals: Array<[number, number]> | null
     let yIntervals: Array<[number, number]> | null
@@ -975,9 +1038,10 @@ function getDisclosureMaskVisibleRects(
     }
 
     if (!xIntervals || !yIntervals) continue
+    resolvedLayer = true
     for (const [x0, x1] of xIntervals) {
       for (const [y0, y1] of yIntervals) {
-        if (visibleRects.length >= MAX_MASK_VISIBLE_RECTS) return 'invisible'
+        if (visibleRects.length >= MAX_MASK_VISIBLE_RECTS) return unknown
         visibleRects.push({
           left: originBox.left + x0,
           top: originBox.top + y0,
@@ -988,7 +1052,7 @@ function getDisclosureMaskVisibleRects(
     }
   }
 
-  return visibleRects.length > 0 ? visibleRects : 'invisible'
+  return visibleRects.length > 0 ? visibleRects : resolvedLayer ? 'invisible' : unknown
 }
 
 function intersectRectListWithRect(rects: VisibleRect2D[], clip: VisibleRect2D): VisibleRect2D[] {
@@ -1367,6 +1431,7 @@ type DisclosureClipPathResult =
 function getDisclosureClipPathRect(
   node: HTMLElement,
   style: CSSStyleDeclaration,
+  paintBox?: DOMRect,
 ): DisclosureClipPathResult {
   const rawClipPath = (
     style.clipPath
@@ -1376,7 +1441,7 @@ function getDisclosureClipPathRect(
     || ''
   ).trim().toLowerCase()
 
-  const rect = node.getBoundingClientRect()
+  const rect = paintBox ?? node.getBoundingClientRect()
   const hasBox = rect.width > 0 && rect.height > 0
 
   if (rawClipPath && rawClipPath !== 'none') {
@@ -1386,8 +1451,8 @@ function getDisclosureClipPathRect(
     // NOT post-transform `getBoundingClientRect()`. Under any non-translation transform (e.g. `scaleX(2)`, `rotate`, `skew`,
     // `matrix3d`, `zoom` on self or ancestor), detect local collapse when possible and NEVER mark a viewport box `exact: true`.
     if (transformedChain) {
-      const localW = node.offsetWidth
-      const localH = node.offsetHeight
+      const localW = paintBox ? 0 : node.offsetWidth
+      const localH = paintBox ? 0 : node.offsetHeight
       const hasLocalBox = localW > 0 && localH > 0
       const insetArgsTransformed = extractCssFunctionArgs(rawClipPath, 'inset')
       if (insetArgsTransformed !== null) {
@@ -1451,10 +1516,10 @@ function getDisclosureClipPathRect(
         if (Number.isNaN(topPx) || Number.isNaN(rightPx) || Number.isNaN(bottomPx) || Number.isNaN(leftPx)) {
           return 'unverified'
         }
-        const effTop = Math.max(0, topPx)
-        const effBottom = Math.max(0, bottomPx)
-        const effLeft = Math.max(0, leftPx)
-        const effRight = Math.max(0, rightPx)
+        const effTop = paintBox ? topPx : Math.max(0, topPx)
+        const effBottom = paintBox ? bottomPx : Math.max(0, bottomPx)
+        const effLeft = paintBox ? leftPx : Math.max(0, leftPx)
+        const effRight = paintBox ? rightPx : Math.max(0, rightPx)
         const clippedTop = rect.top + effTop
         const clippedBottom = rect.bottom - effBottom
         const clippedLeft = rect.left + effLeft
@@ -1673,8 +1738,8 @@ function getDisclosureClipPathRect(
     const left = Number.parseFloat(legacyRectMatch[4])
     if (top >= bottom || left >= right) return 'collapsed'
     if (hasNonTranslationTransformInChain(node)) {
-      const localW = node.offsetWidth
-      const localH = node.offsetHeight
+      const localW = paintBox ? 0 : node.offsetWidth
+      const localH = paintBox ? 0 : node.offsetHeight
       if (localW > 0 && localH > 0 && (top >= localH || left >= localW || bottom <= 0 || right <= 0)) {
         return 'collapsed'
       }
@@ -1780,7 +1845,7 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
       }
     }
     if (cur === document.documentElement) break
-    cur = cur.parentElement
+    cur = visibilityParent(cur, true)
   }
   return true
 }
@@ -1819,7 +1884,7 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
   let bottom = rect.bottom
 
   // Intersect with `host` and every overflow/paint-clipping ancestor between `node` and `host`.
-  let cur: HTMLElement | null = node.parentElement
+  let cur: HTMLElement | null = visibilityParent(node, true)
   while (cur) {
     const style = window.getComputedStyle(cur)
     const paintContained = Boolean(style.contain && /(paint|strict|content)/.test(style.contain))
@@ -1852,7 +1917,7 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
       if (right <= left || bottom <= top) return false
     }
     if (cur === host) break
-    cur = cur.parentElement
+    cur = visibilityParent(cur, true)
   }
   return right > left && bottom > top
 }
@@ -1861,7 +1926,7 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
  * Computes the EXACT list of disjoint 2D visible rectangles of a disclosure node in real browser layout
  * by intersecting its own layout rect with:
  * - `viewportBounds` (full 2D visualViewport + outer overflow/paint-clipping ancestors),
- * - `getClipped2DVisibleBounds(node)` (every internal & external overflow/paint-clipping ancestor),
+ * - `getClipped2DVisibleBounds(node, undefined, true)` (every internal & external overflow/paint-clipping ancestor),
  * - every CSS `mask-image` provably visible strip list (preserving transparent gaps, R14 P1-02), AND
  * - every CSS `clip-path` (`inset`/`xywh`/`rect`/`polygon`) or legacy `clip` box along `node`'s ancestor chain (R7 P1-01).
  */
@@ -1873,7 +1938,7 @@ function getDisclosureEffectiveVisibleRects(
   const rect = node.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return []
 
-  const nodeClippedBounds = getClipped2DVisibleBounds(node)
+  const nodeClippedBounds = getClipped2DVisibleBounds(node, undefined, true)
   if (!nodeClippedBounds) return []
 
   const initLeft = Math.max(rect.left, viewportBounds.left, nodeClippedBounds.left)
@@ -1903,7 +1968,7 @@ function getDisclosureEffectiveVisibleRects(
       if (rects.length === 0) return []
     }
     if (cur === document.documentElement) break
-    cur = cur.parentElement
+    cur = visibilityParent(cur, true)
   }
 
   return rects
@@ -2019,7 +2084,7 @@ export function isDisclosureBannerActuallyVisible(
   if (!hasRealLayout) return true
   if (rect.width <= 0 || rect.height <= 0) return false
 
-  const bounds = getClipped2DVisibleBounds(el)
+  const bounds = getClipped2DVisibleBounds(el, undefined, true)
   if (!bounds) return false
 
   let ixLeft = Math.max(rect.left, bounds.left)
@@ -2135,8 +2200,8 @@ export function isDisclosureBannerActuallyVisible(
       // Accept `top` ONLY when `top` is behind `el` (any interactive overlay painted above `el` is still rejected!).
       if (hostPointerNone) {
         if (top.contains(el)) return true
-        if (!bannerStackChain) bannerStackChain = getStackingChain(el)
-        return !isPaintedAbove(top, el, bannerStackChain)
+        if (!bannerStackChain) bannerStackChain = getStackingChain(el, true)
+        return !isPaintedAbove(top, el, bannerStackChain, true)
       }
       return false
     }
@@ -2231,7 +2296,7 @@ function isVisuallyOpaqueOccluder(node: Element, style: CSSStyleDeclaration): bo
   return false
 }
 
-function createsStackingContext(node: Element, style: CSSStyleDeclaration): boolean {
+function createsStackingContext(node: Element, style: CSSStyleDeclaration, disclosureMode = false): boolean {
   if (node === document.documentElement) return true
   const pos = style.position
   if (pos === 'fixed' || pos === 'sticky') return true
@@ -2240,7 +2305,7 @@ function createsStackingContext(node: Element, style: CSSStyleDeclaration): bool
   if (pos !== 'static' && hasIntegerZ) return true
   const opacity = Number.parseFloat(style.opacity || '1')
   if (!Number.isNaN(opacity) && opacity < 1) return true
-  if (hasAnyCssTransform(style)) return true
+  if (disclosureMode ? hasAnyCssTransform(style) : style.transform && style.transform !== 'none') return true
   if (style.filter && style.filter !== 'none') return true
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
   if (style.isolation === 'isolate') return true
@@ -2250,21 +2315,22 @@ function createsStackingContext(node: Element, style: CSSStyleDeclaration): bool
   if (style.willChange && /(transform|opacity|filter|backdrop-filter|z-index|clip-path)/.test(style.willChange)) {
     return true
   }
-  if (hasIntegerZ && node.parentElement) {
-    const pDisplay = window.getComputedStyle(node.parentElement).display
+  const parent = visibilityParent(node, disclosureMode)
+  if (hasIntegerZ && parent) {
+    const pDisplay = window.getComputedStyle(parent).display
     if (pDisplay.includes('flex') || pDisplay.includes('grid')) return true
   }
   return false
 }
 
-function getStackingChain(node: Element): Element[] {
+function getStackingChain(node: Element, disclosureMode = false): Element[] {
   const chain: Element[] = [node]
-  let cur: Element | null = node.parentElement
+  let cur: Element | null = visibilityParent(node, disclosureMode)
   while (cur) {
-    if (cur === document.documentElement || createsStackingContext(cur, window.getComputedStyle(cur))) {
+    if (cur === document.documentElement || createsStackingContext(cur, window.getComputedStyle(cur), disclosureMode)) {
       chain.push(cur)
     }
-    cur = cur.parentElement
+    cur = visibilityParent(cur, disclosureMode)
   }
   chain.reverse()
   return chain
@@ -2274,11 +2340,13 @@ function getLayerRankInCommonContext(
   entry: Element,
   leaf: Element,
   commonContext: Element | null,
+  disclosureMode = false,
 ): { layer: number; z: number; domRef: Element } {
   const style = window.getComputedStyle(entry)
   const isPositioned = style.position !== 'static'
+  const parent = visibilityParent(entry, disclosureMode)
   const isFlexOrGridChild = Boolean(
-    entry.parentElement && /(flex|grid)/.test(window.getComputedStyle(entry.parentElement).display),
+    parent && /(flex|grid)/.test(window.getComputedStyle(parent).display),
   )
   const zAllowed = isPositioned || isFlexOrGridChild
   const parsedZ =
@@ -2292,18 +2360,18 @@ function getLayerRankInCommonContext(
     return { layer: 2, z: 0, domRef: entry }
   }
 
-  if (isPositioned || createsStackingContext(entry, style)) {
+  if (isPositioned || createsStackingContext(entry, style, disclosureMode)) {
     return { layer: 2, z: 0, domRef: entry }
   }
 
   if (entry === leaf) {
     let outermostPos: Element | null = null
-    let cur = leaf.parentElement
+    let cur = visibilityParent(leaf, disclosureMode)
     while (cur && cur !== commonContext) {
       if (window.getComputedStyle(cur).position !== 'static') {
         outermostPos = cur
       }
-      cur = cur.parentElement
+      cur = visibilityParent(cur, disclosureMode)
     }
     if (outermostPos) {
       return { layer: 2, z: 0, domRef: outermostPos }
@@ -2313,8 +2381,12 @@ function getLayerRankInCommonContext(
   return { layer: 1, z: 0, domRef: entry }
 }
 
-function isPaintedAbove(candidate: Element, target: Element, targetChain: Element[]): boolean {
-  const candidateChain = getStackingChain(candidate)
+function isPaintedAbove(candidate: Element, target: Element, targetChain: Element[], disclosureMode = false): boolean {
+  if (disclosureMode) {
+    const top = topLayerAncestor(candidate)
+    if (top !== topLayerAncestor(target)) return top !== null
+  }
+  const candidateChain = getStackingChain(candidate, disclosureMode)
   const minLen = Math.min(targetChain.length, candidateChain.length)
   let divergeIdx = 0
   while (divergeIdx < minLen && targetChain[divergeIdx] === candidateChain[divergeIdx]) {
@@ -2326,14 +2398,15 @@ function isPaintedAbove(candidate: Element, target: Element, targetChain: Elemen
   const commonContext = divergeIdx > 0 ? targetChain[divergeIdx - 1] : null
   const targetEntry = targetChain[divergeIdx]
   const candidateEntry = candidateChain[divergeIdx]
-  const targetRank = getLayerRankInCommonContext(targetEntry, target, commonContext)
-  const candidateRank = getLayerRankInCommonContext(candidateEntry, candidate, commonContext)
+  const targetRank = getLayerRankInCommonContext(targetEntry, target, commonContext, disclosureMode)
+  const candidateRank = getLayerRankInCommonContext(candidateEntry, candidate, commonContext, disclosureMode)
   if (candidateRank.layer !== targetRank.layer) {
     return candidateRank.layer > targetRank.layer
   }
   if (candidateRank.z !== targetRank.z) {
     return candidateRank.z > targetRank.z
   }
+  if (disclosureMode) return followsInComposedTree(targetRank.domRef, candidateRank.domRef)
   return Boolean(
     targetRank.domRef.compareDocumentPosition(candidateRank.domRef) & Node.DOCUMENT_POSITION_FOLLOWING,
   )
@@ -2381,7 +2454,7 @@ function hasDisclosureImagePaint(image: string, color: string): boolean {
   })
 }
 
-function disclosurePaintOpacity(host: Element, pseudoStyle?: CSSStyleDeclaration): number {
+function disclosurePaintOpacity(host: Element, pseudoStyle?: CSSStyleDeclaration, backdrop = false): number {
   // brightness(0) and contrast(0) can still paint solid pixels. Only opacity removes alpha.
   const alpha = (style: CSSStyleDeclaration) => {
     let value = parseSingleOpacity(style.opacity)
@@ -2392,15 +2465,16 @@ function disclosurePaintOpacity(host: Element, pseudoStyle?: CSSStyleDeclaration
     return value
   }
   let value = pseudoStyle ? alpha(pseudoStyle) : 1
-  for (let cur: Element | null = host; cur && value > 0.05; cur = cur.parentElement) {
+  if (backdrop) return value
+  for (let cur: Element | null = host; cur && value > 0.05; cur = visibilityParent(cur, true)) {
     value *= alpha(window.getComputedStyle(cur))
   }
   return value
 }
 
-function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo = false): boolean {
+function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo = false, backdrop = false): boolean {
   if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false
-  const opacity = disclosurePaintOpacity(host, pseudo ? style : undefined)
+  const opacity = disclosurePaintOpacity(host, pseudo ? style : undefined, backdrop)
   if (opacity <= 0.05) return false
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
   return opacity >= 0.2 && (
@@ -2607,7 +2681,7 @@ function getCumulative2DLinearTransform(
     while (cur) {
       stylesToCompose.push(window.getComputedStyle(cur))
       if (cur === document.documentElement) break
-      cur = cur.parentElement
+      cur = visibilityParent(cur, true)
     }
     if (!startHost && document.documentElement) {
       stylesToCompose.push(window.getComputedStyle(document.documentElement))
@@ -2617,7 +2691,7 @@ function getCumulative2DLinearTransform(
     while (cur) {
       stylesToCompose.push(window.getComputedStyle(cur))
       if (cur === document.documentElement) break
-      cur = cur.parentElement
+      cur = visibilityParent(cur, true)
     }
   }
 
@@ -2757,28 +2831,40 @@ function getDisclosureBorderImageRects(
   const w = area.right - area.left
   const h = area.bottom - area.top
   if (w <= 0 || h <= 0) return []
-  if (/\bfill\b/i.test(image.slice)) return [area]
-
-  // Percentages refer to the expanded image area. Unitless values multiply the
-  // corresponding border width. Opposing widths that overlap shrink by one common factor.
-  const slices = borderImageSides(image.slice)
+  // Resolve source and destination grids separately. A zero-sized source slice
+  // cannot paint, but its destination width still reserves space in the grid.
+  const fill = /\bfill\b/i.test(image.slice)
+  const slices = borderImageSides(image.slice.replace(/\bfill\b/i, '').trim() || '100%')
+  const source = slices.map((token, side) => {
+    const axis = side % 2 === 0 ? h : w
+    const slice = evalClipMathValue(token, axis, style, 12, true)
+    return slice ? Math.max(0, Math.min(axis, slice.value)) : borders[side]
+  })
   const [top, right, bottom, left] = borderImageSides(image.width).map((token, side) => {
     const axis = side % 2 === 0 ? h : w
-    if (token === 'auto') {
-      const slice = slices[side]
-      if (slice.endsWith('%')) return /^url\(/i.test(image.source) ? axis : borders[side]
-      return Number.parseFloat(slice) || borders[side]
-    }
-    return resolve(token, side, axis)
+    return token === 'auto' ? source[side] : resolve(token, side, axis)
   })
   const factor = Math.min(1, w / (left + right), h / (top + bottom))
-  const widths = [top, right, bottom, left].map((width, side) =>
-    /^0(?:\.0+)?%?$/.test(slices[side]) ? 0 : width * factor,
-  )
-  return subtractRectStrips(area, {
-    left: area.left + widths[3], top: area.top + widths[0],
-    right: area.right - widths[1], bottom: area.bottom - widths[2],
-  }, 0)
+  const xs = [area.left, area.left + left * factor, area.right - right * factor, area.right]
+  const ys = [area.top, area.top + top * factor, area.bottom - bottom * factor, area.bottom]
+  const [st, sr, sb, sl] = source
+  // A URL's intrinsic dimensions aren't available synchronously. With absolute
+  // slices retain a possible middle section unless percentages prove it empty.
+  const middle = (axis: number, i: number, j: number) =>
+    /^url\(/i.test(image.source) && (!slices[i].endsWith('%') || !slices[j].endsWith('%'))
+      ? axis : axis - source[i] - source[j]
+  const sourceW = [sl, middle(w, 3, 1), sr]
+  const sourceH = [st, middle(h, 0, 2), sb]
+  const painted: VisibleRect2D[] = []
+  for (let row = 0; row < 3; row++) {
+    if (sourceH[row] <= 0 || ys[row + 1] - ys[row] <= 0.5) continue
+    for (let col = 0; col < 3; col++) {
+      if (sourceW[col] <= 0 || xs[col + 1] - xs[col] <= 0.5) continue
+      if (row === 1 && col === 1 && (!fill || sourceW[col] <= 0.5 || sourceH[row] <= 0.5)) continue
+      painted.push({ left: xs[col], top: ys[row], right: xs[col + 1], bottom: ys[row + 1] })
+    }
+  }
+  return painted
 }
 
 function hasOverflowingVisualPaint(style: CSSStyleDeclaration): boolean {
@@ -2795,16 +2881,16 @@ function findPseudoContainingBlock(host: Element, pos: string): Element | null {
   let cur: Element | null = host
   if (pos === 'fixed') {
     while (cur && cur !== document.documentElement) {
-      if (establishesFixedContainingBlock(window.getComputedStyle(cur))) return cur
-      cur = cur.parentElement
+      if (establishesFixedContainingBlock(window.getComputedStyle(cur), true)) return cur
+      cur = visibilityParent(cur, true)
     }
     return null
   }
   if (pos === 'absolute') {
     while (cur && cur !== document.documentElement) {
       const s = window.getComputedStyle(cur)
-      if (s.position !== 'static' || establishesFixedContainingBlock(s)) return cur
-      cur = cur.parentElement
+      if (s.position !== 'static' || establishesFixedContainingBlock(s, true)) return cur
+      cur = visibilityParent(cur, true)
     }
     return null
   }
@@ -2853,8 +2939,9 @@ function getPseudoElementGeometry(
   host: Element,
   pStyle: CSSStyleDeclaration,
   allowZeroArea = false,
+  backdrop = false,
 ): PseudoElementGeometry | null {
-  const pos = pStyle.position || 'static'
+  const pos = backdrop ? 'fixed' : pStyle.position || 'static'
   const rawW = parsePx(pStyle.width)
   const rawH = parsePx(pStyle.height)
   const isBorderBox = pStyle.boxSizing === 'border-box'
@@ -2871,7 +2958,7 @@ function getPseudoElementGeometry(
   const outerW = rawW !== null ? (isBorderBox ? rawW : rawW + padBorderX) : null
   const outerH = rawH !== null ? (isBorderBox ? rawH : rawH + padBorderY) : null
 
-  const cbEl = pos === 'fixed' || pos === 'absolute' ? findPseudoContainingBlock(host, pos) : host
+  const cbEl = backdrop ? null : pos === 'fixed' || pos === 'absolute' ? findPseudoContainingBlock(host, pos) : host
   const cbLinear = cbEl ? getCumulative2DLinearTransform(cbEl) : { kind: 'affine' as const, a: 1, b: 0, c: 0, d: 1 }
   const selfParsed = parseTransform2DMatrix(pStyle)
   const isUnverifiedTransform = cbLinear.kind === 'unverified' || selfParsed.kind === 'unverified'
@@ -2880,7 +2967,7 @@ function getPseudoElementGeometry(
     pos === 'fixed' && !cbEl
       ? getViewportBoundsRect()
       : cbEl
-        ? getClipped2DVisibleBounds(cbEl)
+        ? getClipped2DVisibleBounds(cbEl, undefined, true)
         : getViewportBoundsRect()
   if (!clipBounds) return null
   if (cbEl) {
@@ -2969,13 +3056,13 @@ function getPseudoElementGeometry(
         bottom: r.bottom - pxOrZero(s.borderBottomWidth),
       }
     } else {
-      cb = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+      cb = backdrop ? getViewportBoundsRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
     }
 
-    const l = parsePx(pStyle.left)
-    const r = parsePx(pStyle.right)
-    const t = parsePx(pStyle.top)
-    const b = parsePx(pStyle.bottom)
+    const l = parsePx(pStyle.left) ?? (backdrop && parsePx(pStyle.right) === null ? 0 : null)
+    const r = parsePx(pStyle.right) ?? (backdrop && outerW === null ? 0 : null)
+    const t = parsePx(pStyle.top) ?? (backdrop && parsePx(pStyle.bottom) === null ? 0 : null)
+    const b = parsePx(pStyle.bottom) ?? (backdrop && outerH === null ? 0 : null)
 
     if (l !== null && r !== null) {
       boxLeft = cb.left + l
@@ -3106,12 +3193,14 @@ function isPseudoPaintedAbove(
   target: Element,
   targetChain: Element[],
 ): boolean {
+  const top = topLayerAncestor(host)
+  if (top !== topLayerAncestor(target)) return top !== null
   const pseudoRank = getPseudoLayerRank(host, pStyle)
   if (host === target) {
     if (pseudoRank.layer === 0) return false
     return pseudoRank.layer >= 2 || pseudo === '::after'
   }
-  if (target.contains(host)) {
+  if (disclosureContains(target, host)) {
     // R3 P1-02: pseudo-element generated by a descendant of `target` (e.g. `cs-ai-disclosure-notice::before`
     // with `position: fixed; inset: 0; background: white; pointer-events: none`).
     if (pseudoRank.layer === 0) return false
@@ -3119,26 +3208,26 @@ function isPseudoPaintedAbove(
     let cur: Element | null = host
     while (cur && cur !== target) {
       const curStyle = window.getComputedStyle(cur)
-      if (createsStackingContext(cur, curStyle)) {
+      if (createsStackingContext(cur, curStyle, true)) {
         const curZ = Number.parseInt(curStyle.zIndex || '', 10)
         if (!Number.isNaN(curZ) && curZ < 0) return false
       }
-      cur = cur.parentElement
+      cur = visibilityParent(cur, true)
     }
     const pos = pStyle.position || 'static'
     return pos !== 'static' || hasAnyCssTransform(pStyle)
   }
 
   const hostStyle = window.getComputedStyle(host)
-  const hostCreatesContext = createsStackingContext(host, hostStyle)
-  if (hostCreatesContext && !host.contains(target)) {
-    return isPaintedAbove(host, target, targetChain)
+  const hostCreatesContext = createsStackingContext(host, hostStyle, true)
+  if (hostCreatesContext && !disclosureContains(host, target)) {
+    return isPaintedAbove(host, target, targetChain, true)
   }
 
   // Enclosing stacking-context chain for the pseudo-element:
   // - If `host` creates a stacking context (and contains `target`), the pseudo participates inside `host`.
   // - Otherwise, the pseudo participates in `host`'s nearest stacking-context ancestor.
-  const hostAncestors = getStackingChain(host)
+  const hostAncestors = getStackingChain(host, true)
   const pseudoContextChain = hostCreatesContext ? hostAncestors : hostAncestors.slice(0, -1)
 
   const minLen = Math.min(targetChain.length, pseudoContextChain.length)
@@ -3150,28 +3239,24 @@ function isPseudoPaintedAbove(
   // Diverged at a stacking ancestor above the pseudo's context -> host's outer stacking context decides.
   if (divergeIdx < pseudoContextChain.length && divergeIdx < targetChain.length) {
     const commonContext = divergeIdx > 0 ? targetChain[divergeIdx - 1] : null
-    const targetRank = getLayerRankInCommonContext(targetChain[divergeIdx], target, commonContext)
-    const hostEntryRank = getLayerRankInCommonContext(pseudoContextChain[divergeIdx], host, commonContext)
+    const targetRank = getLayerRankInCommonContext(targetChain[divergeIdx], target, commonContext, true)
+    const hostEntryRank = getLayerRankInCommonContext(pseudoContextChain[divergeIdx], host, commonContext, true)
     if (hostEntryRank.layer !== targetRank.layer) return hostEntryRank.layer > targetRank.layer
     if (hostEntryRank.z !== targetRank.z) return hostEntryRank.z > targetRank.z
-    return Boolean(
-      targetRank.domRef.compareDocumentPosition(hostEntryRank.domRef) & Node.DOCUMENT_POSITION_FOLLOWING,
-    )
+    return followsInComposedTree(targetRank.domRef, hostEntryRank.domRef)
   }
 
   // Same enclosing stacking context: compare pseudoRank directly against target's entry in that context.
   const commonContext = divergeIdx > 0 ? targetChain[divergeIdx - 1] : null
   const targetEntry = targetChain[divergeIdx] ?? target
-  const targetRank = getLayerRankInCommonContext(targetEntry, target, commonContext)
+  const targetRank = getLayerRankInCommonContext(targetEntry, target, commonContext, true)
   if (pseudoRank.layer !== targetRank.layer) return pseudoRank.layer > targetRank.layer
   if (pseudoRank.z !== targetRank.z) return pseudoRank.z > targetRank.z
 
-  if (host.contains(target)) {
+  if (disclosureContains(host, target)) {
     return pseudo === '::after'
   }
-  return Boolean(
-    targetRank.domRef.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING,
-  )
+  return followsInComposedTree(targetRank.domRef, host)
 }
 
 /**
@@ -3197,11 +3282,11 @@ function isDescendantPaintedAboveTargetContent(node: Element, target: Element): 
   let cur: Element | null = node
   while (cur && cur !== target) {
     const curStyle = window.getComputedStyle(cur)
-    if (createsStackingContext(cur, curStyle)) {
+    if (createsStackingContext(cur, curStyle, true)) {
       const curZ = Number.parseInt(curStyle.zIndex || '', 10)
       if (!Number.isNaN(curZ) && curZ < 0) return false
     }
-    cur = cur.parentElement
+    cur = visibilityParent(cur, true)
   }
   return true
 }
@@ -3388,6 +3473,7 @@ function getDisclosureBorderAndShadowOccluders(
     includeExterior: boolean
     fullOpaque: boolean
     pseudoStyle?: CSSStyleDeclaration
+    backdrop?: boolean
     localSize?: { w: number; h: number }
     inwardOutlineOnly?: boolean
   },
@@ -3395,10 +3481,12 @@ function getDisclosureBorderAndShadowOccluders(
   if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
     return []
   }
-  const effectiveOpacity = disclosurePaintOpacity(node, options.pseudoStyle)
+  const effectiveOpacity = disclosurePaintOpacity(node, options.pseudoStyle, options.backdrop)
   if (effectiveOpacity <= 0.05) return []
 
-  const linear = getCumulative2DLinearTransform(node, options.pseudoStyle)
+  const linear = options.backdrop
+    ? parseTransform2DMatrix(style)
+    : getCumulative2DLinearTransform(node, options.pseudoStyle)
   const boxW = Math.max(0, box.right - box.left)
   const boxH = Math.max(0, box.bottom - box.top)
   let localW: number
@@ -3675,86 +3763,35 @@ function getDisclosureBorderAndShadowOccluders(
   return results
 }
 
-function getPointerNoneVisualOccluders(
+function getReceiptOccluders(
   target: HTMLElement,
   ixLeft: number,
   ixTop: number,
   ixRight: number,
   ixBottom: number,
-  includePseudoElements = false,
-): DisclosureVisualOccluder[] {
+): Array<{ left: number; top: number; right: number; bottom: number }> {
   if (typeof document === 'undefined' || !document.body) return []
-  const occluders: DisclosureVisualOccluder[] = []
-  const checkPseudos = includePseudoElements && supportsPseudoComputedStyle()
+  const occluders: Array<{ left: number; top: number; right: number; bottom: number }> = []
   let targetChain: Element[] | null = null
 
-  const overlapsTargetRegion = (cand: DisclosureVisualOccluder) =>
-    cand.right > ixLeft && cand.left < ixRight && cand.bottom > ixTop && cand.top < ixBottom
-
-  // Shared disclosure-only pseudo-element occluder collector (R12 P1-03, R16 P1-02, R17 P1-01):
-  // invoked identically for BOTH `document.documentElement` (`html::before`/`html::after`) AND every
-  // DOM element in the tree, supporting opaque fill, borders, inset/outset shadows, outlines, drop-shadows,
-  // and CSS transforms. Merchant read-receipt `getElement2DVisibilityState` keeps `checkPseudos = false`.
-  const collectPseudoElementOccluders = (host: Element) => {
-    for (const pseudo of ['::before', '::after'] as const) {
-      const pStyle = window.getComputedStyle(host, pseudo)
-      if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
-      const hasOverflowPaint = hasOverflowingVisualPaint(pStyle)
-      const geom = getPseudoElementGeometry(host, pStyle, hasOverflowPaint)
-      if (!geom) continue
-      const fullOpaque = hasDisclosureBoxPaint(host, pStyle, true)
-      const candidates: DisclosureVisualOccluder[] = []
-      if (fullOpaque) {
-        if (geom.unverifiedTransform && overlapsTargetRegion(geom.clipBounds)) {
-          candidates.push(geom.clipBounds)
-        } else if (geom.clippedBox && overlapsTargetRegion(geom.clippedBox)) {
-          candidates.push(geom.clippedBox)
-        }
-      }
-      if (!fullOpaque || hasOverflowPaint) {
-        const extra = getDisclosureBorderAndShadowOccluders(host, pStyle, geom.box, geom.clipBounds, {
-          includeInterior: !fullOpaque,
-          includeExterior: hasOverflowPaint,
-          fullOpaque,
-          pseudoStyle: pStyle,
-          localSize: { w: geom.localW, h: geom.localH },
-        })
-        for (const cand of extra) {
-          if (overlapsTargetRegion(cand)) candidates.push(cand)
-        }
-      }
-      if (candidates.length === 0) continue
-      if (!targetChain) targetChain = getStackingChain(target)
-      if (isPseudoPaintedAbove(host, pseudo, pStyle, target, targetChain)) {
-        for (const cand of candidates) occluders.push(cand)
-      }
-    }
-  }
-
-  const visit = (node: Element, insideTarget = false) => {
+  const visit = (node: Element) => {
     if (SKIP_OCCLUSION_SUBTREE_TAGS.has(node.tagName.toUpperCase())) return
+    if (node === target) return
 
-    const isTarget = node === target
-    if (isTarget && !includePseudoElements) return
-
-    const style = window.getComputedStyle(node)
-    if (style.display === 'none') return
-
-    const isAncestorOfTarget = !isTarget && !insideTarget && node.contains(target)
-
-    if (!isTarget && !insideTarget && !isAncestorOfTarget) {
+    const isAncestorOfTarget = node.contains(target)
+    if (!isAncestorOfTarget) {
       const r = node.getBoundingClientRect()
-      const hasPositiveBox = r.width > 0 && r.height > 0
-      const boxOverlaps =
-        hasPositiveBox
+      if (
+        r.width > 0
+        && r.height > 0
         && r.right > ixLeft
         && r.left < ixRight
         && r.bottom > ixTop
         && r.top < ixBottom
-
-      if (!includePseudoElements) {
-        // Red line (R3 P1-01): keep merchant read-receipt occlusion scan strictly at baseline.
-        if (boxOverlaps && style.pointerEvents === 'none' && isVisuallyOpaqueOccluder(node, style)) {
+      ) {
+        const style = window.getComputedStyle(node)
+        if (style.display === 'none') return
+        if (style.pointerEvents === 'none' && isVisuallyOpaqueOccluder(node, style)) {
           const clipped = getClipped2DVisibleBounds(node)
           if (clipped) {
             const ol = Math.max(r.left, clipped.left)
@@ -3769,51 +3806,184 @@ function getPointerNoneVisualOccluders(
             }
           }
         }
-      } else {
-        // Disclosure-only path (R16/R17 P1-01):
-        // - `pointer-events: none` nodes: check full opaque box, transformed borders, inset/outset shadows, outlines, drop-shadows.
-        // - `pointer-events: auto` nodes: `elementsFromPoint` hits interior border-box, but NEVER hits outset `box-shadow`,
-        //   `outline`, or `filter: drop-shadow(...)`, so check exterior-only paint when `hasOverflowingVisualPaint(style)`.
-        const isPointerNone = style.pointerEvents === 'none'
-        const hasOverflowPaint = hasOverflowingVisualPaint(style)
-        if ((isPointerNone && (boxOverlaps || hasOverflowPaint)) || (!isPointerNone && hasOverflowPaint)) {
-          const clipped = getClipped2DVisibleBounds(node)
-          if (clipped) {
-            const fullOpaque = hasPositiveBox && hasDisclosureBoxPaint(node, style)
-            const candidates: DisclosureVisualOccluder[] = []
-            if (isPointerNone && fullOpaque && boxOverlaps) {
-              const ol = Math.max(r.left, clipped.left)
-              const or = Math.min(r.right, clipped.right)
-              const ot = Math.max(r.top, clipped.top)
-              const ob = Math.min(r.bottom, clipped.bottom)
-              if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
-                candidates.push({ left: ol, top: ot, right: or, bottom: ob })
-              }
+      }
+    }
+
+    for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+      visit(child)
+    }
+  }
+
+  visit(document.body)
+  return occluders
+}
+
+// Clip actual paint, not the element box. Without an explicit clip, exterior paint
+// (outsets, shadows, outlines) must survive even when the element itself is offscreen.
+function clipDisclosurePaint(
+  host: Element,
+  candidates: DisclosureVisualOccluder[],
+  pseudoStyle?: CSSStyleDeclaration,
+  pseudoBox?: VisibleRect2D,
+  backdrop = false,
+): DisclosureVisualOccluder[] {
+  let result = candidates
+  const apply = (node: Element, style: CSSStyleDeclaration, box?: VisibleRect2D) => {
+    const hasClip = (style.clipPath && style.clipPath !== 'none') || (style.clip && style.clip !== 'auto')
+    const mask = style.maskImage || style.getPropertyValue?.('-webkit-mask-image')
+    if (!hasClip && (!mask || mask === 'none')) return
+    const rect = box
+      ? new DOMRect(box.left, box.top, box.right - box.left, box.bottom - box.top)
+      : node.getBoundingClientRect()
+    const clip = getDisclosureClipPathRect(node as HTMLElement, style, rect)
+    if (clip === 'collapsed') {
+      result = []
+      return
+    }
+    const constrain = (regions: VisibleRect2D[]) => {
+      result = result.flatMap((paint) =>
+        intersectRectListWithRect(regions, paint).map((r) => ({ ...paint, ...r })),
+      )
+    }
+    if (clip && clip !== 'unverified' && clip.exact) constrain([clip.rect])
+    if (mask && mask !== 'none') {
+      const masked = getDisclosureMaskVisibleRects(node as HTMLElement, style, rect)
+      if (masked === 'invisible') result = []
+      else if (Array.isArray(masked)) constrain(masked)
+    }
+  }
+  if (pseudoStyle) apply(host, pseudoStyle, pseudoBox)
+  if (!backdrop) {
+    for (let cur: Element | null = host; cur && result.length; cur = visibilityParent(cur, true)) {
+      apply(cur, window.getComputedStyle(cur))
+    }
+  }
+  return result
+}
+
+function getPointerNoneVisualOccluders(
+  target: HTMLElement,
+  ixLeft: number,
+  ixTop: number,
+  ixRight: number,
+  ixBottom: number,
+  includePseudoElements = false,
+): DisclosureVisualOccluder[] {
+  if (typeof document === 'undefined' || !document.body) return []
+  if (!includePseudoElements) return getReceiptOccluders(target, ixLeft, ixTop, ixRight, ixBottom)
+  const occluders: DisclosureVisualOccluder[] = []
+  const checkPseudos = supportsPseudoComputedStyle()
+  let targetChain: Element[] | null = null
+
+  const overlapsTargetRegion = (cand: DisclosureVisualOccluder) =>
+    cand.right > ixLeft && cand.left < ixRight && cand.bottom > ixTop && cand.top < ixBottom
+
+  // Shared disclosure-only pseudo-element occluder collector (R12 P1-03, R16 P1-02, R17 P1-01):
+  // invoked identically for BOTH `document.documentElement` (`html::before`/`html::after`) AND every
+  // DOM element in the tree, supporting opaque fill, borders, inset/outset shadows, outlines, drop-shadows,
+  // and CSS transforms. Merchant read-receipt `getElement2DVisibilityState` keeps `checkPseudos = false`.
+  const collectPseudoElementOccluders = (host: Element) => {
+    for (const pseudo of ['::before', '::after', '::backdrop'] as const) {
+      const backdrop = pseudo === '::backdrop'
+      if (backdrop && (!isActiveTopLayer(host) || disclosureContains(host, target))) continue
+      const pStyle = window.getComputedStyle(host, pseudo)
+      if (!pStyle || (!backdrop && !hasGeneratedPseudoContent(pStyle))) continue
+      const hasOverflowPaint = hasOverflowingVisualPaint(pStyle)
+      const geom = getPseudoElementGeometry(host, pStyle, hasOverflowPaint, backdrop)
+      if (!geom) continue
+      const fullOpaque = hasDisclosureBoxPaint(host, pStyle, true, backdrop)
+      const candidates: DisclosureVisualOccluder[] = []
+      if (fullOpaque) {
+        if (geom.unverifiedTransform && overlapsTargetRegion(geom.clipBounds)) {
+          candidates.push(geom.clipBounds)
+        } else if (geom.clippedBox && overlapsTargetRegion(geom.clippedBox)) {
+          candidates.push(geom.clippedBox)
+        }
+      }
+      if (!fullOpaque || hasOverflowPaint) {
+        const extra = getDisclosureBorderAndShadowOccluders(host, pStyle, geom.box, geom.clipBounds, {
+          includeInterior: !fullOpaque,
+          includeExterior: hasOverflowPaint,
+          fullOpaque,
+          pseudoStyle: pStyle,
+          backdrop,
+          localSize: { w: geom.localW, h: geom.localH },
+        })
+        for (const cand of extra) {
+          if (overlapsTargetRegion(cand)) candidates.push(cand)
+        }
+      }
+      if (candidates.length === 0) continue
+      if (!targetChain) targetChain = getStackingChain(target, true)
+      if (backdrop || isPseudoPaintedAbove(host, pseudo, pStyle, target, targetChain)) {
+        occluders.push(...clipDisclosurePaint(host, candidates, pStyle, geom.box, backdrop))
+      }
+    }
+  }
+
+  const visit = (node: Element, insideTarget = false) => {
+    if (SKIP_OCCLUSION_SUBTREE_TAGS.has(node.tagName.toUpperCase())) return
+
+    const isTarget = node === target
+
+    const style = window.getComputedStyle(node)
+    if (style.display === 'none') return
+
+    const isAncestorOfTarget = !isTarget && !insideTarget && disclosureContains(node, target)
+
+    if (!isTarget && !insideTarget && !isAncestorOfTarget) {
+      const r = node.getBoundingClientRect()
+      const hasPositiveBox = r.width > 0 && r.height > 0
+      const boxOverlaps =
+        hasPositiveBox
+        && r.right > ixLeft
+        && r.left < ixRight
+        && r.bottom > ixTop
+        && r.top < ixBottom
+
+      // Disclosure-only path (R16/R17 P1-01):
+      // - `pointer-events: none` nodes: check full opaque box, transformed borders, inset/outset shadows, outlines, drop-shadows.
+      // - `pointer-events: auto` nodes: `elementsFromPoint` hits interior border-box, but NEVER hits outset `box-shadow`,
+      //   `outline`, or `filter: drop-shadow(...)`, so check exterior-only paint when `hasOverflowingVisualPaint(style)`.
+      const isPointerNone = style.pointerEvents === 'none'
+      const hasOverflowPaint = hasOverflowingVisualPaint(style)
+      if ((isPointerNone && (boxOverlaps || hasOverflowPaint)) || (!isPointerNone && hasOverflowPaint)) {
+        const clipped = getClipped2DVisibleBounds(node, undefined, true)
+        if (clipped) {
+          const fullOpaque = hasPositiveBox && hasDisclosureBoxPaint(node, style)
+          const candidates: DisclosureVisualOccluder[] = []
+          if (isPointerNone && fullOpaque && boxOverlaps) {
+            const ol = Math.max(r.left, clipped.left)
+            const or = Math.min(r.right, clipped.right)
+            const ot = Math.max(r.top, clipped.top)
+            const ob = Math.min(r.bottom, clipped.bottom)
+            if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+              candidates.push({ left: ol, top: ot, right: or, bottom: ob })
             }
-            const extra = getDisclosureBorderAndShadowOccluders(
-              node,
-              style,
-              { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
-              clipped,
-              {
-                includeInterior: isPointerNone && !fullOpaque && boxOverlaps,
-                includeExterior: hasOverflowPaint,
-                fullOpaque,
-              },
-            )
-            for (const cand of extra) {
-              if (overlapsTargetRegion(cand)) candidates.push(cand)
-            }
-            if (candidates.length > 0) {
-              if (!targetChain) targetChain = getStackingChain(target)
-              if (isPaintedAbove(node, target, targetChain)) {
-                for (const cand of candidates) occluders.push(cand)
-              }
+          }
+          const extra = getDisclosureBorderAndShadowOccluders(
+            node,
+            style,
+            { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+            clipped,
+            {
+              includeInterior: isPointerNone && !fullOpaque && boxOverlaps,
+              includeExterior: hasOverflowPaint,
+              fullOpaque,
+            },
+          )
+          for (const cand of extra) {
+            if (overlapsTargetRegion(cand)) candidates.push(cand)
+          }
+          if (candidates.length > 0) {
+            if (!targetChain) targetChain = getStackingChain(target, true)
+            if (isPaintedAbove(node, target, targetChain, true)) {
+              occluders.push(...clipDisclosurePaint(node, candidates))
             }
           }
         }
       }
-    } else if (includePseudoElements && isAncestorOfTarget) {
+    } else if (isAncestorOfTarget) {
       // Inward-pulled negative `outline-offset` on an ancestor paints over non-stacking descendants per CSS 2.2 Appendix E.
       const ancOutline = parseOutlineProps(style)
       if (
@@ -3823,7 +3993,7 @@ function getPointerNoneVisualOccluders(
         && (parsePx(style.outlineOffset) ?? 0) < -0.5
       ) {
         const r = node.getBoundingClientRect()
-        const clipped = getClipped2DVisibleBounds(node)
+        const clipped = getClipped2DVisibleBounds(node, undefined, true)
         if (clipped && r.width > 0 && r.height > 0) {
           const extra = getDisclosureBorderAndShadowOccluders(
             node,
@@ -3833,11 +4003,11 @@ function getPointerNoneVisualOccluders(
             { includeInterior: false, includeExterior: false, fullOpaque: false, inwardOutlineOnly: true },
           )
           for (const cand of extra) {
-            if (overlapsTargetRegion(cand)) occluders.push(cand)
+            if (overlapsTargetRegion(cand)) occluders.push(...clipDisclosurePaint(node, [cand]))
           }
         }
       }
-    } else if (includePseudoElements && insideTarget) {
+    } else if (insideTarget) {
       // R5/R16/R17 P1-01 (disclosure-only): detect a positioned opaque solid descendant inside `target`
       // (including transformed borders, inset/outset box-shadow, outline, and drop-shadow overlays)
       // that paints over the disclosure text while leaving legitimate static icons/text untouched.
@@ -3857,7 +4027,7 @@ function getPointerNoneVisualOccluders(
           && r.top < ixBottom
         const hasOverflowPaint = hasOverflowingVisualPaint(style)
         if (boxOverlaps || hasOverflowPaint) {
-          const clipped = getClipped2DVisibleBounds(node)
+          const clipped = getClipped2DVisibleBounds(node, undefined, true)
           if (clipped) {
             const fullOpaque = hasPositiveBox && hasDisclosureBoxPaint(node, style)
             if (fullOpaque && boxOverlaps) {
@@ -3866,7 +4036,7 @@ function getPointerNoneVisualOccluders(
               const ot = Math.max(r.top, clipped.top)
               const ob = Math.min(r.bottom, clipped.bottom)
               if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
-                occluders.push({ left: ol, top: ot, right: or, bottom: ob })
+                occluders.push(...clipDisclosurePaint(node, [{ left: ol, top: ot, right: or, bottom: ob }]))
               }
             }
             const extra = getDisclosureBorderAndShadowOccluders(
@@ -3881,7 +4051,7 @@ function getPointerNoneVisualOccluders(
               },
             )
             for (const cand of extra) {
-              if (overlapsTargetRegion(cand)) occluders.push(cand)
+              if (overlapsTargetRegion(cand)) occluders.push(...clipDisclosurePaint(node, [cand]))
             }
           }
         }
@@ -3893,6 +4063,9 @@ function getPointerNoneVisualOccluders(
     }
 
     const childInsideTarget = insideTarget || isTarget
+    if (node.shadowRoot) {
+      for (const child of node.shadowRoot.children) visit(child, childInsideTarget)
+    }
     for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
       visit(child, childInsideTarget)
     }
