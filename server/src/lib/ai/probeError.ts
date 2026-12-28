@@ -96,6 +96,7 @@ const SAFE_AUDIT_UPSTREAM_CODES: ReadonlySet<string> = new Set([
   'invalid_model',
   'not_found_error',
   'invalid_request_error',
+  'invalid_parameters',
   'unsupported_parameter',
   'unknown_parameter',
   'invalid_value',
@@ -127,6 +128,73 @@ export function sanitizeAuditUpstreamCode(code: string | null | undefined): stri
   if (typeof code !== 'string') return null
   const normalized = code.trim().toLowerCase()
   return SAFE_AUDIT_UPSTREAM_CODES.has(normalized) ? normalized : null
+}
+
+/**
+ * Explicit classification map for unambiguous allowlisted protocol error codes/types (R3 P2-01),
+ * ensuring code-only upstream payloads (without English explanation text) classify accurately.
+ * Generic wrappers (`invalid_request_error`, `bad_request`) stay outside this map so message-level
+ * balance/auth/model signals (e.g. Anthropic 400 credit-low) continue to take precedence.
+ */
+const EXPLICIT_BALANCE_CODES: ReadonlySet<string> = new Set([
+  'insufficient_quota',
+  'insufficient_balance',
+  'insufficient_user_quota',
+  'billing_hard_limit_reached',
+  'billing_not_active',
+  'billing_error',
+  'credit_balance_too_low',
+  'payment_required',
+  'quota_exceeded',
+  'quota_not_enough',
+])
+
+const EXPLICIT_AUTH_CODES: ReadonlySet<string> = new Set([
+  'invalid_api_key',
+  'incorrect_api_key',
+  'authentication_error',
+  'unauthorized',
+  'account_deactivated',
+])
+
+const EXPLICIT_RATE_LIMIT_CODES: ReadonlySet<string> = new Set([
+  'rate_limit_exceeded',
+  'rate_limit_error',
+  'too_many_requests',
+])
+
+const EXPLICIT_MODEL_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  'model_not_found',
+  'model_not_available',
+  'invalid_model',
+  'not_found_error',
+])
+
+const EXPLICIT_PARAMETER_CODES: ReadonlySet<string> = new Set([
+  'invalid_parameters',
+  'unsupported_parameter',
+  'unknown_parameter',
+  'invalid_value',
+  'missing_required_parameter',
+  'missing',
+  'extra_forbidden',
+  'value_error',
+  'type_error',
+  'string_type',
+  'json_invalid',
+  'validation_error',
+  'unprocessable_entity',
+  'context_length_exceeded',
+])
+
+function hasExplicitCodeIn(
+  upstream: LlmUpstreamErrorSummary | null,
+  set: ReadonlySet<string>,
+): boolean {
+  if (!upstream) return false
+  const c = upstream.code?.trim().toLowerCase()
+  const t = upstream.type?.trim().toLowerCase()
+  return Boolean((c && set.has(c)) || (t && set.has(t)))
 }
 
 const BALANCE_SIGNAL_RE =
@@ -610,24 +678,33 @@ export function classifyProbeError(
   }
 
   if (httpStatus === 400 || httpStatus === 403 || httpStatus === 422 || httpStatus === 429) {
-    // 1. Balance/quota/billing signals win across 400 (Anthropic), 403 (relays), 422, and 429 (OpenAI insufficient_quota).
-    if (signalText && BALANCE_SIGNAL_RE.test(signalText)) {
+    // 1. Balance/quota/billing explicit codes & text signals win across 400 (Anthropic), 403 (relays), 422, and 429 (OpenAI insufficient_quota).
+    if (hasExplicitCodeIn(upstream, EXPLICIT_BALANCE_CODES) || (signalText && BALANCE_SIGNAL_RE.test(signalText))) {
       return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 2. Explicit auth/API-key errors returned on 400/403 by relays.
-    if (httpStatus !== 429 && signalText && AUTH_SIGNAL_RE.test(signalText)) {
+    // 2. Explicit auth/API-key codes & text signals returned on 400/403/422/429 by relays.
+    if (hasExplicitCodeIn(upstream, EXPLICIT_AUTH_CODES) || (httpStatus !== 429 && signalText && AUTH_SIGNAL_RE.test(signalText))) {
       return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 3. Remaining 429 is rate limiting.
-    if (httpStatus === 429) {
-      return makeStructuredProbeError('rate_limited', 429, upstreamCode, upstreamSummary)
+    // 3. Remaining 429 or explicit rate-limit code is rate limiting.
+    if (httpStatus === 429 || hasExplicitCodeIn(upstream, EXPLICIT_RATE_LIMIT_CODES)) {
+      return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 4. Model missing / disabled on 400/403/422, or remaining generic 403 permission denial.
-    if ((signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText)) || httpStatus === 403) {
+    // 4. Model missing / unavailable explicit codes & text signals on 400/403/422, or remaining generic 403 permission denial.
+    if (
+      hasExplicitCodeIn(upstream, EXPLICIT_MODEL_UNAVAILABLE_CODES)
+      || (signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText))
+      || httpStatus === 403
+    ) {
       return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 5. 422 Unprocessable Entity or 400 with explicit parameter/schema/format rejection.
-    if (httpStatus === 422 || Boolean(upstream?.param) || (signalText && PARAMETER_SIGNAL_RE.test(signalText))) {
+    // 5. 422 Unprocessable Entity or 400 with explicit parameter/schema/format code or signal.
+    if (
+      httpStatus === 422
+      || hasExplicitCodeIn(upstream, EXPLICIT_PARAMETER_CODES)
+      || Boolean(upstream?.param)
+      || (signalText && PARAMETER_SIGNAL_RE.test(signalText))
+    ) {
       return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
     }
     return makeStructuredProbeError('bad_request', httpStatus, upstreamCode, upstreamSummary)
@@ -637,11 +714,17 @@ export function classifyProbeError(
     return makeStructuredProbeError('unavailable', httpStatus, upstreamCode, upstreamSummary)
   }
   if (httpStatus !== null && httpStatus >= 400) {
-    if (signalText && BALANCE_SIGNAL_RE.test(signalText)) {
+    if (hasExplicitCodeIn(upstream, EXPLICIT_BALANCE_CODES) || (signalText && BALANCE_SIGNAL_RE.test(signalText))) {
       return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
     }
-    if (signalText && AUTH_SIGNAL_RE.test(signalText)) {
+    if (hasExplicitCodeIn(upstream, EXPLICIT_AUTH_CODES) || (signalText && AUTH_SIGNAL_RE.test(signalText))) {
       return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
+    }
+    if (hasExplicitCodeIn(upstream, EXPLICIT_MODEL_UNAVAILABLE_CODES)) {
+      return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)
+    }
+    if (hasExplicitCodeIn(upstream, EXPLICIT_PARAMETER_CODES)) {
+      return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
     }
     return makeStructuredProbeError('bad_request', httpStatus, upstreamCode, upstreamSummary)
   }

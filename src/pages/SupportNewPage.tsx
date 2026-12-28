@@ -34,6 +34,8 @@ interface PendingUnknownOrderCreate {
   aiDisclosureVersion: string | undefined
   idempotencyKey: string
   requiresReconcileBeforeReplay?: boolean
+  /** Ticket numbers authoritatively proven via 409 NOT to belong to this `idempotencyKey` (R3 P1-03). */
+  confirmedConflictTicketNos?: string[]
 }
 
 function isUnknownSubmissionOutcome(err: unknown): boolean {
@@ -216,9 +218,14 @@ export default function SupportNewPage() {
           }
           if (!ownsSubmit()) return
           if (ctx.ticketNo) {
-            // R2 P1-02: `getOpenConversationContext` only reports THAT an open conversation exists for this order;
-            // verify via `getMyTicket` that THIS draft was actually committed before announcing success or navigating.
-            if (typeof getMyTicket === 'function') {
+            const knownConflict = Boolean(matchingPending.confirmedConflictTicketNos?.includes(ctx.ticketNo))
+            // R2 P1-02 + R3 P1-03:
+            // 1. If the server already returned 409 for this K1 referencing `ctx.ticketNo`, it is
+            //    authoritatively another client's ticket — NEVER flip it to "sent" on a later GET.
+            // 2. When the draft has attachments (`attachmentCount > 0`), `GET /support/tickets/:ticketNo`
+            //    does not expose file SHA-256 digests, so GET alone cannot prove attachment identity.
+            //    Retain draft & attachments instead of misattributing another client's upload.
+            if (!knownConflict && matchingPending.attachmentCount === 0 && typeof getMyTicket === 'function') {
               try {
                 const detail = await getMyTicket(ctx.ticketNo)
                 if (!ownsSubmit()) return
@@ -231,7 +238,7 @@ export default function SupportNewPage() {
                       && m.senderType !== 'ai'
                       && m.senderType !== 'system'
                       && m.body.trim() === matchingPending.body.trim()
-                      && m.attachments.length === matchingPending.attachmentCount
+                      && m.attachments.length === 0
                       && (m.aiDisclosureVersion ?? undefined) === matchingPending.aiDisclosureVersion,
                   )
                 if (committedOurDraft) {
@@ -328,9 +335,15 @@ export default function SupportNewPage() {
       const existing = existingConversation(err)
       if (existing) {
         if (matchingPending) {
-          // R2 P1-02: server only returns 409 existingConversation when K1 did NOT match the existing ticket;
-          // retain the unsent draft and let the user inspect the other conversation instead of discarding it.
+          // R2 P1-02 + R3 P1-03: server only returns 409 existingConversation when K1 did NOT match the existing ticket;
+          // latch `existing` as a confirmed non-owner conflict so later GET checks never misattribute it as sent.
           matchingPending.requiresReconcileBeforeReplay = true
+          if (!matchingPending.confirmedConflictTicketNos?.includes(existing)) {
+            matchingPending.confirmedConflictTicketNos = [
+              ...(matchingPending.confirmedConflictTicketNos ?? []),
+              existing,
+            ]
+          }
           setConflictTicketNo(existing)
           showToast('该订单已有其他进行中的售后会话，请先核对已有会话内容，当前草稿已为你保留', 'info')
           return
@@ -355,6 +368,9 @@ export default function SupportNewPage() {
           aiDisclosureVersion: matchingPending ? matchingPending.aiDisclosureVersion : submittedAiDisclosureVersion,
           idempotencyKey: matchingPending ? matchingPending.idempotencyKey : key!,
           requiresReconcileBeforeReplay: Boolean(matchingPending && !isUnknownSubmissionOutcome(err)),
+          ...(matchingPending?.confirmedConflictTicketNos
+            ? { confirmedConflictTicketNos: matchingPending.confirmedConflictTicketNos }
+            : {}),
         }
       } else {
         pendingUnknownCreateRef.current = null

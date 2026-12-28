@@ -206,14 +206,55 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(4)
       expect(submittedVersions[3]).toBeNull()
 
-      // 5. Remove pseudo overlay -> recovers and submits aiDisclosureVersion = "1.2"
+      // 5. Descendant node (`cs-ai-disclosure-notice`) ::before AND ::after opaque fixed cover -> omits aiDisclosureVersion (R3 P1-02)
       await page.evaluate(() => {
         document.getElementById('e2e-disc-pseudo-host')?.remove()
         document.getElementById('e2e-disc-pseudo-style')?.remove()
+        const style = document.createElement('style')
+        style.id = 'e2e-disc-child-before-style'
+        style.textContent = `
+          [data-testid="cs-ai-disclosure-notice"]::before {
+            content: "";
+            position: fixed;
+            inset: 0;
+            z-index: 2147483647;
+            pointer-events: none;
+            background: #ffffff;
+          }
+        `
+        document.head.appendChild(style)
+      })
+      await sendReply('子节点before伪元素遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(5)
+      expect(submittedVersions[4]).toBeNull()
+
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-child-before-style')?.remove()
+        const style = document.createElement('style')
+        style.id = 'e2e-disc-child-after-style'
+        style.textContent = `
+          [data-testid="cs-ai-disclosure-notice"]::after {
+            content: "";
+            position: fixed;
+            inset: 0;
+            z-index: 2147483647;
+            pointer-events: none;
+            background: #ffffff;
+          }
+        `
+        document.head.appendChild(style)
+      })
+      await sendReply('子节点after伪元素遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(6)
+      expect(submittedVersions[5]).toBeNull()
+
+      // 6. Remove pseudo overlay -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-child-after-style')?.remove()
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(5)
-      expect(submittedVersions[4]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(7)
+      expect(submittedVersions[6]).toBe('1.2')
     } finally {
       await context.close()
     }

@@ -582,4 +582,93 @@ describe('SupportNewPage AI disclosure 2D viewport gate', () => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
     }
   })
+
+  it('never misattributes another client attachment upload or latched 409 conflict as sent on /support/new (R3 P1-03)', async () => {
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    let bannerVisible = true
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return bannerVisible ? makeRect(16, 120, 358, 64) : makeRect(16, -96, 358, 64)
+      }
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      useAppStore.setState({ toasts: [] })
+      supportApi.getOpenConversationContext
+        .mockResolvedValueOnce({
+          ticketNo: null,
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          serviceHoursText: '每日 09:00-21:00',
+        })
+        .mockResolvedValueOnce({
+          ticketNo: 'TK-OTHER-ATTACH',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          serviceHoursText: '每日 09:00-21:00',
+        })
+      supportApi.getMyTicket.mockResolvedValueOnce({
+        ticketNo: 'TK-OTHER-ATTACH',
+        category: 'delivery',
+        messages: [
+          {
+            id: 501,
+            kind: 'message',
+            author: 'requester',
+            senderType: 'human',
+            body: '相同正文但不同附件',
+            aiDisclosureVersion: '1.2',
+            attachments: [{ id: 12, mimeType: 'image/png', size: 101 }],
+          },
+        ],
+      })
+      supportApi.createConversation
+        .mockRejectedValueOnce(new Error('network timeout'))
+        .mockRejectedValueOnce({
+          response: { status: 409, data: { error: { details: [{ field: 'ticketNo', message: 'TK-OTHER-ATTACH' }] } } },
+        })
+
+      render(
+        <MemoryRouter initialEntries={['/support/new?to=merchant&orderId=88']}>
+          <Routes>
+            <Route path="/support/new" element={<SupportNewPage />} />
+            <Route path="/support/:ticketNo" element={<div data-testid="ticket-detail-route">DETAIL</div>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByPlaceholderText(/发生了什么/), { target: { value: '相同正文但不同附件' } })
+      fireEvent.change(screen.getByTestId('support-file-input'), {
+        target: { files: [new File(['local screenshot'], 'mine.png', { type: 'image/png' })] },
+      })
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.createConversation).toHaveBeenCalledTimes(1))
+
+      // Retry #2 with same K1 hits 409 referencing TK-OTHER-ATTACH -> retains draft & latches conflict
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await screen.findByTestId('support-existing-conversation-notice')
+      expect(supportApi.createConversation.mock.calls[1][2]).toBe(supportApi.createConversation.mock.calls[0][2])
+
+      // Retry #3 offscreen -> MUST NOT claim sent or navigate even if GET would show matching body + 1 attachment
+      bannerVisible = false
+      fireEvent.click(screen.getByRole('button', { name: '发送给店铺' }))
+      await waitFor(() => expect(supportApi.getOpenConversationContext).toHaveBeenCalledTimes(2))
+
+      expect(screen.queryByTestId('ticket-detail-route')).toBeNull()
+      expect(screen.getByPlaceholderText(/发生了什么/)).toHaveValue('相同正文但不同附件')
+      expect(screen.getByText('mine.png')).toBeInTheDocument()
+      expect(screen.getByTestId('support-existing-conversation-notice')).toHaveTextContent('TK-OTHER-ATTACH')
+      expect(useAppStore.getState().toasts.some((t) => t.message === '上一条消息已发送')).toBe(false)
+      expect(supportApi.createConversation).toHaveBeenCalledTimes(2)
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
 })

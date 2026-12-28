@@ -1017,17 +1017,22 @@ export default function SupportTicketPage() {
             seq: reconcileSeq,
             workspaceSyncStartSeq: reconcileSyncStartSeq,
           })
-          const alreadyCommitted = authoritative.messages.some(
-            (m) =>
-              m.id > matchingPending.priorMaxMessageId
-              && m.kind === 'message'
-              && m.author === 'requester'
-              && m.senderType !== 'ai'
-              && m.senderType !== 'system'
-              && m.body.trim() === matchingPending.body.trim()
-              && m.attachments.length === matchingPending.attachmentCount
-              && (m.aiDisclosureVersion ?? undefined) === matchingPending.aiDisclosureVersion,
-          )
+          // R3 P1-03: backend idempotency hashes attachment SHA-256, which GET does not return.
+          // When attachments are present (`attachmentCount > 0`), never misattribute another client's
+          // message via GET alone — preserve draft/attachments and rely on exact K1 replay to deduplicate.
+          const alreadyCommitted =
+            matchingPending.attachmentCount === 0
+            && authoritative.messages.some(
+              (m) =>
+                m.id > matchingPending.priorMaxMessageId
+                && m.kind === 'message'
+                && m.author === 'requester'
+                && m.senderType !== 'ai'
+                && m.senderType !== 'system'
+                && m.body.trim() === matchingPending.body.trim()
+                && m.attachments.length === 0
+                && (m.aiDisclosureVersion ?? undefined) === matchingPending.aiDisclosureVersion,
+            )
           if (alreadyCommitted) {
             pendingUnknownReplyRef.current = null
             intent.current.reset()

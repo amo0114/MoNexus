@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isDisclosureBannerActuallyVisible } from './viewportVisibility'
+import { getElement2DVisibilityState, isDisclosureBannerActuallyVisible } from './viewportVisibility'
 
 const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
   ({
@@ -197,6 +197,8 @@ describe('isDisclosureBannerActuallyVisible', () => {
       })
 
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      // R3 P1-01 red line: merchant read-receipt 2D visibility MUST stay strictly at baseline (ignores ::before)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
 
       // Transparent ::before must NOT falsely block visibility
       pseudoBg = 'transparent'
@@ -206,6 +208,65 @@ describe('isDisclosureBannerActuallyVisible', () => {
       pseudoBg = 'rgb(255, 255, 255)'
       pseudoHost.style.zIndex = '-1'
       pseudoZIndex = '-1'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      pseudoHost.remove()
+
+      // 6. R3 P1-02: Descendant inside banner generating opaque ::before / ::after fixed cover MUST block disclosure
+      const noticeChild = document.createElement('div')
+      noticeChild.setAttribute('data-testid', 'cs-ai-disclosure-notice')
+      banner.appendChild(noticeChild)
+      let childPseudoActive = true
+      let childPseudoZ = '2147483647'
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+        if (el === noticeChild && (pseudo === '::before' || pseudo === '::after')) {
+          if (!childPseudoActive || pseudo === '::after') {
+            return { content: 'none' } as unknown as CSSStyleDeclaration
+          }
+          return {
+            content: '""',
+            display: 'block',
+            visibility: 'visible',
+            opacity: '1',
+            pointerEvents: 'none',
+            backgroundColor: 'rgb(255, 255, 255)',
+            backgroundImage: 'none',
+            backdropFilter: 'none',
+            position: 'fixed',
+            top: '0px',
+            left: '0px',
+            right: '0px',
+            bottom: '0px',
+            width: '390px',
+            height: '844px',
+            boxSizing: 'border-box',
+            paddingLeft: '0px',
+            paddingRight: '0px',
+            paddingTop: '0px',
+            paddingBottom: '0px',
+            borderLeftWidth: '0px',
+            borderRightWidth: '0px',
+            borderTopWidth: '0px',
+            borderBottomWidth: '0px',
+            transform: 'none',
+            transformOrigin: '0px 0px',
+            filter: 'none',
+            isolation: 'auto',
+            zIndex: childPseudoZ,
+          } as unknown as CSSStyleDeclaration
+        }
+        if (pseudo) return { content: 'none' } as unknown as CSSStyleDeclaration
+        return origGetComputedStyle(el)
+      })
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+
+      // Negative z-index descendant pseudo sits behind text -> does NOT falsely block
+      childPseudoZ = '-1'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      // Removing pseudo recovers visibility
+      childPseudoZ = '2147483647'
+      childPseudoActive = false
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })

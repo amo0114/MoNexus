@@ -1161,4 +1161,70 @@ describe('SupportTicketPage AI disclosure 2D viewport gate', () => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
     }
   })
+
+  it('never misattributes another client attachment upload as sent during offscreen reconcile (R3 P1-03)', async () => {
+    const t = aiMerchantTicket({
+      messages: [
+        { id: 10, kind: 'message', author: 'requester', senderType: 'human', body: '初始消息', eventCode: null, createdAt: '2026-12-24T01:00:00.000Z', attachments: [] },
+      ],
+    })
+    const otherDeviceAttachTicket = aiMerchantTicket({
+      messages: [
+        ...t.messages,
+        {
+          id: 11,
+          kind: 'message',
+          author: 'requester',
+          senderType: 'human',
+          body: '相同正文附件测试',
+          eventCode: null,
+          aiDisclosureVersion: '1.2',
+          createdAt: '2026-12-24T01:01:00.000Z',
+          attachments: [{ id: 122, mimeType: 'image/png', size: 101 }],
+        },
+      ],
+    })
+
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    let bannerVisible = true
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return bannerVisible ? makeRect(12, 76, 366, 56) : makeRect(12, -100, 366, 56)
+      }
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      useAppStore.setState({ toasts: [] })
+      api.fetchAttachment.mockReturnValue(new Promise(() => {}))
+      api.getMyTicket.mockResolvedValueOnce(t).mockResolvedValueOnce(otherDeviceAttachTicket)
+      api.replyToTicket.mockRejectedValueOnce(new Error('network timeout'))
+      renderPage()
+      await screen.findByTestId('cs-ai-disclosure-banner')
+
+      await userEvent.upload(
+        screen.getByTestId('support-file-input'),
+        new File(['my screenshot'], 'mine.png', { type: 'image/png' }),
+      )
+      await userEvent.type(screen.getByLabelText('回复内容'), '相同正文附件测试')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+
+      // Scroll offscreen -> reconcile sees another message with identical text + 1 attachment -> MUST NOT claim sent or drop draft!
+      bannerVisible = false
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.getMyTicket).toHaveBeenCalledTimes(2))
+      expect(api.replyToTicket).toHaveBeenCalledTimes(1)
+      expect(screen.getByLabelText('回复内容')).toHaveValue('相同正文附件测试')
+      expect(screen.getByText('mine.png')).toBeInTheDocument()
+      expect(useAppStore.getState().toasts.some((toast) => toast.message === '上一条回复已发送')).toBe(false)
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
 })

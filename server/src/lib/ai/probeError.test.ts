@@ -452,4 +452,40 @@ describe('classifyProbeError', () => {
       upstreamSummary: '502 Bad Gateway',
     })
   })
+
+  it('classifies unambiguous allowlisted protocol error codes even when upstream omits message text (R3 P2-01)', () => {
+    const matrix: Array<[string, number, string, string]> = [
+      ['quota_not_enough', 400, 'insufficient_balance', 'balance'],
+      ['quota_not_enough', 422, 'insufficient_balance', 'balance'],
+      ['quota_not_enough', 429, 'insufficient_balance', 'balance'],
+      ['billing_not_active', 400, 'insufficient_balance', 'balance'],
+      ['billing_not_active', 422, 'insufficient_balance', 'balance'],
+      ['billing_not_active', 429, 'insufficient_balance', 'balance'],
+      ['insufficient_quota', 400, 'insufficient_balance', 'balance'],
+      ['insufficient_quota', 429, 'insufficient_balance', 'balance'],
+      ['invalid_api_key', 400, 'unauthorized', 'auth'],
+      ['invalid_api_key', 429, 'unauthorized', 'auth'],
+      ['invalid_model', 400, 'model_unavailable', 'model'],
+      ['invalid_model', 422, 'model_unavailable', 'model'],
+      ['model_not_available', 400, 'model_unavailable', 'model'],
+      ['model_not_available', 422, 'model_unavailable', 'model'],
+      ['invalid_parameters', 400, 'invalid_parameters', 'parameters'],
+      ['invalid_parameters', 422, 'invalid_parameters', 'parameters'],
+      ['rate_limit_exceeded', 400, 'rate_limited', 'rate_limit'],
+    ]
+
+    for (const [upstreamCode, status, expectedCode, expectedCategory] of matrix) {
+      const upstreamError = extractUpstreamErrorFromBody(JSON.stringify({ error: { code: upstreamCode } }))
+      const classified = classifyProbeError(
+        new LlmError('bad_request', status, undefined, upstreamError),
+      )
+      expect(classified, `${upstreamCode}@${status}`).toEqual({
+        code: expectedCode,
+        category: expectedCategory,
+        httpStatus: status,
+        upstreamCode,
+        upstreamSummary: null,
+      })
+    }
+  })
 })
