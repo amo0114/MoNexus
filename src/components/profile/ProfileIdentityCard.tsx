@@ -10,7 +10,11 @@ import AvatarPresetDialog from './AvatarPresetDialog'
 import UserAvatar from '../ui/UserAvatar'
 import AsyncButton from '../ui/AsyncButton'
 import { showCompletionToast } from '../../lib/completionFeedback'
-import { PASSWORD_MIN_LENGTH, passwordLengthIssue } from '../../lib/passwordPolicy'
+import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT, passwordLengthIssue } from '../../lib/passwordPolicy'
+import AuthField, { combineDescribedBy } from '../auth/AuthField'
+import AuthFormAlert from '../auth/AuthFormAlert'
+import PasswordInput from '../auth/PasswordInput'
+import PasswordStrengthMeter from '../auth/PasswordStrengthMeter'
 
 /**
  * 个人资料与账号安全卡：
@@ -358,7 +362,7 @@ export default function ProfileIdentityCard() {
               disabled={sendingVerify || verifyCooldown > 0}
               className="max-md:min-h-10 btn-secondary text-xs px-3 py-1.5 shrink-0 self-start sm:self-auto cursor-pointer disabled:opacity-50"
             >
-              {verifyCooldown > 0 ? `${verifyCooldown}s 后可重发` : '发送验证邮件'}
+              {verifyCooldown > 0 ? `${verifyCooldown} 秒后可重发` : '发送验证邮件'}
             </AsyncButton>
           )}
         </div>
@@ -386,47 +390,71 @@ export default function ProfileIdentityCard() {
         {changingPwd && (
           <form
             onSubmit={handleChangePassword}
-            className="flex flex-col gap-2.5 mt-3 border-t border-[color-mix(in_srgb,var(--color-border)_50%,transparent)] pt-3 animate-in fade-in-50 duration-200"
+            noValidate
+            className="flex flex-col gap-3 mt-3 border-t border-[color-mix(in_srgb,var(--color-border)_50%,transparent)] pt-3 animate-in fade-in-50 duration-200"
           >
             {pwdError && (
-              <div id={passwordErrorId} role="alert" className="text-[var(--color-danger)] text-xs font-medium bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-1.5 rounded-lg">
+              <AuthFormAlert id={passwordErrorId} tone="error">
                 {pwdError}
-              </div>
+              </AuthFormAlert>
             )}
-            <div className="grid grid-cols-1 gap-2">
-              <input
-                type="password"
-                placeholder="当前密码"
-                aria-label="当前密码"
-                autoComplete="current-password"
-                aria-describedby={pwdError ? passwordErrorId : undefined}
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="input text-xs sm:text-sm py-2"
-                disabled={savingPwd}
-              />
-              <input
-                type="password"
-                placeholder={`新密码（至少 ${PASSWORD_MIN_LENGTH} 位）`}
-                aria-label={`新密码（至少 ${PASSWORD_MIN_LENGTH} 位）`}
-                autoComplete="new-password"
-                aria-describedby={pwdError ? passwordErrorId : undefined}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="input text-xs sm:text-sm py-2"
-                disabled={savingPwd}
-              />
-              <input
-                type="password"
-                placeholder="确认新密码"
-                aria-label="确认新密码"
-                autoComplete="new-password"
-                aria-describedby={pwdError ? passwordErrorId : undefined}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className="input text-xs sm:text-sm py-2"
-                disabled={savingPwd}
-              />
+            <div className="grid grid-cols-1 gap-3">
+              <AuthField id="profile-current-password" label="当前密码">
+                <PasswordInput
+                  id="profile-current-password"
+                  toggleLabel="当前密码"
+                  placeholder="请输入当前密码"
+                  autoComplete="current-password"
+                  aria-invalid={Boolean(pwdError) || undefined}
+                  aria-describedby={combineDescribedBy(pwdError && passwordErrorId)}
+                  value={currentPassword}
+                  onChange={(e) => {
+                    setCurrentPassword(e.target.value)
+                    if (pwdError) setPwdError('')
+                  }}
+                  className="text-xs sm:text-sm"
+                  disabled={savingPwd}
+                />
+              </AuthField>
+              <AuthField id="profile-new-password" label="新密码" hint={PASSWORD_RULE_HINT}>
+                <PasswordInput
+                  id="profile-new-password"
+                  toggleLabel="新密码"
+                  placeholder={`至少 ${PASSWORD_MIN_LENGTH} 位`}
+                  autoComplete="new-password"
+                  aria-invalid={Boolean(pwdError) || undefined}
+                  aria-describedby={combineDescribedBy('profile-new-password-hint', pwdError && passwordErrorId)}
+                  value={newPassword}
+                  onChange={(e) => {
+                    setNewPassword(e.target.value)
+                    if (pwdError) setPwdError('')
+                  }}
+                  className="text-xs sm:text-sm"
+                  disabled={savingPwd}
+                />
+                <PasswordStrengthMeter
+                  password={newPassword}
+                  email={user?.email}
+                  nickname={user?.nickname ?? undefined}
+                />
+              </AuthField>
+              <AuthField id="profile-confirm-password" label="确认新密码">
+                <PasswordInput
+                  id="profile-confirm-password"
+                  toggleLabel="确认新密码"
+                  placeholder="再次输入新密码"
+                  autoComplete="new-password"
+                  aria-invalid={Boolean(pwdError) || undefined}
+                  aria-describedby={combineDescribedBy(pwdError && passwordErrorId)}
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value)
+                    if (pwdError) setPwdError('')
+                  }}
+                  className="text-xs sm:text-sm"
+                  disabled={savingPwd}
+                />
+              </AuthField>
             </div>
             <div className="flex justify-end gap-2 mt-1">
               <button

@@ -9,6 +9,8 @@ import {
 } from '../../api/auth'
 import type { PendingAuthSessionCommit } from '../../auth/pendingAuthSession'
 import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
+import { combineDescribedBy } from './AuthField'
+import AuthFormAlert from './AuthFormAlert'
 
 type Props = {
   challengeId: string
@@ -170,8 +172,8 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
         {copied && <p className="mt-2 text-xs text-[var(--color-cta)]">已复制，请在安全位置完成绑定。</p>}
       </div>
 
-      <form className="mt-5 space-y-3" onSubmit={handleSubmit}>
-        {error && <p className="rounded-lg bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-2 text-sm text-[var(--color-danger)]" role="alert">{error}</p>}
+      <form className="mt-5 space-y-3" onSubmit={handleSubmit} noValidate>
+        {error && <AuthFormAlert id="mfa-enrollment-error" tone="error">{error}</AuthFormAlert>}
         <label className="block text-sm font-medium text-[var(--color-text)]" htmlFor="mfa-enrollment-code">
           MFA 验证码
         </label>
@@ -179,7 +181,10 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
           id="mfa-enrollment-code"
           className="input text-center font-mono tracking-[0.35em]"
           value={code}
-          onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+          onChange={(event) => {
+            setCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+            if (error) setError('')
+          }}
           inputMode="numeric"
           autoComplete="one-time-code"
           maxLength={6}
@@ -187,7 +192,8 @@ export default function MfaEnrollment({ challengeId, expectedAuthEpoch, onComple
           autoFocus
           disabled={submitting}
           data-testid="mfa-factor-code"
-          aria-describedby="mfa-enrollment-hint"
+          aria-invalid={Boolean(error) || undefined}
+          aria-describedby={combineDescribedBy('mfa-enrollment-hint', error && 'mfa-enrollment-error')}
         />
         <p id="mfa-enrollment-hint" className="text-xs text-[var(--color-text-muted)]">验证码每 30 秒更新一次。</p>
         <button type="submit" className="btn-primary w-full" disabled={submitting} data-testid="mfa-enrollment-confirm">

@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext } from '@playwright/test'
 import { API_BASE, loginAs, loginAsApi, SEED_ACCOUNTS } from './helpers'
+import { registerUserTwoPhaseViaApi } from './support/authRegistration'
 
 const endpoint = '/api/me/browsing-history'
 const useRealQueue = process.env.E2E_HISTORY_REAL_QUEUE === 'true'
@@ -62,18 +63,12 @@ test('手机实际浏览商品，另一设备从我的找回同账号记录', as
     let account: { email: string; password: string } = SEED_ACCOUNTS.user
     let authHeaders: Record<string, string>
     if (useRealQueue) {
-      // Prefer a fresh isolated account in real-queue runs so shared seed activity cannot interfere.
+      // Create a fresh isolated account via two-phase registration so shared seed activity cannot interfere.
       const email = `e2e-history+${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.local`
       const password = 'TestPass123!'
-      const registered = await request.post(API_BASE + '/api/auth/register', { data: { email, password } })
-      if (registered.status() === 201) {
-        const regBody = await registered.json() as { accessToken: string }
-        account = { email, password }
-        authHeaders = { Authorization: 'Bearer ' + regBody.accessToken }
-      } else {
-        const login = await loginAsApi(request, SEED_ACCOUNTS.user)
-        authHeaders = { Authorization: 'Bearer ' + login.accessToken }
-      }
+      const regBody = await registerUserTwoPhaseViaApi(request, { email, password })
+      account = { email, password }
+      authHeaders = { Authorization: 'Bearer ' + regBody.accessToken }
     } else {
       const login = await loginAsApi(request, SEED_ACCOUNTS.user)
       authHeaders = { Authorization: 'Bearer ' + login.accessToken }

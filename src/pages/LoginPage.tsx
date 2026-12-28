@@ -1,35 +1,59 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { useLocation, useNavigate, Link, useSearchParams } from 'react-router-dom'
-import PasswordInput from '../components/auth/PasswordInput'
-import { Gift, Wrench } from 'lucide-react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { CheckCircle2, ChevronDown, Gift, Wrench } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import {
-  getMeWithAccessToken,
-  getLoginVerification,
-  getRegistrationStatus,
   finalizePendingAuthSession,
+  getLoginVerification,
+  getMeWithAccessToken,
+  getRegistrationStatus,
   isMfaLoginChallenge,
   loginWithPassword,
-  registerAccount,
+  startRegistration,
   type MfaEnrollmentConfirmResponse,
   type MfaLoginChallenge,
   type MfaVerifyResponse,
   type RegistrationChallenge,
 } from '../api/auth'
-import { getApiErrorCode, getApiErrorMessage, getApiFieldErrorMessage } from '../api/error'
+import { getApiErrorCode, getApiErrorMessage, getApiFieldErrors } from '../api/error'
 import { appealTokenFromError } from '../api/banAppeal'
-import { agreementVersionsOf, LEGAL_PAGE_PATHS, type LegalRequirement } from '../api/legal'
-import MfaVerification from '../components/auth/MfaVerification'
-import RecoveryCodeConfirmation from '../components/auth/RecoveryCodeConfirmation'
+import AuthField, { combineDescribedBy } from '../components/auth/AuthField'
+import AuthFormAlert from '../components/auth/AuthFormAlert'
+import AuthShell from '../components/auth/AuthShell'
 import HumanVerificationWidget from '../components/auth/HumanVerificationWidget'
 import type { HumanVerificationHandle } from '../components/auth/humanVerificationTypes'
-import Logo from '../components/ui/Logo'
-import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT, passwordLengthIssue } from '../lib/passwordPolicy'
-import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
-import { bindMerchantSupportInviteHandoffSession } from '../utils/merchantSupportInviteHandoff'
+import MfaVerification from '../components/auth/MfaVerification'
+import PasswordInput from '../components/auth/PasswordInput'
+import RecoveryCodeConfirmation from '../components/auth/RecoveryCodeConfirmation'
+import {
+  hasPendingProtectedReturn,
+  isReauthNavigationState,
+  resolvePostAuthDestination,
+  type AuthNavigationState,
+} from '../auth/authNavigation'
+import {
+  AUTH_REFRESH_RECOVERED_EVENT,
+  AUTH_REFRESH_RELEASED_EVENT,
+  AUTH_REFRESH_STORAGE_CHANGED_EVENT,
+  AUTH_REFRESH_UNCERTAIN_EVENT,
+  hasBlockingPendingRefresh,
+  PENDING_AUTH_REFRESH_KEY,
+} from '../auth/pendingAuthRefresh'
 import type { PendingAuthSessionCommit } from '../auth/pendingAuthSession'
-import { AuthSessionChangedError, getAuthSessionScopeKey } from '../auth/sessionContext'
+import {
+  AuthSessionChangedError,
+  getAuthSessionContext,
+  readAccessTokenIdentity,
+} from '../auth/sessionContext'
 
 const MfaEnrollment = lazy(() => import('../components/auth/MfaEnrollment').catch(() => ({
   default: ({ onCancel }: { onCancel: () => void }) => (
@@ -48,70 +72,65 @@ type PendingRecoveryConfirmation = {
 
 type RegistrationViewState =
   | { kind: 'loading' }
-  | { kind: 'available'; challenge: RegistrationChallenge | null; inviteRequired: boolean; legalRequirement: LegalRequirement | null }
+  | { kind: 'available'; challenge: RegistrationChallenge | null; inviteRequired: boolean }
   | { kind: 'disabled' }
   | { kind: 'unavailable' }
 
-function LoginShell({ children }: { children: ReactNode }) {
-  return (
-    // Decorative orbs use negative offsets + large blur; they must sit inside a
-    // clipped layer. overflow-auto on the shell would expand the scrollport to
-    // include those orbs → mobile horizontal + vertical rubber-band scrollbars.
-    <div
-      className="fixed inset-0 z-[60] flex items-start justify-center overflow-x-hidden overflow-y-auto overscroll-y-contain bg-[var(--color-background)] px-4 py-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] fade-in sm:items-center"
-      data-testid="login-shell"
-    >
-      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-        <div className="absolute left-[-10%] top-[-20%] h-[min(600px,90vw)] w-[min(600px,90vw)] rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] blur-[120px]" />
-        <div className="absolute bottom-[-10%] right-[-5%] h-[min(500px,80vw)] w-[min(500px,80vw)] rounded-full bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] blur-[100px]" />
-        <div className="absolute inset-0 bg-grid-pattern opacity-40" />
-      </div>
+type FieldErrors = {
+  email?: string
+  password?: string
+  inviteCode?: string
+}
 
-      <main className="card relative z-10 my-auto w-full max-w-md shrink-0 overflow-hidden text-center backdrop-blur-xl">
-        <div className="mx-auto mb-6">
-          <div className="mb-3 flex justify-center">
-            <Logo className="h-16 w-16 shrink-0" />
-          </div>
-          <h1 className="font-display text-4xl font-bold tracking-[0.18em] text-[var(--color-text)]">MONEXUS</h1>
-          <div className="mx-auto mt-2 h-0.5 w-12 bg-[var(--color-primary)]" />
-          <p className="mt-3 text-xs uppercase tracking-[0.35em] text-[var(--color-text-muted)]">Digital · Marketplace</p>
-        </div>
-        {children}
-      </main>
-    </div>
-  )
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const INVITE_CODE_PATTERN = /^[A-Za-z0-9]{8}$/
+const ACCESS_TOKEN_EXPIRY_SKEW_MS = 5_000
+
+function hasUnexpiredAccessToken(accessToken: string | null | undefined): boolean {
+  const identity = readAccessTokenIdentity(accessToken)
+  if (!identity) return false
+  if (identity.expiresAt === null) return true
+  return identity.expiresAt * 1000 > Date.now() + ACCESS_TOKEN_EXPIRY_SKEW_MS
+}
+
+function buildSearchWithoutInvite(searchParams: URLSearchParams): string {
+  const next = new URLSearchParams(searchParams)
+  next.delete('invite')
+  const str = next.toString()
+  return str ? `?${str}` : ''
 }
 
 export default function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const navState = location.state as {
-    returnTo?: unknown
-    returnToUserId?: unknown
-    inviteHandoffId?: unknown
-    resumeRechargeOrderId?: unknown
-  } | null
-  const queryReturnTo = parseSafeProductReturnTo(searchParams.get('returnTo'))
-  const stateReturnTo = parseSafeProtectedReturnTo(navState?.returnTo)
-  const returnToUserId = typeof navState?.returnToUserId === 'number' && Number.isSafeInteger(navState.returnToUserId)
-    ? navState.returnToUserId
-    : null
-  const returnTo = queryReturnTo ?? stateReturnTo ?? '/'
-  const inviteHandoffId = typeof navState?.inviteHandoffId === 'string' ? navState.inviteHandoffId : null
-  const resumeRechargeOrderId = typeof navState?.resumeRechargeOrderId === 'string' ? navState.resumeRechargeOrderId : null
+  const navState = location.state as AuthNavigationState | null
+
+  const isRegister = location.pathname === '/register'
+
+  const isLoggedIn = useAuthStore((state) => state.isLoggedIn)
+  const user = useAuthStore((state) => state.user)
+  const accessToken = useAuthStore((state) => state.accessToken)
   const login = useAuthStore((state) => state.login)
   const currentAuthEpoch = useAuthStore((state) => state.authEpoch)
   const beginUnpersistedIdentityTransition = useAuthStore((state) => state.beginUnpersistedIdentityTransition)
   const showToast = useAppStore((state) => state.showToast)
+
   const humanVerificationRef = useRef<HumanVerificationHandle>(null)
   const pendingAuthEpochRef = useRef<number | null>(null)
+  const pendingInviteFromUrlRef = useRef<string | null>(null)
+  const emailInputRef = useRef<HTMLInputElement>(null)
+  const passwordInputRef = useRef<HTMLInputElement>(null)
+  const inviteInputRef = useRef<HTMLInputElement>(null)
+  const loginTabRef = useRef<HTMLButtonElement>(null)
+  const registerTabRef = useRef<HTMLButtonElement>(null)
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [isRegister, setIsRegister] = useState(false)
-  const [nickname, setNickname] = useState('')
   const [inviteCode, setInviteCode] = useState('')
+  const [inviteExpanded, setInviteExpanded] = useState(false)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  const [formError, setFormError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [finalizing, setFinalizing] = useState(false)
   const [mfaChallenge, setMfaChallenge] = useState<MfaLoginChallenge | null>(null)
@@ -119,23 +138,98 @@ export default function LoginPage() {
   const [registrationRefresh, setRegistrationRefresh] = useState(0)
   const [registrationState, setRegistrationState] = useState<RegistrationViewState>({ kind: 'loading' })
   const [verificationReady, setVerificationReady] = useState(false)
-  // SEC-02: set once the server asks for a proof after repeated failures. The
-  // descriptor is kept apart from registrationState so it also works while
-  // registration itself is closed.
   const [loginVerificationRequired, setLoginVerificationRequired] = useState(false)
   const [loginChallenge, setLoginChallenge] = useState<RegistrationChallenge | null>(null)
-  // SPEC-LEGAL-001：协议勾选默认不勾（明示同意），STALE 后强制重新勾选。
-  const [agreementsChecked, setAgreementsChecked] = useState(false)
+  const [registrationSubmittedMessage, setRegistrationSubmittedMessage] = useState<string | null>(null)
+  const [pendingStorageTick, setPendingStorageTick] = useState(0)
 
+  // Listen to pending-refresh events so #8 auto-redirect reacts immediately when
+  // an uncertain/pending refresh guard clears or is raised in another tab.
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const inviteParam = params.get('invite')
-    if (inviteParam) {
-      setInviteCode(inviteParam)
-      setIsRegister(true)
+    const bump = () => setPendingStorageTick((tick) => tick + 1)
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PENDING_AUTH_REFRESH_KEY || event.key === null) bump()
+    }
+    window.addEventListener(AUTH_REFRESH_UNCERTAIN_EVENT, bump)
+    window.addEventListener(AUTH_REFRESH_RECOVERED_EVENT, bump)
+    window.addEventListener(AUTH_REFRESH_RELEASED_EVENT, bump)
+    window.addEventListener(AUTH_REFRESH_STORAGE_CHANGED_EVENT, bump)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener(AUTH_REFRESH_UNCERTAIN_EVENT, bump)
+      window.removeEventListener(AUTH_REFRESH_RECOVERED_EVENT, bump)
+      window.removeEventListener(AUTH_REFRESH_RELEASED_EVENT, bump)
+      window.removeEventListener(AUTH_REFRESH_STORAGE_CHANGED_EVENT, bump)
+      window.removeEventListener('storage', onStorage)
     }
   }, [])
 
+  // #8: Auto-redirect already-authenticated visitors away from /login or /register
+  // unless an explicit reauth prompt, MFA flow, in-flight submission, or blocking
+  // pending/uncertain refresh guard requires keeping the page open.
+  useEffect(() => {
+    if (
+      !isLoggedIn
+      || loading
+      || finalizing
+      || mfaChallenge !== null
+      || pendingRecovery !== null
+      || pendingAuthEpochRef.current !== null
+      || registrationSubmittedMessage !== null
+      || isReauthNavigationState(navState)
+    ) {
+      return
+    }
+    const authState = useAuthStore.getState()
+    const sessionContext = getAuthSessionContext(authState)
+    if (!sessionContext || !hasUnexpiredAccessToken(authState.accessToken)) {
+      return
+    }
+    if (hasBlockingPendingRefresh({ userId: sessionContext.userId, sessionId: sessionContext.sessionId })) {
+      return
+    }
+    const destination = resolvePostAuthDestination({
+      searchParams,
+      navState,
+      profileId: sessionContext.userId,
+      authState,
+    })
+    navigate(destination.to, { replace: true, state: destination.state })
+  }, [
+    isLoggedIn,
+    user?.id,
+    accessToken,
+    currentAuthEpoch,
+    loading,
+    finalizing,
+    mfaChallenge,
+    pendingRecovery,
+    registrationSubmittedMessage,
+    navState,
+    searchParams,
+    pendingStorageTick,
+    navigate,
+  ])
+
+  // #9: Capture `?invite=` from URL and scrub it immediately without forcing
+  // registration mode before registration status has loaded.
+  const inviteQueryParam = searchParams.get('invite')
+  useEffect(() => {
+    if (inviteQueryParam === null) return
+    const trimmed = inviteQueryParam.trim().toUpperCase()
+    if (trimmed) {
+      pendingInviteFromUrlRef.current = trimmed
+      setInviteCode(trimmed)
+      setInviteExpanded(true)
+    }
+    const cleanedSearch = buildSearchWithoutInvite(searchParams)
+    navigate(
+      { pathname: location.pathname, search: cleanedSearch },
+      { replace: true, state: location.state },
+    )
+  }, [inviteQueryParam, location.pathname, location.state, navigate, searchParams])
+
+  // Load public registration status.
   useEffect(() => {
     let active = true
     setRegistrationState({ kind: 'loading' })
@@ -154,7 +248,6 @@ export default function LoginPage() {
             kind: 'available',
             challenge: status.challenge,
             inviteRequired: status.inviteRequired,
-            legalRequirement: status.legalRequirement ?? null,
           })
         }
       })
@@ -166,6 +259,54 @@ export default function LoginPage() {
       active = false
     }
   }, [registrationRefresh])
+
+  // Reconcile route mode & pending URL invite once registration status resolves (#9, #10).
+  useEffect(() => {
+    if (registrationState.kind === 'loading') return
+
+    if (registrationState.kind === 'available') {
+      if (pendingInviteFromUrlRef.current) {
+        pendingInviteFromUrlRef.current = null
+        if (!isRegister) {
+          navigate(
+            { pathname: '/register', search: buildSearchWithoutInvite(searchParams) },
+            { replace: true, state: location.state },
+          )
+        }
+      }
+      return
+    }
+
+    // Registration is disabled or unavailable: clear invite/sensitive state and
+    // redirect `/register` back to `/login` preserving valid router state.
+    pendingInviteFromUrlRef.current = null
+    setInviteCode('')
+    setInviteExpanded(false)
+    setRegistrationSubmittedMessage(null)
+    if (isRegister) {
+      humanVerificationRef.current?.reset()
+      setVerificationReady(false)
+      setFieldErrors({})
+      setFormError(null)
+      navigate(
+        { pathname: '/login', search: buildSearchWithoutInvite(searchParams) },
+        { replace: true, state: location.state },
+      )
+    }
+  }, [registrationState.kind, isRegister, location.state, navigate, searchParams])
+
+  // Reset per-mode transient errors & password when switching between /login and /register.
+  useEffect(() => {
+    setFieldErrors({})
+    setFormError(null)
+    setVerificationReady(false)
+    humanVerificationRef.current?.reset()
+    if (!isRegister) {
+      setRegistrationSubmittedMessage(null)
+    } else {
+      setPassword('')
+    }
+  }, [isRegister])
 
   function clearMfaState() {
     setMfaChallenge(null)
@@ -194,25 +335,40 @@ export default function LoginPage() {
     pendingAuthEpochRef.current = null
     clearMfaState()
     setPassword('')
-    showToast('登录状态已变化，请重新开始登录', 'error')
-  }, [currentAuthEpoch, showToast])
+    setFormError('登录状态已变化，请重新开始登录')
+  }, [currentAuthEpoch])
 
-  function switchToLogin() {
-    humanVerificationRef.current?.reset()
-    setVerificationReady(false)
-    setIsRegister(false)
-    setAgreementsChecked(false)
+  function navigateToMode(targetMode: 'login' | 'register') {
+    if (targetMode === 'register' && registrationState.kind !== 'available') return
+    const targetPath = targetMode === 'register' ? '/register' : '/login'
+    if (location.pathname === targetPath) return
+    navigate(
+      { pathname: targetPath, search: buildSearchWithoutInvite(searchParams) },
+      { state: location.state },
+    )
   }
 
-  function switchToRegistration() {
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, current: 'login' | 'register') {
     if (registrationState.kind !== 'available') return
-    setVerificationReady(false)
-    setAgreementsChecked(false)
-    setIsRegister(true)
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      const next = current === 'login' ? 'register' : 'login'
+      navigateToMode(next)
+      if (next === 'register') registerTabRef.current?.focus()
+      else loginTabRef.current?.focus()
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      navigateToMode('login')
+      loginTabRef.current?.focus()
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      navigateToMode('register')
+      registerTabRef.current?.focus()
+    }
   }
 
   async function establishSession(
-    accessToken: string,
+    issuedAccessToken: string,
     successMessage: string,
     commitProof: PendingAuthSessionCommit,
     identityTransitionAlreadyStarted = false,
@@ -231,16 +387,14 @@ export default function LoginPage() {
       if (expectedAuthEpoch === undefined) return false
       committingAuthEpoch = expectedAuthEpoch
 
-      // Do not write a pending MFA access token into Zustand until the caller
-      // has completed any one-time recovery-code acknowledgement.
-      const profile = await getMeWithAccessToken(accessToken)
+      const profile = await getMeWithAccessToken(issuedAccessToken)
       if (useAuthStore.getState().authEpoch !== expectedAuthEpoch) return false
-      if (!login(profile, accessToken, expectedAuthEpoch, commitProof)) {
+      if (!login(profile, issuedAccessToken, expectedAuthEpoch, commitProof)) {
         if (
           useAuthStore.getState().authEpoch === expectedAuthEpoch
           && pendingAuthEpochRef.current === expectedAuthEpoch
         ) {
-          showToast('登录状态保存失败，请检查浏览器存储空间或隐私模式后重试', 'error')
+          setFormError('登录状态保存失败，请检查浏览器存储空间或隐私模式后重试')
         }
         return false
       }
@@ -248,31 +402,14 @@ export default function LoginPage() {
       clearMfaState()
       setPassword('')
       showToast(successMessage)
-      const effectiveReturnTo =
-        !queryReturnTo && returnToUserId !== null && profile.id !== returnToUserId
-          ? '/'
-          : returnTo
-      const forwardState: Record<string, string> = {}
-      if (effectiveReturnTo === '/merchant-support/join' && inviteHandoffId) {
-        const sessionScope = getAuthSessionScopeKey(useAuthStore.getState())
-        if (bindMerchantSupportInviteHandoffSession(inviteHandoffId, sessionScope)) {
-          forwardState.inviteHandoffId = inviteHandoffId
-        }
-      }
-      if (resumeRechargeOrderId && effectiveReturnTo.startsWith('/recharge')) {
-        try {
-          const targetOrder = new URL(effectiveReturnTo, 'https://monexus.invalid').searchParams.get('order')
-          if (targetOrder === resumeRechargeOrderId) {
-            forwardState.resumeRechargeOrderId = resumeRechargeOrderId
-          }
-        } catch {
-          // Ignore malformed URL
-        }
-      }
-      navigate(effectiveReturnTo, {
-        replace: true,
-        state: Object.keys(forwardState).length > 0 ? forwardState : undefined,
+
+      const destination = resolvePostAuthDestination({
+        searchParams,
+        navState,
+        profileId: profile.id,
+        authState: useAuthStore.getState(),
       })
+      navigate(destination.to, { replace: true, state: destination.state })
       return true
     } catch (error) {
       if (
@@ -280,7 +417,7 @@ export default function LoginPage() {
         && useAuthStore.getState().authEpoch === committingAuthEpoch
         && pendingAuthEpochRef.current === committingAuthEpoch
       ) {
-        showToast(getApiErrorMessage(error, '登录状态同步失败，请再试一次'), 'error')
+        setFormError(getApiErrorMessage(error, '登录状态同步失败，请再试一次'))
       }
       return false
     } finally {
@@ -288,171 +425,176 @@ export default function LoginPage() {
     }
   }
 
-  function handleRegistrationError(error: unknown) {
+  function handleRegistrationStartError(error: unknown) {
+    humanVerificationRef.current?.reset()
     const code = getApiErrorCode(error)
 
     if (code === 'REGISTRATION_DISABLED') {
-      humanVerificationRef.current?.reset()
-      setIsRegister(false)
+      setInviteCode('')
+      setInviteExpanded(false)
       setRegistrationState({ kind: 'disabled' })
-      showToast('当前暂停接受新用户注册', 'error')
-      return
-    }
-
-    if (code === 'INVITE_CODE_REQUIRED') {
-      humanVerificationRef.current?.reset()
-      showToast('注册需要邀请码', 'error')
+      setFormError('当前暂停接受新用户注册')
+      navigate(
+        { pathname: '/login', search: buildSearchWithoutInvite(searchParams) },
+        { replace: true, state: location.state },
+      )
       return
     }
 
     if (code === 'HUMAN_VERIFICATION_REQUIRED' || code === 'HUMAN_VERIFICATION_FAILED') {
-      humanVerificationRef.current?.reset()
-      showToast('请完成安全验证后重试', 'error')
+      setFormError('请完成安全验证后重试')
       return
     }
 
-    if (code === 'HUMAN_VERIFICATION_UNAVAILABLE' || code === 'ABUSE_PROTECTION_UNAVAILABLE') {
-      // This is an operational condition, not an administrator registration
-      // closure. Keep the status wording distinct and do not infer Redis
-      // health from the public status endpoint.
-      humanVerificationRef.current?.reset()
-      showToast('注册服务暂不可用，请稍后重试', 'error')
+    if (
+      code === 'HUMAN_VERIFICATION_UNAVAILABLE'
+      || code === 'ABUSE_PROTECTION_UNAVAILABLE'
+      || code === 'MAILER_NOT_CONFIGURED'
+    ) {
+      setFormError('注册服务暂不可用，请稍后重试')
       return
     }
 
-    if (code === 'LEGAL_AGREEMENT_STALE') {
-      // 协议在填写期间发布新版本：刷新注册状态拿新版本清单，并强制重新
-      // 勾选——用户确认过的旧版本不能默示延伸到新文本。
-      humanVerificationRef.current?.reset()
-      setAgreementsChecked(false)
-      setRegistrationRefresh((value) => value + 1)
-      showToast('协议已更新，请重新阅读并同意', 'error')
+    const mapped = getApiFieldErrors(error, ['email', 'inviteCode'])
+    if (mapped.email || mapped.inviteCode) {
+      setFieldErrors(mapped)
+      if (mapped.inviteCode) {
+        setInviteExpanded(true)
+        window.setTimeout(() => inviteInputRef.current?.focus(), 0)
+      } else if (mapped.email) {
+        emailInputRef.current?.focus()
+      }
       return
     }
 
-    if (code === 'LEGAL_AGREEMENT_REQUIRED') {
-      humanVerificationRef.current?.reset()
-      showToast('请先阅读并同意相关协议', 'error')
+    const message = getApiErrorMessage(error, '发送失败，请稍后重试')
+    if (message.includes('邀请码') || message.includes('邀请注册')) {
+      setInviteExpanded(true)
+      setFieldErrors({ inviteCode: message })
+      window.setTimeout(() => inviteInputRef.current?.focus(), 0)
       return
     }
 
-    humanVerificationRef.current?.reset()
-    showToast(getApiFieldErrorMessage(error, 'body.password') ?? getApiErrorMessage(error, '操作失败'), 'error')
+    setFormError(message)
   }
 
   async function handleLoginError(error: unknown) {
-    // A proof is single-use whether or not the password was right.
     humanVerificationRef.current?.reset()
     const code = getApiErrorCode(error)
     if (code === 'HUMAN_VERIFICATION_REQUIRED') {
       setLoginVerificationRequired(true)
       const challenge = loginChallenge ?? await getLoginVerification().catch(() => null)
       if (challenge) setLoginChallenge(challenge)
-      showToast(challenge ? '请完成安全验证后继续登录' : '安全验证暂不可用，请稍后重试', 'error')
+      setFormError(challenge ? '请完成安全验证后继续登录' : '安全验证暂不可用，请稍后重试')
       return
     }
     if (code === 'HUMAN_VERIFICATION_FAILED') {
-      showToast('请完成安全验证后重试', 'error')
+      setFormError('请完成安全验证后重试')
       return
     }
     const appeal = code === 'ACCOUNT_BANNED' ? appealTokenFromError(error) : null
     if (appeal) {
-      // Router state only: the token must not outlive this tab's history entry.
       setPassword('')
       navigate('/ban-appeal', { state: appeal })
       return
     }
-    showToast(getApiErrorMessage(error, '操作失败'), 'error')
+    setFormError(getApiErrorMessage(error, '操作失败，请稍后重试'))
   }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
+    setFieldErrors({})
+    setFormError(null)
+
+    const trimmedEmail = email.trim()
+    const nextErrors: FieldErrors = {}
+    if (!trimmedEmail) {
+      nextErrors.email = '请输入邮箱地址'
+    } else if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      nextErrors.email = '请输入有效的邮箱地址'
+    }
+
+    if (isRegister) {
+      if (registrationState.kind !== 'available') {
+        setFormError('注册服务暂不可用，请稍后重试')
+        return
+      }
+      const trimmedInvite = inviteCode.trim()
+      if (registrationState.inviteRequired && !trimmedInvite) {
+        nextErrors.inviteCode = '当前仅限邀请注册，请输入邀请码'
+      } else if (trimmedInvite && !INVITE_CODE_PATTERN.test(trimmedInvite)) {
+        nextErrors.inviteCode = '邀请码应为 8 位字母或数字'
+      }
+    } else if (!password) {
+      nextErrors.password = '请输入密码'
+    }
+
+    if (nextErrors.email || nextErrors.password || nextErrors.inviteCode) {
+      setFieldErrors(nextErrors)
+      if (nextErrors.email) {
+        emailInputRef.current?.focus()
+      } else if (nextErrors.password) {
+        passwordInputRef.current?.focus()
+      } else if (nextErrors.inviteCode) {
+        setInviteExpanded(true)
+        window.setTimeout(() => inviteInputRef.current?.focus(), 0)
+      }
+      return
+    }
+
     const requestAuthEpoch = useAuthStore.getState().authEpoch
     pendingAuthEpochRef.current = null
     setLoading(true)
     try {
-      if (isRegister) {
-        if (registrationState.kind !== 'available') {
-          showToast('注册服务暂不可用，请稍后重试', 'error')
-          return
-        }
-
-        const legalRequirement = registrationState.legalRequirement
-        if (legalRequirement?.enforcement === 'enforce' && !agreementsChecked) {
-          // 双保险：按钮已禁用，但键盘提交/自动填充绕过 disabled 时仍拦下。
-          showToast('请先阅读并同意相关协议', 'error')
-          return
-        }
-
-        // Before the human-verification proof, so a rejected password does not consume it.
-        const passwordIssue = passwordLengthIssue(password)
-        if (passwordIssue) {
-          showToast(passwordIssue, 'error')
-          return
-        }
-
+      if (isRegister && registrationState.kind === 'available') {
         let humanVerification: { provider: 'altcha' | 'turnstile'; payload: string } | undefined
         if (registrationState.challenge) {
           if (!humanVerificationRef.current || !verificationReady) {
-            showToast('安全验证仍在准备，请稍后重试', 'error')
+            setFormError('安全验证仍在准备，请稍后重试')
             return
           }
           try {
-            // The proof is a local variable only. It is neither kept in React
-            // state nor written to any browser storage.
             humanVerification = await humanVerificationRef.current.requestProof()
           } catch {
-            showToast('请完成安全验证后重试', 'error')
+            setFormError('请完成安全验证后重试')
             return
           }
         }
 
-        pendingAuthEpochRef.current = requestAuthEpoch
-        await registerAccount({
-          email,
-          password,
-          ...(nickname.trim() ? { nickname: nickname.trim() } : {}),
-          ...(inviteCode.trim() ? { inviteCode: inviteCode.trim() } : {}),
+        const trimmedInvite = inviteCode.trim().toUpperCase()
+        const response = await startRegistration({
+          email: trimmedEmail,
+          ...(trimmedInvite ? { inviteCode: trimmedInvite } : {}),
           ...(humanVerification ? { humanVerification } : {}),
-          // 只提交用户真实勾选确认过的版本（记录模式下未勾选即不留证）。
-          ...(legalRequirement && agreementsChecked ? { agreements: agreementVersionsOf(legalRequirement) } : {}),
-        }, requestAuthEpoch, async (accessToken, commitProof) => {
-          const committed = await establishSession(
-            accessToken,
-            '注册成功。请验证邮箱以领取注册奖励。',
-            commitProof,
-          )
-          if (!committed) throw new AuthSessionChangedError()
         })
+        setRegistrationSubmittedMessage(response.message)
         return
       }
 
       let loginProof: { provider: 'altcha' | 'turnstile'; payload: string } | undefined
       if (loginVerificationRequired && loginChallenge) {
         if (!humanVerificationRef.current || !verificationReady) {
-          showToast('安全验证仍在准备，请稍后重试', 'error')
+          setFormError('安全验证仍在准备，请稍后重试')
           return
         }
         try {
           loginProof = await humanVerificationRef.current.requestProof()
         } catch {
-          showToast('请完成安全验证后重试', 'error')
+          setFormError('请完成安全验证后重试')
           return
         }
       }
 
       pendingAuthEpochRef.current = requestAuthEpoch
       const result = await loginWithPassword({
-        email,
+        email: trimmedEmail,
         password,
         ...(loginProof ? { humanVerification: loginProof } : {}),
-      }, requestAuthEpoch, async (accessToken, commitProof) => {
-        const committed = await establishSession(accessToken, '登录成功！', commitProof)
+      }, requestAuthEpoch, async (issuedAccessToken, commitProof) => {
+        const committed = await establishSession(issuedAccessToken, '登录成功！', commitProof)
         if (!committed) throw new AuthSessionChangedError()
       })
       if (isMfaLoginChallenge(result)) {
-        // Password is no longer needed after the server has issued the
-        // pre-auth challenge. The challenge itself remains React memory only.
         setPassword('')
         setMfaChallenge(result)
         return
@@ -461,7 +603,7 @@ export default function LoginPage() {
       const requestStillOwnsAuthState = useAuthStore.getState().authEpoch === requestAuthEpoch
       if (pendingAuthEpochRef.current === requestAuthEpoch) pendingAuthEpochRef.current = null
       if (requestStillOwnsAuthState) {
-        if (isRegister) handleRegistrationError(error)
+        if (isRegister) handleRegistrationStartError(error)
         else await handleLoginError(error)
       }
     } finally {
@@ -489,12 +631,10 @@ export default function LoginPage() {
 
     if (!Array.isArray(result.recoveryCodes) || result.recoveryCodes.length === 0) {
       clearMfaState()
-      showToast('恢复码生成失败，请重新登录后完成 MFA 设置', 'error')
+      setFormError('恢复码生成失败，请重新登录后完成 MFA 设置')
       throw new Error('MFA recovery codes are unavailable')
     }
 
-    // The only copy of recovery codes stays in this page's React state until
-    // the user acknowledges saving them. It is never written to authStore.
     setMfaChallenge(null)
     setPendingRecovery({ accessToken: result.accessToken, recoveryCodes: result.recoveryCodes, commitProof })
   }
@@ -514,9 +654,9 @@ export default function LoginPage() {
         pendingRecovery.accessToken,
         expectedAuthEpoch,
         pendingRecovery.commitProof,
-        async (accessToken, commitProof) => {
+        async (issuedAccessToken, commitProof) => {
           const completed = await establishSession(
-            accessToken,
+            issuedAccessToken,
             'MFA 已启用，登录成功！',
             commitProof,
             true,
@@ -526,29 +666,29 @@ export default function LoginPage() {
       )
     } catch (error) {
       if (useAuthStore.getState().authEpoch === expectedAuthEpoch) {
-        showToast(getApiErrorMessage(error, '登录状态已变化，请重新开始登录'), 'error')
+        setFormError(getApiErrorMessage(error, '登录状态已变化，请重新开始登录'))
       }
     }
   }
 
   if (pendingRecovery) {
     return (
-      <LoginShell>
+      <AuthShell testId="login-shell">
         <RecoveryCodeConfirmation
           recoveryCodes={pendingRecovery.recoveryCodes}
           loading={finalizing}
           onConfirm={handleRecoveryConfirmation}
         />
-      </LoginShell>
+      </AuthShell>
     )
   }
 
   if (mfaChallenge?.status === 'mfa_enrollment_required') {
     return (
-      <LoginShell>
+      <AuthShell testId="login-shell">
         <Suspense fallback={
-          <div role="status" className="space-y-4">
-            <p>正在加载 MFA 设置…</p>
+          <div role="status" className="space-y-4 text-center">
+            <p className="text-sm text-[var(--color-text-muted)]">正在加载 MFA 设置…</p>
             <button type="button" className="btn-secondary" onClick={cancelMfaFlow}>返回登录</button>
           </div>
         }>
@@ -559,269 +699,371 @@ export default function LoginPage() {
             onCancel={cancelMfaFlow}
           />
         </Suspense>
-      </LoginShell>
+      </AuthShell>
     )
   }
 
   if (mfaChallenge?.status === 'mfa_required') {
     return (
-      <LoginShell>
+      <AuthShell testId="login-shell">
         <MfaVerification
           challengeId={mfaChallenge.challengeId}
           expectedAuthEpoch={pendingAuthEpochRef.current ?? currentAuthEpoch}
           onCompleted={handleMfaVerified}
           onCancel={cancelMfaFlow}
         />
-      </LoginShell>
+      </AuthShell>
+    )
+  }
+
+  // While on /register and registration status is still loading, avoid flashing
+  // a registration form before we know whether public registration is open (#9).
+  if (isRegister && registrationState.kind === 'loading') {
+    return (
+      <AuthShell testId="login-shell">
+        <div className="py-8 text-center" role="status">
+          <h1 className="mb-2 font-heading text-2xl font-semibold text-[var(--color-text)]">创建账号</h1>
+          <p className="text-sm text-[var(--color-text-muted)]">正在确认注册状态…</p>
+        </div>
+      </AuthShell>
+    )
+  }
+
+  // Phase 1 neutral confirmation screen after POST /api/auth/register/start 202.
+  if (isRegister && registrationSubmittedMessage) {
+    const showCrossTabNotice = hasPendingProtectedReturn(searchParams, navState)
+    return (
+      <AuthShell testId="login-shell">
+        <div className="py-2 text-center" data-testid="register-start-submitted">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)]">
+            <CheckCircle2 className="h-7 w-7 text-[var(--color-primary)]" aria-hidden="true" />
+          </div>
+          <h1 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">请查收注册确认邮件</h1>
+          <p className="text-sm leading-relaxed text-[var(--color-text-muted)]">
+            {registrationSubmittedMessage}
+          </p>
+          <p className="mt-2 text-xs leading-relaxed text-[var(--color-text-muted)]">
+            如未收到邮件，请检查垃圾邮件文件夹；如该邮箱已注册，可直接登录或找回密码。
+          </p>
+
+          {showCrossTabNotice && (
+            <div className="mt-4">
+              <AuthFormAlert tone="info">
+                若在新标签页或其他设备打开确认链接，注册完成后将返回首页，届时可重新打开原链接。
+              </AuthFormAlert>
+            </div>
+          )}
+
+          <div className="mt-6 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setRegistrationSubmittedMessage(null)
+                setFormError(null)
+                setFieldErrors({})
+              }}
+              className="btn-secondary w-full"
+            >
+              重新填写邮箱
+            </button>
+            <div className="flex items-center justify-center gap-4 pt-1 text-sm">
+              <button
+                type="button"
+                onClick={() => navigateToMode('login')}
+                className="font-medium text-[var(--color-primary)] hover:underline"
+              >
+                前往登录
+              </button>
+              <span className="text-[var(--color-border)]" aria-hidden="true">|</span>
+              <Link to="/forgot-password" className="text-[var(--color-text-muted)] hover:text-[var(--color-primary)] hover:underline">
+                忘记密码？
+              </Link>
+            </div>
+          </div>
+        </div>
+      </AuthShell>
     )
   }
 
   const registrationChallenge = registrationState.kind === 'available' ? registrationState.challenge : null
-  const legalRequirement = registrationState.kind === 'available' ? registrationState.legalRequirement : null
-  const legalLinks = legalRequirement?.required.map((item) => ({
-    key: item.document,
-    title: item.title,
-    href: LEGAL_PAGE_PATHS[item.document],
-  })) ?? []
-  // 复审 P2：仅 enforce 门控提交；off（记录模式）勾选可选，不阻断注册。
-  const missingAgreements = isRegister && legalRequirement?.enforcement === 'enforce' && !agreementsChecked
   const showLoginVerification = !isRegister && loginVerificationRequired && Boolean(loginChallenge)
   const verificationPreparing = (isRegister ? Boolean(registrationChallenge) : showLoginVerification) && !verificationReady
+  const inviteRequired = registrationState.kind === 'available' && registrationState.inviteRequired
+  const showInviteInput = inviteRequired || inviteExpanded || Boolean(inviteCode) || Boolean(fieldErrors.inviteCode)
 
   return (
-    <LoginShell>
-      <h2 className="mb-1 font-heading text-2xl font-semibold text-[var(--color-text)]">{isRegister ? '创建账号' : '登录'}</h2>
-      <p className="mb-8 text-sm text-[var(--color-text-muted)]">
-        {isRegister ? '注册后即可浏览与兑换数字商品' : '使用邮箱登录你的账号'}
-      </p>
-
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <input
-          type="email"
-          placeholder="邮箱地址"
-          aria-label="邮箱地址"
-          autoComplete={isRegister ? 'email' : 'username'}
-          value={email}
-          onChange={(event) => {
-            setEmail(event.target.value)
-            if (isRegister) humanVerificationRef.current?.reset()
-          }}
-          required
-          className="input"
-          disabled={loading}
-        />
-        <div className="space-y-1">
-          <PasswordInput
-            autoComplete={isRegister ? 'new-password' : 'current-password'}
-            placeholder="密码"
-            aria-label="密码"
-            aria-describedby={isRegister ? 'register-password-hint' : undefined}
-            value={password}
-            onChange={(event) => {
-              setPassword(event.target.value)
-              if (isRegister) humanVerificationRef.current?.reset()
-            }}
-            required
-            minLength={isRegister ? PASSWORD_MIN_LENGTH : undefined}
+    <AuthShell testId="login-shell">
+      {registrationState.kind === 'available' && (
+        <div
+          className="auth-tablist mb-5"
+          role="tablist"
+          aria-label="登录或注册"
+        >
+          <button
+            ref={loginTabRef}
+            id="auth-tab-login"
+            type="button"
+            role="tab"
+            aria-selected={!isRegister}
+            aria-controls="auth-panel"
+            tabIndex={!isRegister ? 0 : -1}
             disabled={loading}
-          />
-          {isRegister && (
-            <p id="register-password-hint" className="px-0.5 text-left text-[11px] leading-relaxed text-[var(--color-text-muted)]">
-              {PASSWORD_RULE_HINT}
-            </p>
-          )}
+            onClick={() => navigateToMode('login')}
+            onKeyDown={(event) => handleTabKeyDown(event, 'login')}
+            className="auth-tab"
+          >
+            登录
+          </button>
+          <button
+            ref={registerTabRef}
+            id="auth-tab-register"
+            type="button"
+            role="tab"
+            aria-selected={isRegister}
+            aria-controls="auth-panel"
+            tabIndex={isRegister ? 0 : -1}
+            disabled={loading}
+            onClick={() => navigateToMode('register')}
+            onKeyDown={(event) => handleTabKeyDown(event, 'register')}
+            className="auth-tab"
+          >
+            注册
+          </button>
+        </div>
+      )}
+
+      <div
+        id="auth-panel"
+        role={registrationState.kind === 'available' ? 'tabpanel' : undefined}
+        aria-labelledby={
+          registrationState.kind === 'available'
+            ? (isRegister ? 'auth-tab-register' : 'auth-tab-login')
+            : undefined
+        }
+      >
+        <div className="mb-5 text-center">
+          <h1 className="mb-1 font-heading text-2xl font-semibold text-[var(--color-text)]">
+            {isRegister ? '创建账号' : '登录'}
+          </h1>
+          <p className="text-sm text-[var(--color-text-muted)]">
+            {isRegister
+              ? '先验证邮箱归属，再设置密码完成注册'
+              : '使用邮箱登录你的账号'}
+          </p>
         </div>
 
-        {isRegister && (
-          <>
-            <div className="space-y-1 text-left">
-              <input
-                type="text"
-                placeholder="昵称(可选,不填则自动生成)"
-                aria-label="昵称(可选)"
-                value={nickname}
-                onChange={(event) => setNickname(event.target.value)}
-                maxLength={20}
-                className="input"
-                disabled={loading}
-                data-testid="register-nickname"
-                autoComplete="nickname"
-              />
-              <p className="px-0.5 text-[11px] leading-relaxed text-[var(--color-text-muted)]">
-                用于评价与个人展示。留空将分配“爱喝茶的小军师”这样的趣味昵称，之后可随时修改。
-              </p>
-            </div>
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          {formError && <AuthFormAlert tone="error">{formError}</AuthFormAlert>}
+
+          <AuthField
+            id="auth-email"
+            label="邮箱地址"
+            error={fieldErrors.email}
+          >
             <input
-              type="text"
-              placeholder={
-                registrationState.kind === 'available' && registrationState.inviteRequired
-                  ? '邀请码（必填）'
-                  : '邀请码（可选）'
-              }
-              aria-label={
-                registrationState.kind === 'available' && registrationState.inviteRequired
-                  ? '邀请码（必填）'
-                  : '邀请码（可选）'
-              }
-              value={inviteCode}
+              ref={emailInputRef}
+              id="auth-email"
+              type="email"
+              placeholder="邮箱地址"
+              autoComplete={isRegister ? 'email' : 'username'}
+              value={email}
               onChange={(event) => {
-                setInviteCode(event.target.value)
-                humanVerificationRef.current?.reset()
+                setEmail(event.target.value)
+                if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }))
+                if (formError) setFormError(null)
+                if (isRegister) humanVerificationRef.current?.reset()
               }}
+              aria-invalid={Boolean(fieldErrors.email) || undefined}
+              aria-describedby={combineDescribedBy(fieldErrors.email && 'auth-email-error')}
+              required
               className="input"
               disabled={loading}
-              required={registrationState.kind === 'available' && registrationState.inviteRequired}
             />
-            {registrationChallenge && (
-              <HumanVerificationWidget
-                ref={humanVerificationRef}
-                descriptor={registrationChallenge}
-                action="register"
-                onReadyChange={setVerificationReady}
+          </AuthField>
+
+          {!isRegister && (
+            <AuthField
+              id="auth-password"
+              label="密码"
+              labelAction={
+                <Link
+                  to="/forgot-password"
+                  className="text-xs font-medium text-[var(--color-primary)] transition-colors hover:underline focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] rounded"
+                >
+                  忘记密码？
+                </Link>
+              }
+              error={fieldErrors.password}
+            >
+              <PasswordInput
+                ref={passwordInputRef}
+                id="auth-password"
+                autoComplete="current-password"
+                placeholder="密码"
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value)
+                  if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }))
+                  if (formError) setFormError(null)
+                }}
+                aria-invalid={Boolean(fieldErrors.password) || undefined}
+                aria-describedby={combineDescribedBy(fieldErrors.password && 'auth-password-error')}
+                required
+                disabled={loading}
               />
-            )}
-            {legalRequirement && (
-              <label
-                className="flex cursor-pointer items-start gap-2 text-left text-xs leading-relaxed text-[var(--color-text-muted)]"
-                data-testid="register-agreement"
-              >
-                <input
-                  type="checkbox"
-                  checked={agreementsChecked}
-                  onChange={(event) => setAgreementsChecked(event.target.checked)}
-                  disabled={loading}
-                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-primary)]"
-                  aria-label="我已阅读并同意相关协议"
+            </AuthField>
+          )}
+
+          {isRegister && (
+            <>
+              {showInviteInput ? (
+                <AuthField
+                  id="auth-invite-code"
+                  label="邀请码"
+                  optional={!inviteRequired}
+                  error={fieldErrors.inviteCode}
+                >
+                  <input
+                    ref={inviteInputRef}
+                    id="auth-invite-code"
+                    type="text"
+                    placeholder={inviteRequired ? '请输入 8 位邀请码（必填）' : '请输入 8 位邀请码（可选）'}
+                    value={inviteCode}
+                    onChange={(event) => {
+                      setInviteCode(event.target.value)
+                      if (fieldErrors.inviteCode) setFieldErrors((prev) => ({ ...prev, inviteCode: undefined }))
+                      if (formError) setFormError(null)
+                      humanVerificationRef.current?.reset()
+                    }}
+                    aria-invalid={Boolean(fieldErrors.inviteCode) || undefined}
+                    aria-describedby={combineDescribedBy(fieldErrors.inviteCode && 'auth-invite-code-error')}
+                    maxLength={8}
+                    className="input uppercase"
+                    disabled={loading}
+                    required={inviteRequired}
+                  />
+                </AuthField>
+              ) : (
+                <div className="text-left">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInviteExpanded(true)
+                      window.setTimeout(() => inviteInputRef.current?.focus(), 0)
+                    }}
+                    disabled={loading}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-1 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    我有邀请码（选填）
+                  </button>
+                </div>
+              )}
+
+              {registrationChallenge && (
+                <HumanVerificationWidget
+                  ref={humanVerificationRef}
+                  descriptor={registrationChallenge}
+                  action="register"
+                  onReadyChange={setVerificationReady}
                 />
-                <span>
-                  我已阅读并同意
-                  {legalLinks.map((link, index) => (
-                    <span key={link.key}>
-                      {index > 0 ? ' 和 ' : ''}
-                      <a
-                        href={link.href}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[var(--color-primary)] hover:underline"
-                      >
-                        《{link.title}》
-                      </a>
-                    </span>
-                  ))}
-                  {legalRequirement.enforcement === 'off' ? '（可选）' : ''}
-                </span>
-              </label>
+              )}
+            </>
+          )}
+
+          {showLoginVerification && loginChallenge && (
+            <HumanVerificationWidget
+              ref={humanVerificationRef}
+              descriptor={loginChallenge}
+              action="login"
+              onReadyChange={setVerificationReady}
+            />
+          )}
+
+          <button
+            type="submit"
+            disabled={loading || verificationPreparing}
+            className="btn-primary mt-1 w-full"
+          >
+            {loading
+              ? '请稍候…'
+              : verificationPreparing
+                ? '安全验证准备中…'
+                : isRegister
+                  ? '发送注册确认邮件'
+                  : '登录'}
+          </button>
+        </form>
+
+        {!isRegister && (
+          <>
+            {registrationState.kind === 'loading' && (
+              <p className="mt-4 text-center text-sm text-[var(--color-text-muted)]" role="status">
+                正在确认注册状态…
+              </p>
+            )}
+            {registrationState.kind === 'disabled' && (
+              <p className="mt-4 text-center text-sm text-[var(--color-text-muted)]">
+                当前暂停接受新用户注册
+              </p>
+            )}
+            {registrationState.kind === 'unavailable' && (
+              <div className="mt-4 flex items-center justify-center gap-2 text-sm text-[var(--color-text-muted)]">
+                <span>注册服务暂不可用，请稍后重试</span>
+                <button
+                  type="button"
+                  onClick={() => setRegistrationRefresh((value) => value + 1)}
+                  className="min-h-[40px] px-1 font-semibold text-[var(--color-primary)] hover:underline focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                >
+                  重试
+                </button>
+              </div>
             )}
           </>
         )}
 
-        {showLoginVerification && loginChallenge && (
-          <HumanVerificationWidget
-            ref={humanVerificationRef}
-            descriptor={loginChallenge}
-            action="login"
-            onReadyChange={setVerificationReady}
-          />
-        )}
-
-        <button
-          type="submit"
-          disabled={loading || missingAgreements || verificationPreparing}
-          className="btn-primary mt-2 w-full"
-        >
-          {loading ? '请稍候…' : verificationPreparing ? '安全验证准备中…' : isRegister ? '创建账号' : '登录'}
-        </button>
-      </form>
-
-      {isRegister ? (
-        <button
-          type="button"
-          onClick={switchToLogin}
-          disabled={loading}
-          className="mt-4 cursor-pointer text-sm text-[var(--color-primary)] hover:underline"
-        >
-          已有账号？去登录
-        </button>
-      ) : (
-        <>
-          {registrationState.kind === 'available' && (
-            <button
-              type="button"
-              onClick={switchToRegistration}
-              disabled={loading}
-              className="mt-4 cursor-pointer text-sm text-[var(--color-primary)] hover:underline"
-            >
-              没有账号？立即注册
-            </button>
-          )}
-          {registrationState.kind === 'loading' && (
-            <p className="mt-4 text-sm text-[var(--color-text-muted)]" role="status">正在确认注册状态…</p>
-          )}
-          {registrationState.kind === 'disabled' && (
-            <p className="mt-4 text-sm text-[var(--color-text-muted)]">当前暂停接受新用户注册</p>
-          )}
-          {registrationState.kind === 'unavailable' && (
-            <div className="mt-4 flex items-center justify-center gap-2 text-sm text-[var(--color-text-muted)]">
-              <span>注册服务暂不可用，请稍后重试</span>
+        {!isRegister && import.meta.env.DEV && (
+          <div className="mt-5 border-t border-[var(--color-border)] pt-5">
+            <p className="mb-3 flex items-center justify-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[var(--color-text-muted)]">
+              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />开发环境快捷登录
+            </p>
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => setRegistrationRefresh((value) => value + 1)}
-                className="min-h-[40px] px-1 font-semibold text-[var(--color-primary)] hover:underline focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                onClick={() => { setEmail('test@moyuan.net'); setPassword('user123'); setFieldErrors({}); setFormError(null) }}
+                className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_40%,transparent)] hover:text-[var(--color-text)]"
               >
-                重试
+                普通用户
+              </button>
+              <button
+                type="button"
+                onClick={() => { setEmail('merchant@moyuan.net'); setPassword('merchant123'); setFieldErrors({}); setFormError(null) }}
+                className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_40%,transparent)] hover:text-[var(--color-primary)]"
+              >
+                商家账号
+              </button>
+              <button
+                type="button"
+                onClick={() => { setEmail('admin@moyuan.net'); setPassword('admin123'); setFieldErrors({}); setFormError(null) }}
+                className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:border-[color-mix(in_srgb,var(--color-danger)_50%,transparent)] hover:text-[var(--color-danger)]"
+              >
+                管理员
               </button>
             </div>
-          )}
-        </>
-      )}
-
-      {!isRegister && (
-        <div className="mt-2">
-          <Link to="/forgot-password" className="text-sm text-[var(--color-text-muted)] transition-colors hover:text-[var(--color-primary)] hover:underline">
-            忘记密码？
-          </Link>
-        </div>
-      )}
-
-      {!isRegister && import.meta.env.DEV && (
-        <div className="mt-6 border-t border-[var(--color-border)] pt-6">
-          <p className="mb-3 flex items-center justify-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[var(--color-text-muted)]">
-            <Wrench className="h-3.5 w-3.5" />开发环境快捷登录
-          </p>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => { setEmail('test@moyuan.net'); setPassword('user123') }}
-              className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_40%,transparent)] hover:text-[var(--color-text)]"
-            >
-              普通用户
-            </button>
-            <button
-              type="button"
-              onClick={() => { setEmail('merchant@moyuan.net'); setPassword('merchant123') }}
-              className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_40%,transparent)] hover:text-[var(--color-primary)]"
-            >
-              商家账号
-            </button>
-            <button
-              type="button"
-              onClick={() => { setEmail('admin@moyuan.net'); setPassword('admin123') }}
-              className="cursor-pointer rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:border-[color-mix(in_srgb,var(--color-danger)_50%,transparent)] hover:text-[var(--color-danger)]"
-            >
-              管理员
-            </button>
           </div>
-        </div>
-      )}
+        )}
 
-      <div className="mt-6 flex items-start gap-2 rounded-lg border border-[color-mix(in_srgb,var(--color-cta)_25%,transparent)] bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] px-3 py-2.5 text-left text-[var(--color-cta)]">
-        <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-        <p className="min-w-0 text-xs font-medium leading-snug sm:text-sm">
-          {isRegister
-            ? '验证邮箱后，注册奖励将自动发放。'
-            : '新用户验证邮箱后可领取注册奖励。'}
-        </p>
+        {registrationState.kind === 'available' && (
+          <div className="mt-5 flex items-start gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2.5 text-left text-[var(--color-text)]">
+            <Gift className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-points)]" aria-hidden="true" />
+            <p className="min-w-0 text-xs font-medium leading-snug text-[var(--color-text-muted)] sm:text-sm">
+              {isRegister
+                ? '完成邮箱确认并创建账号后，注册奖励将进入自动发放流程。'
+                : '新用户完成注册后可获得注册积分奖励。'}
+            </p>
+          </div>
+        )}
       </div>
-    </LoginShell>
+    </AuthShell>
   )
 }

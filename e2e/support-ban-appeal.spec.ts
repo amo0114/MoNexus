@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { API_BASE, SEED_ACCOUNTS, loginAs, loginAsApi, selectAdminTab } from './helpers'
+import { registerUserTwoPhaseViaUi } from './support/authRegistration'
+
+test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
 const NO_MOTION = '*, *::before, *::after { animation: none !important; transition: none !important; }'
 
@@ -21,13 +24,7 @@ test('ban appeal: banned login, appeal, admin upholds, user sees the final resul
 
   const signup = await browser.newContext()
   const registering = await signup.newPage()
-  await registering.goto('/login')
-  await registering.addStyleTag({ content: NO_MOTION })
-  await registering.getByRole('button', { name: '没有账号？立即注册' }).click()
-  await registering.getByPlaceholder('邮箱地址').fill(email)
-  await registering.getByPlaceholder('密码').fill(password)
-  await registering.getByRole('button', { name: '创建账号' }).click()
-  await expect(registering).toHaveURL(/\/$/)
+  await registerUserTwoPhaseViaUi(registering, request, { email, password })
   const userId = await registering.evaluate(() => JSON.parse(localStorage.getItem('monexus-auth') ?? '{}').state?.user?.id as number)
   await signup.close()
 

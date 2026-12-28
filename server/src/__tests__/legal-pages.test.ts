@@ -23,7 +23,9 @@ import {
   authHeader,
   createTestProduct,
   createTestUser,
+  issueRegistrationTokenViaApi,
   loginAs,
+  registerTwoPhaseViaApi,
 } from './helpers.js'
 
 /**
@@ -245,18 +247,27 @@ describe('registry & public API', () => {
 describe('registration consent', () => {
   const email = 'legal-register@test.local'
 
-  it('rejects registration without agreements in enforce mode (zero side effects)', async () => {
+  it('rejects registration without agreements in enforce mode without consuming the pending token', async () => {
     enableLegal('enforce')
-    const res = await api.post('/api/auth/register').send({ email, password: 'Reg1ster#Flow-2026' })
+    const { token } = await issueRegistrationTokenViaApi({ email })
+    const res = await api.post('/api/auth/register/complete').send({ token, password: 'Reg1ster#Flow-2026' })
     expect(res.status).toBe(400)
     expect(res.body.error.code).toBe('LEGAL_AGREEMENT_REQUIRED')
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull()
+    // Token remains active so the user can accept agreements and complete without re-requesting mail.
+    const retry = await api.post('/api/auth/register/complete').send({
+      token,
+      password: 'Reg1ster#Flow-2026',
+      agreements: currentRegistrationAgreements(),
+    })
+    expect(retry.status).toBe(201)
   })
 
-  it('rejects stale agreement versions with the current versions in details', async () => {
+  it('rejects stale agreement versions with the current versions in details without consuming the pending token', async () => {
     enableLegal('enforce')
-    const res = await api.post('/api/auth/register').send({
-      email,
+    const { token } = await issueRegistrationTokenViaApi({ email })
+    const res = await api.post('/api/auth/register/complete').send({
+      token,
       password: 'Reg1ster#Flow-2026',
       agreements: { terms: '0.9', privacy: '1.0' },
     })
@@ -265,11 +276,17 @@ describe('registration consent', () => {
     const fields = (res.body.error.details as Array<{ field: string; message: string }>).map(d => d.field).sort()
     expect(fields).toEqual(['agreements.privacy', 'agreements.terms'])
     expect(await prisma.user.findUnique({ where: { email } })).toBeNull()
+    const retry = await api.post('/api/auth/register/complete').send({
+      token,
+      password: 'Reg1ster#Flow-2026',
+      agreements: currentRegistrationAgreements(),
+    })
+    expect(retry.status).toBe(201)
   })
 
   it('rejects unknown document slugs', async () => {
     enableLegal('enforce')
-    const res = await api.post('/api/auth/register').send({
+    const res = await registerTwoPhaseViaApi({
       email,
       password: 'Reg1ster#Flow-2026',
       agreements: { ...currentRegistrationAgreements(), 'fake-doc': '1.0' },
@@ -280,10 +297,12 @@ describe('registration consent', () => {
 
   it('records consent evidence with the account in enforce mode', async () => {
     enableLegal('enforce')
-    const res = await api
-      .post('/api/auth/register')
-      .set('User-Agent', 'legal-test-agent/1.0')
-      .send({ email, password: 'Reg1ster#Flow-2026', agreements: currentRegistrationAgreements() })
+    const res = await registerTwoPhaseViaApi({
+      email,
+      password: 'Reg1ster#Flow-2026',
+      userAgent: 'legal-test-agent/1.0',
+      agreements: currentRegistrationAgreements(),
+    })
     expect(res.status).toBe(201)
 
     const user = await prisma.user.findUniqueOrThrow({ where: { email } })
@@ -307,12 +326,12 @@ describe('registration consent', () => {
 
   it('records but does not require agreements in off mode', async () => {
     enableLegal('off')
-    const without = await api.post('/api/auth/register').send({ email, password: 'Reg1ster#Flow-2026' })
+    const without = await registerTwoPhaseViaApi({ email, password: 'Reg1ster#Flow-2026' })
     expect(without.status).toBe(201)
     const user = await prisma.user.findUniqueOrThrow({ where: { email } })
     expect(await prisma.userAgreementConsent.count({ where: { userId: user.id } })).toBe(0)
 
-    const withAgreements = await api.post('/api/auth/register').send({
+    const withAgreements = await registerTwoPhaseViaApi({
       email: 'legal-register-2@test.local',
       password: 'Reg1ster#Flow-2026',
       agreements: { terms: '1.0' }, // off 模式：只记录携带的部分
@@ -326,7 +345,7 @@ describe('registration consent', () => {
 
   it('ignores agreements entirely when the feature is disabled', async () => {
     config.legalPages.enabled = false
-    const res = await api.post('/api/auth/register').send({
+    const res = await registerTwoPhaseViaApi({
       email,
       password: 'Reg1ster#Flow-2026',
       agreements: currentRegistrationAgreements(),
@@ -338,9 +357,7 @@ describe('registration consent', () => {
 
   it('rejects stale versions of non-required documents too (LEG-06)', async () => {
     enableLegal('enforce')
-    // about 不是注册必备文档，但携带的旧版本同样必须被注册表裁决——
-    // 否则"确认过 about@0.1"会被静默丢弃，证据失真。
-    const res = await api.post('/api/auth/register').send({
+    const res = await registerTwoPhaseViaApi({
       email,
       password: 'Reg1ster#Flow-2026',
       agreements: { ...currentRegistrationAgreements(), about: '0.1' },
@@ -354,7 +371,7 @@ describe('registration consent', () => {
 
   it('records extra current-version documents provided alongside the required ones', async () => {
     enableLegal('enforce')
-    const res = await api.post('/api/auth/register').send({
+    const res = await registerTwoPhaseViaApi({
       email,
       password: 'Reg1ster#Flow-2026',
       agreements: { ...currentRegistrationAgreements(), about: '1.0' },

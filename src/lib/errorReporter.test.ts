@@ -20,8 +20,62 @@ describe('errorReporter credential scrubbing', () => {
     expect(sanitizeSensitiveUrl(`https://shop.example/merchant-support/join?token=${inviteToken}`)).not.toContain(inviteToken)
     expect(sanitizeSensitiveUrl('/reset-password/super-secret-reset-token')).toBe('/reset-password/[REDACTED]')
     expect(sanitizeSensitiveUrl('/reset-pass%77ord/super-secret-reset-token')).toBe('/reset-password/[REDACTED]')
+    expect(sanitizeSensitiveUrl('/reset-password#token=abc')).not.toContain('abc')
+    expect(sanitizeSensitiveUrl('/reset-password#token=abc')).toContain('REDACTED')
+    expect(sanitizeSensitiveUrl('/register/complete#token=short-tok')).not.toContain('short-tok')
+    expect(sanitizeSensitiveUrl('/i/ABCD2345')).toBe('/i/[REDACTED]')
+    expect(sanitizeSensitiveUrl('/register?invite=ABCD2345&returnTo=/orders')).not.toContain('ABCD2345')
     expect(sanitizeSensitiveUrl('/verify-email?token=verify-secret&email=a@b.c')).not.toContain('verify-secret')
+    expect(sanitizeSensitiveUrl('/verify-email#token=abc')).not.toContain('abc')
     expect(sanitizeSensitiveUrl('/recharge?order=RCH-1&PayerID=PAYERSECRET')).not.toContain('PAYERSECRET')
+  })
+
+  it('redacts sensitive auth request bodies wholesale and strips expanded credential keys', () => {
+    const scrubbed = scrubSentryEvent({
+      request: {
+        url: 'https://shop.example/api/auth/register/complete',
+        data: JSON.stringify({
+          token: 'secret-pending-tok',
+          password: 'My#Secret-Password',
+          inviteCode: 'ABCD2345',
+          email: 'user@example.test',
+        }),
+      },
+      extra: {
+        inviteCode: 'ABCD2345',
+        humanVerification: { provider: 'turnstile', payload: 'cf-proof-canary' },
+        turnstileToken: 'cf-token-canary',
+        recoveryCodes: ['REC-1111-2222'],
+        challengeId: 'mfa-chal-999',
+        email: 'pii@example.test',
+      },
+      breadcrumbs: [
+        scrubSentryBreadcrumb({
+          category: 'xhr',
+          data: {
+            url: '/api/portable-restore/bootstrap',
+            body: { token: 'boot-secret', password: 'Admin#Password-12' },
+          },
+        }),
+        scrubSentryBreadcrumb({
+          category: 'navigation',
+          data: { from: '/i/ABCD2345', to: '/register?invite=ABCD2345' },
+        }),
+      ],
+    } as never)
+
+    const serialized = JSON.stringify(scrubbed)
+    expect(serialized).not.toContain('secret-pending-tok')
+    expect(serialized).not.toContain('My#Secret-Password')
+    expect(serialized).not.toContain('ABCD2345')
+    expect(serialized).not.toContain('cf-proof-canary')
+    expect(serialized).not.toContain('cf-token-canary')
+    expect(serialized).not.toContain('REC-1111-2222')
+    expect(serialized).not.toContain('mfa-chal-999')
+    expect(serialized).not.toContain('pii@example.test')
+    expect(serialized).not.toContain('boot-secret')
+    expect(serialized).not.toContain('Admin#Password-12')
+    expect((scrubbed as { request?: { data?: unknown } }).request?.data).toBe('[REDACTED]')
   })
 
   it('scrubs percent-encoded reset-password route tokens in actual Sentry payloads', async () => {

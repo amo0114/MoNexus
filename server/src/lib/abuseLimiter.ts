@@ -15,7 +15,7 @@ local ttl = redis.call('PTTL', KEYS[1])
 return { count, ttl }
 `
 
-export const ABUSE_LIMITER_IDENTIFIER_DIMENSIONS = ['ip', 'email', 'user', 'inviter', 'platform'] as const
+export const ABUSE_LIMITER_IDENTIFIER_DIMENSIONS = ['ip', 'email', 'user', 'inviter', 'platform', 'token'] as const
 export type AbuseLimiterIdentifierDimension = typeof ABUSE_LIMITER_IDENTIFIER_DIMENSIONS[number]
 
 export type AbuseLimiterBucket = {
@@ -63,6 +63,7 @@ export class AbuseProtectionUnavailableError extends Error {
 
 const SAFE_KEY_COMPONENT = /^[a-z][a-z0-9_-]{0,63}$/
 const SAFE_WINDOW_COMPONENT = /^[a-zA-Z0-9_-]{1,64}$/
+const SAFE_TOKEN_DIGEST = /^[a-fA-F0-9]{64}$/
 const MAX_EMAIL_LENGTH = 320
 const MAX_IP_LENGTH = 128
 
@@ -91,6 +92,12 @@ function normalizeSubject(dimension: AbuseLimiterIdentifierDimension, subject: s
   }
 
   if (typeof subject !== 'string') unavailable()
+  if (dimension === 'token') {
+    const trimmed = subject.trim()
+    if (!SAFE_TOKEN_DIGEST.test(trimmed)) unavailable()
+    // Prefix inside the HMAC input so token digests cannot collide with other dimensions.
+    return `token:${trimmed.toLowerCase()}`
+  }
   // 'platform' 是复合标识 `<platform>:<platformId>`（如 `qq:430386193`）。
   // 机器人侧所有请求都来自同一台 AstrBot 主机，IP 维度对它们毫无区分度，
   // 因此刷绑定必须按「哪个平台账号在刷」计数。
@@ -130,11 +137,12 @@ export function buildAbuseLimiterKey(
   if (!cacheKeyPrefix) unavailable()
 
   const normalizedSubject = normalizeSubject(bucket.dimension, subject)
-  // 会把原始标识写进 Redis 键的维度一律走独立 HMAC 命名空间：email 与 platform
-  // 都属个人信息（platform 是 QQ 号 / TG user id），不能以明文出现在键名里。
+  // 会把原始标识写进 Redis 键的维度一律走独立 HMAC 命名空间：email、platform
+  // 与 token 摘要都不能直接以可关联形式出现在键名里。
   const keySubject = bucket.dimension === 'ip'
     || bucket.dimension === 'email'
     || bucket.dimension === 'platform'
+    || bucket.dimension === 'token'
     ? hashIdentifier(normalizedSubject, getHashKey(options.hashKey ?? config.abuseHashKey))
     : normalizedSubject
   const window = bucket.windowKey ?? String(bucket.windowMs)

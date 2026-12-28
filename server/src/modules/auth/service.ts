@@ -562,6 +562,8 @@ export {
   assertRegistrationEnabled,
   isInviteOnlyRegistration,
   getPublicRegistrationStatus,
-  registerUser,
+  startRegistration,
+  inspectPendingRegistration,
+  completeRegistration,
 } from './registrationService.js'
 export { issueHumanChallenge } from './authProtection.js'

@@ -5,6 +5,7 @@ import { getMe, verifyEmail } from '../api/auth'
 import { getApiErrorCode } from '../api/error'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext, matchesAuthSessionContext } from '../auth/sessionContext'
+import AuthShell from '../components/auth/AuthShell'
 
 type Status = 'checking' | 'success' | 'error' | 'login_required' | 'service_error'
 
@@ -14,23 +15,23 @@ function isTransientVerificationError(error: unknown): boolean {
 }
 
 /**
- * Read a fragment credential exactly once, then remove it before issuing any
- * request. Query tokens are only a short-lived compatibility bridge for mail
- * sent before the fragment format; the server still accepts them only through
- * the same authenticated POST and enforces its normal token TTL.
+ * Reads a `#token=` fragment credential exactly once and immediately scrubs
+ * the browser URL before issuing any request. Legacy `?token=` query links are
+ * retired and never consumed here (any stray query parameter is still scrubbed
+ * from the URL).
  */
 function takeVerificationTokenFromLocation(): string | null {
   const url = new URL(window.location.href)
   const fragmentToken = new URLSearchParams(url.hash.startsWith('#') ? url.hash.slice(1) : url.hash).get('token')
-  const queryToken = url.searchParams.get('token')
 
   url.searchParams.delete('token')
   url.hash = ''
   window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}`)
 
-  const token = fragmentToken ?? queryToken
-  return typeof token === 'string' && token.length > 0 ? token : null
+  return typeof fragmentToken === 'string' && fragmentToken.length > 0 ? fragmentToken : null
 }
+
+const RESEND_RETURN_STATE = { returnTo: '/profile?tab=settings' } as const
 
 export default function VerifyEmailPage() {
   const navigate = useNavigate()
@@ -39,9 +40,6 @@ export default function VerifyEmailPage() {
   const [status, setStatus] = useState<Status>('checking')
   const [rechecking, setRechecking] = useState(false)
   const [recheckNotice, setRecheckNotice] = useState<string | null>(null)
-  // Stores only a sanitized outcome promise while in flight (never a raw Axios
-  // rejection containing config.data), and clears on settle so the one-time
-  // credential cannot linger in component memory.
   const verificationOutcomePromiseRef = useRef<Promise<Exclude<Status, 'checking'>> | null>(null)
   const settledOutcomeRef = useRef<Exclude<Status, 'checking'> | null>(null)
   const tokenRef = useRef<string | null>(null)
@@ -69,8 +67,7 @@ export default function VerifyEmailPage() {
 
     if (!isLoggedIn) {
       if (tokenRef.current) {
-        // Do not carry a credential through a login transition. The user must
-        // authenticate, then request a fresh verification mail for that account.
+        // Never carry a verification credential across a login transition.
         tokenRef.current = null
         requiresFreshLoginRef.current = true
       }
@@ -79,10 +76,6 @@ export default function VerifyEmailPage() {
     }
 
     if (requiresFreshLoginRef.current) {
-      // React StrictMode deliberately replays effects. Once an anonymous visit
-      // has discarded its fragment token, that replay must keep the login
-      // guidance rather than treating the intentionally cleared ref as an
-      // invalid-link error or attempting a later claim.
       setStatus('login_required')
       return
     }
@@ -99,9 +92,6 @@ export default function VerifyEmailPage() {
         setStatus('error')
         return
       }
-      // The raw token is handed directly to the POST and immediately removed
-      // from component refs. The Axios promise is mapped to a primitive outcome
-      // string and dropped on settle so no AxiosError/config.data retains the token.
       tokenRef.current = null
       const outcomePromise: Promise<Exclude<Status, 'checking'>> = verifyEmail(token)
         .then((): Exclude<Status, 'checking'> => 'success')
@@ -125,10 +115,6 @@ export default function VerifyEmailPage() {
       if (!active) return
       setStatus(outcome)
       if (outcome === 'success') {
-        // Refresh the persisted profile so the verification banner disappears
-        // before the next protected action. A transient profile-read failure
-        // does not turn a successful, already-claimed verification into UI
-        // failure.
         if (verificationAuthContext) {
           void getMe()
             .then((profile) => setUser(profile, verificationAuthContext))
@@ -154,8 +140,6 @@ export default function VerifyEmailPage() {
     setRechecking(true)
     setRecheckNotice(null)
     try {
-      // One-time token is never retained; check server profile to confirm
-      // whether the verification already completed before the network/5xx error.
       const profile = await getMe()
       if (!mountedRef.current || !matchesAuthSessionContext(ctx, getAuthSessionContext(useAuthStore.getState()))) return
       setUser(profile, ctx)
@@ -178,38 +162,40 @@ export default function VerifyEmailPage() {
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-x-hidden overflow-y-auto overscroll-y-contain bg-[var(--color-background)] px-4 py-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] fade-in sm:items-center">
-      <div className="card my-auto w-full max-w-md shrink-0 text-center backdrop-blur-xl">
+    <AuthShell testId="verify-email-shell">
+      <div className="py-2 text-center">
         {status === 'checking' && (
           <div role="status" aria-live="polite" aria-label="正在验证邮箱">
-            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)]">
-              <Loader2 className="h-8 w-8 animate-spin text-[var(--color-primary)]" aria-hidden="true" />
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)]">
+              <Loader2 className="h-7 w-7 animate-spin text-[var(--color-primary)]" aria-hidden="true" />
             </div>
-            <h2 className="mb-2 font-heading text-xl font-bold text-[var(--color-text)]">正在验证邮箱…</h2>
+            <h1 className="mb-2 font-heading text-xl font-bold text-[var(--color-text)]">正在验证邮箱…</h1>
             <p className="text-sm text-[var(--color-text-muted)]">请勿关闭此页面</p>
           </div>
         )}
         {status === 'success' && (
           <>
-            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)]">
-              <CheckCircle2 className="h-8 w-8 text-[var(--color-cta)]" />
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)]">
+              <CheckCircle2 className="h-7 w-7 text-[var(--color-cta)]" aria-hidden="true" />
             </div>
-            <h2 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">邮箱已验证</h2>
+            <h1 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">邮箱已验证</h1>
             <p className="text-sm text-[var(--color-text-muted)]">你现在可以继续使用需要邮箱验证的功能。</p>
             <p className="mt-2 text-sm text-[var(--color-text-muted)]">即将跳转到个人中心…</p>
           </>
         )}
         {status === 'login_required' && (
           <>
-            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-warning-bg)]">
-              <LogIn className="h-8 w-8 text-[var(--color-warning-accent)]" />
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-warning-bg)]">
+              <LogIn className="h-7 w-7 text-[var(--color-warning-accent)]" aria-hidden="true" />
             </div>
-            <h2 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">请先登录</h2>
-            <p className="mb-6 text-sm text-[var(--color-text-muted)]">请登录后重新发送验证邮件。</p>
+            <h1 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">请先登录</h1>
+            <p className="mb-6 text-sm leading-relaxed text-[var(--color-text-muted)]">
+              为保护账号安全，请先登录，然后在个人中心重新发送验证邮件。
+            </p>
             <button
               type="button"
-              onClick={() => navigate('/login')}
-              className="btn-primary min-h-[40px]"
+              onClick={() => navigate('/login', { state: RESEND_RETURN_STATE })}
+              className="btn-primary min-h-[44px] w-full"
             >
               前往登录
             </button>
@@ -217,11 +203,11 @@ export default function VerifyEmailPage() {
         )}
         {status === 'service_error' && (
           <div role="alert" data-testid="verify-email-service-error">
-            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-warning-bg)]">
-              <AlertTriangle className="h-8 w-8 text-[var(--color-warning-accent)]" aria-hidden="true" />
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-warning-bg)]">
+              <AlertTriangle className="h-7 w-7 text-[var(--color-warning-accent)]" aria-hidden="true" />
             </div>
-            <h2 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">暂时无法确认验证结果</h2>
-            <p className="mb-4 text-sm text-[var(--color-text-muted)]">
+            <h1 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">暂时无法确认验证结果</h1>
+            <p className="mb-4 text-sm leading-relaxed text-[var(--color-text-muted)]">
               服务或网络暂时不可用，验证请求可能已处理但未收到响应。你可以重新检查当前账号的验证状态。
             </p>
             {recheckNotice && (
@@ -234,15 +220,15 @@ export default function VerifyEmailPage() {
                 type="button"
                 disabled={rechecking}
                 onClick={() => void handleRecheckVerification()}
-                className="btn-primary min-h-[40px]"
+                className="btn-primary min-h-[44px]"
                 data-testid="verify-email-recheck"
               >
                 {rechecking ? '检查中…' : '重新检查验证状态'}
               </button>
               <button
                 type="button"
-                onClick={() => navigate('/profile')}
-                className="btn-secondary min-h-[40px]"
+                onClick={() => navigate('/profile?tab=settings')}
+                className="btn-secondary min-h-[44px]"
               >
                 前往个人中心
               </button>
@@ -251,21 +237,27 @@ export default function VerifyEmailPage() {
         )}
         {status === 'error' && (
           <>
-            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)]">
-              <XCircle className="h-8 w-8 text-[var(--color-danger)]" />
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-danger-bg)]">
+              <XCircle className="h-7 w-7 text-[var(--color-danger)]" aria-hidden="true" />
             </div>
-            <h2 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">验证失败</h2>
-            <p className="mb-6 text-sm text-[var(--color-text-muted)]">链接无效或已过期，请登录后重新发送验证邮件。</p>
+            <h1 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">验证失败</h1>
+            <p className="mb-6 text-sm leading-relaxed text-[var(--color-text-muted)]">
+              链接无效或已过期，请登录后在个人中心重新发送验证邮件。
+            </p>
             <button
               type="button"
-              onClick={() => navigate(isLoggedIn ? '/profile' : '/login')}
-              className="btn-primary min-h-[40px]"
+              onClick={() =>
+                isLoggedIn
+                  ? navigate('/profile?tab=settings')
+                  : navigate('/login', { state: RESEND_RETURN_STATE })
+              }
+              className="btn-primary min-h-[44px] w-full"
             >
               {isLoggedIn ? '前往个人中心' : '前往登录'}
             </button>
           </>
         )}
       </div>
-    </div>
+    </AuthShell>
   )
 }

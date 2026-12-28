@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { api, authHeader, createTestUser, issueTestInviteCode, loginAs } from './helpers.js'
+import { api, authHeader, createTestUser, issueTestInviteCode, loginAs, registerTwoPhaseViaApi } from './helpers.js'
 import { prisma } from '../lib/prisma.js'
 
 const defaultConfig = {
@@ -228,10 +228,11 @@ describe('Admin system config', () => {
 
     await updateConfig(accessToken, 'registerReward', 777).expect(200)
 
-    const res = await api
-      .post('/api/auth/register')
-      .send({ email: 'register-config@test.local', password: 'Reg1ster#Flow-2026' })
-      .expect(201)
+    const res = await registerTwoPhaseViaApi({
+      email: 'register-config@test.local',
+      password: 'Reg1ster#Flow-2026',
+      expectStatus: 201,
+    })
 
     expect(res.body.user.points).toBe(0)
 
@@ -241,7 +242,7 @@ describe('Admin system config', () => {
     expect(account.balance).toBe(0)
     await expect(prisma.growthReward.findFirstOrThrow({
       where: { recipientUserId: res.body.user.id, kind: 'registration' },
-    })).resolves.toMatchObject({ amount: 777, state: 'pending_verification' })
+    })).resolves.toMatchObject({ amount: 777, state: 'held' })
   })
 
   it('should snapshot an updated inviteReward for future eligible invited registrations', async () => {
@@ -258,20 +259,18 @@ describe('Admin system config', () => {
     await updateConfig(accessToken, 'inviteReward', 333).expect(200)
 
     const invite = await issueTestInviteCode(inviter.id)
-    await api
-      .post('/api/auth/register')
-      .send({
-        email: 'invitee-config@test.local',
-        password: 'Reg1ster#Flow-2026',
-        inviteCode: invite.code,
-      })
-      .expect(201)
+    await registerTwoPhaseViaApi({
+      email: 'invitee-config@test.local',
+      password: 'Reg1ster#Flow-2026',
+      inviteCode: invite.code,
+      expectStatus: 201,
+    })
 
     const inviterAccount = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: inviter.id } })
     expect(inviterAccount.balance).toBe(0)
     await expect(prisma.growthReward.findFirstOrThrow({
       where: { recipientUserId: inviter.id, kind: 'referral' },
-    })).resolves.toMatchObject({ amount: 333, state: 'pending_verification' })
+    })).resolves.toMatchObject({ amount: 333, state: 'held' })
   })
 
   it('should write AdminLog when config is updated', async () => {

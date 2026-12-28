@@ -391,12 +391,13 @@ export async function dumpDatabase(destination: string, snapshot?: string) {
     '--exclude-table-data=public."RefreshToken"',
     '--exclude-table-data=public."AuthChallenge"',
     '--exclude-table-data=public."AuthNetworkSnapshot"',
+    '--exclude-table-data=public."PendingRegistration"',
     '--file', destination,
     '--dbname', url.toString(),
   ], { env })
 }
 
-const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s+public\s+"?(?:RefreshToken|AuthChallenge|AuthNetworkSnapshot)"?(?:\s|$)/i
+const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s+public\s+"?(?:RefreshToken|AuthChallenge|AuthNetworkSnapshot|PendingRegistration)"?(?:\s|$)/i
 const AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AuthNetworkSnapshot"?(?:\s|$)/im
 // Child tables must precede parent tables when dropping target-only tables inside
 // a single-transaction legacy restore before pg_restore's --clean drops parents.
@@ -435,6 +436,7 @@ const TARGET_ONLY_LEGACY_TABLES = [
   { name: 'BrowsingHistoryItem', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryItem"?(?:\s|$)/im },
   { name: 'BrowsingHistoryState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryState"?(?:\s|$)/im },
   { name: 'AuthNetworkSnapshot', pattern: AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN },
+  { name: 'PendingRegistration', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?PendingRegistration"?(?:\s|$)/im },
   { name: 'AiModelChannelRegistry', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AiModelChannelRegistry"?(?:\s|$)/im },
   { name: 'ConversationReceiptState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?ConversationReceiptState"?(?:\s|$)/im },
 ] as const

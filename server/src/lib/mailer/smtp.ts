@@ -1,6 +1,8 @@
 import { createConnection, type Socket } from 'node:net'
 import nodemailer from 'nodemailer'
-import { Mailer, MailMessage } from './types.js'
+import { Mailer, MailMessage, SMTP_TOTAL_DEADLINE_MS } from './types.js'
+
+export { SMTP_TOTAL_DEADLINE_MS }
 
 export interface SmtpConfig {
   host: string
@@ -24,13 +26,8 @@ export const SMTP_CONNECT_TIMEOUT_MS = 10_000
 export const SMTP_GREETING_TIMEOUT_MS = 10_000
 export const SMTP_SOCKET_TIMEOUT_MS = 15_000
 
-/**
- * 真实墙钟总时限:到点 **destroy 底层 socket**(TCP 级中断,不是 Promise
- * race——原发送在 socket 死亡后必然以错误落定,不会在后台继续)。
- * 必须小于 provisionCron 的 NOTIFY_LEASE_MS(有静态断言回归):租约未到期
- * 时在途发送已被强制终止,重发绝不与在途发送重叠。
- */
-export const SMTP_TOTAL_DEADLINE_MS = 30_000
+// 真实墙钟总时限见 types.ts 的 SMTP_TOTAL_DEADLINE_MS (30_000ms)：到点 destroy
+// 底层 socket，必须小于各后台发信 worker 的租约时长（有静态断言回归）。
 
 export class SmtpMailer implements Mailer {
   private readonly totalDeadlineMs: number

@@ -607,12 +607,64 @@ export async function cleanupExpiredAuthNetworkSnapshots(options: {
   return { deletedCount, oldestExpiredAgeSeconds }
 }
 
+/**
+ * Purges expired PendingRegistration rows older than 24 hours past `expiresAt`
+ * in bounded PK batches. Uses `FOR UPDATE SKIP LOCKED` and re-verifies
+ * `expiresAt <= cutoff` on DELETE so an active or recently expired row is
+ * never removed prematurely.
+ */
+export async function cleanupExpiredPendingRegistrations(options: {
+  now?: Date
+  graceMs?: number
+  batchSize?: number
+  maxBatches?: number
+} = {}): Promise<number> {
+  const now = options.now ?? new Date()
+  const graceMs = options.graceMs ?? ONE_DAY_MS
+  const batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE
+  const maxBatches = options.maxBatches ?? DEFAULT_MAX_SCRUB_BATCHES_PER_RUN
+  if (!Number.isSafeInteger(graceMs) || graceMs < 0) {
+    throw new Error('graceMs must be a non-negative integer')
+  }
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
+    throw new Error('batchSize must be a positive integer')
+  }
+  if (!Number.isSafeInteger(maxBatches) || maxBatches < 1) {
+    throw new Error('maxBatches must be a positive integer')
+  }
+
+  const cutoff = new Date(now.getTime() - graceMs)
+  let deletedCount = 0
+  for (let batchIndex = 0; batchIndex < maxBatches; batchIndex += 1) {
+    const deleted = await prisma.$queryRaw<Array<{ id: number }>>`
+      WITH expired AS (
+        SELECT "id"
+        FROM "PendingRegistration"
+        WHERE "expiresAt" <= ${cutoff}
+        ORDER BY "expiresAt" ASC, "id" ASC
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM "PendingRegistration" AS pr
+      USING expired
+      WHERE pr."id" = expired."id"
+        AND pr."expiresAt" <= ${cutoff}
+      RETURNING pr."id"
+    `
+    deletedCount += deleted.length
+    if (deleted.length < batchSize) break
+  }
+
+  return deletedCount
+}
+
 export async function runAuthSessionRetentionTick(now: Date = new Date()) {
   const absoluteBackfilled = await backfillLegacyRefreshTokenAbsoluteExpiry({ now })
   const cleanup = await cleanupExpiredRefreshTokenFamilies({ now })
   const refreshTokensScrubbed = await scrubLegacyRefreshTokenMetadata()
   const fileGrantLogsScrubbed = await scrubLegacyFileGrantUserAgents()
   const networkSnapshotsCleanup = await cleanupExpiredAuthNetworkSnapshots({ now })
+  const pendingRegistrationsDeleted = await cleanupExpiredPendingRegistrations({ now })
 
   if (
     absoluteBackfilled > 0
@@ -620,6 +672,7 @@ export async function runAuthSessionRetentionTick(now: Date = new Date()) {
     || refreshTokensScrubbed > 0
     || fileGrantLogsScrubbed > 0
     || networkSnapshotsCleanup.deletedCount > 0
+    || pendingRegistrationsDeleted > 0
   ) {
     logger.info(
       {
@@ -631,6 +684,7 @@ export async function runAuthSessionRetentionTick(now: Date = new Date()) {
         fileGrantLogsScrubbed,
         networkSnapshotsDeleted: networkSnapshotsCleanup.deletedCount,
         networkSnapshotsOldestExpiredAgeSeconds: networkSnapshotsCleanup.oldestExpiredAgeSeconds,
+        pendingRegistrationsDeleted,
       },
       'auth session retention and legacy client-metadata scrub completed',
     )
@@ -643,6 +697,7 @@ export async function runAuthSessionRetentionTick(now: Date = new Date()) {
     fileGrantLogsScrubbed,
     networkSnapshotsDeleted: networkSnapshotsCleanup.deletedCount,
     networkSnapshotsOldestExpiredAgeSeconds: networkSnapshotsCleanup.oldestExpiredAgeSeconds,
+    pendingRegistrationsDeleted,
   }
 }
 

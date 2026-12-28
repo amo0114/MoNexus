@@ -1,13 +1,23 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { axe } from 'vitest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT } from '../lib/passwordPolicy'
+import { beginPendingAuthRefresh } from '../auth/pendingAuthRefresh'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import { PASSWORD_RULE_HINT } from '../lib/passwordPolicy'
 import { useAuthStore } from '../stores/authStore'
 
-const { getRegistrationStatus, loginWithPassword, getMeWithAccessToken } = vi.hoisted(() => ({
+const {
+  getRegistrationStatus,
+  getLoginVerification,
+  loginWithPassword,
+  startRegistration,
+  getMeWithAccessToken,
+} = vi.hoisted(() => ({
   getRegistrationStatus: vi.fn(),
+  getLoginVerification: vi.fn(),
   loginWithPassword: vi.fn(),
+  startRegistration: vi.fn(),
   getMeWithAccessToken: vi.fn(),
 }))
 
@@ -16,17 +26,39 @@ vi.mock('../api/auth', async (importOriginal) => {
   return {
     ...actual,
     getRegistrationStatus,
+    getLoginVerification,
     loginWithPassword,
+    startRegistration,
     getMeWithAccessToken,
   }
 })
 
 import LoginPage from './LoginPage'
 
-describe('LoginPage password input', () => {
+function createJwt(userId: number, sid: string, expOffsetSec = 3600) {
+  const payload = btoa(
+    JSON.stringify({ userId, sid, role: 'user', exp: Math.floor(Date.now() / 1000) + expOffsetSec }),
+  )
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+  return `h.${payload}.s`
+}
+
+function LocationProbe() {
+  const loc = useLocation()
+  return (
+    <pre data-testid="location-probe">
+      {JSON.stringify({ pathname: loc.pathname, search: loc.search, state: loc.state })}
+    </pre>
+  )
+}
+
+describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    sessionStorage.clear()
     useAuthStore.setState(useAuthStore.getInitialState())
     getRegistrationStatus.mockResolvedValue({
       registrationEnabled: true,
@@ -37,26 +69,76 @@ describe('LoginPage password input', () => {
     })
   })
 
-  it('uses a neutral password label without exposing length policy on login', async () => {
-    render(
+  it('renders visible labels, neutral login password field, and forgot-password link beside password label', async () => {
+    const { container } = render(
       <MemoryRouter initialEntries={['/login']}>
-        <LoginPage />
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<LoginPage />} />
+        </Routes>
       </MemoryRouter>,
     )
 
     await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalledTimes(1))
 
-    const input = screen.getByLabelText('密码')
-    expect(input).toHaveAttribute('placeholder', '密码')
-    expect(input).toHaveAttribute('autocomplete', 'current-password')
-    expect(input).toBeRequired()
-    expect(input).not.toHaveAttribute('minlength')
-    expect(input).not.toHaveAttribute('aria-describedby')
+    expect(screen.getByRole('main')).toBeInTheDocument()
+    const emailInput = screen.getByLabelText('邮箱地址')
+    const passwordInput = screen.getByLabelText('密码')
+    expect(emailInput).toHaveAttribute('autocomplete', 'username')
+    expect(passwordInput).toHaveAttribute('placeholder', '密码')
+    expect(passwordInput).toHaveAttribute('autocomplete', 'current-password')
+    expect(passwordInput).toBeRequired()
+    expect(passwordInput).not.toHaveAttribute('minlength')
+    expect(passwordInput).not.toHaveAttribute('aria-describedby')
     expect(screen.queryByText(/至少 6 位/)).toBeNull()
     expect(screen.queryByText(PASSWORD_RULE_HINT)).toBeNull()
+    expect(screen.getByRole('link', { name: '忘记密码？' })).toHaveAttribute('href', '/forgot-password')
+    expect(await axe(container)).toHaveNoViolations()
   })
 
-  it('enforces minimum length and associates the rule hint on registration', async () => {
+  it('supports segmented login/register tabs with keyboard navigation and two-phase registration start', async () => {
+    startRegistration.mockResolvedValueOnce({
+      message: '如果该邮箱可用，我们已发送注册确认邮件，请查收并按邮件指引完成注册。',
+    })
+
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/login', state: { returnTo: '/orders' } }]}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<LoginPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalledTimes(1))
+
+    const loginTab = screen.getByRole('tab', { name: '登录' })
+    const registerTab = screen.getByRole('tab', { name: '注册' })
+    expect(loginTab).toHaveAttribute('aria-selected', 'true')
+    expect(registerTab).toHaveAttribute('aria-selected', 'false')
+
+    fireEvent.keyDown(loginTab, { key: 'ArrowRight' })
+    expect(await screen.findByRole('heading', { name: '创建账号' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '注册' })).toHaveAttribute('aria-selected', 'true')
+    // Phase 1 has no password field — password is set on /register/complete after email proof.
+    expect(screen.queryByLabelText('密码')).toBeNull()
+
+    // Expand optional invite code input and submit Phase 1.
+    fireEvent.click(screen.getByRole('button', { name: /我有邀请码/ }))
+    fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'phase1@test.local' } })
+    fireEvent.change(screen.getByLabelText(/邀请码/), { target: { value: 'abcd2345' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送注册确认邮件' }))
+
+    expect(await screen.findByTestId('register-start-submitted')).toBeInTheDocument()
+    expect(startRegistration).toHaveBeenCalledWith({
+      email: 'phase1@test.local',
+      inviteCode: 'ABCD2345',
+    })
+    // Cross-tab returnTo notice appears when a protected return target existed.
+    expect(screen.getByText(/新标签页或其他设备打开确认链接/)).toBeInTheDocument()
+  })
+
+  it('shows inline field validation errors with aria-invalid and focuses the first invalid input', async () => {
     render(
       <MemoryRouter initialEntries={['/login']}>
         <LoginPage />
@@ -65,14 +147,106 @@ describe('LoginPage password input', () => {
 
     await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(screen.getByRole('button', { name: '没有账号？立即注册' }))
+    fireEvent.submit(screen.getByLabelText('密码').closest('form')!)
+    const emailInput = screen.getByLabelText('邮箱地址')
+    const passwordInput = screen.getByLabelText('密码')
 
-    const input = screen.getByLabelText('密码')
-    expect(input).toHaveAttribute('placeholder', '密码')
-    expect(input).toHaveAttribute('autocomplete', 'new-password')
-    expect(input).toHaveAttribute('minlength', String(PASSWORD_MIN_LENGTH))
-    expect(input).toHaveAttribute('aria-describedby', 'register-password-hint')
-    expect(screen.getByText(PASSWORD_RULE_HINT)).toHaveAttribute('id', 'register-password-hint')
+    expect(emailInput).toHaveAttribute('aria-invalid', 'true')
+    expect(emailInput).toHaveAttribute('aria-describedby', 'auth-email-error')
+    expect(passwordInput).toHaveAttribute('aria-invalid', 'true')
+    expect(passwordInput).toHaveAttribute('aria-describedby', 'auth-password-error')
+    expect(document.activeElement).toBe(emailInput)
+  })
+
+  it('auto-redirects already-authenticated visitors away from /login unless reauth or blocking pending refresh is active (#8)', async () => {
+    const token = createJwt(77, 'sid-logged-in')
+    const epoch = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 77, email: 'authed@test.local', role: 'user', status: '正常', points: 10, merchant: null },
+      token,
+      epoch,
+      beginPendingAuthSessionCommit(token),
+    )
+
+    // 1. Default visit redirects to safe returnTo.
+    const { unmount } = render(
+      <MemoryRouter initialEntries={[{ pathname: '/login', state: { returnTo: '/orders?tab=active', returnToUserId: 77 } }]}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/orders" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('location-probe')).toHaveTextContent('/orders')
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('?tab=active')
+    unmount()
+
+    // 2. Explicit reauth: true stays on /login.
+    const r2 = render(
+      <MemoryRouter initialEntries={[{ pathname: '/login', state: { reauth: true } }]}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalled())
+    expect(screen.getByRole('heading', { name: '登录' })).toBeInTheDocument()
+    expect(screen.queryByTestId('location-probe')).toBeNull()
+    r2.unmount()
+
+    // 3. Blocking pending refresh guard stays on /login.
+    beginPendingAuthRefresh({ userId: 77, sessionId: 'sid-logged-in' })
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalled())
+    expect(screen.getByRole('heading', { name: '登录' })).toBeInTheDocument()
+    expect(screen.queryByTestId('location-probe')).toBeNull()
+  })
+
+  it('does not open registration form for ?invite= when registration is closed, and hides reward banner (#9)', async () => {
+    getRegistrationStatus.mockResolvedValueOnce({
+      registrationEnabled: false,
+      registrationAvailable: false,
+      inviteRequired: false,
+      challenge: null,
+      legalRequirement: null,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/login?invite=ABCD2345']}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<LoginPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('当前暂停接受新用户注册')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '登录' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '注册' })).toBeNull()
+    expect(screen.queryByLabelText(/邀请码/)).toBeNull()
+    expect(screen.queryByText(/注册积分奖励/)).toBeNull()
+  })
+
+  it('switches to /register with pre-filled invite code when registration is open (#9, #10)', async () => {
+    render(
+      <MemoryRouter initialEntries={['/login?invite=abcd2345']}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<LoginPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '创建账号' })).toBeInTheDocument()
+    expect(screen.getByLabelText(/邀请码/)).toHaveValue('ABCD2345')
   })
 
   it('sends a banned login to the appeal page with the token in router state only', async () => {
@@ -101,8 +275,7 @@ describe('LoginPage password input', () => {
   })
 
   it('navigates back to a valid protected route from location.state.returnTo after login', async () => {
-    const tokenPayload = btoa(JSON.stringify({ userId: 7, sid: 'sid-1', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
-    const accessToken = `h.${tokenPayload}.s`
+    const accessToken = createJwt(7, 'sid-1')
     loginWithPassword.mockImplementation(async (_creds, _epoch, onAuthenticated) => {
       await onAuthenticated(accessToken, beginPendingAuthSessionCommit(accessToken))
       return { accessToken }
@@ -139,8 +312,7 @@ describe('LoginPage password input', () => {
   })
 
   it('falls back to / when location.state.returnTo is untrusted or off-site', async () => {
-    const tokenPayload = btoa(JSON.stringify({ userId: 8, sid: 'sid-2', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
-    const accessToken = `h.${tokenPayload}.s`
+    const accessToken = createJwt(8, 'sid-2')
     loginWithPassword.mockImplementation(async (_creds, _epoch, onAuthenticated) => {
       await onAuthenticated(accessToken, beginPendingAuthSessionCommit(accessToken))
       return { accessToken }
@@ -172,8 +344,7 @@ describe('LoginPage password input', () => {
   })
 
   it('drops protected returnTo when a different account logs in than returnToUserId, and honors it for the same user', async () => {
-    const tokenPayloadB = btoa(JSON.stringify({ userId: 9, sid: 'sid-b', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
-    const tokenB = `h.${tokenPayloadB}.s`
+    const tokenB = createJwt(9, 'sid-b')
     loginWithPassword.mockImplementationOnce(async (_creds, _epoch, onAuthenticated) => {
       await onAuthenticated(tokenB, beginPendingAuthSessionCommit(tokenB))
       return { accessToken: tokenB }
@@ -205,10 +376,9 @@ describe('LoginPage password input', () => {
     expect(await screen.findByTestId('home-landed')).toHaveTextContent('storefront')
     unmount()
 
-    // Same user (id=7) returns to the protected order page.
     localStorage.clear()
-    const tokenPayloadA = btoa(JSON.stringify({ userId: 7, sid: 'sid-a', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
-    const tokenA = `h.${tokenPayloadA}.s`
+    useAuthStore.setState(useAuthStore.getInitialState())
+    const tokenA = createJwt(7, 'sid-a')
     loginWithPassword.mockImplementationOnce(async (_creds, _epoch, onAuthenticated) => {
       await onAuthenticated(tokenA, beginPendingAuthSessionCommit(tokenA))
       return { accessToken: tokenA }
@@ -240,9 +410,8 @@ describe('LoginPage password input', () => {
     expect(await screen.findByTestId('ticket-landed')).toHaveTextContent('ticket-a')
   })
 
-  it('stays on /login and shows an error toast when authStore persistence fails during login', async () => {
-    const tokenPayload = btoa(JSON.stringify({ userId: 11, sid: 'sid-quota', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
-    const accessToken = `h.${tokenPayload}.s`
+  it('stays on /login and renders an inline error alert when authStore persistence fails during login', async () => {
+    const accessToken = createJwt(11, 'sid-quota')
     loginWithPassword.mockImplementationOnce(async (_creds, _epoch, onAuthenticated) => {
       await onAuthenticated(accessToken, beginPendingAuthSessionCommit(accessToken))
       return { accessToken }
@@ -277,10 +446,8 @@ describe('LoginPage password input', () => {
       fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pass123' } })
       fireEvent.submit(screen.getByLabelText('密码').closest('form')!)
 
-      await waitFor(() => expect(getMeWithAccessToken).toHaveBeenCalledTimes(1))
+      expect(await screen.findByRole('alert')).toHaveTextContent('登录状态保存失败')
       expect(screen.queryByTestId('home-landed')).not.toBeInTheDocument()
-      const { useAppStore } = await import('../stores/appStore')
-      expect(useAppStore.getState().toasts.some((t) => t.type === 'error' && t.message.includes('登录状态保存失败'))).toBe(true)
     } finally {
       spy.mockRestore()
     }

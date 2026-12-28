@@ -19,6 +19,7 @@ import { startDisputeTimerCron, stopDisputeTimerCron } from './modules/orders/di
 import { startFulfillmentJobEngine, stopFulfillmentJobEngine } from './modules/fulfillment/jobProvider.js'
 import { startFulfillmentBackgroundJobs, stopFulfillmentBackgroundJobs } from './modules/fulfillment/coordination.js'
 import { startGrowthRewardCron, stopGrowthRewardCron } from './modules/auth/growthRewardCron.js'
+import { startRegistrationMailWorker, stopRegistrationMailWorker } from './modules/auth/registrationMailWorker.js'
 import { startAuthSessionRetentionCron, stopAuthSessionRetentionCron } from './modules/auth/sessionRetentionCron.js'
 import { startPushCron, stopPushCron } from './modules/push/cron.js'
 import { startLeaderboardCron, stopLeaderboardCron } from './modules/leaderboard/cron.js'
@@ -82,6 +83,7 @@ const server = app.listen(config.port, () => {
     startFulfillmentBackgroundJobs()
     startOptionalFulfillmentWorkers()
     startGrowthRewardCron()
+    startRegistrationMailWorker()
     startAuthSessionRetentionCron()
     startPushCron()
     startLeaderboardCron()
@@ -154,6 +156,7 @@ async function shutdown(signal: NodeJS.Signals) {
   stopAcceptTimeoutCron()
   stopDisputeTimerCron()
   stopGrowthRewardCron()
+  const registrationMailStopPromise = stopRegistrationMailWorker()
   stopAuthSessionRetentionCron()
   stopPushCron()
   stopLeaderboardCron()
@@ -199,6 +202,7 @@ async function shutdown(signal: NodeJS.Signals) {
     await listenerStopPromise
     await drainPromise
     await governanceStopPromise
+    await registrationMailStopPromise
     await videoStopPromise
     await fulfillmentStopPromise
     await csAiWorkerStopPromise

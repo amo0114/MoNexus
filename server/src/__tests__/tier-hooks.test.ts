@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { api, authHeader, createTestUser, issueTestInviteCode, loginAs } from './helpers.js'
+import { api, authHeader, createTestUser, issueTestInviteCode, loginAs, registerTwoPhaseViaApi } from './helpers.js'
 import { prisma } from '../lib/prisma.js'
 import { getCurrentTierConfig } from '../lib/memberTier.js'
 import { getSystemConfigValue } from '../lib/systemConfig.js'
@@ -127,24 +127,26 @@ describe('M7 tier earning hooks', () => {
     })
     const inviteeEmail = 'tier-invitee-bronze@test.local'
 
-    const res = await api
-      .post('/api/auth/register')
-      .send({ email: inviteeEmail, password: 'Reg1ster#Flow-2026', inviteCode: (await issueTestInviteCode(inviter.id)).code })
-      .expect(201)
+    const res = await registerTwoPhaseViaApi({
+      email: inviteeEmail,
+      password: 'Reg1ster#Flow-2026',
+      inviteCode: (await issueTestInviteCode(inviter.id)).code,
+      expectStatus: 201,
+    })
 
     expect(res.body.user.points).toBe(0)
     expect(await prisma.pointLog.count({ where: { userId: inviter.id, reason: { contains: '邀请新用户' } } })).toBe(0)
     const relation = await prisma.inviteRelation.findFirstOrThrow({
       where: { inviterId: inviter.id, inviteeId: res.body.user.id },
     })
-    expect(relation.status).toBe('pending_verification')
+    expect(relation.status).toBe('qualified')
     await expect(prisma.growthReward.findFirstOrThrow({
       where: { inviteRelationId: relation.id },
     })).resolves.toMatchObject({
       recipientUserId: inviter.id,
       kind: 'referral',
       amount: inviteReward,
-      state: 'pending_verification',
+      state: 'held',
     })
   })
 
@@ -175,10 +177,12 @@ describe('M7 tier earning hooks', () => {
     const expectedBonus = Math.floor(inviteReward * config.bonusBps.gold / 10000)
     const expectedTotal = inviteReward + expectedBonus
 
-    const res = await api
-      .post('/api/auth/register')
-      .send({ email: inviteeEmail, password: 'Reg1ster#Flow-2026', inviteCode: (await issueTestInviteCode(inviter.id)).code })
-      .expect(201)
+    const res = await registerTwoPhaseViaApi({
+      email: inviteeEmail,
+      password: 'Reg1ster#Flow-2026',
+      inviteCode: (await issueTestInviteCode(inviter.id)).code,
+      expectStatus: 201,
+    })
 
     expect(res.body.user.points).toBe(0)
 
@@ -209,10 +213,10 @@ describe('M7 tier earning hooks', () => {
     })).resolves.toMatchObject({
       kind: 'referral',
       amount: expectedTotal,
-      state: 'pending_verification',
+      state: 'held',
     })
     await expect(prisma.growthReward.findFirstOrThrow({
       where: { recipientUserId: res.body.user.id, kind: 'registration' },
-    })).resolves.toMatchObject({ amount: registerReward, state: 'pending_verification' })
+    })).resolves.toMatchObject({ amount: registerReward, state: 'held' })
   })
 })

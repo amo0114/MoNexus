@@ -68,7 +68,7 @@ class GatedMailer implements Mailer {
 }
 
 function rawTokenFrom(msg: MailMessage): string {
-  const match = msg.text.match(/reset-password\/([a-f0-9]+)/)
+  const match = msg.text.match(/reset-password#token=([a-f0-9]+)/)
   if (!match) throw new Error('reset email did not contain a token')
   return match[1]
 }
@@ -120,7 +120,7 @@ describe('password reset mail delivery consistency', () => {
     const { user } = await createTestUser('reset-mail-failure@test.local')
 
     await api.post('/api/auth/forgot-password').send({ email: user.email }).expect(200)
-    const firstRawToken = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)![1]
+    const firstRawToken = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)![1]
     const firstStoredToken = await prisma.passwordResetToken.findFirstOrThrow({
       where: { userId: user.id, used: false },
     })

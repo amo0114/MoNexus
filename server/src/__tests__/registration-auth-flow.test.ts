@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { api, authHeader, createTestUser, loginAs } from './helpers.js'
+import { api, authHeader, createTestUser, extractRegistrationTokenFromMail, loginAs } from './helpers.js'
+import { drainRegistrationMailWorker } from '../modules/auth/registrationMailWorker.js'
 import { config } from '../config/index.js'
 import { prisma } from '../lib/prisma.js'
 import { __resetRedisForTests, __setRedisForTests, type RedisLike } from '../lib/redis.js'
@@ -101,15 +102,16 @@ async function clearRegistrationSwitch() {
 }
 
 async function sideEffectSnapshot() {
-  const [users, pointAccounts, pointLogs, inviteRelations, growthRewards, refreshTokens] = await Promise.all([
+  const [users, pendingRegistrations, pointAccounts, pointLogs, inviteRelations, growthRewards, refreshTokens] = await Promise.all([
     prisma.user.count(),
+    prisma.pendingRegistration.count(),
     prisma.pointAccount.count(),
     prisma.pointLog.count(),
     prisma.inviteRelation.count(),
     prisma.growthReward.count(),
     prisma.refreshToken.count(),
   ])
-  return { users, pointAccounts, pointLogs, inviteRelations, growthRewards, refreshTokens }
+  return { users, pendingRegistrations, pointAccounts, pointLogs, inviteRelations, growthRewards, refreshTokens }
 }
 
 describe('SPEC-RAP-001 auth registration/mail integration', () => {
@@ -216,9 +218,8 @@ describe('SPEC-RAP-001 auth registration/mail integration', () => {
     await prisma.systemConfig.create({ data: { key: REGISTRATION_KEY, value: 0 } })
 
     const before = await sideEffectSnapshot()
-    const res = await api.post('/api/auth/register').send({
+    const res = await api.post('/api/auth/register/start').send({
       email: 'blocked-before-validation@test.local',
-      password: 'Reg1ster#Flow-2026',
       unknownField: 'must-not-reach-validation',
     }).expect(403)
 
@@ -226,6 +227,12 @@ describe('SPEC-RAP-001 auth registration/mail integration', () => {
     expect(redis.counts.size).toBe(0)
     expect(verifierCalls).toBe(0)
     expect(await sideEffectSnapshot()).toEqual(before)
+
+    // Legacy /register also prioritizes 403 REGISTRATION_DISABLED when closed.
+    const legacy = await api.post('/api/auth/register').send({
+      email: 'blocked-legacy@test.local',
+    }).expect(403)
+    expect(legacy.body.error.code).toBe('REGISTRATION_DISABLED')
   })
 
   it('short-circuits provider preflight before Turnstile and all DB/session work', async () => {
@@ -242,9 +249,8 @@ describe('SPEC-RAP-001 auth registration/mail integration', () => {
     })
 
     const before = await sideEffectSnapshot()
-    const res = await api.post('/api/auth/register').send({
+    const res = await api.post('/api/auth/register/start').send({
       email: 'preflight-blocked@test.local',
-      password: 'Reg1ster#Flow-2026',
       turnstileToken: 'proof',
     }).expect(429)
 
@@ -261,52 +267,64 @@ describe('SPEC-RAP-001 auth registration/mail integration', () => {
     let verification: HumanVerificationResult = { kind: 'verified' }
     __setHumanVerifierForTesting({ verify: async () => verification })
 
-    const missing = await api.post('/api/auth/register').send({
-      email: 'missing-proof@test.local', password: 'Reg1ster#Flow-2026',
+    const missing = await api.post('/api/auth/register/start').send({
+      email: 'missing-proof@test.local',
     }).expect(400)
     expect(missing.body.error.code).toBe('HUMAN_VERIFICATION_REQUIRED')
 
     verification = { kind: 'rejected' }
-    const rejected = await api.post('/api/auth/register').send({
-      email: 'rejected-proof@test.local', password: 'Reg1ster#Flow-2026', turnstileToken: 'bad-proof',
+    const rejected = await api.post('/api/auth/register/start').send({
+      email: 'rejected-proof@test.local', turnstileToken: 'bad-proof',
     }).expect(403)
     expect(rejected.body.error.code).toBe('HUMAN_VERIFICATION_FAILED')
 
     verification = { kind: 'unavailable' }
-    const unavailable = await api.post('/api/auth/register').send({
-      email: 'unavailable-proof@test.local', password: 'Reg1ster#Flow-2026', turnstileToken: 'proof',
+    const unavailable = await api.post('/api/auth/register/start').send({
+      email: 'unavailable-proof@test.local', turnstileToken: 'proof',
     }).expect(503)
     expect(unavailable.body.error.code).toBe('HUMAN_VERIFICATION_UNAVAILABLE')
 
     verification = { kind: 'verified' }
     // Each request consumes one provider preflight key. The next response is
-    // the first full registration bucket and must stop before bcrypt/DB.
+    // the first full registration bucket and must stop before enqueueing DB work.
     redis.forced.push([1, 600_000], [6, 3_600_000])
-    const limited = await api.post('/api/auth/register').send({
-      email: 'full-bucket-blocked@test.local', password: 'Reg1ster#Flow-2026', turnstileToken: 'proof',
+    const limited = await api.post('/api/auth/register/start').send({
+      email: 'full-bucket-blocked@test.local', turnstileToken: 'proof',
     }).expect(429)
     expect(limited.body.error.code).toBe('RATE_LIMITED')
-    expect(await prisma.user.findUnique({ where: { email: 'full-bucket-blocked@test.local' } })).toBeNull()
+    expect(await prisma.pendingRegistration.count({ where: { email: 'full-bucket-blocked@test.local' } })).toBe(0)
   })
 
-  it('fails closed on Redis and permits a verified registration only after all checks', async () => {
+  it('fails closed on Redis and permits a verified two-phase registration only after all checks', async () => {
     enableProtection()
     __setHumanVerifierForTesting({ verify: async () => ({ kind: 'verified' }) })
     __setRedisForTests(null)
 
     const before = await sideEffectSnapshot()
-    const unavailable = await api.post('/api/auth/register').send({
-      email: 'redis-down@test.local', password: 'Reg1ster#Flow-2026', turnstileToken: 'proof',
+    const unavailable = await api.post('/api/auth/register/start').send({
+      email: 'redis-down@test.local', turnstileToken: 'proof',
     }).expect(503)
     expect(unavailable.body.error.code).toBe('ABUSE_PROTECTION_UNAVAILABLE')
     expect(await sideEffectSnapshot()).toEqual(before)
 
+    const mailer = new CaptureMailer()
+    __setMailerForTesting(mailer)
     const redis = new CountingRedis()
     __setRedisForTests(redis)
-    const accepted = await api.post('/api/auth/register').send({
-      email: 'protected-success@test.local', password: 'Reg1ster#Flow-2026', turnstileToken: 'proof',
+    const started = await api.post('/api/auth/register/start').send({
+      email: 'protected-success@test.local', turnstileToken: 'proof',
+    }).expect(202)
+    expect(started.body.status).toBe('verification_required')
+
+    await drainRegistrationMailWorker()
+    const token = extractRegistrationTokenFromMail(mailer.lastTo('protected-success@test.local')!)
+    const completed = await api.post('/api/auth/register/complete').send({
+      token,
+      password: 'Reg1ster#Flow-2026',
     }).expect(201)
-    expect(accepted.body.user.email).toBe('protected-success@test.local')
+    expect(completed.body.user.email).toBe('protected-success@test.local')
+    const created = await prisma.user.findUniqueOrThrow({ where: { id: completed.body.user.id } })
+    expect(created.emailVerified).toBeInstanceOf(Date)
   })
 
   it('does not create verification tokens or mail when a user-mail bucket denies', async () => {

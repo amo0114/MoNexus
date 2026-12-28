@@ -27,6 +27,7 @@ import { buildProtectedReturnTo, extractRechargeResumeOrderId } from './utils/re
 import { stashMerchantSupportInviteToken } from './utils/merchantSupportInviteHandoff'
 
 const ForgotPasswordPage = lazyRoute(() => import('./pages/ForgotPasswordPage'))
+const RegisterCompletePage = lazyRoute(() => import('./pages/RegisterCompletePage'))
 const ResetPasswordPage = lazyRoute(() => import('./pages/ResetPasswordPage'))
 const VerifyEmailPage = lazyRoute(() => import('./pages/VerifyEmailPage'))
 const InviteRedirectPage = lazyRoute(() => import('./pages/InviteRedirectPage'))
@@ -204,9 +205,12 @@ export default function App() {
       <Suspense fallback={<StandaloneRouteFallback />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<LoginPage />} />
+          <Route path="/register/complete" element={<RegisterCompletePage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           {/* A banned account has no session; the page runs on the scoped appeal token. */}
           <Route path="/ban-appeal" element={<BanAppealPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/reset-password/:token" element={<ResetPasswordPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/restore-setup" element={<PortableRestoreSetupPage />} />

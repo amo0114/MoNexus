@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import bcrypt from 'bcryptjs'
-import { api, createTestUser, createTestMerchant, loginAs } from './helpers.js'
+import { api, createTestUser, createTestMerchant, issueRegistrationTokenViaApi, loginAs, registerTwoPhaseViaApi } from './helpers.js'
+import { CaptureMailer } from '../lib/mailer/capture.js'
+import { __setMailerForTesting } from '../lib/mailer/index.js'
+import { drainRegistrationMailWorker } from '../modules/auth/registrationMailWorker.js'
 import { loginUser, refreshAccessToken } from '../modules/auth/service.js'
 import { prisma } from '../lib/prisma.js'
 import { registerStoredObject } from '../lib/storage/storedObjectRegistry.js'
@@ -12,11 +15,32 @@ function sessionIdFromAccessToken(accessToken: string): string {
   return payload.sid
 }
 
-describe('POST /api/auth/register', () => {
-  it('should register a new user and return access token + user', async () => {
+describe('Two-phase registration (/api/auth/register/{start,inspect,complete})', () => {
+  it('retires legacy POST /api/auth/register with 410 REGISTRATION_FLOW_UPGRADED when registration is open', async () => {
     const res = await api
       .post('/api/auth/register')
-      .send({ email: 'newuser@test.local', password: 'Reg1ster#Flow-2026' })
+      .send({ email: 'legacy-route@test.local', password: 'Reg1ster#Flow-2026' })
+      .expect(410)
+    expect(res.body.error.code).toBe('REGISTRATION_FLOW_UPGRADED')
+    expect(await prisma.user.count({ where: { email: 'legacy-route@test.local' } })).toBe(0)
+  })
+
+  it('should register a new user through start -> mail -> inspect -> complete and return access token + verified user', async () => {
+    const { token } = await issueRegistrationTokenViaApi({ email: 'newuser@test.local' })
+
+    const inspect = await api
+      .post('/api/auth/register/inspect')
+      .send({ token })
+      .expect(200)
+    expect(inspect.body).toEqual({
+      maskedEmail: 'ne***@test.local',
+      hasInviteCode: false,
+      expiresAt: expect.any(String),
+    })
+
+    const res = await api
+      .post('/api/auth/register/complete')
+      .send({ token, password: 'Reg1ster#Flow-2026' })
       .expect(201)
 
     expect(res.body.accessToken).toBeDefined()
@@ -24,29 +48,50 @@ describe('POST /api/auth/register', () => {
     expect(res.body.user.email).toBe('newuser@test.local')
     expect(res.body.user.role).toBe('user')
     expect(res.body.user.status).toBeDefined()
-    // Registration rewards are now held until email verification and the
-    // configured release window complete; the account starts at zero.
+    const createdUser = await prisma.user.findUniqueOrThrow({ where: { id: res.body.user.id } })
+    expect(createdUser.emailVerified).toBeInstanceOf(Date)
+    // Registration rewards enter held cooldown immediately after email-proof registration;
+    // spendable balance remains zero until cooldown matures.
     expect(res.body.user.points).toBe(0)
-    // refresh token cookie
     const cookies = (res.headers['set-cookie'] as unknown) as string[]
     expect(cookies.some(c => c.startsWith('refreshToken='))).toBe(true)
   })
 
-  it('should reject duplicate email', async () => {
+  it('returns an indistinguishable 202 for duplicate emails and sends a safety notice instead of 409', async () => {
     await createTestUser('dup@test.local')
-    const res = await api
-      .post('/api/auth/register')
-      .send({ email: 'dup@test.local', password: 'Reg1ster#Flow-2026' })
-      .expect(409)
+    const mailer = new CaptureMailer()
+    __setMailerForTesting(mailer)
+    try {
+      const dupRes = await api
+        .post('/api/auth/register/start')
+        .send({ email: 'dup@test.local' })
+        .expect(202)
+      const freshRes = await api
+        .post('/api/auth/register/start')
+        .send({ email: 'fresh-compare@test.local' })
+        .expect(202)
 
-    expect(res.body.error.code).toBe('CONFLICT')
+      expect(dupRes.body).toEqual(freshRes.body)
+      expect(dupRes.body.status).toBe('verification_required')
+
+      await drainRegistrationMailWorker()
+      const dupMail = mailer.lastTo('dup@test.local')
+      const freshMail = mailer.lastTo('fresh-compare@test.local')
+      expect(dupMail?.subject).toContain('账号安全提醒')
+      expect(dupMail?.text).not.toContain('#token=')
+      expect(freshMail?.subject).toContain('完成账号注册')
+      expect(freshMail?.text).toContain('/register/complete#token=')
+    } finally {
+      __setMailerForTesting(null)
+    }
   })
 
-  it('rejects short, common and low-entropy passwords on body.password', async () => {
+  it('rejects short, common and low-entropy passwords on body.password without consuming the registration token', async () => {
+    const { token } = await issueRegistrationTokenViaApi({ email: 'weak-password@test.local' })
     for (const password of ['123456', 'qwerty', '111111', 'abc123', 'iloveyou', 'admin123', 'P@ssw0rd', 'Monexus2026!']) {
       const res = await api
-        .post('/api/auth/register')
-        .send({ email: 'weak-password@test.local', password })
+        .post('/api/auth/register/complete')
+        .send({ token, password })
         .expect(400)
 
       expect(res.body.error.code).toBe('VALIDATION_ERROR')
@@ -54,36 +99,44 @@ describe('POST /api/auth/register', () => {
     }
     expect(await prisma.user.count({ where: { email: 'weak-password@test.local' } })).toBe(0)
 
+    // The same link stays valid after correctable weak-password retries.
     await api
-      .post('/api/auth/register')
-      .send({ email: 'strong-password@test.local', password: 'Xk9#mQ2vLp' })
+      .post('/api/auth/register/complete')
+      .send({ token, password: 'Xk9#mQ2vLp' })
       .expect(201)
   })
 
-  it('rejects passwords derived from the email local part or nickname', async () => {
-    for (const body of [
-      { email: 'zhangwei.chen@test.local', password: 'zhangwei.chen1' },
-      { email: 'nick-check@test.local', password: 'Lanternfish88', nickname: 'Lanternfish' },
-    ]) {
-      const res = await api.post('/api/auth/register').send(body).expect(400)
-      expect(res.body.error.details).toEqual([{ field: 'body.password', message: expect.any(String) }])
-    }
+  it('rejects passwords derived from the email local part or nickname without consuming the token', async () => {
+    const emailCase = await issueRegistrationTokenViaApi({ email: 'zhangwei.chen@test.local' })
+    const res1 = await api
+      .post('/api/auth/register/complete')
+      .send({ token: emailCase.token, password: 'zhangwei.chen1' })
+      .expect(400)
+    expect(res1.body.error.details).toEqual([{ field: 'body.password', message: expect.any(String) }])
+
+    const nickCase = await issueRegistrationTokenViaApi({ email: 'nick-check@test.local' })
+    const res2 = await api
+      .post('/api/auth/register/complete')
+      .send({ token: nickCase.token, password: 'Lanternfish88', nickname: 'Lanternfish' })
+      .expect(400)
+    expect(res2.body.error.details).toEqual([{ field: 'body.password', message: expect.any(String) }])
   })
 
-  it('should reject invalid email', async () => {
+  it('should reject invalid email on register/start', async () => {
     const res = await api
-      .post('/api/auth/register')
-      .send({ email: 'notanemail', password: 'Reg1ster#Flow-2026' })
+      .post('/api/auth/register/start')
+      .send({ email: 'notanemail' })
       .expect(400)
 
     expect(res.body.error.code).toBe('VALIDATION_ERROR')
   })
 
   it('persists a friendly default nickname and keeps it across profile reads and login', async () => {
-    const res = await api
-      .post('/api/auth/register')
-      .send({ email: 'auto-nick@test.local', password: 'Reg1ster#Flow-2026' })
-      .expect(201)
+    const res = await registerTwoPhaseViaApi({
+      email: 'auto-nick@test.local',
+      password: 'Reg1ster#Flow-2026',
+      expectStatus: 201,
+    })
 
     expect(res.body.user.nickname).toMatch(/^[\u4e00-\u9fff]+$/)
     const stored = await prisma.user.findUniqueOrThrow({ where: { id: res.body.user.id } })
@@ -101,11 +154,13 @@ describe('POST /api/auth/register', () => {
     expect(refreshedMe.body.nickname).toBe(stored.nickname)
   })
 
-  it('accepts optional nickname on register', async () => {
-    const res = await api
-      .post('/api/auth/register')
-      .send({ email: 'custom-nick@test.local', password: 'Reg1ster#Flow-2026', nickname: '  小明同学  ' })
-      .expect(201)
+  it('accepts optional nickname on register complete', async () => {
+    const res = await registerTwoPhaseViaApi({
+      email: 'custom-nick@test.local',
+      password: 'Reg1ster#Flow-2026',
+      nickname: '  小明同学  ',
+      expectStatus: 201,
+    })
 
     expect(res.body.user.nickname).toBe('小明同学')
     const stored = await prisma.user.findUniqueOrThrow({ where: { id: res.body.user.id } })
@@ -113,8 +168,12 @@ describe('POST /api/auth/register', () => {
   })
 
   it('keeps a manually chosen legacy-looking nickname on registration', async () => {
-    const res = await api.post('/api/auth/register')
-      .send({ email: 'manual-legacy-nick@test.local', password: 'Reg1ster#Flow-2026', nickname: 'mn_23456789' }).expect(201)
+    const res = await registerTwoPhaseViaApi({
+      email: 'manual-legacy-nick@test.local',
+      password: 'Reg1ster#Flow-2026',
+      nickname: 'mn_23456789',
+      expectStatus: 201,
+    })
     expect(res.body.user.nickname).toBe('mn_23456789')
     const stored = await prisma.user.findUniqueOrThrow({ where: { id: res.body.user.id } })
     expect(stored.nicknameIsGenerated).toBe(false)

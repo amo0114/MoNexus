@@ -1,15 +1,17 @@
 import crypto from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { prisma } from '../lib/prisma.js'
-import { registerUser, verifyEmailWithToken } from '../modules/auth/service.js'
+import { completeRegistration, verifyEmailWithToken } from '../modules/auth/service.js'
 import {
   __runGrowthRewardCronTickForTests,
 } from '../modules/auth/growthRewardCron.js'
 import {
+  createClaimedReferralGrowthReward,
+  createRegistrationGrowthReward,
   releaseMatureGrowthRewards,
   voidGrowthReward,
 } from '../modules/auth/growthRewards.js'
-import { createTestUser, issueTestInviteCode } from './helpers.js'
+import { createTestUser, issueRegistrationTokenViaApi, issueTestInviteCode } from './helpers.js'
 
 const DAY_MS = 24 * 60 * 60 * 1_000
 
@@ -49,11 +51,25 @@ async function createVerificationToken(userId: number, suffix: string) {
   return rawToken
 }
 
-async function registerThenVerify(email: string, inviteCode?: string) {
-  const registered = await registerUser(email, 'pass123', inviteCode)
-  const token = await createVerificationToken(registered.user.id, email)
-  await verifyEmailWithToken(registered.user.id, token)
+async function registerVerifiedViaTwoPhase(email: string, inviteCode?: string) {
+  const { token } = await issueRegistrationTokenViaApi({ email, inviteCode })
+  const registered = await completeRegistration({ token, password: 'Reg1ster#Flow-2026' })
   return registered.user
+}
+
+/**
+ * Constructs a legacy unverified account with pending_verification rewards so
+ * existing `/api/auth/verify-email` transition & quota-lock coverage stays intact.
+ */
+async function createLegacyUnverifiedAccount(email: string, inviterId?: number) {
+  const { user } = await createTestUser(email, 'Legacy#Pass-2026', 'user', 0)
+  await prisma.$transaction(async tx => {
+    await createRegistrationGrowthReward(tx, user.id, 500)
+    if (inviterId !== undefined) {
+      await createClaimedReferralGrowthReward(tx, { inviterId, inviteeId: user.id })
+    }
+  })
+  return user
 }
 
 describe('SPEC-RAP-001 growth reward held ledger', () => {
@@ -65,33 +81,48 @@ describe('SPEC-RAP-001 growth reward held ledger', () => {
     await prisma.systemConfig.deleteMany()
   })
 
-  it('creates only a zero-balance account and a single pending registration reward', async () => {
+  it('creates a zero-balance verified account with a single held registration reward via two-phase registration', async () => {
     await setConfig('registerReward', 777)
 
-    const registered = await registerUser('held-registration@test.local', 'pass123')
-    expect(registered.user.points).toBe(0)
+    const user = await registerVerifiedViaTwoPhase('held-registration@test.local')
+    expect(user.points).toBe(0)
+    const persisted = await prisma.user.findUniqueOrThrow({ where: { id: user.id } })
+    expect(persisted.emailVerified).toBeInstanceOf(Date)
 
-    await expect(prisma.pointAccount.findUniqueOrThrow({ where: { userId: registered.user.id } }))
+    await expect(prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } }))
       .resolves.toMatchObject({ balance: 0 })
-    expect(await prisma.pointLog.count({ where: { userId: registered.user.id } })).toBe(0)
+    expect(await prisma.pointLog.count({ where: { userId: user.id } })).toBe(0)
     await expect(prisma.growthReward.findFirstOrThrow({
-      where: { recipientUserId: registered.user.id, kind: 'registration' },
+      where: { recipientUserId: user.id, kind: 'registration' },
     })).resolves.toMatchObject({
       amount: 777,
+      state: 'held',
+      dedupeKey: `registration:${user.id}`,
+      availableAt: expect.any(Date),
+    })
+  })
+
+  it('transitions legacy unverified accounts from pending_verification to held on single-use email verification', async () => {
+    const legacyUser = await createLegacyUnverifiedAccount('legacy-unverified@test.local')
+    await expect(prisma.growthReward.findFirstOrThrow({
+      where: { recipientUserId: legacyUser.id, kind: 'registration' },
+    })).resolves.toMatchObject({
       state: 'pending_verification',
-      dedupeKey: `registration:${registered.user.id}`,
       availableAt: null,
     })
 
-    const token = await createVerificationToken(registered.user.id, 'held-registration')
-    await verifyEmailWithToken(registered.user.id, token)
-    await expect(verifyEmailWithToken(registered.user.id, token)).rejects.toMatchObject({
+    const token = await createVerificationToken(legacyUser.id, 'legacy-unverified')
+    await verifyEmailWithToken(legacyUser.id, token)
+    await expect(verifyEmailWithToken(legacyUser.id, token)).rejects.toMatchObject({
       status: 400,
       code: 'BAD_REQUEST',
     })
-    expect(await prisma.growthReward.count({
-      where: { recipientUserId: registered.user.id, kind: 'registration' },
-    })).toBe(1)
+    await expect(prisma.growthReward.findFirstOrThrow({
+      where: { recipientUserId: legacyUser.id, kind: 'registration' },
+    })).resolves.toMatchObject({
+      state: 'held',
+      availableAt: expect.any(Date),
+    })
   })
 
   it('binds the claimed one-time code and freezes its tier-adjusted referral amount', async () => {
@@ -100,48 +131,47 @@ describe('SPEC-RAP-001 growth reward held ledger', () => {
     const suspended = await makeEligibleInviter('suspended-referrer@test.local')
     await prisma.user.update({ where: { id: suspended.id }, data: { referralSuspended: true } })
     const suspendedCode = await issueTestInviteCode(suspended.id)
-    await expect(registerUser('unbound-invitee@test.local', 'pass123', suspendedCode.code))
+    const suspendedPending = await issueRegistrationTokenViaApi({
+      email: 'unbound-invitee@test.local',
+      inviteCode: suspendedCode.code,
+    })
+    await expect(completeRegistration({ token: suspendedPending.token, password: 'Reg1ster#Flow-2026' }))
       .rejects.toMatchObject({ status: 400, message: '邀请码无效或已失效' })
     expect(await prisma.user.findUnique({ where: { email: 'unbound-invitee@test.local' } })).toBeNull()
 
     const eligible = await makeEligibleInviter('eligible-gold-referrer@test.local', 5_000)
     const code = await issueTestInviteCode(eligible.id)
     await setConfig('inviteReward', 333)
-    const bound = await registerUser('bound-invitee@test.local', 'pass123', code.code)
-    const relation = await prisma.inviteRelation.findUniqueOrThrow({ where: { inviteeId: bound.user.id } })
+    const boundUser = await registerVerifiedViaTwoPhase('bound-invitee@test.local', code.code)
+    const relation = await prisma.inviteRelation.findUniqueOrThrow({ where: { inviteeId: boundUser.id } })
     const reward = await prisma.growthReward.findUniqueOrThrow({ where: { inviteRelationId: relation.id } })
 
-    expect(relation).toMatchObject({ inviterId: eligible.id, status: 'pending_verification' })
+    expect(relation).toMatchObject({ inviterId: eligible.id, status: 'qualified' })
     await expect(prisma.inviteCode.findUniqueOrThrow({ where: { id: code.id } })).resolves.toMatchObject({
       status: 'used',
-      usedByUserId: bound.user.id,
+      usedByUserId: boundUser.id,
     })
-    // Default gold bonus is 10%; this amount remains frozen even if the
-    // current SystemConfig changes before the invitee verifies their email.
-    expect(reward).toMatchObject({ kind: 'referral', amount: 366, state: 'pending_verification' })
+    // Default gold bonus is 10%; this amount remains frozen even if SystemConfig changes later.
+    expect(reward).toMatchObject({ kind: 'referral', amount: 366, state: 'held' })
     await setConfig('inviteReward', 1)
     expect((await prisma.growthReward.findUniqueOrThrow({ where: { id: reward.id } })).amount).toBe(366)
   })
 
-  it('uses the inviter row lock so only one concurrent verification claims the final quota slot', async () => {
+  it('uses the inviter row lock so only one concurrent legacy verification claims the final quota slot', async () => {
     await setConfig('referralDailyQualifiedLimit', 1)
     await setConfig('referralLifetimeQualifiedLimit', 1)
     const inviter = await makeEligibleInviter('quota-lock-referrer@test.local')
-    const codeA = await issueTestInviteCode(inviter.id)
-    const codeB = await issueTestInviteCode(inviter.id)
 
-    const first = await registerUser('quota-lock-a@test.local', 'pass123', codeA.code)
-    const second = await registerUser('quota-lock-b@test.local', 'pass123', codeB.code)
-    const firstToken = await createVerificationToken(first.user.id, 'quota-a')
-    const secondToken = await createVerificationToken(second.user.id, 'quota-b')
+    const first = await createLegacyUnverifiedAccount('quota-lock-a@test.local', inviter.id)
+    const second = await createLegacyUnverifiedAccount('quota-lock-b@test.local', inviter.id)
+    const firstToken = await createVerificationToken(first.id, 'quota-a')
+    const secondToken = await createVerificationToken(second.id, 'quota-b')
 
-    // A Promise barrier starts both real PostgreSQL token-claim transactions
-    // together. The result depends on row locking, not sleeps or a JS mutex.
     let releaseBarrier: (() => void) | undefined
     const barrier = new Promise<void>(resolve => { releaseBarrier = resolve })
     const attempts = [
-      async () => { await barrier; return verifyEmailWithToken(first.user.id, firstToken) },
-      async () => { await barrier; return verifyEmailWithToken(second.user.id, secondToken) },
+      async () => { await barrier; return verifyEmailWithToken(first.id, firstToken) },
+      async () => { await barrier; return verifyEmailWithToken(second.id, secondToken) },
     ].map(run => run())
     releaseBarrier!()
     await expect(Promise.all(attempts)).resolves.toHaveLength(2)
@@ -159,13 +189,37 @@ describe('SPEC-RAP-001 growth reward held ledger', () => {
       where: { recipientUserId: inviter.id, kind: 'referral', state: 'voided' },
     })).toBe(1)
     expect(await prisma.growthReward.count({
-      where: { kind: 'registration', recipientUserId: { in: [first.user.id, second.user.id] }, state: 'held' },
+      where: { kind: 'registration', recipientUserId: { in: [first.id, second.id] }, state: 'held' },
     })).toBe(2)
+  })
+
+  it('uses the inviter row lock so only one concurrent two-phase completion claims the final quota slot', async () => {
+    await setConfig('referralDailyQualifiedLimit', 1)
+    await setConfig('referralLifetimeQualifiedLimit', 1)
+    const inviter = await makeEligibleInviter('quota-lock-2p-referrer@test.local')
+    const codeA = await issueTestInviteCode(inviter.id)
+    const codeB = await issueTestInviteCode(inviter.id)
+    const pendingA = await issueRegistrationTokenViaApi({ email: 'quota-2p-a@test.local', inviteCode: codeA.code })
+    const pendingB = await issueRegistrationTokenViaApi({ email: 'quota-2p-b@test.local', inviteCode: codeB.code })
+
+    let releaseBarrier: (() => void) | undefined
+    const barrier = new Promise<void>(resolve => { releaseBarrier = resolve })
+    const attempts = Promise.all([
+      (async () => { await barrier; return completeRegistration({ token: pendingA.token, password: 'Reg1ster#Flow-2026' }) })(),
+      (async () => { await barrier; return completeRegistration({ token: pendingB.token, password: 'Reg1ster#Flow-2026' }) })(),
+    ])
+    releaseBarrier!()
+    const results = await attempts
+    expect(results).toHaveLength(2)
+
+    const relations = await prisma.inviteRelation.findMany({ where: { inviterId: inviter.id } })
+    expect(relations.filter(relation => relation.status === 'qualified')).toHaveLength(1)
+    expect(relations.filter(relation => relation.status === 'quota_exhausted')).toHaveLength(1)
   })
 
   it('releases a mature held reward exactly once and keeps the account and PointLog consistent', async () => {
     await setConfig('registerReward', 321)
-    const user = await registerThenVerify('release-once@test.local')
+    const user = await registerVerifiedViaTwoPhase('release-once@test.local')
     const reward = await prisma.growthReward.findFirstOrThrow({
       where: { recipientUserId: user.id, kind: 'registration' },
     })
@@ -194,7 +248,7 @@ describe('SPEC-RAP-001 growth reward held ledger', () => {
 
   it('serializes a racing cron release and admin void without duplicate credit', async () => {
     await setConfig('registerReward', 222)
-    const user = await registerThenVerify('release-void-race@test.local')
+    const user = await registerVerifiedViaTwoPhase('release-void-race@test.local')
     const reward = await prisma.growthReward.findFirstOrThrow({
       where: { recipientUserId: user.id, kind: 'registration' },
     })

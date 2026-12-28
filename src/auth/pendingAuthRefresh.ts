@@ -1180,3 +1180,14 @@ export function isOwnedPendingAuthRefresh(attempt: PendingAuthRefresh): boolean 
     && matchesIdentity(current, attempt),
   )
 }
+
+/**
+ * Shared guard indicating whether the current session has an unresolved,
+ * corrupted, or unreadable pending refresh marker that must block automatic
+ * redirects away from `/login` or dismissal of the re-login warning banner.
+ */
+export function hasBlockingPendingRefresh(identity: AuthRefreshIdentity): boolean {
+  const state = readPendingAuthRefreshStorageState()
+  if (state.status === 'unavailable' || state.status === 'corrupted') return true
+  return isPendingAuthRefreshFor(identity)
+}

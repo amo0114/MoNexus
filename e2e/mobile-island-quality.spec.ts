@@ -378,12 +378,15 @@ test.describe('unified mobile feedback', () => {
     await expect(page.getByRole('heading', { name: '常见问题' })).toBeFocused()
   })
 
-  test('standalone login errors use the safe-area root Toast', async ({ page }) => {
+  test('standalone login page renders inline login errors and positions root Toast below safe-area', async ({ page }) => {
     await page.route('**/api/**', (route) => {
       const path = new URL(route.request().url()).pathname
       if (!path.startsWith('/api/')) return route.fallback()
       if (path === '/api/auth/login') return route.fulfill({ status: 401, json: { error: { message: '邮箱或密码错误' } } })
       if (path === '/api/auth/login-verification') return route.fulfill({ json: { challenge: null } })
+      if (path === '/api/auth/registration-status') {
+        return route.fulfill({ json: { registrationEnabled: true, registrationAvailable: true, inviteRequired: false, challenge: null, legalRequirement: null } })
+      }
       return route.fulfill({ status: 404, json: {} })
     })
     await page.goto('/login')
@@ -391,8 +394,12 @@ test.describe('unified mobile feedback', () => {
     await page.getByRole('textbox', { name: '邮箱地址' }).fill('feedback@example.test')
     await page.getByLabel('密码', { exact: true }).fill('mock-test-only')
     await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('邮箱或密码错误')
+
+    // Standalone routes (without Navbar/island host) still position root Toasts below --safe-top.
+    await emitFeedback(page, '系统提示：请检查网络', 'error')
     const root = page.locator('[data-toast-region="root"]')
-    await expect(root.getByRole('alert')).toContainText('邮箱或密码错误')
+    await expect(root.getByRole('alert')).toContainText('系统提示：请检查网络')
     await expect(root).toHaveCSS('top', '32px')
     const box = (await root.boundingBox())!
     expect(Math.abs(box.x + box.width / 2 - 195)).toBeLessThan(2)

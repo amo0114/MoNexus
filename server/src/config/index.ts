@@ -1308,6 +1308,7 @@ export const config = {
   portableBackupMaxBytes: env.PORTABLE_BACKUP_MAX_BYTES,
   portableRestoreBootstrapToken: env.PORTABLE_RESTORE_BOOTSTRAP_TOKEN,
   passwordResetTokenMaxAgeMs: 30 * 60 * 1000, // 30 min
+  pendingRegistrationTokenMaxAgeMs: 30 * 60 * 1000, // 30 min
   emailVerificationTokenMaxAgeMs: 24 * 60 * 60 * 1000, // 24h
   // P7b 自动开通：null = 未显式配置（dev/test 由 JWT_SECRET 派生）。
   webhookSecretEncKey: env.WEBHOOK_SECRET_ENC_KEY ?? null,

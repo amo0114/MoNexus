@@ -2,11 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import api from './client'
 import {
   changePassword,
+  completeRegistration,
   confirmMfaEnrollment,
   finalizePendingAuthSession,
+  forgotPassword,
+  getForgotPasswordVerification,
+  inspectRegistration,
   loginWithPassword,
   logoutCurrentSession,
-  registerAccount,
+  resetPassword,
+  startRegistration,
 } from './auth'
 import { AuthSessionChangedError, getAuthSessionContext } from '../auth/sessionContext'
 import { beginPendingAuthSessionCommit, readPendingAuthSessionCommit } from '../auth/pendingAuthSession'
@@ -284,8 +289,8 @@ describe('changePassword & logoutCurrentSession cross-tab safety', () => {
         } else if (scenario === 'register') {
           const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
           vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { user: userB, accessToken: nextToken } } as never)
-          await registerAccount(
-            { email: userB.email, password: 'ok' },
+          await completeRegistration(
+            { token: 'pending-reg-token', password: 'ok' },
             epoch,
             async (token, proof) => {
               expect(useAuthStore.getState().login(userB, token, epoch, proof)).toBe(false)
@@ -328,5 +333,57 @@ describe('changePassword & logoutCurrentSession cross-tab safety', () => {
 
     await changePassword({ currentPassword: 'old', newPassword: 'Fresh#Password-2026' }, pwdCtx)
     expect(readPendingAuthRefresh()).toBeNull()
+  })
+})
+
+describe('two-phase registration and password recovery API helpers', () => {
+  it('calls public auth endpoints with skipAuthRefresh so business errors never trigger token refresh', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { message: 'ok' } } as never)
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { challenge: null } } as never)
+
+    await startRegistration({ email: 'new@test.local', inviteCode: 'ABCD2345' })
+    expect(post).toHaveBeenLastCalledWith(
+      '/auth/register/start',
+      { email: 'new@test.local', inviteCode: 'ABCD2345' },
+      { skipAuthRefresh: true },
+    )
+
+    await inspectRegistration('raw-reg-tok')
+    expect(post).toHaveBeenLastCalledWith(
+      '/auth/register/inspect',
+      { token: 'raw-reg-tok' },
+      { skipAuthRefresh: true },
+    )
+
+    await getForgotPasswordVerification()
+    expect(get).toHaveBeenLastCalledWith('/auth/forgot-password-verification', { skipAuthRefresh: true })
+
+    await forgotPassword({ email: 'new@test.local' })
+    expect(post).toHaveBeenLastCalledWith('/auth/forgot-password', { email: 'new@test.local' }, { skipAuthRefresh: true })
+
+    await resetPassword('raw-reset-tok', 'Fresh#Pass-2026')
+    expect(post).toHaveBeenLastCalledWith(
+      '/auth/reset-password',
+      { token: 'raw-reset-tok', password: 'Fresh#Pass-2026' },
+      { skipAuthRefresh: true },
+    )
+  })
+
+  it('aborts completeRegistration inside the cookie mutation lock when assertBeforeSubmit rejects', async () => {
+    const epoch = establishSession(userA, 'session-a')
+    const post = vi.spyOn(api, 'post')
+    await expect(
+      completeRegistration(
+        { token: 'tok', password: 'Fresh#Pass-2026' },
+        epoch,
+        async () => {},
+        {
+          assertBeforeSubmit: () => {
+            throw new AuthSessionChangedError()
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(AuthSessionChangedError)
+    expect(post).not.toHaveBeenCalled()
   })
 })

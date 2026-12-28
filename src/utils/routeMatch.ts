@@ -120,7 +120,7 @@ export function isRechargeRoute(pathname: string): boolean {
 }
 
 export function isLoginRoute(pathname: string): boolean {
-  return matchesAny(['/login'], pathname)
+  return matchesAny(['/login', '/register'], pathname)
 }
 
 export function isPreSalesRoute(pathname: string): boolean {

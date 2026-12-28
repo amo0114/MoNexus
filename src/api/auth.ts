@@ -57,6 +57,17 @@ export type RegistrationStatus = {
   legalRequirement: LegalRequirement | null
 }
 
+export type RegisterStartResponse = {
+  status: 'verification_required'
+  message: string
+}
+
+export type RegisterInspectResponse = {
+  maskedEmail: string
+  hasInviteCode: boolean
+  expiresAt: string
+}
+
 export type MfaLoginChallenge = {
   status: 'mfa_enrollment_required' | 'mfa_required'
   challengeId: string
@@ -138,6 +149,14 @@ export async function getLoginVerification(): Promise<RegistrationChallenge | nu
   return data.challenge
 }
 
+export async function getForgotPasswordVerification(): Promise<RegistrationChallenge | null> {
+  const { data } = await api.get<{ challenge: RegistrationChallenge | null }>(
+    '/auth/forgot-password-verification',
+    preAuthRequestConfig(),
+  )
+  return data.challenge
+}
+
 export async function getRegistrationStatus(): Promise<RegistrationStatus> {
   const { data } = await api.get<RegistrationStatus>('/auth/registration-status', preAuthRequestConfig())
   return data
@@ -151,19 +170,42 @@ export async function getHumanChallenge(action: 'register' | 'forgot_password' |
   return data
 }
 
-export async function registerAccount(payload: {
+export async function startRegistration(payload: {
   email: string
-  password: string
-  nickname?: string
   inviteCode?: string
   humanVerification?: HumanVerificationProof
   turnstileToken?: string
-  /** SPEC-LEGAL-001:协议确认 { document: version },来自 registration-status。 */
-  agreements?: Record<string, string>
-}, expectedAuthEpoch: number, onAuthenticated: AuthenticatedSessionHandler): Promise<AuthenticatedAuthResponse> {
+}): Promise<RegisterStartResponse> {
+  const { data } = await api.post<RegisterStartResponse>('/auth/register/start', payload, preAuthRequestConfig())
+  return data
+}
+
+export async function inspectRegistration(token: string): Promise<RegisterInspectResponse> {
+  const { data } = await api.post<RegisterInspectResponse>('/auth/register/inspect', { token }, preAuthRequestConfig())
+  return data
+}
+
+export async function completeRegistration(
+  payload: {
+    token: string
+    password: string
+    nickname?: string
+    inviteCode?: string | null
+    /** SPEC-LEGAL-001: 协议确认 { document: version }，来自 registration-status。 */
+    agreements?: Record<string, string>
+  },
+  expectedAuthEpoch: number,
+  onAuthenticated: AuthenticatedSessionHandler,
+  options?: { assertBeforeSubmit?: () => void },
+): Promise<AuthenticatedAuthResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
-    const { data } = await api.post<AuthenticatedAuthResponse>('/auth/register', payload, preAuthRequestConfig())
+    options?.assertBeforeSubmit?.()
+    const { data } = await api.post<AuthenticatedAuthResponse>(
+      '/auth/register/complete',
+      payload,
+      preAuthRequestConfig(),
+    )
     const identity = readAccessTokenIdentity(data.accessToken)
     if (!identity) throw new AuthSessionChangedError()
     const commitProof = beginPendingAuthSessionCommit(data.accessToken)
@@ -421,12 +463,12 @@ export async function forgotPassword(payload: {
   humanVerification?: HumanVerificationProof
   turnstileToken?: string
 }): Promise<{ message: string }> {
-  const { data } = await api.post<{ message: string }>('/auth/forgot-password', payload)
+  const { data } = await api.post<{ message: string }>('/auth/forgot-password', payload, preAuthRequestConfig())
   return data
 }
 
 export async function resetPassword(token: string, password: string): Promise<void> {
-  await api.post('/auth/reset-password', { token, password })
+  await api.post('/auth/reset-password', { token, password }, preAuthRequestConfig())
 }
 
 export async function sendVerificationEmail(): Promise<{ ok: true }> {

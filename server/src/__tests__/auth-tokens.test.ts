@@ -42,17 +42,17 @@ describe('Auth token flows (P0-D)', () => {
       expect(mail!.subject).toMatch(/密码/)
       // Link must include a token; we don't assert the token value
       // since it's only ever held in plaintext on the request path.
-      expect(mail!.text).toMatch(/\/reset-password\/[a-f0-9]+/)
+      expect(mail!.text).toMatch(/\/reset-password#token=[a-f0-9]+/)
     })
 
     it('invalidates an earlier unused reset link when a new one is requested', async () => {
       const { user } = await createTestUser('reset-reissue@test.local')
 
       await api.post('/api/auth/forgot-password').send({ email: user.email }).expect(200)
-      const firstRawToken = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)![1]
+      const firstRawToken = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)![1]
 
       await api.post('/api/auth/forgot-password').send({ email: user.email }).expect(200)
-      const secondRawToken = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)![1]
+      const secondRawToken = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)![1]
 
       expect(firstRawToken).not.toBe(secondRawToken)
       const tokens = await prisma.passwordResetToken.findMany({
@@ -120,7 +120,7 @@ describe('Auth token flows (P0-D)', () => {
       })
       expect(stored).toBeTruthy()
       // Recover the raw token from the captured mail (link contains it).
-      const link = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)!
+      const link = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)!
       const rawToken = link[1]
 
       await api
@@ -148,7 +148,7 @@ describe('Auth token flows (P0-D)', () => {
     it('should reject a token that has already been used', async () => {
       const { user } = await createTestUser('reset-twice@test.local')
       await api.post('/api/auth/forgot-password').send({ email: user.email }).expect(200)
-      const link = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)!
+      const link = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)!
       const rawToken = link[1]
 
       await api.post('/api/auth/reset-password').send({ token: rawToken, password: 'First#New-Cred-15' }).expect(200)
@@ -162,7 +162,7 @@ describe('Auth token flows (P0-D)', () => {
     it('consumes a reset link exactly once under concurrent requests', async () => {
       const { user } = await createTestUser('reset-concurrent@test.local')
       await api.post('/api/auth/forgot-password').send({ email: user.email }).expect(200)
-      const rawToken = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)![1]
+      const rawToken = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)![1]
 
       const attempts = await Promise.all([
         api.post('/api/auth/reset-password').send({ token: rawToken, password: 'Parallel#Cred-A-41' }),
@@ -180,7 +180,7 @@ describe('Auth token flows (P0-D)', () => {
     it('rejects a weak reset password without consuming the link', async () => {
       const { user, password } = await createTestUser('reset-weak@test.local', 'current-password')
       await api.post('/api/auth/forgot-password').send({ email: user.email }).expect(200)
-      const rawToken = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)![1]
+      const rawToken = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)![1]
 
       const res = await api
         .post('/api/auth/reset-password')
@@ -278,7 +278,7 @@ describe('Auth token flows (P0-D)', () => {
       const { user, password } = await createTestUser('change-invalidates-reset@test.local', 'current-password')
       const login = await loginAs(user.email, password)
       await api.post('/api/auth/forgot-password').send({ email: user.email }).expect(200)
-      const rawToken = mailer.lastTo(user.email)!.text.match(/reset-password\/([a-f0-9]+)/)![1]
+      const rawToken = mailer.lastTo(user.email)!.text.match(/reset-password#token=([a-f0-9]+)/)![1]
 
       await api
         .post('/api/auth/password-change')

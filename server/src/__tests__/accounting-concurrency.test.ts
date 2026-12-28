@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { prisma } from '../lib/prisma.js'
-import { registerUser } from '../modules/auth/service.js'
+import { completeRegistration } from '../modules/auth/service.js'
 import { resolveOrder } from '../modules/admin/service.js'
 import { respondToOrderDispute } from '../modules/merchant/service.js'
 import { closeOrder, createOrder, disputeOrder } from '../modules/orders/service.js'
 import { checkin } from '../modules/points/service.js'
-import { createProductWithOffer, createTestMerchant, createTestUser, issueTestInviteCode } from './helpers.js'
+import { createProductWithOffer, createTestMerchant, createTestUser, issueRegistrationTokenViaApi, issueTestInviteCode } from './helpers.js'
 import { getActiveCategoryIdByLabel } from './catalogFixture.js'
 
 async function createFixedProduct(price: number, merchantId?: number) {
@@ -197,15 +197,19 @@ describe('accounting concurrency and terminal settlement', () => {
       await issueTestInviteCode(inviter.id),
       await issueTestInviteCode(inviter.id),
     ]
+    const [pendingOne, pendingTwo] = [
+      await issueRegistrationTokenViaApi({ email: 'invite-race-one@test.local', inviteCode: codeOne.code }),
+      await issueRegistrationTokenViaApi({ email: 'invite-race-two@test.local', inviteCode: codeTwo.code }),
+    ]
     const registrations = await Promise.allSettled([
-      registerUser('invite-race-one@test.local', 'pass123', codeOne.code),
-      registerUser('invite-race-two@test.local', 'pass123', codeTwo.code),
+      completeRegistration({ token: pendingOne.token, password: 'Race#Pass-2026-A' }),
+      completeRegistration({ token: pendingTwo.token, password: 'Race#Pass-2026-B' }),
     ])
     expect(registrations.filter(result => result.status === 'fulfilled')).toHaveLength(2)
 
-    expect(await prisma.inviteRelation.count({ where: { inviterId: inviter.id, status: 'pending_verification' } })).toBe(2)
+    expect(await prisma.inviteRelation.count({ where: { inviterId: inviter.id, status: 'qualified' } })).toBe(2)
     expect(await prisma.growthReward.count({
-      where: { recipientUserId: inviter.id, kind: 'referral', state: 'pending_verification' },
+      where: { recipientUserId: inviter.id, kind: 'referral', state: 'held' },
     })).toBe(2)
     expect(await prisma.pointLog.count({ where: { userId: inviter.id, reason: { contains: '邀请新用户' } } })).toBe(0)
     expect((await prisma.pointAccount.findUniqueOrThrow({ where: { userId: inviter.id } })).balance).toBe(0)

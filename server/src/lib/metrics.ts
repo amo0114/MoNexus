@@ -599,3 +599,26 @@ export const csPresenceSweepOldestOverdueSeconds = new client.Gauge({
   help: 'Age in seconds of the oldest overdue shop in the CS presence scan index (0 when none)',
   registers: [registry],
 })
+
+// ===========================================================================
+// Two-phase registration async mail worker metrics (strictly bounded labels).
+// ===========================================================================
+
+export const registrationMailJobsTotal = new client.Counter({
+  name: 'monexus_registration_mail_jobs_total',
+  help: 'Registration confirmation/notice mail worker job outcomes',
+  labelNames: ['outcome'] as const, // delivered | suppressed | retry | failed
+  registers: [registry],
+})
+
+export const registrationMailWorkerInflight = new client.Gauge({
+  name: 'monexus_registration_mail_worker_inflight',
+  help: 'Current in-flight registration mail jobs in this process',
+  registers: [registry],
+})
+
+export const registrationMailBacklog = new client.Gauge({
+  name: 'monexus_registration_mail_backlog',
+  help: 'Current count of due pending/reclaimable registration mail jobs',
+  registers: [registry],
+})

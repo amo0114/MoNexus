@@ -3,6 +3,8 @@ import { KeyRound, Loader2, ShieldCheck } from 'lucide-react'
 import { verifyMfaLogin, type MfaVerifyResponse } from '../../api/auth'
 import type { PendingAuthSessionCommit } from '../../auth/pendingAuthSession'
 import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
+import { combineDescribedBy } from './AuthField'
+import AuthFormAlert from './AuthFormAlert'
 
 type Props = {
   challengeId: string
@@ -109,14 +111,17 @@ export default function MfaVerification({ challengeId, expectedAuthEpoch, onComp
         </button>
       </div>
 
-      <form className="mt-5 space-y-3" onSubmit={handleSubmit}>
-        {error && <p className="rounded-lg bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-2 text-sm text-[var(--color-danger)]" role="alert">{error}</p>}
+      <form className="mt-5 space-y-3" onSubmit={handleSubmit} noValidate>
+        {error && <AuthFormAlert id="mfa-verify-error" tone="error">{error}</AuthFormAlert>}
         <label className="block text-sm font-medium text-[var(--color-text)]" htmlFor="mfa-verify-code">{label}</label>
         <input
           id="mfa-verify-code"
           className={`input text-center font-mono ${isRecovery ? '' : 'tracking-[0.35em]'}`}
           value={code}
-          onChange={(event) => setCode(isRecovery ? event.target.value.slice(0, 128) : event.target.value.replace(/\D/g, '').slice(0, 6))}
+          onChange={(event) => {
+            setCode(isRecovery ? event.target.value.slice(0, 128) : event.target.value.replace(/\D/g, '').slice(0, 6))
+            if (error) setError('')
+          }}
           inputMode={isRecovery ? 'text' : 'numeric'}
           autoComplete="one-time-code"
           maxLength={isRecovery ? 128 : 6}
@@ -124,8 +129,10 @@ export default function MfaVerification({ challengeId, expectedAuthEpoch, onComp
           autoFocus
           disabled={submitting}
           data-testid="mfa-factor-code"
+          aria-invalid={Boolean(error) || undefined}
+          aria-describedby={combineDescribedBy('mfa-verify-hint', error && 'mfa-verify-error')}
         />
-        <p className="text-xs text-[var(--color-text-muted)]">
+        <p id="mfa-verify-hint" className="text-xs text-[var(--color-text-muted)]">
           {isRecovery ? '每枚恢复码只能使用一次。' : '验证码每 30 秒更新一次。'}
         </p>
         <button type="submit" className="btn-primary w-full" disabled={submitting} data-testid="mfa-verify">

@@ -1,0 +1,300 @@
+import { StrictMode } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { axe } from 'vitest-axe'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import { useAuthStore } from '../stores/authStore'
+
+const mocks = vi.hoisted(() => ({
+  inspectRegistration: vi.fn(),
+  getRegistrationStatus: vi.fn(),
+  completeRegistration: vi.fn(),
+  getMeWithAccessToken: vi.fn(),
+  logoutCurrentSession: vi.fn(),
+}))
+
+vi.mock('../api/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/auth')>()
+  return {
+    ...actual,
+    inspectRegistration: (...args: unknown[]) => mocks.inspectRegistration(...args),
+    getRegistrationStatus: (...args: unknown[]) => mocks.getRegistrationStatus(...args),
+    completeRegistration: (...args: unknown[]) => mocks.completeRegistration(...args),
+    getMeWithAccessToken: (...args: unknown[]) => mocks.getMeWithAccessToken(...args),
+    logoutCurrentSession: (...args: unknown[]) => mocks.logoutCurrentSession(...args),
+  }
+})
+
+import RegisterCompletePage from './RegisterCompletePage'
+
+function createJwt(userId: number, sid: string) {
+  const payload = btoa(
+    JSON.stringify({ userId, sid, role: 'user', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  )
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+  return `h.${payload}.s`
+}
+
+describe('RegisterCompletePage', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    useAuthStore.setState(useAuthStore.getInitialState())
+    window.history.replaceState({}, '', '/register/complete#token=valid-proof-token')
+    mocks.inspectRegistration.mockResolvedValue({
+      maskedEmail: 'ne***@test.local',
+      hasInviteCode: false,
+      expiresAt: new Date(Date.now() + 25 * 60_000).toISOString(),
+    })
+    mocks.getRegistrationStatus.mockResolvedValue({
+      registrationEnabled: true,
+      registrationAvailable: true,
+      inviteRequired: false,
+      challenge: null,
+      legalRequirement: null,
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('extracts #token=, scrubs URL immediately, works under StrictMode, enforces confirm password, and completes signup', async () => {
+    const issuedToken = createJwt(51, 'sid-new-user')
+    mocks.completeRegistration.mockImplementationOnce(async (_payload, _epoch, onAuthenticated) => {
+      await onAuthenticated(issuedToken, beginPendingAuthSessionCommit(issuedToken))
+      return { accessToken: issuedToken }
+    })
+    mocks.getMeWithAccessToken.mockResolvedValueOnce({
+      id: 51,
+      email: 'newuser@test.local',
+      nickname: '墨客',
+      role: 'user',
+      status: '正常',
+      points: 0,
+      merchant: null,
+      emailVerified: true,
+    })
+
+    const { container } = render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/register/complete']}>
+          <Routes>
+            <Route path="/register/complete" element={<RegisterCompletePage />} />
+            <Route path="/" element={<p data-testid="home-landed">storefront</p>} />
+          </Routes>
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    expect(window.location.hash).toBe('')
+    expect(screen.getByRole('main')).toBeInTheDocument()
+    expect(screen.getByText(/ne\*\*\*@test\.local/)).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+
+    // Mismatched confirm password blocks submission with inline error and never calls API.
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    expect(screen.getByRole('meter', { name: '密码强度' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Different#Pass-2026!' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+
+    expect(await screen.findByText('两次输入的密码不一致')).toBeInTheDocument()
+    expect(screen.getByLabelText('确认密码')).toHaveAttribute('aria-invalid', 'true')
+    expect(mocks.completeRegistration).not.toHaveBeenCalled()
+
+    // Matching confirm password submits without sending confirmPassword in payload.
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText(/昵称/), { target: { value: '墨客' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+
+    expect(await screen.findByTestId('home-landed')).toBeInTheDocument()
+    expect(mocks.completeRegistration).toHaveBeenCalledWith(
+      { token: 'valid-proof-token', password: 'Strong#Pass-2026!', nickname: '墨客' },
+      expect.any(Number),
+      expect.any(Function),
+      expect.objectContaining({ assertBeforeSubmit: expect.any(Function) }),
+    )
+    expect(mocks.completeRegistration.mock.calls[0]?.[0]).not.toHaveProperty('confirmPassword')
+  })
+
+  it('supports explicitly clearing a pre-filled invite code with null', async () => {
+    mocks.inspectRegistration.mockResolvedValueOnce({
+      maskedEmail: 'in***@test.local',
+      hasInviteCode: true,
+      expiresAt: new Date(Date.now() + 25 * 60_000).toISOString(),
+    })
+    mocks.completeRegistration.mockResolvedValueOnce({ accessToken: createJwt(52, 'sid-52') })
+
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('register-prefilled-invite')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '清除邀请码' }))
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+
+    await waitFor(() => expect(mocks.completeRegistration).toHaveBeenCalledTimes(1))
+    expect(mocks.completeRegistration.mock.calls[0]?.[0]).toMatchObject({
+      token: 'valid-proof-token',
+      inviteCode: null,
+    })
+  })
+
+  it('handles LEGAL_AGREEMENT_STALE by refreshing requirement, unchecking consent, and preserving token for retry', async () => {
+    mocks.getRegistrationStatus
+      .mockResolvedValueOnce({
+        registrationEnabled: true,
+        registrationAvailable: true,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: {
+          enforcement: 'enforce',
+          required: [{ document: 'terms', version: '1.0', title: '服务协议', contentHash: 'h1' }],
+        },
+      })
+      .mockResolvedValueOnce({
+        registrationEnabled: true,
+        registrationAvailable: true,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: {
+          enforcement: 'enforce',
+          required: [{ document: 'terms', version: '1.1', title: '服务协议', contentHash: 'h2' }],
+        },
+      })
+
+    mocks.completeRegistration
+      .mockRejectedValueOnce({
+        response: { status: 409, data: { error: { code: 'LEGAL_AGREEMENT_STALE', message: '协议版本已更新' } } },
+      })
+      .mockResolvedValueOnce({ accessToken: createJwt(53, 'sid-53') })
+
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('register-agreement')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+
+    // Submitting without checking consent fails inline before API call.
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    expect(await screen.findByText('请先阅读并同意相关协议')).toBeInTheDocument()
+    expect(mocks.completeRegistration).not.toHaveBeenCalled()
+
+    const checkbox = screen.getByLabelText('我已阅读并同意相关协议') as HTMLInputElement
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+
+    expect(await screen.findByText('协议版本已更新，请重新阅读并勾选同意')).toBeInTheDocument()
+    expect(checkbox.checked).toBe(false)
+
+    // Re-check and submit with updated version 1.1 using the preserved token.
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    await waitFor(() => expect(mocks.completeRegistration).toHaveBeenCalledTimes(2))
+    expect(mocks.completeRegistration.mock.calls[1]?.[0]).toMatchObject({
+      token: 'valid-proof-token',
+      agreements: { terms: '1.1' },
+    })
+  })
+
+  it('requires explicit confirmation when another user is logged in and resets confirmation if identity changes', async () => {
+    const tokenA = createJwt(101, 'sid-a')
+    const epochA = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 101, email: 'user-a@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      tokenA,
+      epochA,
+      beginPendingAuthSessionCommit(tokenA),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('register-existing-session-warning')).toBeInTheDocument()
+    expect(screen.getByText(/us\*\*\*@test\.local/)).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    expect(await screen.findByText(/请先确认切换当前浏览器的登录身份/)).toBeInTheDocument()
+    expect(mocks.completeRegistration).not.toHaveBeenCalled()
+
+    const switchCheckbox = screen.getByTestId('register-confirm-switch') as HTMLInputElement
+    fireEvent.click(switchCheckbox)
+    expect(switchCheckbox.checked).toBe(true)
+
+    // Another tab switches browser identity to user B -> confirmation MUST reset.
+    const tokenB = createJwt(102, 'sid-b')
+    act(() => {
+      const epochB = useAuthStore.getState().beginIdentityTransition()
+      useAuthStore.getState().login(
+        { id: 102, email: 'user-b@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+        tokenB,
+        epochB,
+        beginPendingAuthSessionCommit(tokenB),
+      )
+    })
+    await waitFor(() => expect(switchCheckbox.checked).toBe(false))
+  })
+
+  it('shows created_relogin recovery screen if /me fails after account creation (201)', async () => {
+    const issuedToken = createJwt(55, 'sid-55')
+    mocks.completeRegistration.mockImplementationOnce(async (_payload, _epoch, onAuthenticated) => {
+      await onAuthenticated(issuedToken, beginPendingAuthSessionCommit(issuedToken))
+      return { accessToken: issuedToken }
+    })
+    mocks.getMeWithAccessToken.mockRejectedValueOnce(new Error('network blip'))
+
+    function LoginProbe() {
+      const loc = useLocation()
+      return <pre data-testid="login-state">{JSON.stringify(loc.state)}</pre>
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <Routes>
+          <Route path="/register/complete" element={<RegisterCompletePage />} />
+          <Route path="/login" element={<LoginProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass-2026!' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+
+    expect(await screen.findByTestId('register-created-relogin')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '前往登录' }))
+    expect(JSON.parse(screen.getByTestId('login-state').textContent!)).toEqual({ reauth: true })
+  })
+
+  it('shows invalid terminal state when no #token= fragment is present', async () => {
+    window.history.replaceState({}, '', '/register/complete?token=query-ignored')
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('register-complete-invalid')).toBeInTheDocument()
+    expect(mocks.inspectRegistration).not.toHaveBeenCalled()
+    expect(window.location.search).toBe('')
+  })
+})

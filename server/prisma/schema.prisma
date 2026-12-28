@@ -378,6 +378,30 @@ model EmailVerificationToken {
   user User @relation(fields: [userId], references: [id])
 }
 
+/// Two-phase email-proof registration candidate + async row-lease mail delivery state.
+/// Raw confirmation tokens are minted in worker memory only; the DB stores only SHA-256 digests.
+model PendingRegistration {
+  id                Int       @id @default(autoincrement())
+  email             String
+  inviteCode        String?
+  deliveryStatus    String    @default("pending") // pending | leased | delivered | suppressed | failed
+  deliveryAttempts  Int       @default(0)
+  nextAttemptAt     DateTime  @default(now()) @db.Timestamptz(3)
+  leaseToken        String?
+  leaseUntil        DateTime? @db.Timestamptz(3)
+  lastDeliveryError String?
+  deliveredAt       DateTime? @db.Timestamptz(3)
+  tokenHash         String?   @unique
+  active            Boolean   @default(false)
+  expiresAt         DateTime  @db.Timestamptz(3)
+  consumedAt        DateTime? @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([deliveryStatus, nextAttemptAt])
+  @@index([email, active])
+  @@index([expiresAt])
+}
+
 model Merchant {
   id             Int       @id @default(autoincrement())
   userId         Int       @unique

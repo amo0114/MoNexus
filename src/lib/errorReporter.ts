@@ -15,17 +15,35 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'refresh_token',
   'session_id',
   'authorization',
+  'invite',
+  'invitecode',
+  'invite_code',
+  'email',
 ])
 
 const SENSITIVE_OBJECT_KEYS = new Set([
   ...SENSITIVE_QUERY_KEYS,
   'cookie',
   'set-cookie',
+  'currentpassword',
+  'newpassword',
+  'confirmpassword',
+  'humanverification',
+  'payload',
+  'turnstiletoken',
+  'challengeid',
+  'recoverycodes',
+  'recoverycode',
+  'manualkey',
+  'provisioninguri',
 ])
 
 const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
   /^(\/+reset-password\/+)([^/]+)(\/*)$/i,
+  /^(\/+i\/+)([^/]+)(\/*)$/i,
 ]
+
+const SENSITIVE_BODY_URL_PATTERN = /(?:^|\/)api\/(?:auth|portable-restore|ban-appeal)(?:\/|\?|$)/i
 
 function isSensitiveKey(key: string): boolean {
   return SENSITIVE_QUERY_KEYS.has(key.toLowerCase())
@@ -33,6 +51,11 @@ function isSensitiveKey(key: string): boolean {
 
 function isSensitiveObjectKey(key: string): boolean {
   return SENSITIVE_OBJECT_KEYS.has(key.toLowerCase())
+}
+
+function isSensitiveBodyUrl(url: unknown): boolean {
+  if (typeof url !== 'string' || !url) return false
+  return SENSITIVE_BODY_URL_PATTERN.test(url)
 }
 
 function decodePathnameSafely(pathname: string): string {
@@ -43,9 +66,30 @@ function decodePathnameSafely(pathname: string): string {
   }
 }
 
+function sanitizeFragment(rawHash: string): string {
+  if (!rawHash || rawHash === '#') return rawHash
+  const body = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash
+  if (body.includes('=')) {
+    const params = new URLSearchParams(body)
+    let changed = false
+    for (const key of [...params.keys()]) {
+      if (isSensitiveKey(key)) {
+        params.set(key, REDACTED)
+        changed = true
+      }
+    }
+    if (changed) return `#${params.toString()}`
+  }
+  if (/[=](?:[0-9a-f]{16,}|[A-Za-z0-9._-]{16,})/i.test(rawHash)) {
+    return `#${REDACTED}`
+  }
+  return rawHash
+}
+
 /**
- * Redacts credential-bearing path segments and query parameters from full URLs
- * or relative app paths so tokens never leave the browser in telemetry payloads.
+ * Redacts credential-bearing path segments, query parameters, and URL fragments
+ * from full URLs or relative app paths so tokens and invite codes never leave
+ * the browser in telemetry payloads.
  */
 export function sanitizeSensitiveUrl(raw: string): string {
   if (!raw || typeof raw !== 'string') return raw
@@ -53,7 +97,6 @@ export function sanitizeSensitiveUrl(raw: string): string {
   const looksRelative = raw.startsWith('/')
   const looksQueryOnly = raw.startsWith('?')
   if (!looksAbsolute && !looksRelative && !looksQueryOnly) {
-    // Also scrub raw query-string fragments like "token=abc&foo=1"
     if (raw.includes('=')) {
       const params = new URLSearchParams(raw)
       let changed = false
@@ -86,13 +129,13 @@ export function sanitizeSensitiveUrl(raw: string): string {
       }
     }
     const search = params.size > 0 ? `?${params.toString()}` : ''
-    const hash = url.hash && /[=](?:[0-9a-f]{16,}|[A-Za-z0-9._-]{16,})/i.test(url.hash) ? `#${REDACTED}` : url.hash
+    const hash = sanitizeFragment(url.hash)
     if (looksQueryOnly) return search
     if (looksAbsolute) return `${url.origin}${pathname}${search}${hash}`
     return `${pathname}${search}${hash}`
   } catch {
     return raw.replace(
-      /([?&](?:token|appealToken|code|secret|password|PayerID|paymentId|access_token|refresh_token)=)[^&#]*/gi,
+      /([?&#](?:token|appealToken|code|secret|password|invite|inviteCode|email|PayerID|paymentId|access_token|refresh_token)=)[^&#]*/gi,
       `$1${REDACTED}`,
     )
   }
@@ -100,7 +143,11 @@ export function sanitizeSensitiveUrl(raw: string): string {
 
 function scrubUnknown(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'string') {
-    if (value.startsWith('/') || /^[a-z][a-z0-9+.-]*:\/\//i.test(value) || value.includes('token=')) {
+    if (
+      value.startsWith('/')
+      || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)
+      || /(?:^|[?&#])(?:token|invite|code|password|email)=/i.test(value)
+    ) {
       return sanitizeSensitiveUrl(value)
     }
     return value
@@ -111,11 +158,20 @@ function scrubUnknown(value: unknown, seen = new WeakSet<object>()): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => scrubUnknown(item, seen))
   }
+
+  const record = value as Record<string, unknown>
+  const redactRequestBody = isSensitiveBodyUrl(record.url)
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (isSensitiveObjectKey(k)) {
+  for (const [k, v] of Object.entries(record)) {
+    const lower = k.toLowerCase()
+    if (redactRequestBody && (lower === 'data' || lower === 'body')) {
       out[k] = REDACTED
-    } else if ((k.toLowerCase() === 'referer' || k.toLowerCase() === 'referrer' || k.toLowerCase() === 'url' || k === 'from' || k === 'to') && typeof v === 'string') {
+    } else if (isSensitiveObjectKey(k)) {
+      out[k] = REDACTED
+    } else if (
+      (lower === 'referer' || lower === 'referrer' || lower === 'url' || k === 'from' || k === 'to')
+      && typeof v === 'string'
+    ) {
       out[k] = sanitizeSensitiveUrl(v)
     } else {
       out[k] = scrubUnknown(v, seen)
@@ -139,7 +195,13 @@ export function scrubSentryEvent(event: ErrorEvent, _hint?: EventHint): ErrorEve
   const next: ErrorEvent = { ...event }
   if (next.request) {
     const req = { ...next.request }
+    const redactBody = isSensitiveBodyUrl(req.url)
     if (typeof req.url === 'string') req.url = sanitizeSensitiveUrl(req.url)
+    if (redactBody && req.data !== undefined) {
+      req.data = REDACTED
+    } else if (req.data !== undefined) {
+      req.data = scrubUnknown(req.data)
+    }
     if (typeof req.query_string === 'string') {
       req.query_string = sanitizeSensitiveUrl(req.query_string)
     } else if (req.query_string && typeof req.query_string === 'object') {
