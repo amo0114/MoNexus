@@ -175,11 +175,43 @@ export function hasPositive2DViewportIntersection(
 }
 
 /**
+ * Disclosure-only check for CSS `filter: opacity(0)` (and cumulative filter opacity <= 1%)
+ * on `el` or any ancestor up to `<html>` (R5 P1-02). Kept separate from `isElementCssVisible`
+ * so merchant read-receipt dwell (`getElement2DVisibilityState`) stays strictly at baseline.
+ */
+function isDisclosureFilterVisible(el: HTMLElement | null): boolean {
+  if (!el || typeof window === 'undefined') return true
+  if (getEffectiveOpacity(el) <= 0.01) return false
+  let effectiveFilterOpacity = 1
+  let cur: HTMLElement | null = el
+  while (cur) {
+    const style = window.getComputedStyle(cur)
+    const rawFilter = style.filter || (style as unknown as { webkitFilter?: string }).webkitFilter || ''
+    if (rawFilter && rawFilter !== 'none') {
+      const re = /opacity\(\s*([0-9.]+)(%?)\s*\)/gi
+      let match: RegExpExecArray | null
+      while ((match = re.exec(rawFilter)) !== null) {
+        const rawNum = Number.parseFloat(match[1])
+        if (!Number.isNaN(rawNum)) {
+          const factor = match[2] === '%' ? rawNum / 100 : rawNum
+          effectiveFilterOpacity *= Math.max(0, Math.min(1, factor))
+          if (effectiveFilterOpacity <= 0.01) return false
+        }
+      }
+    }
+    if (cur === document.documentElement) break
+    cur = cur.parentElement
+  }
+  return effectiveFilterOpacity > 0.01
+}
+
+/**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
- * not blocked by an active modal/drawer, in a visible tab, not CSS-hidden, visibly
- * intersects `visualViewport` as well as every clipping/scrollable ancestor in 2D,
- * AND has at least one unoccluded point (not completely covered by a fixed header,
- * drawer, modal, or visually opaque `pointer-events: none` layer painted above it).
+ * not blocked by an active modal/drawer, in a visible tab, not CSS-hidden or
+ * filter-transparent, visibly intersects `visualViewport` as well as every
+ * clipping/scrollable ancestor in 2D, AND has at least one unoccluded point (not
+ * completely covered by a fixed header, drawer, modal, or visually opaque
+ * `pointer-events: none` element / descendant / pseudo-element painted above it).
  *
  * In non-layout test environments (e.g. jsdom with zero-sized `documentElement`
  * and target rects), falls back to CSS-visibility & modal/tab checks once mounted so
@@ -193,6 +225,7 @@ export function isDisclosureBannerActuallyVisible(
   if (options?.occludedByModal) return false
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
   if (!isElementCssVisible(el)) return false
+  if (!isDisclosureFilterVisible(el)) return false
   if (typeof window === 'undefined' || !el) return true
   const rootRect = document.documentElement.getBoundingClientRect()
   const rect = el.getBoundingClientRect()
@@ -824,6 +857,19 @@ function supportsPseudoComputedStyle(): boolean {
   return true
 }
 
+function isDescendantPaintedAboveTargetContent(node: Element, target: Element): boolean {
+  let cur: Element | null = node
+  while (cur && cur !== target) {
+    const curStyle = window.getComputedStyle(cur)
+    if (createsStackingContext(cur, curStyle)) {
+      const curZ = Number.parseInt(curStyle.zIndex || '', 10)
+      if (!Number.isNaN(curZ) && curZ < 0) return false
+    }
+    cur = cur.parentElement
+  }
+  return true
+}
+
 function getPointerNoneVisualOccluders(
   target: HTMLElement,
   ixLeft: number,
@@ -841,7 +887,7 @@ function getPointerNoneVisualOccluders(
     if (SKIP_OCCLUSION_SUBTREE_TAGS.has(node.tagName.toUpperCase())) return
 
     const isTarget = node === target
-    if (isTarget && !checkPseudos) return
+    if (isTarget && !includePseudoElements) return
 
     const style = window.getComputedStyle(node)
     if (style.display === 'none') return
@@ -870,6 +916,37 @@ function getPointerNoneVisualOccluders(
               if (isPaintedAbove(node, target, targetChain)) {
                 occluders.push({ left: ol, top: ot, right: or, bottom: ob })
               }
+            }
+          }
+        }
+      }
+    } else if (includePseudoElements && insideTarget) {
+      // R5 P1-02 (disclosure-only): detect a positioned opaque solid descendant inside `target`
+      // (e.g. `position: fixed/absolute; inset: 0; background: #fff; pointer-events: none|auto`)
+      // that paints over the disclosure text while leaving legitimate static icons/text untouched.
+      const pos = style.position || 'static'
+      const isOverlayPositioned =
+        pos === 'fixed'
+        || pos === 'absolute'
+        || (style.pointerEvents === 'none' && (pos !== 'static' || Boolean(style.transform && style.transform !== 'none')))
+      if (isOverlayPositioned && isVisuallyOpaqueOccluder(node, style) && isDescendantPaintedAboveTargetContent(node, target)) {
+        const r = node.getBoundingClientRect()
+        if (
+          r.width > 0
+          && r.height > 0
+          && r.right > ixLeft
+          && r.left < ixRight
+          && r.bottom > ixTop
+          && r.top < ixBottom
+        ) {
+          const clipped = getClipped2DVisibleBounds(node)
+          if (clipped) {
+            const ol = Math.max(r.left, clipped.left)
+            const or = Math.min(r.right, clipped.right)
+            const ot = Math.max(r.top, clipped.top)
+            const ob = Math.min(r.bottom, clipped.bottom)
+            if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+              occluders.push({ left: ol, top: ot, right: or, bottom: ob })
             }
           }
         }

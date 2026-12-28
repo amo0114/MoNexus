@@ -39,7 +39,8 @@ describe('probeError scrubbing & upstream parsing', () => {
     expect(scrubbed).not.toContain('abc123def456')
     expect(scrubbed).toContain('[REDACTED]')
 
-    // Non-sk custom key partially masked with short 4-char prefix/suffix, adjacent assignment/punctuation, and bullet masks (R4 P0-01)
+    // Non-sk custom key partially masked with short 4-char prefix/suffix, adjacent assignment/punctuation,
+    // spaced single-sided masks, fullwidth/Unicode masks, and fail-closed fallback (R4/R5 P0-01)
     const customKey = 'relay_custom_998877665544'
     const p4 = customKey.slice(0, 4)
     const s4 = customKey.slice(-4)
@@ -50,12 +51,19 @@ describe('probeError scrubbing & upstream parsing', () => {
       `Rejected (${p4}...${s4}), please check`,
       `key=${p4}****`,
       `ending ****${s4}.`,
+      `key=${p4} ****.`,
+      `key=•••• ${s4}.`,
+      `key=${p4}＊＊＊＊${s4}.`,
+      `key=${p4} ★★★★ ${s4}.`,
     ]) {
       const scrubbedSample = scrubProbeErrorText(sample, customKey)!
       expect(scrubbedSample, sample).not.toContain(p4)
       expect(scrubbedSample, sample).not.toContain(s4)
       expect(scrubbedSample, sample).toContain('[REDACTED]')
     }
+    // Fail-closed drop when an exotic format leaves both prefix4 and suffix4 unmasked
+    expect(scrubProbeErrorText(`prefix is ${p4} and suffix is ${s4}`, customKey)).toBeNull()
+    expect(scrubProbeErrorText(`rejected key ${p4}`, customKey)).toBeNull()
 
     // R1/R2 P0 regression: 6-, 7-, and 8-char middle fragments at both odd & even offsets in error.code & error.message
     const synthKey = 'alphaBetaGammaDeltaEpsilon99'
@@ -499,5 +507,43 @@ describe('classifyProbeError', () => {
         upstreamSummary: null,
       })
     }
+
+    // R5 P1-01: flat JSON containing BOTH `detail` and top-level `code` MUST preserve top-level `code`
+    const flatWithDetail = extractUpstreamErrorFromBody(
+      JSON.stringify({
+        error: 'request failed',
+        code: 'quota_not_enough',
+        message: 'rejected',
+        detail: 'rejected by gateway',
+      }),
+    )
+    expect(
+      classifyProbeError(new LlmError('bad_request', 400, undefined, flatWithDetail)),
+    ).toEqual({
+      code: 'insufficient_balance',
+      category: 'balance',
+      httpStatus: 400,
+      upstreamCode: 'quota_not_enough',
+      upstreamSummary: 'rejected by gateway',
+    })
+
+    // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403
+    const explicitParamWithModelText = extractUpstreamErrorFromBody(
+      JSON.stringify({
+        error: {
+          code: 'invalid_parameters',
+          message: 'Invalid model parameters',
+        },
+      }),
+    )
+    expect(
+      classifyProbeError(new LlmError('bad_request', 403, undefined, explicitParamWithModelText)),
+    ).toEqual({
+      code: 'invalid_parameters',
+      category: 'parameters',
+      httpStatus: 403,
+      upstreamCode: 'invalid_parameters',
+      upstreamSummary: 'Invalid model parameters',
+    })
   })
 })

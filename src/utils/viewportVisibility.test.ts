@@ -268,6 +268,34 @@ describe('isDisclosureBannerActuallyVisible', () => {
       childPseudoZ = '2147483647'
       childPseudoActive = false
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      // 7. R5 P1-02 (disclosure-only): filter:opacity(0) and solid fixed pointer-events:none child inside banner
+      vi.restoreAllMocks()
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this === document.documentElement) return makeRect(0, 0, 390, 844)
+        if (this === banner) return makeRect(10, 12, 370, 48)
+        return makeRect(0, 0, 390, 844)
+      })
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: vi.fn(() => [banner]),
+      })
+
+      banner.style.filter = 'opacity(0)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      banner.style.filter = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      const innerSolidCover = document.createElement('div')
+      innerSolidCover.style.position = 'fixed'
+      innerSolidCover.style.pointerEvents = 'none'
+      innerSolidCover.style.backgroundColor = 'rgb(255, 255, 255)'
+      banner.appendChild(innerSolidCover)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      innerSolidCover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })

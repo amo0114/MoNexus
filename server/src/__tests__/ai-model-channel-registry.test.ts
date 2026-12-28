@@ -2326,6 +2326,23 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'Rejected key=[REDACTED]. Also [REDACTED].',
         },
       },
+      {
+        name: '401 spaced single-sided masks and fullwidth asterisk mask (R5 P0-01)',
+        status: 401,
+        body: {
+          error: {
+            code: 'invalid_api_key',
+            message: `key=${TEST_AI_KEY.slice(0, 4)} ****. key=•••• ${TEST_AI_KEY.slice(-4)}. key=${TEST_AI_KEY.slice(0, 4)}＊＊＊＊${TEST_AI_KEY.slice(-4)}.`,
+          },
+        },
+        expected: {
+          code: 'unauthorized',
+          category: 'auth',
+          httpStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamSummary: 'key=[REDACTED]. key=[REDACTED]. key=[REDACTED].',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2387,6 +2404,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['bad_request', 'parameters', 400, null],
       ['bad_request', 'parameters', 400, null],
       ['bad_request', 'parameters', 400, null],
+      ['unauthorized', 'auth', 401, 'invalid_api_key'],
       ['unauthorized', 'auth', 401, 'invalid_api_key'],
     ])
   })

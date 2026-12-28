@@ -334,5 +334,114 @@ describe('OpenAI connection probe', () => {
       expect(connErr.probeCode).toBe(expectedCode)
       expect(connErr.upstreamError).toBeUndefined()
     }
+
+    // R5 P1-01 & P2-01: flat body with extra `detail` AND 403 explicit `invalid_parameters` with "Invalid model parameters" text
+    const r5Cases: Array<[number, Record<string, unknown>, string, string, string]> = [
+      [
+        400,
+        { error: 'request failed', code: 'quota_not_enough', message: 'rejected', detail: 'rejected by gateway' },
+        'insufficient_balance',
+        'balance',
+        'quota_not_enough',
+      ],
+      [
+        403,
+        { error: { code: 'invalid_parameters', message: 'Invalid model parameters' } },
+        'invalid_parameters',
+        'parameters',
+        'invalid_parameters',
+      ],
+    ]
+    for (const [status, payload, expectedCode, expectedCategory, expectedUpstreamCode] of r5Cases) {
+      const bodyStr = JSON.stringify(payload)
+      const genErr = await createOpenAiProvider(
+        undefined,
+        'sk-test-R5_SDK_1234567890',
+        'https://gateway.example/v1',
+        { outputMode: 'json_schema', reasoningMode: 'default' },
+        {
+          captureUpstreamError: true,
+          fetcher: vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(bodyStr, { status, headers: { 'content-type': 'application/json' } }),
+          ),
+        },
+      ).generateStructured(request()).catch(e => e)
+      expect(classifyProbeError(genErr, { apiKey: 'sk-test-R5_SDK_1234567890' })).toMatchObject({
+        code: expectedCode,
+        category: expectedCategory,
+        httpStatus: status,
+        upstreamCode: expectedUpstreamCode,
+      })
+
+      const connErr = await probeOpenAiConnection(
+        'sk-test-R5_SDK_1234567890',
+        'gpt-6-luna',
+        'https://gateway.example/v1',
+        undefined,
+        vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(bodyStr, { status, headers: { 'content-type': 'application/json' } }),
+        ),
+      ).catch(e => e)
+      expect(connErr).toBeInstanceOf(LlmError)
+      expect(connErr.providerStatus).toBe(status)
+      expect(connErr.probeCode).toBe(expectedCode)
+      expect(connErr.upstreamError).toBeUndefined()
+    }
+  })
+
+  it('isolates pre-SDK captured errors across concurrent probe calls on the same OpenAI provider instance (R5 P2-02)', async () => {
+    const { classifyProbeError } = await import('./probeError.js')
+    let resolveA!: (res: Response) => void
+    let resolveB!: (res: Response) => void
+    let markAStarted!: () => void
+    let markBStarted!: () => void
+    const startedA = new Promise<void>((r) => { markAStarted = r })
+    const startedB = new Promise<void>((r) => { markBStarted = r })
+    let callIdx = 0
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(() => {
+      callIdx += 1
+      if (callIdx === 1) {
+        markAStarted()
+        return new Promise<Response>((r) => { resolveA = r })
+      }
+      markBStarted()
+      return new Promise<Response>((r) => { resolveB = r })
+    })
+
+    const sharedProbeProvider = createOpenAiProvider(
+      undefined,
+      'sk-test-CONCURRENT_1234567890',
+      'https://gateway.example/v1',
+      { outputMode: 'json_schema', reasoningMode: 'default' },
+      { captureUpstreamError: true, fetcher },
+    )
+
+    const pA = sharedProbeProvider.generateStructured(request(new AbortController().signal)).catch(e => e)
+    const pB = sharedProbeProvider.generateStructured(request(new AbortController().signal)).catch(e => e)
+    await Promise.all([startedA, startedB])
+
+    // B finishes BEFORE A with a different flat error code
+    resolveB(
+      new Response(JSON.stringify({ error: 'quota', code: 'quota_not_enough', message: 'out of quota' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    resolveA(
+      new Response(JSON.stringify({ error: 'auth', code: 'invalid_api_key', message: 'bad key' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    const [errA, errB] = await Promise.all([pA, pB])
+    expect(classifyProbeError(errA, { apiKey: 'sk-test-CONCURRENT_1234567890' })).toMatchObject({
+      code: 'unauthorized',
+      upstreamCode: 'invalid_api_key',
+    })
+    expect(classifyProbeError(errB, { apiKey: 'sk-test-CONCURRENT_1234567890' })).toMatchObject({
+      code: 'insufficient_balance',
+      upstreamCode: 'quota_not_enough',
+    })
   })
 })

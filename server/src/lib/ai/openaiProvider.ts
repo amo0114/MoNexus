@@ -106,39 +106,31 @@ export function createOpenAiProvider(
   options?: OpenAiProviderOptions,
 ): LlmProvider {
   const captureEnabled = Boolean(options?.captureUpstreamError)
-  // R4 P1-01: extract strictly sanitized upstream fields from the pre-SDK 16 KiB bounded body
-  // BEFORE OpenAI SDK drops top-level `code`/`message` on flat `{ error: "string", code, message }` bodies.
-  const preSdkBySignal = new WeakMap<AbortSignal, LlmUpstreamErrorSummary>()
-  let lastPreSdkUpstream: LlmUpstreamErrorSummary | undefined
-  const onErrorBody = captureEnabled
-    ? ({ bodyText, signal }: { status: number; bodyText: string; signal?: AbortSignal | null }) => {
-        const extracted = extractUpstreamErrorFromBody(bodyText, apiKey)
-        lastPreSdkUpstream = extracted
-        if (signal && extracted) preSdkBySignal.set(signal, extracted)
-      }
-    : undefined
-
-  const sdk: OpenAiClient = client ?? createClient(apiKey, baseUrl, {
-    boundedErrorBody: captureEnabled,
-    fetcher: options?.fetcher,
-    onErrorBody,
-  })
+  // Business calls (`captureEnabled === false`) share one client with default `createAiFetch`.
+  // Probe calls (`captureEnabled === true`, when no mock `client` is injected) allocate a
+  // per-call bounded-fetch client inside `generateStructured` so concurrent calls on a reused
+  // provider instance never cross-talk pre-SDK error state (R5 P2-02).
+  const sharedSdk: OpenAiClient | undefined =
+    client ?? (!captureEnabled ? createClient(apiKey, baseUrl, { boundedErrorBody: false, fetcher: options?.fetcher }) : undefined)
 
   return {
     name: `openai_responses:${settings.outputMode}:${settings.reasoningMode}`,
     async generateStructured(req: LlmStructuredRequest): Promise<LlmStructuredResult> {
+      let preSdkUpstreamError: LlmUpstreamErrorSummary | undefined
+      const sdk: OpenAiClient = sharedSdk ?? createClient(apiKey, baseUrl, {
+        boundedErrorBody: true,
+        fetcher: options?.fetcher,
+        onErrorBody: ({ bodyText }) => {
+          preSdkUpstreamError = extractUpstreamErrorFromBody(bodyText, apiKey)
+        },
+      })
       let response: OpenAI.Responses.Response
-      lastPreSdkUpstream = undefined
       try {
         response = await sdk.responses.create(
           buildOpenAiResponsesWireBody(settings, req),
           { signal: req.signal },
         )
       } catch (err) {
-        const preSdkUpstreamError = captureEnabled
-          ? (preSdkBySignal.get(req.signal) ?? lastPreSdkUpstream)
-          : undefined
-        lastPreSdkUpstream = undefined
         throw mapSdkError(
           err,
           captureEnabled ? { captureUpstreamError: true, apiKey, preSdkUpstreamError } : undefined,

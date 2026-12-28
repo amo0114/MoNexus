@@ -204,7 +204,7 @@ const AUTH_SIGNAL_RE =
   /(?:invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|token|credentials?)|incorrect[_\s-]?api[_\s-]?key|authentication[_\s-]?(?:error|failed)|unauthorized|expired[_\s-]?(?:api[_\s-]?key|token)|api[_\s-]?key[_\s-]?(?:is[_\s-]?)?(?:invalid|missing|expired|revoked|disabled)|invalid\s+x-api-key|missing\s+bearer|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|鉴权失败|身份验证失败|未授权)/i
 
 const MODEL_UNAVAILABLE_SIGNAL_RE =
-  /(?:model[_\s-]?not[_\s-]?(?:found|available)|invalid[_\s-]?model|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\bdoes\s+not\s+exist|model[_\s-]?(?:is[_\s-]?)?(?:not\s+available|unavailable|disabled|not\s+supported\s+for\s+this\s+key)|channel\s+not\s+found|无可用渠道|模型不存在|未找到模型)/i
+  /(?:model[_\s-]?not[_\s-]?(?:found|available)|invalid[_\s-]?model\b(?!\s+(?:param|parameter|argument|option|config|setting))|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\bdoes\s+not\s+exist|model[_\s-]?(?:is[_\s-]?)?(?:not\s+available|unavailable|disabled|not\s+supported\s+for\s+this\s+key)|channel\s+not\s+found|无可用渠道|模型不存在|未找到模型)/i
 
 const PARAMETER_SIGNAL_RE =
   /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|structured[_\s-]?output|参数错误|不支持该参数|不支持.*结构化)/i
@@ -252,11 +252,41 @@ function sharesKeyFragment(
   return false
 }
 
-function scrubKnownApiKey(text: string, apiKey: string | null | undefined): string {
-  const key = typeof apiKey === 'string' ? apiKey.trim() : ''
-  if (!key) return text
+function hasResidualKnownKeyLeak(scrubbed: string, apiKey: string | null | undefined): boolean {
+  const key = typeof apiKey === 'string' ? apiKey.trim().normalize('NFKC') : ''
+  if (key.length < 8) return false
+  const textLower = scrubbed.normalize('NFKC').toLowerCase()
+  const keyLower = key.toLowerCase()
 
-  let out = text
+  // 1. Any residual contiguous key slice (6 chars for >=12-char keys, 4–5 for shorter keys)
+  const fragmentLen = Math.min(6, Math.max(4, Math.floor(keyLower.length / 2)))
+  for (let i = 0; i <= keyLower.length - fragmentLen; i += 1) {
+    if (textLower.includes(keyLower.slice(i, i + fragmentLen))) return true
+  }
+
+  // 2. Both 4-char prefix AND 4-char suffix surviving anywhere in the summary (even without mask symbols)
+  const p4 = keyLower.slice(0, 4)
+  const s4 = keyLower.slice(-4)
+  const hasP4 = textLower.includes(p4)
+  const hasS4 = textLower.includes(s4)
+  if (hasP4 && hasS4) return true
+
+  // 3. Single-sided 4-char prefix/suffix surviving alongside mask/symbol or credential-assignment context
+  if (hasP4 || hasS4) {
+    const suspiciousContextRe =
+      /(?:[*#?~._-]{2,}|[^\x00-\x7F\p{L}\p{N}\s]{2,}|\b(?:api[\s_-]?key|x-api-key|key|token|secret|auth|bearer|credential)\b\s*[:=]?)/iu
+    if (suspiciousContextRe.test(textLower)) return true
+  }
+  return false
+}
+
+function scrubKnownApiKey(text: string, apiKey: string | null | undefined): string {
+  const key = typeof apiKey === 'string' ? apiKey.trim().normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '') : ''
+  // Normalize NFKC and strip zero-width format chars so fullwidth masks (`＊＊＊＊`), fullwidth
+  // punctuation (`＝`), fullwidth digits/letters, and zero-width splits collapse before redaction (R5 P0-01).
+  let out = text.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  if (!key) return out
+
   out = out.replace(new RegExp(escapeRegExp(key), 'gi'), '[REDACTED]')
 
   const encoded = encodeURIComponent(key)
@@ -265,25 +295,26 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
   }
 
   if (key.length >= 8) {
-    // R4 P0-01: directly scrub masked prefix/suffix echoes BEFORE token scanning so adjacent
-    // assignment operators (`key=abcd****wxyz.`), quotes, punctuation, and bullet masks (`••••`)
-    // never defeat whole-token startsWith/endsWith matching. Quantifiers stay strictly bounded.
+    // R4/R5 P0-01: directly scrub masked prefix/suffix echoes BEFORE token scanning using
+    // universal mask-run matching (ASCII `*#?~._-`/`xxx` AND any 2+ consecutive non-ASCII
+    // symbol/punctuation glyphs like `••••`, `★★★★`, `●●●●`) with optional whitespace on BOTH
+    // two-sided AND one-sided patterns. Quantifiers stay strictly bounded.
     const prefix3 = escapeRegExp(key.slice(0, 3))
     const suffix3 = escapeRegExp(key.slice(-3))
     const prefix4 = escapeRegExp(key.slice(0, 4))
     const suffix4 = escapeRegExp(key.slice(-4))
-    const maskRun = '(?:\\*{2,}|\\.{2,}|…+|•{2,}|●{2,}|·{2,}|∗{2,}|‧{2,}|∙{2,}|#{2,}|-{3,}|_{3,}|[xX]{3,})'
+    const maskRun = '(?:\\*{2,}|\\.{2,}|#{2,}|\\?{2,}|~{2,}|-{3,}|_{3,}|[xX]{3,}|[^\\x00-\\x7F\\p{L}\\p{N}\\s]{2,})'
     const keyChar = '(?:[A-Za-z0-9_~+/-]|\\.(?!\\.))'
     out = out.replace(
-      new RegExp(`${prefix3}${keyChar}{0,24}\\s*${maskRun}\\s*${keyChar}{0,24}${suffix3}`, 'gi'),
+      new RegExp(`${prefix3}${keyChar}{0,24}\\s{0,2}${maskRun}\\s{0,2}${keyChar}{0,24}${suffix3}`, 'giu'),
       '[REDACTED]',
     )
     out = out.replace(
-      new RegExp(`${prefix4}${keyChar}{0,24}${maskRun}[A-Za-z0-9_~+/*•●·∗‧∙…#-]{0,16}`, 'gi'),
+      new RegExp(`${prefix4}${keyChar}{0,24}\\s{0,2}${maskRun}(?:[A-Za-z0-9_~+/*#-]|[^\\x00-\\x7F\\p{L}\\p{N}\\s]){0,16}`, 'giu'),
       '[REDACTED]',
     )
     out = out.replace(
-      new RegExp(`[A-Za-z0-9_~+/*•●·∗‧∙…#-]{0,16}${maskRun}${keyChar}{0,24}${suffix4}`, 'gi'),
+      new RegExp(`(?:[A-Za-z0-9_~+/*#-]|[^\\x00-\\x7F\\p{L}\\p{N}\\s]){0,16}${maskRun}\\s{0,2}${keyChar}{0,24}${suffix4}`, 'giu'),
       '[REDACTED]',
     )
 
@@ -350,6 +381,9 @@ export function scrubProbeErrorText(
 
   out = out.replace(/\s+/g, ' ').trim()
   if (!out) return null
+  // R5 P0-01 fail-closed safety net: if ANY residual known-key fragment or suspicious prefix/suffix
+  // still survives after all redaction passes, conservatively discard the free-text summary.
+  if (hasResidualKnownKeyLeak(out, apiKey)) return null
   if (out.length > maxChars) {
     return `${out.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
   }
@@ -397,12 +431,16 @@ function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): 
   const root = asRecord(parsed)
   if (!root) return null
 
+  const topCode = sanitizeUpstreamIdentifier(root.code, apiKey)
+  const topType = sanitizeUpstreamIdentifier(root.type, apiKey)
+  const topParam = sanitizeUpstreamIdentifier(root.param, apiKey)
+
   // 1. OpenAI / Anthropic / OpenRouter / NewAPI nested `{ error: { message, type, code, param } }`
   const errObj = asRecord(root.error)
   if (errObj) {
-    const code = sanitizeUpstreamIdentifier(errObj.code, apiKey)
-    const type = sanitizeUpstreamIdentifier(errObj.type, apiKey)
-    const param = sanitizeUpstreamIdentifier(errObj.param, apiKey)
+    const code = sanitizeUpstreamIdentifier(errObj.code, apiKey) ?? topCode
+    const type = sanitizeUpstreamIdentifier(errObj.type, apiKey) ?? topType
+    const param = sanitizeUpstreamIdentifier(errObj.param, apiKey) ?? topParam
     const rawMsg =
       typeof errObj.message === 'string'
         ? errObj.message
@@ -417,16 +455,9 @@ function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): 
     }
   }
 
-  // 2. FastAPI / vLLM / SGLang 422 `{ detail: [...] | "..." }`
-  if (root.detail !== undefined) {
-    const fastApi = extractFastApiDetail(root.detail, apiKey)
-    if (fastApi) return fastApi
-  }
-
-  // 3. Flat `{ error: "string", message, msg, code, type, param }`
-  const code = sanitizeUpstreamIdentifier(root.code, apiKey)
-  const type = sanitizeUpstreamIdentifier(root.type, apiKey)
-  const param = sanitizeUpstreamIdentifier(root.param, apiKey)
+  // 2 & 3. Merge FastAPI / vLLM / SGLang `{ detail: [...] | "..." }` WITH top-level flat fields
+  // (`code`, `type`, `param`, `message`, `msg`, `error`) so extra `detail` never drops top-level codes (R5 P1-01).
+  const fastApi = root.detail !== undefined ? extractFastApiDetail(root.detail, apiKey) : null
   const rawMsg =
     typeof root.message === 'string'
       ? root.message
@@ -435,7 +466,12 @@ function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): 
         : typeof root.error === 'string'
           ? root.error
           : null
-  const summary = rawMsg ? scrubProbeErrorText(rawMsg, apiKey) : null
+  const topSummary = rawMsg ? scrubProbeErrorText(rawMsg, apiKey) : null
+
+  const code = topCode ?? fastApi?.code ?? null
+  const type = topType ?? fastApi?.type ?? null
+  const param = topParam ?? fastApi?.param ?? null
+  const summary = fastApi?.summary ?? topSummary ?? null
   if (code || type || param || summary) {
     return { code, type, param, summary }
   }
@@ -700,35 +736,45 @@ export function classifyProbeError(
   }
 
   if (httpStatus === 400 || httpStatus === 403 || httpStatus === 422 || httpStatus === 429) {
-    // 1. Balance/quota/billing explicit codes & text signals win across 400 (Anthropic), 403 (relays), 422, and 429 (OpenAI insufficient_quota).
-    if (hasExplicitCodeIn(upstream, EXPLICIT_BALANCE_CODES) || (signalText && BALANCE_SIGNAL_RE.test(signalText))) {
+    // Phase A (R5 P2-01): Explicit allowlisted protocol error codes ALWAYS take precedence over
+    // fuzzy natural-language message regexes (so e.g. 403 `code=invalid_parameters` with
+    // `message="Invalid model parameters"` is never misclassified as `model_unavailable`).
+    if (hasExplicitCodeIn(upstream, EXPLICIT_BALANCE_CODES)) {
       return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 2. Explicit auth/API-key codes & text signals returned on 400/403/422/429 by relays.
-    if (hasExplicitCodeIn(upstream, EXPLICIT_AUTH_CODES) || (httpStatus !== 429 && signalText && AUTH_SIGNAL_RE.test(signalText))) {
+    if (hasExplicitCodeIn(upstream, EXPLICIT_AUTH_CODES)) {
       return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 3. Remaining 429 or explicit rate-limit code is rate limiting.
-    if (httpStatus === 429 || hasExplicitCodeIn(upstream, EXPLICIT_RATE_LIMIT_CODES)) {
+    if (hasExplicitCodeIn(upstream, EXPLICIT_RATE_LIMIT_CODES)) {
       return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 4. Explicit model missing / unavailable codes & text signals on 400/403/422.
-    if (
-      hasExplicitCodeIn(upstream, EXPLICIT_MODEL_UNAVAILABLE_CODES)
-      || (signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText))
-    ) {
+    if (hasExplicitCodeIn(upstream, EXPLICIT_MODEL_UNAVAILABLE_CODES)) {
       return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 5. 422 Unprocessable Entity or 400/403 with explicit parameter/schema/format code or signal (R4 P2-02: precedes generic 403 fallback).
+    if (hasExplicitCodeIn(upstream, EXPLICIT_PARAMETER_CODES)) {
+      return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
+    }
+
+    // Phase B: Natural-language text signals & HTTP status fallbacks when no explicit protocol code matched.
+    if (signalText && BALANCE_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
+    }
+    if (httpStatus !== 429 && signalText && AUTH_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
+    }
+    if (httpStatus === 429) {
+      return makeStructuredProbeError('rate_limited', 429, upstreamCode, upstreamSummary)
+    }
+    if (signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)
+    }
     if (
       httpStatus === 422
-      || hasExplicitCodeIn(upstream, EXPLICIT_PARAMETER_CODES)
       || Boolean(upstream?.param)
       || (signalText && PARAMETER_SIGNAL_RE.test(signalText))
     ) {
       return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 6. Remaining generic 403 permission denial maps to model_unavailable.
     if (httpStatus === 403) {
       return makeStructuredProbeError('model_unavailable', 403, upstreamCode, upstreamSummary)
     }

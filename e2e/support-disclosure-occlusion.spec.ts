@@ -248,13 +248,38 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(6)
       expect(submittedVersions[5]).toBeNull()
 
-      // 6. Remove pseudo overlay -> recovers and submits aiDisclosureVersion = "1.2"
+      // 6. R5 P1-02: solid opaque fixed pointer-events:none descendant inside banner -> omits aiDisclosureVersion
       await page.evaluate(() => {
         document.getElementById('e2e-disc-child-after-style')?.remove()
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')
+        if (!bannerEl) return
+        const innerCover = document.createElement('div')
+        innerCover.id = 'e2e-disc-inner-solid-cover'
+        innerCover.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:#ffffff;'
+        bannerEl.appendChild(innerCover)
+      })
+      await sendReply('内部实体子节点遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(7)
+      expect(submittedVersions[6]).toBeNull()
+
+      // 7. R5 P1-02: CSS filter:opacity(0) making banner fully invisible -> omits aiDisclosureVersion
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-inner-solid-cover')?.remove()
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (bannerEl) bannerEl.style.filter = 'opacity(0)'
+      })
+      await sendReply('滤镜完全透明回复')
+      await expect.poll(() => submittedVersions.length).toBe(8)
+      expect(submittedVersions[7]).toBeNull()
+
+      // 8. Remove all overlays/filters -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (bannerEl) bannerEl.style.filter = ''
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(7)
-      expect(submittedVersions[6]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(9)
+      expect(submittedVersions[8]).toBe('1.2')
     } finally {
       await context.close()
     }
