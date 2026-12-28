@@ -4,6 +4,7 @@ import {
   hasUnexpiredAccessToken,
   readPersistedAuthIdentity,
 } from './sessionContext'
+import { generateAuthCorrelationId } from './correlationId'
 import { useAuthStore } from '../stores/authStore'
 import {
   PENDING_AUTH_SESSION_STORAGE_KEY,
@@ -237,7 +238,7 @@ export function broadcastAuthSessionChange(identity: AuthSessionEvent['identity'
 
   const event: AuthSessionEvent = {
     version: 1,
-    eventId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    eventId: generateAuthCorrelationId('event'),
     identity,
   }
 

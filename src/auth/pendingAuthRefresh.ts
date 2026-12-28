@@ -1,3 +1,5 @@
+import { generateAuthCorrelationId } from './correlationId'
+
 export const PENDING_AUTH_REFRESH_KEY = 'monexus-auth-pending-refresh-v1'
 export const AUTH_REFRESH_UNCERTAIN_EVENT = 'monexus:auth-refresh-uncertain'
 export const AUTH_REFRESH_RECOVERED_EVENT = 'monexus:auth-refresh-recovered'
@@ -191,18 +193,7 @@ function matchesIdentity(
 }
 
 function generateAttemptId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16)
-    crypto.getRandomValues(bytes)
-    bytes[6] = (bytes[6]! & 0x0f) | 0x40
-    bytes[8] = (bytes[8]! & 0x3f) | 0x80
-    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-  }
-  return `attempt-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return generateAuthCorrelationId('attempt')
 }
 
 function parsePendingAuthRefresh(rawValue: string | null): PendingAuthRefresh | null {

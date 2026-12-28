@@ -280,8 +280,39 @@ async function waitForProbeText(page: Page, needle: string, timeoutMs = NORMAL_L
   )
 }
 
+function safePathname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).pathname
+  } catch {
+    return rawUrl
+  }
+}
+
 async function waitForStreamReady(page: Page) {
-  await waitForProbeText(page, 'stream.ready', STREAM_BOOT_LIMIT_MS)
+  const deadline = Date.now() + STREAM_BOOT_LIMIT_MS
+  const initialPathname = safePathname(page.url())
+  while (true) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      throw new Error(`waitForStreamReady timed out after ${STREAM_BOOT_LIMIT_MS}ms`)
+    }
+    try {
+      await waitForProbeText(page, 'stream.ready', remaining)
+      return
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const isTransientBootNavigation =
+        /Execution context was destroyed|Cannot find context with specified id/i.test(message)
+      if (!isTransientBootNavigation || Date.now() >= deadline) throw err
+      // Tolerate a Vite dev-server cold dep-optimization reload during initial
+      // page boot ONLY when the browser stays on the same non-/login route.
+      await page.waitForLoadState('domcontentloaded', { timeout: Math.max(100, deadline - Date.now()) })
+      const nextPathname = safePathname(page.url())
+      if (nextPathname === '/login' || (initialPathname !== '/login' && nextPathname !== initialPathname)) {
+        throw new Error(`Unexpected navigation during stream boot: ${initialPathname} -> ${nextPathname}`)
+      }
+    }
+  }
 }
 
 async function waitForProbeStatus(page: Page, status: number, timeoutMs = NORMAL_LIMIT_MS) {
@@ -594,7 +625,9 @@ test('instant delivery updates the buyer silently and emits no merchant new-orde
     await installRealtimeProbe(merchantPage)
     await injectSession(merchantPage, fixture, 'merchant')
     await page.goto('/orders', { waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/orders/)
     await merchantPage.goto('/merchant/dashboard', { waitUntil: 'domcontentloaded' })
+    await expect(merchantPage).toHaveURL(/\/merchant\/dashboard/)
     await Promise.all([
       waitForStreamReady(page),
       waitForStreamReady(merchantPage),

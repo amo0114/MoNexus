@@ -1,3 +1,4 @@
+import { generateAuthCorrelationId } from './correlationId'
 import { readAccessTokenIdentity } from './sessionContext'
 
 export const PENDING_AUTH_SESSION_STORAGE_KEY = 'monexus-auth-pending-session'
@@ -61,7 +62,7 @@ export function beginPendingAuthSessionCommit(accessToken: string): PendingAuthS
   if (!identity) throw new Error('The authenticated response does not contain a valid session identity')
 
   const marker: PendingAuthSessionCommit = {
-    transitionId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    transitionId: generateAuthCorrelationId('tx'),
     userId: identity.userId,
     sessionId: identity.sessionId,
   }

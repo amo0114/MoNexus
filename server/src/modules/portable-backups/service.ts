@@ -231,6 +231,7 @@ export async function importPortableBackup(
     const rewrittenProductImages = await rewriteRestoredProductImageUrls(restoredObjectUrls)
     await prisma.$transaction([
       prisma.authNetworkSnapshot.deleteMany(),
+      prisma.pendingRegistration.deleteMany(),
       prisma.refreshToken.deleteMany(),
       prisma.authChallenge.deleteMany(),
       prisma.passwordResetToken.deleteMany(),
