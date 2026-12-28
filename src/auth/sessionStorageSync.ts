@@ -4,7 +4,7 @@ import {
   hasUnexpiredAccessToken,
   readPersistedAuthIdentity,
 } from './sessionContext'
-import { generateAuthCorrelationId } from './correlationId'
+import { tryGenerateAuthCorrelationId } from './correlationId'
 import { useAuthStore } from '../stores/authStore'
 import {
   PENDING_AUTH_SESSION_STORAGE_KEY,
@@ -236,9 +236,18 @@ function parseSessionEvent(rawValue: string | null): AuthSessionEvent | null {
 export function broadcastAuthSessionChange(identity: AuthSessionEvent['identity']): void {
   if (typeof window === 'undefined') return
 
+  const eventId = tryGenerateAuthCorrelationId('event')
+  if (!eventId) {
+    // Without Web Crypto we cannot guarantee a cross-tab-unique eventId for
+    // BroadcastChannel/storage dedup; skip the auxiliary wakeup rather than
+    // emitting a colliding ID. Authoritative `monexus-auth` storage events and
+    // visibility/focus checks still reconcile sibling tabs.
+    return
+  }
+
   const event: AuthSessionEvent = {
     version: 1,
-    eventId: generateAuthCorrelationId('event'),
+    eventId,
     identity,
   }
 

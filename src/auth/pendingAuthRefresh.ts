@@ -1,4 +1,4 @@
-import { generateAuthCorrelationId } from './correlationId'
+import { tryGenerateAuthCorrelationId } from './correlationId'
 
 export const PENDING_AUTH_REFRESH_KEY = 'monexus-auth-pending-refresh-v1'
 export const AUTH_REFRESH_UNCERTAIN_EVENT = 'monexus:auth-refresh-uncertain'
@@ -58,6 +58,7 @@ export type ClaimPendingAuthRefreshResult =
         | 'uncertain'
         | 'corrupted'
         | 'storage_unavailable'
+        | 'crypto_unavailable'
         | 'no_cross_tab_facility'
         | 'aborted_before_commit'
       existing?: PendingAuthRefresh
@@ -192,8 +193,8 @@ function matchesIdentity(
   return marker.userId === identity.userId && marker.sessionId === identity.sessionId
 }
 
-function generateAttemptId(): string {
-  return generateAuthCorrelationId('attempt')
+function generateAttemptId(): string | null {
+  return tryGenerateAuthCorrelationId('attempt')
 }
 
 function parsePendingAuthRefresh(rawValue: string | null): PendingAuthRefresh | null {
@@ -271,10 +272,15 @@ function writeAndVerifyLocalPendingMarker(marker: PendingAuthRefresh): boolean {
   }
 }
 
-function createPendingMarker(identity: AuthRefreshIdentity): PendingAuthRefresh {
+function createPendingMarker(
+  identity: AuthRefreshIdentity,
+  attemptId?: string,
+): PendingAuthRefresh | null {
+  const resolvedAttemptId = attemptId ?? generateAttemptId()
+  if (!resolvedAttemptId) return null
   return {
     version: 1,
-    attemptId: generateAttemptId(),
+    attemptId: resolvedAttemptId,
     userId: identity.userId,
     sessionId: identity.sessionId,
     startedAt: Date.now(),
@@ -285,11 +291,12 @@ function createPendingMarker(identity: AuthRefreshIdentity): PendingAuthRefresh 
 /**
  * Synchronously writes and reads back a pending refresh marker in localStorage.
  * Returns null if a marker for this session already exists, storage is corrupted,
- * or persistence read-back fails.
+ * Web Crypto is unavailable, or persistence read-back fails.
  */
 export function beginPendingAuthRefresh(
   identity: AuthRefreshIdentity,
   lastCompletedAttemptId?: string | null,
+  attemptId?: string,
 ): PendingAuthRefresh | null {
   const state = readPendingAuthRefreshStorageState()
   if (state.status === 'unavailable' || state.status === 'corrupted') {
@@ -302,7 +309,10 @@ export function beginPendingAuthRefresh(
     }
   }
 
-  const marker = createPendingMarker(identity)
+  const marker = createPendingMarker(identity, attemptId)
+  if (!marker) {
+    return null
+  }
   if (!writeAndVerifyLocalPendingMarker(marker)) {
     return null
   }
@@ -499,6 +509,7 @@ function checkPendingStorageIntegrityForClaim(
 
 async function claimInIndexedDb(
   identity: AuthRefreshIdentity,
+  attemptId: string,
   lastCompletedAttemptId?: string | null,
   beforeCommit?: () => boolean,
 ): Promise<
@@ -514,7 +525,8 @@ async function claimInIndexedDb(
   if (!supportsIndexedDb()) return null
 
   const sessionKey = getSessionKey(identity)
-  const candidate = createPendingMarker(identity)
+  const candidate = createPendingMarker(identity, attemptId)
+  if (!candidate) return null
 
   return runIndexedDbTransaction<
     | { claimed: true; marker: PendingAuthRefresh; replacedConfirmedNonRotated: PendingAuthRefresh | null }
@@ -798,6 +810,17 @@ export async function claimPendingAuthRefresh(
     return { ok: false, reason: 'storage_unavailable' }
   }
 
+  const nextAttemptId = generateAttemptId()
+  if (!nextAttemptId) {
+    return {
+      ok: false,
+      reason: 'crypto_unavailable',
+      ...(localState.status === 'valid' && matchesIdentity(localState.marker, identity)
+        ? { existing: localState.marker }
+        : {}),
+    }
+  }
+
   if (localState.status === 'valid' && matchesIdentity(localState.marker, identity)) {
     if (options.lastCompletedAttemptId && localState.marker.attemptId === options.lastCompletedAttemptId) {
       await reconcileCompletedPendingAuthRefresh(identity, options.lastCompletedAttemptId, {
@@ -833,7 +856,7 @@ export async function claimPendingAuthRefresh(
     if (options.beforeCommitMirror && !options.beforeCommitMirror()) {
       return { ok: false, reason: 'aborted_before_commit' }
     }
-    const marker = beginPendingAuthRefresh(identity, options.lastCompletedAttemptId)
+    const marker = beginPendingAuthRefresh(identity, options.lastCompletedAttemptId, nextAttemptId)
     if (!marker) {
       return { ok: false, reason: 'storage_unavailable' }
     }
@@ -847,6 +870,7 @@ export async function claimPendingAuthRefresh(
 
   const idbOutcome = await claimInIndexedDb(
     identity,
+    nextAttemptId,
     options.lastCompletedAttemptId,
     options.beforeCommitMirror,
   )

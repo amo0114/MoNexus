@@ -1,12 +1,30 @@
-let fallbackSequence = 0
+export class AuthCorrelationIdUnavailableError extends Error {
+  readonly code = 'AUTH_CORRELATION_ID_UNAVAILABLE'
+
+  constructor(message = 'Web Crypto API is unavailable to generate a unique auth correlation ID') {
+    super(message)
+    this.name = 'AuthCorrelationIdUnavailableError'
+  }
+}
+
+export function isAuthCorrelationIdUnavailableError(
+  error: unknown,
+): error is AuthCorrelationIdUnavailableError {
+  return error instanceof AuthCorrelationIdUnavailableError
+    || (
+      typeof error === 'object'
+      && error !== null
+      && (error as { code?: unknown }).code === 'AUTH_CORRELATION_ID_UNAVAILABLE'
+    )
+}
 
 /**
- * Generates a unique, unpredictable correlation identifier for cross-tab auth
- * coordination using Web Crypto (`crypto.randomUUID` / `crypto.getRandomValues`).
- * Falls back to a monotonic sequence if Web Crypto is unavailable, avoiding
- * `Math.random()` in security-sensitive auth state flows.
+ * Generates a cryptographically strong, cross-tab-unique correlation identifier
+ * via Web Crypto (`crypto.randomUUID` or RFC 4122 v4 `crypto.getRandomValues`).
+ * Returns `null` when neither Web Crypto generator is available so callers can
+ * take an explicit fail-closed path instead of fabricating colliding IDs.
  */
-export function generateAuthCorrelationId(prefix?: string): string {
+export function tryGenerateAuthCorrelationId(prefix?: string): string | null {
   let id: string
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     id = crypto.randomUUID()
@@ -18,8 +36,17 @@ export function generateAuthCorrelationId(prefix?: string): string {
     const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
     id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
   } else {
-    fallbackSequence += 1
-    id = `${Date.now().toString(36)}-${fallbackSequence.toString(36)}`
+    return null
   }
   return prefix ? `${prefix}-${id}` : id
+}
+
+/**
+ * Strict variant that throws `AuthCorrelationIdUnavailableError` when Web Crypto
+ * is unavailable, guaranteeing callers never fabricate colliding cross-tab IDs.
+ */
+export function generateAuthCorrelationId(prefix?: string): string {
+  const id = tryGenerateAuthCorrelationId(prefix)
+  if (!id) throw new AuthCorrelationIdUnavailableError()
+  return id
 }
