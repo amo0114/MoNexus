@@ -28,7 +28,6 @@
   --sanc-ink: var(--color-text);
   --sanc-muted: var(--color-text-muted);
   --sanc-niche-shadow: 0 24px 52px -22px rgba(12, 10, 18, 0.5);
-  --sanc-rotunda-scrim: 46%;
   --sanc-serif: 'Noto Serif SC', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, 'Times New Roman', serif;
   --sanc-roman: 'Cinzel', 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
 
@@ -54,7 +53,6 @@
   --sanc-beam: rgba(226, 188, 112, 0.16);
   --sanc-vignette: rgba(0, 0, 0, 0.68);
   --sanc-niche-shadow: 0 28px 64px -20px rgba(0, 0, 0, 0.85);
-  --sanc-rotunda-scrim: 66%;
 }
 
 :root[data-theme='soft'] .sanctuary-root {
@@ -72,7 +70,6 @@
   --sanc-gold-glow: rgba(218, 148, 68, 0.18);
   --sanc-beam: rgba(238, 176, 94, 0.2);
   --sanc-vignette: rgba(44, 26, 12, 0.18);
-  --sanc-rotunda-scrim: 44%;
 }
 
 :root[data-theme='ink'] .sanctuary-root {
@@ -90,7 +87,6 @@
   --sanc-gold-glow: rgba(96, 126, 162, 0.16);
   --sanc-beam: rgba(118, 148, 182, 0.18);
   --sanc-vignette: rgba(16, 22, 30, 0.2);
-  --sanc-rotunda-scrim: 48%;
 }
 
 .sanctuary-serif {
@@ -107,10 +103,6 @@
 
 /* ================= DESKTOP ROMAN ROTUNDA STAGE ================= */
 
-.credits-hero-copy-short {
-  display: none;
-}
-
 .sanctuary-rotunda,
 .credits-foreground-beam {
   display: none;
@@ -118,7 +110,6 @@
 
 @media (min-width: 1024px) {
   .sanctuary-root.credits-root {
-    background-color: #f6f0e7;
     background-image: none;
   }
 
@@ -127,7 +118,8 @@
     border-bottom-color: rgba(140, 102, 56, 0.14) !important;
   }
 
-  .credits-header a {
+  .credits-header a,
+  .credits-header .credits-jump-notes {
     color: #231912 !important;
   }
 
@@ -188,12 +180,21 @@
     height: var(--rotunda-h);
     z-index: -1;
     pointer-events: none;
-    background: url('/credits/roman-rotunda.webp') center top / 100% auto no-repeat;
+    overflow: hidden;
+  }
+
+  .sanctuary-rotunda .credits-rotunda-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center top;
+    user-select: none;
   }
 
   /* Hero occupies the upper dome down to just above the figure heads */
-  /* Foreground light shaft: sits above figures (z-index 30), aligned to actual skylight beam path.
-     Pure radial/linear gradients + wide feathering, no hard clip-path edges. */
+  /* Foreground light shaft: pure feathered gradients (no blend mode, no mask/blur filters)
+     composited beneath the continuously animating particle canvas to avoid repaint thrashing. */
   .credits-rotunda-stage .credits-foreground-beam {
     display: block;
     position: absolute;
@@ -202,92 +203,28 @@
     right: 0;
     height: var(--rotunda-h);
     pointer-events: none;
-    z-index: 30;
-    mix-blend-mode: screen;
+    z-index: 5;
     opacity: 0.2;
-    background: linear-gradient(
-      166deg,
-      rgba(255, 238, 192, 0) 2%,
-      rgba(255, 234, 178, 0.45) 10%,
-      rgba(255, 230, 168, 0.85) 32%,
-      rgba(255, 228, 164, 0.7) 60%,
-      rgba(255, 224, 158, 0.2) 78%,
-      rgba(255, 224, 158, 0) 88%
+    transform: rotate(14deg);
+    transform-origin: 54% 0%;
+    background: radial-gradient(
+      ellipse 11% 48% at 57.5% 40%,
+      rgba(255, 246, 214, 0.95) 0%,
+      rgba(255, 238, 186, 0.62) 34%,
+      rgba(255, 232, 174, 0.28) 62%,
+      rgba(255, 230, 168, 0.08) 80%,
+      rgba(255, 230, 168, 0) 94%
     );
-    /* Feathered diagonal band mask: wide soft ramps on both lateral edges + top/bottom fades */
-    -webkit-mask-image:
-      linear-gradient(
-        to right,
-        transparent 0%,
-        transparent 40%,
-        rgba(0, 0, 0, 0.35) 46%,
-        #000 53%,
-        #000 58%,
-        rgba(0, 0, 0, 0.35) 66%,
-        transparent 74%,
-        transparent 100%
-      ),
-      linear-gradient(
-        to bottom,
-        transparent 0%,
-        rgba(0, 0, 0, 0.6) 5%,
-        #000 18%,
-        #000 68%,
-        rgba(0, 0, 0, 0.4) 80%,
-        transparent 92%
-      );
-    -webkit-mask-composite: source-in;
-    mask-image:
-      linear-gradient(
-        to right,
-        transparent 0%,
-        transparent 40%,
-        rgba(0, 0, 0, 0.35) 46%,
-        #000 53%,
-        #000 58%,
-        rgba(0, 0, 0, 0.35) 66%,
-        transparent 74%,
-        transparent 100%
-      ),
-      linear-gradient(
-        to bottom,
-        transparent 0%,
-        rgba(0, 0, 0, 0.6) 5%,
-        #000 18%,
-        #000 68%,
-        rgba(0, 0, 0, 0.4) 80%,
-        transparent 92%
-      );
-    mask-composite: intersect;
-    filter: blur(18px);
   }
 
-  /* Soft inner core bloom + warm floating bokeh motes inside the beam */
   .credits-rotunda-stage .credits-foreground-beam::before {
     content: '';
     position: absolute;
     inset: 0;
-    background: radial-gradient(
-      ellipse 14% 44% at 58.5% 40%,
-      rgba(255, 246, 214, 0.85) 0%,
-      rgba(255, 238, 186, 0.45) 38%,
-      rgba(255, 232, 174, 0.14) 68%,
-      transparent 86%
-    );
-    transform: rotate(14deg);
-    transform-origin: 58.5% 40%;
-    filter: blur(22px);
-  }
-
-  .credits-rotunda-stage .credits-foreground-beam::after {
-    content: '';
-    position: absolute;
-    inset: 0;
     background:
-      radial-gradient(circle at 58% 42%, rgba(255, 232, 176, 0.34) 0%, transparent 13%),
-      radial-gradient(circle at 61% 60%, rgba(255, 226, 164, 0.3) 0%, transparent 12%),
-      radial-gradient(circle at 52% 52%, rgba(255, 236, 188, 0.2) 0%, transparent 11%);
-    filter: blur(20px);
+      radial-gradient(circle at 58% 42%, rgba(255, 232, 176, 0.22) 0%, transparent 11%),
+      radial-gradient(circle at 61% 60%, rgba(255, 226, 164, 0.2) 0%, transparent 10%),
+      radial-gradient(circle at 52% 52%, rgba(255, 236, 188, 0.14) 0%, transparent 9%);
   }
 
   .credits-rotunda-stage .credits-hero-intro {
@@ -327,8 +264,11 @@
     z-index: 0;
   }
 
-  /* Keep particles, vault arch lines and AI atmosphere visible over the rotunda */
+  /* Keep AI atmosphere tint inside the rotunda stage only so the cream notes area stays clean */
   .credits-root > .sanctuary-atmosphere-layer {
+    position: absolute;
+    bottom: auto;
+    height: calc(100vw * 941 / 1672);
     z-index: 12;
   }
 
@@ -336,14 +276,13 @@
     opacity: 0.14;
   }
 
-  .credits-root > canvas[aria-hidden='true'],
-  .credits-root > div.pointer-events-none.fixed.inset-0.z-0 {
+  .credits-root > div.pointer-events-none.fixed.inset-0.z-0,
+  .credits-root > canvas[aria-hidden='true'] {
     z-index: 13;
   }
 
   .credits-pillars .credits-figure-stage[data-mode='chibi'] .credits-figure-img {
-    height: calc(var(--fig-h) * 0.86) !important;
-    padding-bottom: 10px;
+    height: calc(var(--fig-h) * 0.88) !important;
   }
 
   .credits-hero-copy-block {
@@ -420,14 +359,6 @@
     height: auto !important;
     margin: 0 !important;
   }
-
-  .credits-pillars .sanctuary-pillar-slot {
-    height: auto;
-    display: flex !important;
-    justify-content: center !important;
-  }
-
-
 
   /* Strip arch card chrome so figures stand inside the four rotunda arches */
   .credits-pillars .sanctuary-pillar-slot {
@@ -662,6 +593,7 @@
 
   /* Notes section starts below the rotunda marble floor */
   .credits-act-two-head {
+    scroll-margin-top: 4.5rem;
     order: 2;
     margin: calc(var(--rotunda-h) * 0.222 - var(--plaque-block-h)) 0 0 !important;
     padding: clamp(24px, 2.2vw, 32px) clamp(40px, 7.8vw, 112px) 0;

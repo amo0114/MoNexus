@@ -321,6 +321,11 @@ export default function CreditsPage() {
   const [figureMode, setFigureMode] = useState<FigureMode>('portrait')
   const [igniteCount, setIgniteCount] = useState(0)
   const [ignitionBurst, setIgnitionBurst] = useState<IgnitionBurst | null>(null)
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : false,
+  )
 
   const astrolabeWrapRef = useRef<HTMLDivElement | null>(null)
   const tiltRafRef = useRef<number>(0)
@@ -346,17 +351,32 @@ export default function CreditsPage() {
     }
   }, [])
 
-  // Load classical serif on desktop only; falls back to local Noto Serif CJK SC / Songti SC
+  // Track desktop breakpoint so mobile never mounts the desktop backdrop <img> or preload
   useEffect(() => {
-    if (typeof document === 'undefined' || !window.matchMedia?.('(min-width: 1024px)').matches) return
-    const id = 'font-credits-serif'
-    if (document.getElementById(id)) return
-    const link = document.createElement('link')
-    link.id = id
-    link.rel = 'stylesheet'
-    link.href = 'https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;600;700;900&display=swap'
-    document.head.appendChild(link)
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia('(min-width: 1024px)')
+    const sync = () => setIsDesktop(mql.matches)
+    sync()
+    mql.addEventListener('change', sync)
+    return () => {
+      mql.removeEventListener('change', sync)
+    }
   }, [])
+
+  // Preload the desktop rotunda hero image early; scoped to desktop media and cleaned up on unmount
+  useEffect(() => {
+    if (!isDesktop || typeof document === 'undefined') return
+    const link = document.createElement('link')
+    link.rel = 'preload'
+    link.as = 'image'
+    link.href = '/credits/roman-rotunda.webp'
+    link.media = '(min-width: 1024px)'
+    link.setAttribute('fetchpriority', 'high')
+    document.head.appendChild(link)
+    return () => {
+      link.remove()
+    }
+  }, [isDesktop])
 
   // Gentle scroll-linked celestial depth parallax on the top astrolabe (zero React re-renders)
   useEffect(() => {
@@ -384,6 +404,8 @@ export default function CreditsPage() {
   }, [])
 
   const handlePillarMouseMove = (event: MouseEvent<HTMLButtonElement>) => {
+    // Desktop rotunda stage renders figures without tilt; skip tilt RAF work there
+    if (window.matchMedia?.('(min-width: 1024px)').matches) return
     const el = event.currentTarget
     const clientX = event.clientX
     const clientY = event.clientY
@@ -512,8 +534,12 @@ export default function CreditsPage() {
             </Link>
             <button
               type="button"
-              onClick={() => document.getElementById('credits-notes')?.scrollIntoView({ behavior: 'smooth' })}
-              className="hidden lg:inline-flex min-h-9 items-center px-3 text-xs font-medium tracking-wide text-[var(--sanc-muted)] transition-colors hover:text-[var(--sanc-gold)] cursor-pointer"
+              data-testid="credits-jump-notes"
+              onClick={() => {
+                const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                document.getElementById('credits-notes')?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' })
+              }}
+              className="credits-jump-notes hidden lg:inline-flex min-h-9 items-center px-3 text-xs font-medium tracking-wide text-[var(--sanc-muted)] transition-colors hover:text-[var(--sanc-gold)] cursor-pointer"
             >
               同行手记 ↓
             </button>
@@ -531,8 +557,19 @@ export default function CreditsPage() {
       <main className="relative z-10 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-10 pb-[max(3rem,env(safe-area-inset-bottom))] credits-main">
         {/* Desktop Roman rotunda stage + companion chronicles; mobile keeps original sections */}
         <div className="credits-rotunda-stage">
-          {/* Desktop Roman rotunda backdrop; mobile keeps the original CSS sanctuary */}
-          <div aria-hidden="true" data-testid="credits-rotunda" className="sanctuary-rotunda" />
+          {/* Desktop Roman rotunda backdrop; mobile never fetches the full desktop asset */}
+          <div aria-hidden="true" data-testid="credits-rotunda" className="sanctuary-rotunda">
+            {isDesktop && (
+              <img
+                src="/credits/roman-rotunda.webp"
+                alt=""
+                loading="eager"
+                fetchPriority="high"
+                decoding="async"
+                className="credits-rotunda-img"
+              />
+            )}
+          </div>
 
           {/* Desktop foreground light shaft that falls across the figures (above figures, non-interactive) */}
           <div aria-hidden="true" data-testid="credits-foreground-beam" className="credits-foreground-beam" />
@@ -587,8 +624,8 @@ export default function CreditsPage() {
         {/* =======================================================
             ACT II: THE FOUR PILLARS — Layered-3D Arch Niches & Lectern
             ======================================================= */}
-        <section aria-labelledby="pillars-heading" id="credits-notes" className="credits-act-two space-y-8 sm:space-y-10">
-          <div className="credits-act-two-head sanctuary-enter-copy flex flex-col items-center justify-between gap-4 sm:flex-row">
+        <section aria-labelledby="pillars-heading" className="credits-act-two space-y-8 sm:space-y-10">
+          <div id="credits-notes" className="credits-act-two-head sanctuary-enter-copy flex flex-col items-center justify-between gap-4 sm:flex-row">
             <div className="credits-act-two-titles text-center sm:text-left">
               <h2
                 id="pillars-heading"
@@ -774,7 +811,7 @@ export default function CreditsPage() {
           ))}
         </div>
 
-          <div className="credits-lectern-wrap contents lg:block">
+          <div className="credits-lectern-wrap">
             {/* Chronicle Lectern — Scroll-Revealed Tribute for Selected Pillar */}
             <div
               ref={lecternReveal.ref}
