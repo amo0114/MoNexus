@@ -451,6 +451,43 @@ describe('isDisclosureBannerActuallyVisible', () => {
       contentWrap.style.clipPath = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
+      // R15 P1-01: `mask-repeat: round` MUST still honor `mask-position` offset!
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(to right, black 30%, transparent 30%)')
+      contentWrap.style.setProperty('mask-repeat', 'round')
+      contentWrap.style.setProperty('mask-position', '150px 0px')
+      contentWrap.style.clipPath = 'inset(0px 65% 0px 0px)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.setProperty('mask-position', '0px 0px')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.clipPath = ''
+      contentWrap.style.removeProperty('mask-image')
+      contentWrap.style.removeProperty('mask-repeat')
+      contentWrap.style.removeProperty('mask-position')
+
+      // R15 P1-02: `mask-origin: content-box` MUST resolve size & position relative to the content box (excluding padding).
+      const origContentRect = contentWrap.getBoundingClientRect
+      const origNoticeRect = noticeChild.getBoundingClientRect
+      contentWrap.getBoundingClientRect = () => makeRect(10, 200, 336, 114)
+      noticeChild.getBoundingClientRect = () => makeRect(10, 232, 336, 50)
+      contentWrap.style.padding = '32px 0px'
+      contentWrap.style.setProperty('mask-origin', 'content-box')
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(black, black)')
+      contentWrap.style.setProperty('mask-repeat', 'no-repeat')
+      contentWrap.style.setProperty('mask-position', '0px -51px')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.setProperty('mask-position', '0px 0px')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.padding = ''
+      contentWrap.style.removeProperty('mask-origin')
+      contentWrap.style.removeProperty('mask-image')
+      contentWrap.style.removeProperty('mask-repeat')
+      contentWrap.style.removeProperty('mask-position')
+      contentWrap.getBoundingClientRect = origContentRect
+      noticeChild.getBoundingClientRect = origNoticeRect
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
       noticeChild.style.color = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
       expect(getElement2DVisibilityState(banner)).toBe('visible')

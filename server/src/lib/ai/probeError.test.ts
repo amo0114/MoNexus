@@ -125,6 +125,26 @@ describe('probeError scrubbing & upstream parsing', () => {
       customKey,
     )
     expect(scrubbedArrayHeader).not.toContain('synth-array-gateway-token-888')
+
+    // R15 P0-01: serialized structured headers embedded inside `error.message` (header tuples,
+    // name/value objects, escaped nested JSON, both raw and prose-prefixed) MUST NOT leak credentials.
+    const structuredLeakMessages = [
+      { msg: '{"headers":[["X-Api-Key","synth-tuple-val-111"]]}', secret: 'synth-tuple-val-111' },
+      { msg: '{"headers":[{"name":"X-Api-Key","value":"synth-nv-val-222"}]}', secret: 'synth-nv-val-222' },
+      { msg: '{"diagnostic":"{\\"X-Api-Key\\":\\"synth-nested-val-333\\"}"}', secret: 'synth-nested-val-333' },
+      { msg: 'Request failed: {"headers":[["X-Api-Key","synth-prefixed-tuple-444"]]}', secret: 'synth-prefixed-tuple-444' },
+      { msg: 'Request failed: {"headers":[{"hdr":"X-Api-Key","v":"synth-custom-field-555"}]}', secret: 'synth-custom-field-555' },
+      { msg: 'Request failed: {"diagnostic":"{\\"X-Api-Key\\":\\"synth-prefixed-nested-666\\"}"}', secret: 'synth-prefixed-nested-666' },
+    ]
+    for (const tc of structuredLeakMessages) {
+      const parsed = extractUpstreamErrorFromBody(
+        JSON.stringify({ error: { message: tc.msg } }),
+        customKey,
+      )
+      const classified = classifyProbeError(new LlmError('bad_request', 400, undefined, parsed), { apiKey: customKey })
+      expect(classified.upstreamSummary, tc.msg).toBeNull()
+      expect(JSON.stringify(classified), tc.msg).not.toContain(tc.secret)
+    }
     expect(
       extractUpstreamErrorFromSdkError(
         {
@@ -866,21 +886,38 @@ describe('classifyProbeError', () => {
       }
     }
 
-    // R14 P2-01: FastAPI `loc: ["body", "model"]` normalizes to model param so explicit model-unavailability
-    // classifies as `model_unavailable`, while `["body", "max_tokens"]` and genuine type errors on `body.model`
-    // remain `invalid_parameters`.
+    // R14 & R15 P2-01: FastAPI `loc: ["body", "model"]` normalizes to model param AND generic `value_error`
+    // wrapper does NOT override explicit model-unavailability text, while `["body", "max_tokens"]` and
+    // genuine validation/type errors on `body.model` remain `invalid_parameters`.
     for (const loc of [['body', 'model'], ['model']] as const) {
-      const parsed = extractUpstreamErrorFromBody(
-        JSON.stringify({
-          detail: [{ loc, msg: 'Model is not available', type: 'value_error.model_unavailable' }],
-        }),
-      )
-      expect(classifyProbeError(new LlmError('bad_request', 422, undefined, parsed)), loc.join('.')).toMatchObject({
-        code: 'model_unavailable',
-        category: 'model',
-        httpStatus: 422,
-      })
+      for (const errType of ['value_error.model_unavailable', 'value_error'] as const) {
+        const parsed = extractUpstreamErrorFromBody(
+          JSON.stringify({
+            detail: [{ loc, msg: 'Value error, Model is not available', type: errType }],
+          }),
+        )
+        expect(
+          classifyProbeError(new LlmError('bad_request', 422, undefined, parsed)),
+          `${loc.join('.')}@${errType}`,
+        ).toMatchObject({
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 422,
+          upstreamCode: errType === 'value_error' ? 'value_error' : null,
+        })
+      }
     }
+    const fastApiGenericValueError = extractUpstreamErrorFromBody(
+      JSON.stringify({
+        detail: [{ loc: ['body', 'model'], msg: 'Value error, invalid format', type: 'value_error' }],
+      }),
+    )
+    expect(classifyProbeError(new LlmError('bad_request', 422, undefined, fastApiGenericValueError))).toMatchObject({
+      code: 'invalid_parameters',
+      category: 'parameters',
+      httpStatus: 422,
+      upstreamCode: 'value_error',
+    })
     const fastApiNonModelParam = extractUpstreamErrorFromBody(
       JSON.stringify({
         detail: [{ loc: ['body', 'max_tokens'], msg: 'For this model max_tokens is not supported', type: 'value_error' }],

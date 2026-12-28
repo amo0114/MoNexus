@@ -107,13 +107,20 @@ function createClient(
       truncated: boolean
       signal?: AbortSignal | null
     }) => void
+    onResponseStatus?: (status: number) => void
   },
 ) {
   return new OpenAI({
     apiKey,
     baseURL: normalizeAiBaseUrl(baseUrl),
     fetch: options?.boundedErrorBody
-      ? createBoundedErrorAiFetch(baseUrl, MAX_UPSTREAM_ERROR_BYTES, options.fetcher, options.onErrorBody)
+      ? createBoundedErrorAiFetch(
+          baseUrl,
+          MAX_UPSTREAM_ERROR_BYTES,
+          options.fetcher,
+          options.onErrorBody,
+          options.onResponseStatus,
+        )
       : (options?.fetcher ?? createAiFetch(baseUrl)),
     maxRetries: 0,
     logLevel: 'off',
@@ -140,12 +147,16 @@ export function createOpenAiProvider(
     async generateStructured(req: LlmStructuredRequest): Promise<LlmStructuredResult> {
       let preSdkCaptured = false
       let preSdkUpstreamError: LlmUpstreamErrorSummary | undefined
+      let probeResponseStatus: number | undefined
       const sdk: OpenAiClient = sharedSdk ?? createClient(apiKey, baseUrl, {
         boundedErrorBody: true,
         fetcher: options?.fetcher,
         onErrorBody: ({ bodyText, contentType, truncated }) => {
           preSdkCaptured = true
           preSdkUpstreamError = extractUpstreamErrorFromBody(bodyText, apiKey, { contentType, truncated })
+        },
+        onResponseStatus: (status) => {
+          probeResponseStatus = status
         },
       })
       let response: OpenAI.Responses.Response
@@ -163,18 +174,26 @@ export function createOpenAiProvider(
         )
       }
 
-      const text = readStructuredText(response)
-      // `output_text` joins every message; some gateways repeat the message.
-      const messages = response.output.filter(item => item.type === 'message').length
-      const { output, compat } = parseStructuredText(text, messages > 1 ? 'multiple_messages' : undefined)
-      return {
-        output,
-        usage: {
-          inputTokens: response.usage?.input_tokens ?? null,
-          outputTokens: response.usage?.output_tokens ?? null,
-        },
-        model: response.model,
-        ...(compat ? { outputCompat: compat } : {}),
+      try {
+        const text = readStructuredText(response)
+        // `output_text` joins every message; some gateways repeat the message.
+        const messages = response.output.filter(item => item.type === 'message').length
+        const { output, compat } = parseStructuredText(text, messages > 1 ? 'multiple_messages' : undefined)
+        return {
+          output,
+          usage: {
+            inputTokens: response.usage?.input_tokens ?? null,
+            outputTokens: response.usage?.output_tokens ?? null,
+          },
+          model: response.model,
+          ...(compat ? { outputCompat: compat } : {}),
+        }
+      } catch (err) {
+        // R15 P2-02: preserve actual 2xx HTTP status (e.g. 200) on admin probe structural/refusal errors.
+        if (captureEnabled && probeResponseStatus !== undefined && err instanceof LlmError && err.providerStatus === undefined) {
+          throw new LlmError(err.code, probeResponseStatus, err.detail)
+        }
+        throw err
       }
     },
   }

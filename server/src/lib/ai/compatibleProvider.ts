@@ -30,7 +30,7 @@ async function fetchJson(
   url: string,
   init: RequestInit,
   options?: { captureUpstreamError?: boolean; apiKey?: string },
-): Promise<JsonObject> {
+): Promise<{ status: number; body: JsonObject }> {
   try {
     const response = await fetcher(url, init)
     if (!response.ok) {
@@ -48,9 +48,10 @@ async function fetchJson(
       }
       throw new LlmError(code, response.status, undefined, upstreamError)
     }
+    const probeStatus = options?.captureUpstreamError ? response.status : undefined
     // Bound even an uncooperative gateway's response before parsing it.
     const reader = response.body?.getReader()
-    if (!reader) throw new LlmError('output_unparseable', undefined, 'body_missing')
+    if (!reader) throw new LlmError('output_unparseable', probeStatus, 'body_missing')
     const chunks: Uint8Array[] = []
     let size = 0
     try {
@@ -60,13 +61,13 @@ async function fetchJson(
         size += value.byteLength
         if (size > 2 * 1024 * 1024) {
           await reader.cancel()
-          throw new LlmError('output_unparseable', undefined, 'body_too_large')
+          throw new LlmError('output_unparseable', probeStatus, 'body_too_large')
         }
         chunks.push(value)
       }
     } finally { reader.releaseLock() }
-    try { return object(JSON.parse(Buffer.concat(chunks).toString('utf8'))) }
-    catch { throw new LlmError('output_unparseable', undefined, 'body_not_json') }
+    try { return { status: response.status, body: object(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } }
+    catch { throw new LlmError('output_unparseable', probeStatus, 'body_not_json') }
   } catch (err) {
     if (init.signal?.aborted) throw new LlmError('timeout')
     throw err instanceof LlmError ? err : new LlmError('unavailable')
@@ -88,34 +89,46 @@ export function createCompatibleProvider(
     name: `${protocol}:${settings.outputMode}:${settings.reasoningMode}${anthropic ? '' : ':' + (settings.chatTokenParameter ?? 'max_tokens')}`,
     async generateStructured(req: LlmStructuredRequest) {
       const body = buildCompatibleWireBody(protocol, settings, req)
-      const response = await fetchJson(fetcher, `${base}/${anthropic ? 'messages' : 'chat/completions'}`, {
+      const { status: httpStatus, body: response } = await fetchJson(fetcher, `${base}/${anthropic ? 'messages' : 'chat/completions'}`, {
         method: 'POST', headers: headers(protocol, apiKey), body: JSON.stringify(body), signal: req.signal,
       }, fetchOpts)
+      // R15 P2-02: preserve actual 2xx HTTP status (e.g. 200) on admin probe structural/refusal errors
+      // while leaving business AI (`captureUpstreamError` omitted/false) unchanged.
+      const probeStatus = options?.captureUpstreamError ? httpStatus : undefined
       let text: string
       if (anthropic) {
-        if (response.stop_reason === 'refusal') throw new LlmError('refused')
-        if (response.stop_reason === 'max_tokens') throw new LlmError('output_unparseable', undefined, 'finish_length')
-        if (response.stop_reason !== 'end_turn') throw new LlmError('output_unparseable', undefined, 'finish_other')
-        if (!Array.isArray(response.content)) throw new LlmError('output_unparseable', undefined, 'content_blocks')
+        if (response.stop_reason === 'refusal') throw new LlmError('refused', probeStatus)
+        if (response.stop_reason === 'max_tokens') throw new LlmError('output_unparseable', probeStatus, 'finish_length')
+        if (response.stop_reason !== 'end_turn') throw new LlmError('output_unparseable', probeStatus, 'finish_other')
+        if (!Array.isArray(response.content)) throw new LlmError('output_unparseable', probeStatus, 'content_blocks')
         const blocks = response.content.map(object)
-        if (blocks.some(block => !['text', 'thinking', 'redacted_thinking'].includes(String(block.type)))) throw new LlmError('output_unparseable', undefined, 'content_blocks')
+        if (blocks.some(block => !['text', 'thinking', 'redacted_thinking'].includes(String(block.type)))) throw new LlmError('output_unparseable', probeStatus, 'content_blocks')
         const parts = blocks.filter(block => block.type === 'text')
-        if (!parts.length || parts.some(part => typeof part.text !== 'string')) throw new LlmError('output_unparseable', undefined, 'empty_text')
+        if (!parts.length || parts.some(part => typeof part.text !== 'string')) throw new LlmError('output_unparseable', probeStatus, 'empty_text')
         text = parts.map(part => part.text).join('')
       } else {
-        if (!Array.isArray(response.choices) || response.choices.length !== 1) throw new LlmError('output_unparseable', undefined, 'choices_count')
+        if (!Array.isArray(response.choices) || response.choices.length !== 1) throw new LlmError('output_unparseable', probeStatus, 'choices_count')
         const choice = object(response.choices[0])
         const message = object(choice.message)
-        if (message.refusal || choice.finish_reason === 'content_filter') throw new LlmError('refused')
-        if (message.tool_calls || message.function_call) throw new LlmError('output_unparseable', undefined, 'tool_call')
-        if (choice.finish_reason === 'length') throw new LlmError('output_unparseable', undefined, 'finish_length')
-        if (choice.finish_reason !== 'stop') throw new LlmError('output_unparseable', undefined, 'finish_other')
-        if (typeof message.content !== 'string') throw new LlmError('output_unparseable', undefined, 'content_not_text')
+        if (message.refusal || choice.finish_reason === 'content_filter') throw new LlmError('refused', probeStatus)
+        if (message.tool_calls || message.function_call) throw new LlmError('output_unparseable', probeStatus, 'tool_call')
+        if (choice.finish_reason === 'length') throw new LlmError('output_unparseable', probeStatus, 'finish_length')
+        if (choice.finish_reason !== 'stop') throw new LlmError('output_unparseable', probeStatus, 'finish_other')
+        if (typeof message.content !== 'string') throw new LlmError('output_unparseable', probeStatus, 'content_not_text')
         text = message.content
       }
-      const { output, compat } = parseStructuredText(text)
+      let parsed: ReturnType<typeof parseStructuredText>
+      try {
+        parsed = parseStructuredText(text)
+      } catch (err) {
+        if (probeStatus !== undefined && err instanceof LlmError && err.providerStatus === undefined) {
+          throw new LlmError(err.code, probeStatus, err.detail)
+        }
+        throw err
+      }
+      const { output, compat } = parsed
       const usage = object(response.usage)
-      if (typeof response.model !== 'string' || !response.model || response.model.length > 200) throw new LlmError('output_unparseable', undefined, 'model_missing')
+      if (typeof response.model !== 'string' || !response.model || response.model.length > 200) throw new LlmError('output_unparseable', probeStatus, 'model_missing')
       return { output, model: response.model, ...(compat ? { outputCompat: compat } : {}), usage: {
         inputTokens: tokens(anthropic ? usage.input_tokens : usage.prompt_tokens),
         outputTokens: tokens(anthropic ? usage.output_tokens : usage.completion_tokens),
@@ -128,7 +141,7 @@ export function createCompatibleProvider(
 export async function probeAnthropicConnection(apiKey: string, model: string, baseUrl: string, fetcher = createAiFetch(baseUrl)): Promise<void> {
   let response: JsonObject
   try {
-    response = await fetchJson(
+    const res = await fetchJson(
       fetcher,
       `${normalizeAiBaseUrl(baseUrl)}/models/${encodeURIComponent(model)}`,
       {
@@ -137,6 +150,7 @@ export async function probeAnthropicConnection(apiKey: string, model: string, ba
       },
       { captureUpstreamError: true, apiKey },
     )
+    response = res.body
   } catch (err) {
     if (err instanceof LlmError) {
       // Classify internally from bounded error body, then strip upstream free-text before throwing.

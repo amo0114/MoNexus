@@ -185,11 +185,9 @@ const EXPLICIT_PARAMETER_CODES: ReadonlySet<string> = new Set([
   'missing_required_parameter',
   'missing',
   'extra_forbidden',
-  'value_error',
   'type_error',
   'string_type',
   'json_invalid',
-  'validation_error',
   'unprocessable_entity',
   'context_length_exceeded',
 ])
@@ -239,7 +237,7 @@ const MODEL_UNAVAILABLE_SIGNAL_RE =
   /(?:model[_\s-]?not[_\s-]?(?:found|available|supported|enabled|accessible)|invalid[_\s-]?model\b(?!\s+(?:param|parameter|argument|option|config|setting))|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|(?<!\b(?:for|on|with|in)\s+(?:this|that)\s+)model(?:\s+['"`]?(?!(?:max_tokens|max_completion_tokens|max_output_tokens|temperature|top_p|top_k|response_format|json_schema|reasoning_effort|reasoning|thinking|tools|tool_choice|parallel_tool_calls|stream|stream_options|seed|stop|n|logprobs|top_logprobs|presence_penalty|frequency_penalty|logit_bias|output_config|structured_output|audio|modalities|prediction|store|metadata|user|param(?:eter)?s?|arguments?|options?|fields?|features?|settings?)(?![A-Za-z0-9._:/@+-]))(?:[A-Za-z0-9]|\[REDACTED\])(?:[A-Za-z0-9._:/@+-]|\[REDACTED\]){0,199}['"`]?)?\s+(?:does\s+not\s+exist|(?:(?:is|was)\s+)?(?:not\s+(?:found|available|supported|enabled|accessible)|unavailable|disabled|deprecated))\b|channel\s+not\s+found|no\s+available\s+channel|无可用渠道|模型不存在|未找到模型|模型不可用|不支持该模型)/i
 
 const PARAMETER_SIGNAL_RE =
-  /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|\btemperature\b|\btop_p\b|structured[_\s-]?output|is\s+not\s+supported|does\s+not\s+support|参数错误|不支持该参数|不支持.*结构化)/i
+  /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|\bvalue_error\b|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|\btemperature\b|\btop_p\b|structured[_\s-]?output|is\s+not\s+supported|does\s+not\s+support|参数错误|不支持该参数|不支持.*结构化)/i
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -534,6 +532,39 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
   return out
 }
 
+const SENSITIVE_HEADER_OR_KEY_NAME =
+  '(?:authorization|proxy-authorization|x[-_]?(?:api|auth|access|secret|token)[-_]?(?:key|token|secret)?|api[\\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie|credentials?)'
+
+const STRUCTURED_SENSITIVE_KEYWORD_RE = new RegExp(
+  `\\b(?:${SENSITIVE_HEADER_OR_KEY_NAME}|headers|request[-_]?headers|raw[-_]?headers|secret)\\b`,
+  'i',
+)
+
+const STRUCTURED_PAYLOAD_SYNTAX_RE = /(?:\{|\}|\[[\s"'\[{]|\\["']|\(\s*["'][^"']+["']\s*,)/
+
+/**
+ * Fail-closed check (R15 P0-01): after all redaction passes, if free text STILL looks like a
+ * structured serialization (JSON/tuple/name-value object/escaped JSON) referencing headers or
+ * credential keywords and retains any non-redacted value inside structured delimiters, discard it.
+ */
+function hasResidualStructuredSensitivePayload(scrubbed: string): boolean {
+  if (!STRUCTURED_PAYLOAD_SYNTAX_RE.test(scrubbed)) return false
+  const unescaped = scrubbed.replace(/\\(["'])/g, '$1')
+  if (!STRUCTURED_SENSITIVE_KEYWORD_RE.test(unescaped)) return false
+  // Strip already-safely-redacted `"<sensitive-key>": [REDACTED]` pairs so plain redacted debug
+  // echoes like `{"x-api-key": [REDACTED], "secret": [REDACTED]}` remain valid, while ANY
+  // structured header container (`"headers": ...`, tuples, name/value objects, escaped nested JSON,
+  // or unredacted fields alongside credential keywords) fails closed.
+  const withoutRedactedPairs = unescaped.replace(
+    new RegExp(`["'](?:${SENSITIVE_HEADER_OR_KEY_NAME}|secret|token|auth)["']\\s*[:=]\\s*\\[REDACTED\\]`, 'gi'),
+    '',
+  )
+  // If any escaped quote or quoted literal / non-trivial value still remains inside `{...}` / `[...]` / `(...)`:
+  if (/\\["']/.test(scrubbed)) return true
+  if (/["'][^"']+["']/.test(withoutRedactedPairs)) return true
+  return false
+}
+
 /**
  * Scrub secrets, credentials, control characters, and excessive length from an upstream
  * probe error string. Safe to call repeatedly (idempotent).
@@ -563,15 +594,31 @@ export function scrubProbeErrorText(
     '$1[REDACTED]',
   )
   // Redact explicit header / key-value credential assignments (both unquoted and JSON/quoted keys,
-  // scalar values AND structured JSON array values like `"X-Api-Key": ["..."]`, R14 P0-01).
+  // escaped JSON keys `\"X-Api-Key\":\"...\"`, scalar values AND JSON array values, R14/R15 P0-01).
   out = out.replace(
-    /(["']?)\b(authorization|proxy-authorization|x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie)\b\1\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;'"`}\]]+)/gi,
-    '$1$2$1$3 [REDACTED]',
+    /(?:\\*["'])?\b(authorization|proxy-authorization|x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie)\b(?:\\*["'])?\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:\[[^\]]*\]|\\*"(?:\\.|[^"\\])*\\*"|\\*'(?:\\.|[^'\\])*\\*'|[^\s,;'"`}\]]+)/gi,
+    (match, keyName: string, sep: string) => {
+      const quoted = match.startsWith('"') ? '"' : match.startsWith("'") ? "'" : ''
+      return `${quoted}${keyName}${quoted}${sep} [REDACTED]`
+    },
   )
   // Redact quoted JSON/debug generic credential fields (`"secret": "..."` / `"token": [...]` / `"credentials": "..."`).
   out = out.replace(
     /(["'])(secret|token|credentials?|auth)\1\s*:\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
     '$1$2$1: [REDACTED]',
+  )
+  // Redact header tuple pairs (`["X-Api-Key", "..."]`, `('X-Api-Key', '...')`) and name/value objects (R15 P0-01).
+  out = out.replace(
+    new RegExp(`([\\[(]\\s*["']${SENSITIVE_HEADER_OR_KEY_NAME}["']\\s*,\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')`, 'gi'),
+    '$1"[REDACTED]"',
+  )
+  out = out.replace(
+    new RegExp(`(["'](?:name|key|header)["']\\s*:\\s*["']${SENSITIVE_HEADER_OR_KEY_NAME}["']\\s*,\\s*["'](?:value|val)["']\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\[[^\\]]*\\])`, 'gi'),
+    '$1"[REDACTED]"',
+  )
+  out = out.replace(
+    new RegExp(`(["'](?:value|val)["']\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\[[^\\]]*\\])(\\s*,\\s*["'](?:name|key|header)["']\\s*:\\s*["']${SENSITIVE_HEADER_OR_KEY_NAME}["'])`, 'gi'),
+    '$1"[REDACTED]"$2',
   )
   // Redact Bearer tokens (`Bearer ...`).
   out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/*…=-]{6,}/gi, '$1 [REDACTED]')
@@ -589,9 +636,10 @@ export function scrubProbeErrorText(
 
   out = out.replace(/\s+/g, ' ').trim()
   if (!out) return null
-  // R5 P0-01 fail-closed safety net: if ANY residual known-key fragment or suspicious prefix/suffix
-  // still survives after all redaction passes, conservatively discard the free-text summary.
+  // R5/R15 P0-01 fail-closed safety nets: if ANY residual known-key fragment OR unredacted structured
+  // credential/header payload still survives after all redaction passes, discard the free-text summary.
   if (hasResidualKnownKeyLeak(out, apiKey)) return null
+  if (hasResidualStructuredSensitivePayload(out)) return null
   if (out.length > maxChars) {
     return `${out.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
   }
@@ -618,7 +666,36 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function scrubSummaryAndSignal(
   raw: string,
   apiKey?: string | null,
+  allowNestedJsonExtract = true,
 ): { display: string; signal: string } | null {
+  const trimmed = raw.trim()
+  // R15 P0-01: if an upstream stuffs a raw JSON object/array dump inside an allowlisted message field
+  // (e.g. `error.message = '{"headers":[["X-Api-Key","..."]]}'` or `'{"diagnostic":"..."}'`), NEVER
+  // treat the raw JSON dump as free text — only extract allowlisted inner prose message (depth 1).
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    if (!allowNestedJsonExtract) return null
+    try {
+      const inner = JSON.parse(trimmed)
+      const innerRec = asRecord(inner)
+      if (!innerRec) return null
+      const innerErr = asRecord(innerRec.error)
+      const innerCandidates = [
+        innerErr && typeof innerErr.message === 'string' ? innerErr.message : null,
+        innerErr && typeof innerErr.msg === 'string' ? innerErr.msg : null,
+        typeof innerRec.message === 'string' ? innerRec.message : null,
+        typeof innerRec.msg === 'string' ? innerRec.msg : null,
+        typeof innerRec.detail === 'string' ? innerRec.detail : null,
+      ]
+      for (const candidate of innerCandidates) {
+        if (!candidate) continue
+        const pair = scrubSummaryAndSignal(candidate, apiKey, false)
+        if (pair) return pair
+      }
+    } catch {
+      // Malformed / truncated JSON dump in message field -> fail closed.
+    }
+    return null
+  }
   const signal = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SIGNAL_CHARS)
   if (!signal) return null
   const display = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SUMMARY_CHARS)

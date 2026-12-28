@@ -289,5 +289,39 @@ describe('bounded structured-output compatibility (SPEC-AI-001 §6.4)', () => {
       expect(connErr.upstreamError).toBeUndefined()
     }
   })
+
+  it('preserves HTTP 200 status on structural output_unparseable errors ONLY for opt-in probes (R15 P2-02)', async () => {
+    const { classifyProbeError } = await import('./probeError.js')
+    const probeErr = await createCompatibleProvider(
+      'openai_chat',
+      key,
+      base,
+      settings,
+      mockFetch({ choices: [] }, 200),
+      { captureUpstreamError: true },
+    ).generateStructured(req).catch(e => e)
+    expect(probeErr).toBeInstanceOf(LlmError)
+    expect(probeErr.code).toBe('output_unparseable')
+    expect(probeErr.providerStatus).toBe(200)
+    expect(classifyProbeError(probeErr, { apiKey: key })).toEqual({
+      code: 'output_unparseable',
+      category: 'output',
+      httpStatus: 200,
+      upstreamCode: null,
+      upstreamSummary: null,
+    })
+
+    // Default business call (captureUpstreamError omitted) keeps providerStatus undefined
+    const bizErr = await createCompatibleProvider(
+      'openai_chat',
+      key,
+      base,
+      settings,
+      mockFetch({ choices: [] }, 200),
+    ).generateStructured(req).catch(e => e)
+    expect(bizErr).toBeInstanceOf(LlmError)
+    expect(bizErr.code).toBe('output_unparseable')
+    expect(bizErr.providerStatus).toBeUndefined()
+  })
 })
 

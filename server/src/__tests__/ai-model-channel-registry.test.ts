@@ -2667,6 +2667,54 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: null,
         },
       },
+      {
+        name: '400 error.message containing serialized header tuple MUST NOT leak credential (R15 P0-01)',
+        status: 400,
+        body: { error: { message: '{"headers":[["X-Api-Key","synth-r15-tuple-111"]]}' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 error.message containing header name/value object MUST NOT leak credential (R15 P0-01)',
+        status: 400,
+        body: { error: { message: '{"headers":[{"name":"X-Api-Key","value":"synth-r15-nv-222"}]}' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 error.message containing escaped nested JSON header MUST NOT leak credential (R15 P0-01)',
+        status: 400,
+        body: { error: { message: '{"diagnostic":"{\\"X-Api-Key\\":\\"synth-r15-nested-333\\"}"}' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '200 invalid output structure (`{"choices":[]}`) preserves httpStatus 200 on probe error and AdminLog (R15 P2-02)',
+        status: 200,
+        body: { choices: [] },
+        expected: {
+          code: 'output_unparseable',
+          category: 'output',
+          httpStatus: 200,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2708,6 +2756,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(serialized).not.toContain('MODEL_REGISTRY_SECRET')
       expect(serialized).not.toContain('synth-gateway-secret-999')
       expect(serialized).not.toContain('synth-trunc-gateway-token-999')
+      expect(serialized).not.toContain('synth-r15-tuple-111')
+      expect(serialized).not.toContain('synth-r15-nv-222')
+      expect(serialized).not.toContain('synth-r15-nested-333')
       expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2726,6 +2777,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('MODEL_REGISTRY_SECRET')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-gateway-secret-999')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-trunc-gateway-token-999')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-tuple-111')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-nv-222')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-nested-333')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2761,6 +2815,10 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['model_unavailable', 'model', 400, 'invalid_request_error'],
       ['model_unavailable', 'model', 422, 'invalid_request_error'],
       ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['output_unparseable', 'output', 200, null],
     ])
 
     // R14 P2-01: verify FastAPI `loc: ["body", "model"]` vs `["model"]` vs `["body", "max_tokens"]`
@@ -2789,6 +2847,14 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         expectedCategory: 'model',
         expectedUpstreamCode: null,
         expectedSummary: 'model: Model is not available',
+      },
+      {
+        name: 'FastAPI loc=["body","model"] with generic type="value_error" and model unavailable msg classifies as model_unavailable (R15 P2-01)',
+        body: { detail: [{ loc: ['body', 'model'], msg: 'Value error, Model is not available', type: 'value_error' }] },
+        expectedCode: 'model_unavailable',
+        expectedCategory: 'model',
+        expectedUpstreamCode: 'value_error',
+        expectedSummary: 'body.model: Value error, Model is not available',
       },
       {
         name: 'FastAPI loc=["body","max_tokens"] stays invalid_parameters',
@@ -2840,6 +2906,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     ).toEqual([
       ['model_unavailable', 'model', 422, null],
       ['model_unavailable', 'model', 422, null],
+      ['model_unavailable', 'model', 422, 'value_error'],
       ['invalid_parameters', 'parameters', 422, 'value_error'],
     ])
   })

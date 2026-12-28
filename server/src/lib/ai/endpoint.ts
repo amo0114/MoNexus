@@ -74,10 +74,12 @@ export function createBoundedErrorAiFetch(
     truncated: boolean
     signal?: AbortSignal | null
   }) => void,
+  onResponseStatus?: (status: number) => void,
 ): typeof globalThis.fetch {
   const guardedFetch = baseFetcher ?? createAiFetch(baseUrl)
   return async (input, init) => {
     const response = await guardedFetch(input, init)
+    if (onResponseStatus) onResponseStatus(response.status)
     if (response.ok) return response
 
     const { text: boundedText, truncated } = await readBoundedErrorBody(

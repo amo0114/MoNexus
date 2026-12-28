@@ -484,11 +484,16 @@ function resolveMaskPositionPair(
 
 const MAX_MASK_VISIBLE_RECTS = 32
 
-function normalizeDisjointIntervals(raw: Array<[number, number]>, boxLen: number): Array<[number, number]> | null {
+function normalizeDisjointIntervals(
+  raw: Array<[number, number]>,
+  clipMin: number,
+  clipMax: number,
+): Array<[number, number]> | null {
+  if (!(clipMax > clipMin + 0.5)) return null
   const clipped: Array<[number, number]> = []
   for (const [start, end] of raw) {
-    const l = Math.max(0, start)
-    const r = Math.min(boxLen, end)
+    const l = Math.max(clipMin, start)
+    const r = Math.min(clipMax, end)
     if (r > l + 0.5) clipped.push([l, r])
   }
   if (clipped.length === 0) return null
@@ -509,83 +514,119 @@ function normalizeDisjointIntervals(raw: Array<[number, number]>, boxLen: number
 }
 
 function coversFullTile(localIntervals: Array<[number, number]>, tileLen: number): boolean {
-  const normalized = normalizeDisjointIntervals(localIntervals, tileLen)
+  const normalized = normalizeDisjointIntervals(localIntervals, 0, tileLen)
   return Boolean(normalized && normalized.length === 1 && normalized[0][0] <= 0.5 && normalized[0][1] >= tileLen - 0.5)
 }
 
 /**
- * Projects a mask tile's exact visible local intervals along one axis into `[0, boxLen]`
+ * Projects a mask tile's exact visible local intervals along one axis (in `mask-origin` local
+ * coordinates) and clips them to `[clipMin, clipMax]` (derived from `mask-clip`, R15 P1-02)
  * under CSS `mask-repeat` (`no-repeat`, `repeat`, `space`, `round`) WITHOUT merging disjoint
- * visible strips across transparent gaps (R14 P1-01 & P1-02).
+ * visible strips across transparent gaps (R14 P1-01/P1-02, R15 P1-01).
  *
- * Per CSS Masking / Backgrounds Level 3, `mask-repeat: space` degenerates to a single tile placed
- * at `mask-position` whenever fewer than 2 tiles fit in `boxLen` (`tileLen * 2 > boxLen`).
- * Returns `null` (fail-closed) when no visible interval intersects `[0, boxLen]` or when exact
- * disjoint interval tracking would exceed `MAX_MASK_VISIBLE_RECTS`.
+ * - `space`: degenerates to a single tile at `pos` when `tileLen * 2 > originLen`; otherwise spaces tiles across `[0, originLen]`.
+ * - `round`: scales tile to `scaledTile = originLen / Math.max(1, Math.round(originLen / tileLen))` AND still honors `pos` offset (R15 P1-01)!
  */
 function projectAxisTileIntervals(
   localIntervals: Array<[number, number]>,
   tileLen: number,
-  boxLen: number,
+  originLen: number,
+  clipMin: number,
+  clipMax: number,
   pos: number,
   rep: string,
 ): Array<[number, number]> | null {
-  if (!(tileLen > 0.5) || !(boxLen > 0.5) || localIntervals.length === 0) return null
+  if (!(tileLen > 0.5) || !(originLen > 0.5) || !(clipMax > clipMin + 0.5) || localIntervals.length === 0) {
+    return null
+  }
   const out: Array<[number, number]> = []
 
   // CSS spec: `space` with fewer than 2 fitting tiles places a single tile at `mask-position` (same as `no-repeat`).
-  const effectiveRep = rep === 'space' && tileLen * 2 > boxLen + 0.01 ? 'no-repeat' : rep
+  const effectiveRep = rep === 'space' && tileLen * 2 > originLen + 0.01 ? 'no-repeat' : rep
 
   if (effectiveRep === 'no-repeat') {
     for (const [a, b] of localIntervals) out.push([pos + a, pos + b])
-    return normalizeDisjointIntervals(out, boxLen)
+    return normalizeDisjointIntervals(out, clipMin, clipMax)
   }
 
   if (effectiveRep === 'space') {
-    const count = Math.floor(boxLen / tileLen)
+    const count = Math.floor(originLen / tileLen)
     if (count < 2) {
       for (const [a, b] of localIntervals) out.push([pos + a, pos + b])
-      return normalizeDisjointIntervals(out, boxLen)
+      return normalizeDisjointIntervals(out, clipMin, clipMax)
     }
-    const gap = (boxLen - count * tileLen) / (count - 1)
+    const gap = (originLen - count * tileLen) / (count - 1)
     if (count > MAX_MASK_VISIBLE_RECTS) {
-      return coversFullTile(localIntervals, tileLen) && gap <= 0.5 ? [[0, boxLen]] : null
+      return coversFullTile(localIntervals, tileLen) && gap <= 0.5
+        ? normalizeDisjointIntervals([[0, originLen]], clipMin, clipMax)
+        : null
     }
     for (let k = 0; k < count; k += 1) {
       const offset = k * (tileLen + gap)
       for (const [a, b] of localIntervals) out.push([offset + a, offset + b])
     }
-    return normalizeDisjointIntervals(out, boxLen)
+    return normalizeDisjointIntervals(out, clipMin, clipMax)
   }
 
   if (effectiveRep === 'round') {
-    const count = Math.max(1, Math.round(boxLen / tileLen))
-    const scaledTile = boxLen / count
+    const count = Math.max(1, Math.round(originLen / tileLen))
+    const scaledTile = originLen / count
     const scale = scaledTile / tileLen
-    if (count > MAX_MASK_VISIBLE_RECTS) {
-      return coversFullTile(localIntervals, tileLen) ? [[0, boxLen]] : null
+    // R15 P1-01: `round` scales the tile to divide `originLen` evenly AND still tiles periodically from `pos`!
+    const kStart = Math.floor((clipMin - pos) / scaledTile) - 1
+    const kEnd = Math.ceil((clipMax - pos) / scaledTile) + 1
+    if (kEnd - kStart > MAX_MASK_VISIBLE_RECTS) {
+      return coversFullTile(localIntervals, tileLen) ? [[clipMin, clipMax]] : null
     }
-    for (let k = 0; k < count; k += 1) {
-      const offset = k * scaledTile
+    for (let k = kStart; k <= kEnd; k += 1) {
+      const offset = pos + k * scaledTile
       for (const [a, b] of localIntervals) out.push([offset + a * scale, offset + b * scale])
     }
-    return normalizeDisjointIntervals(out, boxLen)
+    return normalizeDisjointIntervals(out, clipMin, clipMax)
   }
 
   if (effectiveRep === 'repeat') {
-    const kStart = Math.floor(-pos / tileLen) - 1
-    const kEnd = Math.ceil((boxLen - pos) / tileLen) + 1
+    const kStart = Math.floor((clipMin - pos) / tileLen) - 1
+    const kEnd = Math.ceil((clipMax - pos) / tileLen) + 1
     if (kEnd - kStart > MAX_MASK_VISIBLE_RECTS) {
-      return coversFullTile(localIntervals, tileLen) ? [[0, boxLen]] : null
+      return coversFullTile(localIntervals, tileLen) ? [[clipMin, clipMax]] : null
     }
     for (let k = kStart; k <= kEnd; k += 1) {
       const offset = pos + k * tileLen
       for (const [a, b] of localIntervals) out.push([offset + a, offset + b])
     }
-    return normalizeDisjointIntervals(out, boxLen)
+    return normalizeDisjointIntervals(out, clipMin, clipMax)
   }
 
   return null
+}
+
+function computeElementCssBox(
+  borderBox: VisibleRect2D,
+  style: CSSStyleDeclaration,
+  boxKind: 'border-box' | 'padding-box' | 'content-box',
+): VisibleRect2D | null {
+  if (boxKind === 'border-box') return borderBox
+  const bL = pxOrZero(style.borderLeftWidth)
+  const bR = pxOrZero(style.borderRightWidth)
+  const bT = pxOrZero(style.borderTopWidth)
+  const bB = pxOrZero(style.borderBottomWidth)
+  if (boxKind === 'padding-box') {
+    const l = borderBox.left + bL
+    const r = borderBox.right - bR
+    const t = borderBox.top + bT
+    const b = borderBox.bottom - bB
+    return r > l + 0.5 && b > t + 0.5 ? { left: l, top: t, right: r, bottom: b } : null
+  }
+  const pL = pxOrZero(style.paddingLeft)
+  const pR = pxOrZero(style.paddingRight)
+  const pT = pxOrZero(style.paddingTop)
+  const pB = pxOrZero(style.paddingBottom)
+  const l = borderBox.left + bL + pL
+  const r = borderBox.right - bR - pR
+  const t = borderBox.top + bT + pT
+  const b = borderBox.bottom - bB - pB
+  return r > l + 0.5 && b > t + 0.5 ? { left: l, top: t, right: r, bottom: b } : null
 }
 
 type DisclosureMaskResult = VisibleRect2D[] | 'unmasked' | 'invisible'
@@ -614,17 +655,28 @@ function getDisclosureMaskVisibleRects(
 
   if (hasNonTranslationTransformInChain(node)) return 'invisible'
 
+  const rawMaskOrigin = (
+    style.maskOrigin
+    || (style as unknown as { webkitMaskOrigin?: string }).webkitMaskOrigin
+    || style.getPropertyValue?.('mask-origin')
+    || style.getPropertyValue?.('-webkit-mask-origin')
+    || ''
+  ).trim().toLowerCase()
+  const maskOrigins = rawMaskOrigin ? splitTopLevelCsv(rawMaskOrigin) : []
+  if (maskOrigins.some((o) => !/^(?:border-box|padding-box|content-box)$/.test(o))) {
+    return 'invisible'
+  }
+
   const rawMaskClip = (
     style.maskClip
     || (style as unknown as { webkitMaskClip?: string }).webkitMaskClip
     || style.getPropertyValue?.('mask-clip')
+    || style.getPropertyValue?.('-webkit-mask-clip')
     || ''
   ).trim().toLowerCase()
-  if (rawMaskClip) {
-    const clips = splitTopLevelCsv(rawMaskClip)
-    if (clips.some((c) => !/^(?:border-box|padding-box|content-box|no-clip)$/.test(c))) {
-      return 'invisible'
-    }
+  const maskClips = rawMaskClip ? splitTopLevelCsv(rawMaskClip) : []
+  if (maskClips.some((c) => !/^(?:border-box|padding-box|content-box|no-clip)$/.test(c))) {
+    return 'invisible'
   }
 
   const layers = splitTopLevelCsv(rawMask)
@@ -688,10 +740,9 @@ function getDisclosureMaskVisibleRects(
 
   const rect = node.getBoundingClientRect()
   const hasBox = rect.width > 0 && rect.height > 0
-  const boxW = hasBox ? rect.width : 100
-  const boxH = hasBox ? rect.height : 100
-  const originLeft = hasBox ? rect.left : 0
-  const originTop = hasBox ? rect.top : 0
+  const borderBox: VisibleRect2D = hasBox
+    ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+    : { left: 0, top: 0, right: 100, bottom: 100 }
 
   const visibleRects: VisibleRect2D[] = []
 
@@ -706,7 +757,25 @@ function getDisclosureMaskVisibleRects(
     if (mode !== 'alpha' && mode !== 'match-source' && mode !== 'luminance') continue
     const luminanceMode = mode === 'luminance'
 
-    // Parse mask-size for this layer.
+    // R15 P1-02: compute exact `mask-origin` positioning box and `mask-clip` clipping box.
+    const originKind = (maskOrigins[idx] ?? maskOrigins[0] ?? 'border-box') as 'border-box' | 'padding-box' | 'content-box'
+    const clipKind = (maskClips[idx] ?? maskClips[0] ?? 'border-box') as 'border-box' | 'padding-box' | 'content-box' | 'no-clip'
+    const originBox = hasBox ? computeElementCssBox(borderBox, style, originKind) : borderBox
+    if (!originBox) continue
+    const clipBox =
+      clipKind === 'no-clip'
+        ? borderBox
+        : (hasBox ? computeElementCssBox(borderBox, style, clipKind) : borderBox)
+    if (!clipBox) continue
+
+    const originW = originBox.right - originBox.left
+    const originH = originBox.bottom - originBox.top
+    const clipMinX = clipBox.left - originBox.left
+    const clipMaxX = clipBox.right - originBox.left
+    const clipMinY = clipBox.top - originBox.top
+    const clipMaxY = clipBox.bottom - originBox.top
+
+    // Parse mask-size against `originBox` (R15 P1-02).
     const sizeRaw = (maskSizes[idx] ?? maskSizes[0] ?? 'auto').trim().toLowerCase()
     const sizeTokens = splitTopLevelWhitespace(sizeRaw)
     if (sizeTokens.length === 0 || sizeTokens.length > 2) continue
@@ -715,24 +784,19 @@ function getDisclosureMaskVisibleRects(
     if (sizeTokens.length === 1) {
       const t0 = sizeTokens[0]
       if (t0 === 'auto' || t0 === 'cover' || t0 === 'contain') {
-        tileW = boxW
-        tileH = boxH
+        tileW = originW
+        tileH = originH
       } else {
-        tileW = resolveClipLengthPx(t0, boxW, style)
-        tileH = boxH
+        tileW = resolveClipLengthPx(t0, originW, style)
+        tileH = originH
       }
     } else {
-      tileW = sizeTokens[0] === 'auto' ? boxW : resolveClipLengthPx(sizeTokens[0], boxW, style)
-      tileH = sizeTokens[1] === 'auto' ? boxH : resolveClipLengthPx(sizeTokens[1], boxH, style)
+      tileW = sizeTokens[0] === 'auto' ? originW : resolveClipLengthPx(sizeTokens[0], originW, style)
+      tileH = sizeTokens[1] === 'auto' ? originH : resolveClipLengthPx(sizeTokens[1], originH, style)
     }
     if (Number.isNaN(tileW) || Number.isNaN(tileH) || tileW <= 0.5 || tileH <= 0.5) continue
 
-    // Parse mask-position for this layer.
-    const posRaw = maskPositions[idx] ?? maskPositions[0] ?? '0% 0%'
-    const posPair = resolveMaskPositionPair(posRaw, boxW, boxH, tileW, tileH, style)
-    if (!posPair) continue
-
-    // Parse mask-repeat for this layer.
+    // Parse mask-repeat BEFORE mask-position so `round` resolves percentage positions against scaled tile size (R15 P1-01).
     const repRaw = (maskRepeats[idx] ?? maskRepeats[0] ?? 'repeat').trim().toLowerCase()
     const repTokens = splitTopLevelWhitespace(repRaw)
     let repX: string
@@ -756,6 +820,14 @@ function getDisclosureMaskVisibleRects(
     }
     const validRepeat = (r: string) => r === 'repeat' || r === 'no-repeat' || r === 'space' || r === 'round'
     if (!validRepeat(repX) || !validRepeat(repY)) continue
+
+    const effTileW = repX === 'round' ? originW / Math.max(1, Math.round(originW / tileW)) : tileW
+    const effTileH = repY === 'round' ? originH / Math.max(1, Math.round(originH / tileH)) : tileH
+
+    // Parse mask-position relative to `originBox` (R15 P1-01 & P1-02).
+    const posRaw = maskPositions[idx] ?? maskPositions[0] ?? '0% 0%'
+    const posPair = resolveMaskPositionPair(posRaw, originW, originH, effTileW, effTileH, style)
+    if (!posPair) continue
 
     // Parse linear-gradient direction and exact color stops (CSS Images 3 §3.4.3).
     const args = splitTopLevelCsv(gradInner)
@@ -867,24 +939,24 @@ function getDisclosureMaskVisibleRects(
     if (dirParsed.direction.kind === 'diagonal') {
       // Only accept diagonal gradient masks when EVERY stop is visibly opaque (entire tile opaque).
       if (!stops.every((s) => s.vis > 0.01)) continue
-      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, boxW, posPair.x, repX)
-      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, boxH, posPair.y, repY)
+      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, originW, clipMinX, clipMaxX, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     } else if (dirParsed.direction.kind === 'x') {
       const localX: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
         dirParsed.direction.kind === 'x' && dirParsed.direction.dir === 1
           ? [a * tileW, b * tileW]
           : [(1 - b) * tileW, (1 - a) * tileW],
       )
-      xIntervals = projectAxisTileIntervals(localX, tileW, boxW, posPair.x, repX)
-      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, boxH, posPair.y, repY)
+      xIntervals = projectAxisTileIntervals(localX, tileW, originW, clipMinX, clipMaxX, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     } else {
       const localY: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
         dirParsed.direction.kind === 'y' && dirParsed.direction.dir === 1
           ? [a * tileH, b * tileH]
           : [(1 - b) * tileH, (1 - a) * tileH],
       )
-      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, boxW, posPair.x, repX)
-      yIntervals = projectAxisTileIntervals(localY, tileH, boxH, posPair.y, repY)
+      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, originW, clipMinX, clipMaxX, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals(localY, tileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     }
 
     if (!xIntervals || !yIntervals) continue
@@ -892,10 +964,10 @@ function getDisclosureMaskVisibleRects(
       for (const [y0, y1] of yIntervals) {
         if (visibleRects.length >= MAX_MASK_VISIBLE_RECTS) return 'invisible'
         visibleRects.push({
-          left: originLeft + x0,
-          top: originTop + y0,
-          right: originLeft + x1,
-          bottom: originTop + y1,
+          left: originBox.left + x0,
+          top: originBox.top + y0,
+          right: originBox.left + x1,
+          bottom: originBox.top + y1,
         })
       }
     }
@@ -1663,10 +1735,29 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
     if (pointerNone && (clipRes === 'unverified' || (clipRes !== null && !clipRes.exact))) {
       return false
     }
-    // R14 P1-02: if both a mask and a clip-path apply on the same element (even in jsdom/non-browser
-    // layout when mocked rects exist), verify exact pairwise intersection without bridging transparent gaps.
-    if (maskRes !== 'unmasked' && clipRes !== null && clipRes !== 'unverified') {
-      if (intersectRectListWithRect(maskRes, clipRes.rect).length === 0) return false
+    // R14/R15 P1-02: if both a mask and a clip-path apply on the same element (or `node` has a mocked
+    // rect that sits outside an ancestor's `mask-origin: content-box` visible strips), verify exact
+    // pairwise intersection without bridging transparent gaps.
+    if (maskRes !== 'unmasked') {
+      if (clipRes !== null && clipRes !== 'unverified') {
+        if (intersectRectListWithRect(maskRes, clipRes.rect).length === 0) return false
+      }
+      if (cur !== node) {
+        const nr = node.getBoundingClientRect()
+        const cr = cur.getBoundingClientRect()
+        if (nr.width > 0 && nr.height > 0 && cr.width > 0 && cr.height > 0) {
+          if (
+            intersectRectListWithRect(maskRes, {
+              left: nr.left,
+              top: nr.top,
+              right: nr.right,
+              bottom: nr.bottom,
+            }).length === 0
+          ) {
+            return false
+          }
+        }
+      }
     }
     if (cur === document.documentElement) break
     cur = cur.parentElement
@@ -1951,18 +2042,35 @@ export function isDisclosureBannerActuallyVisible(
       const targetPointerNone = window.getComputedStyle(target).pointerEvents === 'none'
       const effRects = getDisclosureEffectiveVisibleRects(target, bounds, targetPointerNone)
       if (effRects.length === 0) continue
-      const clientRects = typeof target.getClientRects === 'function' ? Array.from(target.getClientRects()) : []
-      let hasPositiveClientRect = false
-      for (const cr of clientRects) {
-        if (cr.width <= 0 || cr.height <= 0) continue
-        hasPositiveClientRect = true
-        const lineRect: VisibleRect2D = { left: cr.left, top: cr.top, right: cr.right, bottom: cr.bottom }
-        const clippedLines = intersectRectListWithRect(effRects, lineRect)
-        for (const cl of clippedLines) {
-          visibleTargetBoxes.push({ target, rect: cl })
+      const lineBoxes: VisibleRect2D[] = []
+      if (typeof document !== 'undefined' && typeof document.createRange === 'function') {
+        const range = document.createRange()
+        for (let child = target.firstChild; child; child = child.nextSibling) {
+          if (child.nodeType === 3 && child.textContent && child.textContent.trim().length > 0) {
+            range.selectNodeContents(child)
+            for (const cr of Array.from(range.getClientRects())) {
+              if (cr.width > 0.5 && cr.height > 0.5) {
+                lineBoxes.push({ left: cr.left, top: cr.top, right: cr.right, bottom: cr.bottom })
+              }
+            }
+          }
         }
       }
-      if (!hasPositiveClientRect) {
+      if (lineBoxes.length === 0 && typeof target.getClientRects === 'function') {
+        for (const cr of Array.from(target.getClientRects())) {
+          if (cr.width > 0 && cr.height > 0) {
+            lineBoxes.push({ left: cr.left, top: cr.top, right: cr.right, bottom: cr.bottom })
+          }
+        }
+      }
+      if (lineBoxes.length > 0) {
+        for (const lineRect of lineBoxes) {
+          const clippedLines = intersectRectListWithRect(effRects, lineRect)
+          for (const cl of clippedLines) {
+            visibleTargetBoxes.push({ target, rect: cl })
+          }
+        }
+      } else {
         for (const eff of effRects) {
           visibleTargetBoxes.push({ target, rect: eff })
         }

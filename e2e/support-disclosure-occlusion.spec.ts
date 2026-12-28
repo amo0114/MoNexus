@@ -592,12 +592,65 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(47)
       expect(submittedVersions[46]).toBe('1.2')
 
-      // 16. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      // 16. R15 P1-01 & P1-02: `mask-repeat: round` with `mask-position: 150px 0` + `clip-path: inset(0 65% 0 0)`
+      // AND `mask-origin: content-box` with `padding: 32px 0; mask-position: 0 -51px` MUST omit `aiDisclosureVersion`,
+      // while restoring `mask-position: 0 0` in both cases stays visible (`1.2`).
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.setProperty('mask-image', 'linear-gradient(to right, black 30%, transparent 30%)')
+        contentChild.style.setProperty('mask-repeat', 'round')
+        contentChild.style.setProperty('mask-position', '150px 0')
+        contentChild.style.clipPath = 'inset(0 65% 0 0)'
+      })
+      await sendReply('round蒙版偏移叠加裁剪隐藏回复')
+      await expect.poll(() => submittedVersions.length).toBe(48)
+      expect(submittedVersions[47]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.setProperty('mask-position', '0 0')
+      })
+      await sendReply('round蒙版归位可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(49)
+      expect(submittedVersions[48]).toBe('1.2')
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.clipPath = ''
+        contentChild.style.padding = '32px 0'
+        contentChild.style.setProperty('mask-origin', 'content-box')
+        contentChild.style.setProperty('mask-image', 'linear-gradient(black, black)')
+        contentChild.style.setProperty('mask-repeat', 'no-repeat')
+        contentChild.style.setProperty('mask-position', '0 -51px')
+      })
+      await sendReply('content-box原点蒙版移出正文回复')
+      await expect.poll(() => submittedVersions.length).toBe(50)
+      expect(submittedVersions[49]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.setProperty('mask-position', '0 0')
+      })
+      await sendReply('content-box原点蒙版归位可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(51)
+      expect(submittedVersions[50]).toBe('1.2')
+
+      // 17. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
       await page.evaluate(() => {
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         const contentChild = bannerEl?.firstElementChild as HTMLElement | null
         if (contentChild) {
           contentChild.style.clipPath = ''
+          contentChild.style.padding = ''
+          contentChild.style.removeProperty('mask-origin')
           contentChild.style.removeProperty('mask-image')
           contentChild.style.removeProperty('mask-mode')
           contentChild.style.removeProperty('mask-repeat')
@@ -605,8 +658,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(48)
-      expect(submittedVersions[47]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(52)
+      expect(submittedVersions[51]).toBe('1.2')
     } finally {
       await context.close()
     }
