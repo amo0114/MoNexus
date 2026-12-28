@@ -5,6 +5,7 @@ import { refreshAccessToken } from './authRefresh'
 import type { LegalRequirement } from './legal'
 import { supportsCrossTabAuthLock, withAuthCookieMutationLock } from './authCookieLock'
 import { broadcastAuthSessionChange } from '../auth/sessionStorageSync'
+import { generateAuthCorrelationId } from '../auth/correlationId'
 import {
   beginPendingAuthSessionCommit,
   isPendingAuthSessionCommitCurrent,
@@ -131,12 +132,15 @@ export async function loginWithPassword(
 ): Promise<LoginResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
+    // Pre-generate before POST so missing Web Crypto fails closed before any
+    // server-side login/cookie mutation occurs, without writing shared markers early.
+    const transitionId = generateAuthCorrelationId('tx')
     const { data } = await api.post<LoginResponse>('/auth/login', payload, preAuthRequestConfig())
     assertAuthEpochCurrent(expectedAuthEpoch)
     if (!isMfaLoginChallenge(data)) {
       const identity = readAccessTokenIdentity(data.accessToken)
       if (!identity) throw new AuthSessionChangedError()
-      const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+      const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
       broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
       await onAuthenticated(data.accessToken, commitProof)
     }
@@ -201,6 +205,7 @@ export async function completeRegistration(
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
     options?.assertBeforeSubmit?.()
+    const transitionId = generateAuthCorrelationId('tx')
     const { data } = await api.post<AuthenticatedAuthResponse>(
       '/auth/register/complete',
       payload,
@@ -208,7 +213,7 @@ export async function completeRegistration(
     )
     const identity = readAccessTokenIdentity(data.accessToken)
     if (!identity) throw new AuthSessionChangedError()
-    const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+    const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     await onAuthenticated(data.accessToken, commitProof)
     return data
@@ -238,6 +243,7 @@ export async function confirmMfaEnrollment(payload: {
 ) => void): Promise<MfaEnrollmentConfirmResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
+    const transitionId = generateAuthCorrelationId('tx')
     const { data } = await api.post<MfaEnrollmentConfirmResponse>(
       '/auth/mfa/enrollment/confirm',
       payload,
@@ -245,7 +251,7 @@ export async function confirmMfaEnrollment(payload: {
     )
     const identity = readAccessTokenIdentity(data.accessToken)
     if (!identity) throw new AuthSessionChangedError()
-    const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+    const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     onPendingSession(data, commitProof)
     return data
@@ -262,10 +268,11 @@ export async function verifyMfaLogin(payload: {
 ) => Promise<void>): Promise<MfaVerifyResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
+    const transitionId = generateAuthCorrelationId('tx')
     const { data } = await api.post<MfaVerifyResponse>('/auth/mfa/verify', payload, preAuthRequestConfig())
     const identity = readAccessTokenIdentity(data.accessToken)
     if (!identity) throw new AuthSessionChangedError()
-    const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+    const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     await onAuthenticated(data, commitProof)
     return data

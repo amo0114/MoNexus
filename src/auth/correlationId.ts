@@ -1,7 +1,10 @@
+export const AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE =
+  '当前浏览器不支持安全随机数（Web Crypto），无法完成登录或安全验证，请升级浏览器或在 HTTPS 安全上下文中重试'
+
 export class AuthCorrelationIdUnavailableError extends Error {
   readonly code = 'AUTH_CORRELATION_ID_UNAVAILABLE'
 
-  constructor(message = 'Web Crypto API is unavailable to generate a unique auth correlation ID') {
+  constructor(message = AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE) {
     super(message)
     this.name = 'AuthCorrelationIdUnavailableError'
   }

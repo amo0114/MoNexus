@@ -3,6 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { axe } from 'vitest-axe'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE,
+  AuthCorrelationIdUnavailableError,
+} from '../auth/correlationId'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import { AuthSessionChangedError } from '../auth/sessionContext'
 import { subscribeToAuthSessionChanges } from '../auth/sessionStorageSync'
@@ -890,5 +894,37 @@ describe('RegisterCompletePage', () => {
     expect(screen.getByLabelText(/昵称/)).toHaveValue(nicknameCanary)
     expect(screen.getByLabelText(/邀请码/)).toHaveValue(inviteCanary)
     renderedB.unmount()
+  })
+
+  it('surfaces a clear browser-capability error instead of network-uncertain or created_relogin when Web Crypto is unavailable (P1-CI-02)', async () => {
+    window.history.replaceState({}, '', '/register/complete#token=no-crypto-tok')
+    mocks.inspectRegistration.mockResolvedValueOnce({
+      maskedEmail: 'nc***@test.local',
+      hasInviteCode: false,
+      expiresAt: new Date(Date.now() + 25 * 60_000).toISOString(),
+    })
+    mocks.getRegistrationStatus.mockResolvedValueOnce({
+      registrationEnabled: true,
+      registrationAvailable: true,
+      inviteRequired: false,
+      challenge: null,
+      legalRequirement: null,
+    })
+    mocks.completeRegistration.mockRejectedValueOnce(new AuthCorrelationIdUnavailableError())
+
+    render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: 'Strong#Pass2026' } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'Strong#Pass2026' } })
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE)
+    expect(screen.queryByText(/网络异常，注册可能已完成/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('register-complete-created-relogin')).not.toBeInTheDocument()
   })
 })

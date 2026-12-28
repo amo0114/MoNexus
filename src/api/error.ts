@@ -1,4 +1,8 @@
 import axios from 'axios'
+import {
+  AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE,
+  isAuthCorrelationIdUnavailableError,
+} from '../auth/correlationId'
 import { AuthSessionChangedError } from '../auth/sessionContext'
 
 type ApiErrorPayload =
@@ -26,6 +30,10 @@ export function getApiErrorCode(error: unknown): string | undefined {
 }
 
 export function getApiErrorMessage(error: unknown, fallback: string) {
+  if (isAuthCorrelationIdUnavailableError(error)) {
+    return error.message?.trim() || AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE
+  }
+
   const apiError = (error as ApiErrorLike | undefined)?.response?.data?.error
 
   if (typeof apiError === 'string' && apiError.trim()) {
@@ -87,7 +95,11 @@ export function getApiFieldErrors(
 
 /** Expected client/session outcomes are not incidents; only server/network failures are reported. */
 export function isReportableRequestError(err: unknown): boolean {
-  if (err instanceof AuthSessionChangedError || axios.isCancel(err)) return false
+  if (
+    err instanceof AuthSessionChangedError
+    || isAuthCorrelationIdUnavailableError(err)
+    || axios.isCancel(err)
+  ) return false
   if (axios.isAxiosError(err)) return !err.response || err.response.status >= 500
   return true
 }

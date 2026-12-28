@@ -14,6 +14,10 @@ import { readPersistedAuthSnapshot } from '../api/authRefresh'
 import { getApiErrorCode, getApiErrorMessage, getApiFieldErrors } from '../api/error'
 import { agreementVersionsOf, LEGAL_PAGE_PATHS, type LegalRequirement } from '../api/legal'
 import {
+  AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE,
+  isAuthCorrelationIdUnavailableError,
+} from '../auth/correlationId'
+import {
   PENDING_AUTH_SESSION_STORAGE_KEY,
   readPendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
@@ -548,6 +552,11 @@ export default function RegisterCompletePage() {
         setConfirmedSwitchSessionKey(null)
         setBrowserStorageTick((tick) => tick + 1)
         setFormError('当前浏览器登录身份已变化，请重新确认后再提交')
+        return
+      }
+
+      if (isAuthCorrelationIdUnavailableError(err)) {
+        setFormError(getApiErrorMessage(err, AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE))
         return
       }
 
