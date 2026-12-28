@@ -345,8 +345,11 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['inset(0 max(100%, 1px) 0 0)', 'none', 'max数学函数裁切回复', null, 24],
         ['inset(0 min(120%, 1000px) 0 0)', 'none', 'min数学函数裁切回复', null, 25],
         ['inset(0 clamp(1px, 100%, 1000px) 0 0)', 'none', 'clamp数学函数裁切回复', null, 26],
-        ['inset(0 1px 0 0)', 'none', '1px可见矩形裁切对照回复', '1.2', 27],
-        ['', 'none', '仅穿透无裁切对照回复', '1.2', 28],
+        ['inset(0 max(100% + 1px, 0px) 0 0)', 'none', 'max混合算术裁切回复', null, 27],
+        ['inset(0 min(100% + 1px, 1000px) 0 0)', 'none', 'min混合算术裁切回复', null, 28],
+        ['inset(0 clamp(0px, 100% + 1px, 1000px) 0 0)', 'none', 'clamp混合算术裁切回复', null, 29],
+        ['inset(0 1px 0 0)', 'none', '1px可见矩形裁切对照回复', '1.2', 30],
+        ['', 'none', '仅穿透无裁切对照回复', '1.2', 31],
       ]
       for (const [clipExpr, pointerEvents, label, expectedVersion, expectedLen] of r8r10Clips) {
         await page.evaluate(
@@ -371,8 +374,9 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         expect(submittedVersions[expectedLen - 1], `${clipExpr}|pe=${pointerEvents}`).toBe(expectedVersion)
       }
 
-      // 13. R11 P2-01: banner host itself with pure `pointer-events:none` (no clip, no overlay) stays visible ('1.2'),
-      // while an interactive overlay above that pointer-events:none host still blocks submission (null).
+      // 13. R11 P2-01 & R12 P1-03: banner host itself with pure `pointer-events:none` stays visible ('1.2'),
+      // while BOTH an interactive top-layer overlay AND an ancestor's interactive/pointer-none `::after`
+      // painted above the host MUST block submission (null).
       await page.evaluate(() => {
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         if (!bannerEl) return
@@ -384,8 +388,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         bannerEl.style.pointerEvents = 'none'
       })
       await sendReply('宿主纯穿透可见对照回复')
-      await expect.poll(() => submittedVersions.length).toBe(29)
-      expect(submittedVersions[28]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(32)
+      expect(submittedVersions[31]).toBe('1.2')
 
       await page.evaluate(() => {
         const cover = document.createElement('div')
@@ -394,20 +398,62 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         document.body.appendChild(cover)
       })
       await sendReply('宿主穿透被顶层遮挡回复')
-      await expect.poll(() => submittedVersions.length).toBe(30)
-      expect(submittedVersions[29]).toBeNull()
+      await expect.poll(() => submittedVersions.length).toBe(33)
+      expect(submittedVersions[32]).toBeNull()
 
-      // 14. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      // R12 P1-03: parent's interactive `::after` (`pointer-events:auto`) AND `pointer-events:none` cover over host
       await page.evaluate(() => {
         document.getElementById('e2e-disc-host-pe-cover')?.remove()
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const parent = bannerEl?.parentElement
+        if (!parent) return
+        parent.setAttribute('data-e2e-parent-cover', 'auto')
+        const style = document.createElement('style')
+        style.id = 'e2e-disc-parent-after-style'
+        style.textContent = `
+          [data-e2e-parent-cover="auto"]::after {
+            content: "";
+            position: fixed;
+            inset: 0;
+            background: #ffffff;
+            z-index: 2147483647;
+            pointer-events: auto;
+          }
+          [data-e2e-parent-cover="none"]::after {
+            content: "";
+            position: fixed;
+            inset: 0;
+            background: #ffffff;
+            z-index: 2147483647;
+            pointer-events: none;
+          }
+        `
+        document.head.appendChild(style)
+      })
+      await sendReply('宿主穿透被父级交互伪元素遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(34)
+      expect(submittedVersions[33]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        bannerEl?.parentElement?.setAttribute('data-e2e-parent-cover', 'none')
+      })
+      await sendReply('宿主穿透被父级穿透伪元素遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(35)
+      expect(submittedVersions[34]).toBeNull()
+
+      // 14. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-parent-after-style')?.remove()
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        bannerEl?.parentElement?.removeAttribute('data-e2e-parent-cover')
         if (bannerEl) {
           bannerEl.style.pointerEvents = ''
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(31)
-      expect(submittedVersions[30]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(36)
+      expect(submittedVersions[35]).toBe('1.2')
     } finally {
       await context.close()
     }

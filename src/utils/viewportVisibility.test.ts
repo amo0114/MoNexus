@@ -357,6 +357,10 @@ describe('isDisclosureBannerActuallyVisible', () => {
         'inset(0px max(100%, 1px) 0px 0px)',
         'inset(0px min(120%, 1000px) 0px 0px)',
         'inset(0px clamp(1px, 100%, 1000px) 0px 0px)',
+        'inset(0px max(100% + 1px, 0px) 0px 0px)',
+        'inset(0px min(100% + 1px, 1000px) 0px 0px)',
+        'inset(0px clamp(0px, 100% + 1px, 1000px) 0px 0px)',
+        'inset(0px max(100% + 1ch, 0px) 0px 0px)',
         'inset(0px var(--unknown-clip) 0px 0px)',
       ]) {
         contentWrap.style.clipPath = hiddenClip

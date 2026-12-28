@@ -745,9 +745,20 @@ describe('classifyProbeError', () => {
           })
         }
       }
-      // Quoted genuine model IDs (including prefix-overlapping names like `seed-1.6-flash`,
-      // `user/gpt-4o`, `audio-preview`, `reasoning-v1`) remain `model_unavailable` (R10/R11 P1-02).
-      for (const modelId of ['gpt-4o-unavailable', 'seed-1.6-flash', 'user/gpt-4o', 'audio-preview', 'reasoning-v1'] as const) {
+      // Quoted genuine model IDs (matching MODEL_ID_REGEX including `@`, `+`, >64 chars, and
+      // prefix-overlapping names like `seed-1.6-flash`, `seed@latest`, `user/gpt-4o+vision`) remain `model_unavailable` (R10/R11/R12 P1-02).
+      for (const modelId of [
+        'gpt-4o-unavailable',
+        'seed-1.6-flash',
+        'seed@latest',
+        'user/gpt-4o',
+        'user/gpt-4o+vision',
+        'audio-preview',
+        'reasoning-v1',
+        'claude-3-5-sonnet@20241022',
+        'provider/org/very-long-model-name-with-version-2026-12-28-alpha-v1.2.3',
+        'org.namespace/vendor.models/claude-3.5-sonnet.2026.12.28/preview:v1.2',
+      ] as const) {
         for (const param of ['model', null] as const) {
           const quotedModel = extractUpstreamErrorFromBody(
             JSON.stringify({

@@ -445,104 +445,235 @@ function splitTopLevelWhitespace(value: string): string[] {
   return tokens
 }
 
+function stripBalancedOuterParens(expr: string): string {
+  let out = expr.trim()
+  while (out.startsWith('(') && out.endsWith(')')) {
+    let depth = 0
+    let wrapsAll = true
+    for (let i = 0; i < out.length; i += 1) {
+      const ch = out[i]
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0 && i < out.length - 1) {
+          wrapsAll = false
+          break
+        }
+      }
+    }
+    if (!wrapsAll || depth !== 0) break
+    out = out.slice(1, -1).trim()
+  }
+  return out
+}
+
+function splitTopLevelAdditiveTerms(expr: string): Array<{ sign: number; expr: string }> | null {
+  const terms: Array<{ sign: number; expr: string }> = []
+  let depth = 0
+  let sign = 1
+  let segStart = 0
+  let foundOp = false
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth < 0) return null
+    } else if (
+      depth === 0
+      && (ch === '+' || ch === '-')
+      && i > segStart
+      && /\s/.test(expr[i - 1])
+      && i + 1 < expr.length
+      && /\s/.test(expr[i + 1])
+    ) {
+      const seg = expr.slice(segStart, i).trim()
+      if (!seg) return null
+      terms.push({ sign, expr: seg })
+      sign = ch === '-' ? -1 : 1
+      segStart = i + 1
+      foundOp = true
+    }
+  }
+  if (depth !== 0 || !foundOp) return null
+  const lastSeg = expr.slice(segStart).trim()
+  if (!lastSeg) return null
+  terms.push({ sign, expr: lastSeg })
+  return terms
+}
+
+function splitTopLevelMultiplicativeTerms(expr: string): Array<{ op: '*' | '/'; expr: string }> | null {
+  const factors: Array<{ op: '*' | '/'; expr: string }> = []
+  let depth = 0
+  let op: '*' | '/' = '*'
+  let segStart = 0
+  let foundOp = false
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth < 0) return null
+    } else if (depth === 0 && (ch === '*' || ch === '/') && i > segStart) {
+      const seg = expr.slice(segStart, i).trim()
+      if (!seg) return null
+      factors.push({ op, expr: seg })
+      op = ch
+      segStart = i + 1
+      foundOp = true
+    }
+  }
+  if (depth !== 0 || !foundOp) return null
+  const lastSeg = expr.slice(segStart).trim()
+  if (!lastSeg) return null
+  factors.push({ op, expr: lastSeg })
+  return factors
+}
+
+interface ClipMathValue {
+  value: number
+  isLength: boolean
+}
+
+function evalClipMathValue(
+  rawExpr: string | undefined,
+  axisPx: number,
+  style: CSSStyleDeclaration,
+  depthLimit = 12,
+): ClipMathValue | null {
+  if (!rawExpr || depthLimit <= 0) return null
+  const token = stripBalancedOuterParens(rawExpr.trim().toLowerCase())
+  if (!token) return null
+
+  if (token.startsWith('calc(') && token.endsWith(')') && extractCssFunctionArgs(token, 'calc') === token.slice(5, -1).trim()) {
+    return evalClipMathValue(token.slice(5, -1), axisPx, style, depthLimit - 1)
+  }
+  if (token.startsWith('min(') && token.endsWith(')') && extractCssFunctionArgs(token, 'min') === token.slice(4, -1).trim()) {
+    const args = splitTopLevelCsv(token.slice(4, -1))
+    if (args.length === 0) return null
+    let best = Infinity
+    let isLength: boolean | null = null
+    for (const arg of args) {
+      const res = evalClipMathValue(arg, axisPx, style, depthLimit - 1)
+      if (!res || Number.isNaN(res.value)) return null
+      if (isLength === null) isLength = res.isLength
+      else if (isLength !== res.isLength && res.value !== 0) return null
+      if (res.value < best) best = res.value
+    }
+    return { value: best, isLength: isLength ?? true }
+  }
+  if (token.startsWith('max(') && token.endsWith(')') && extractCssFunctionArgs(token, 'max') === token.slice(4, -1).trim()) {
+    const args = splitTopLevelCsv(token.slice(4, -1))
+    if (args.length === 0) return null
+    let best = -Infinity
+    let isLength: boolean | null = null
+    for (const arg of args) {
+      const res = evalClipMathValue(arg, axisPx, style, depthLimit - 1)
+      if (!res || Number.isNaN(res.value)) return null
+      if (isLength === null) isLength = res.isLength
+      else if (isLength !== res.isLength && res.value !== 0) return null
+      if (res.value > best) best = res.value
+    }
+    return { value: best, isLength: isLength ?? true }
+  }
+  if (token.startsWith('clamp(') && token.endsWith(')') && extractCssFunctionArgs(token, 'clamp') === token.slice(6, -1).trim()) {
+    const args = splitTopLevelCsv(token.slice(6, -1))
+    if (args.length !== 3) return null
+    const lo = evalClipMathValue(args[0], axisPx, style, depthLimit - 1)
+    const mid = evalClipMathValue(args[1], axisPx, style, depthLimit - 1)
+    const hi = evalClipMathValue(args[2], axisPx, style, depthLimit - 1)
+    if (!lo || !mid || !hi) return null
+    return { value: Math.max(lo.value, Math.min(mid.value, hi.value)), isLength: lo.isLength || mid.isLength || hi.isLength }
+  }
+
+  // Additive arithmetic (`100% + 1px`, `50% - 10px`) inside calc/min/max/clamp (R12 P1-01).
+  const additiveTerms = splitTopLevelAdditiveTerms(token)
+  if (additiveTerms) {
+    let total = 0
+    let isLength: boolean | null = null
+    for (const term of additiveTerms) {
+      const res = evalClipMathValue(term.expr, axisPx, style, depthLimit - 1)
+      if (!res || Number.isNaN(res.value)) return null
+      if (isLength === null) isLength = res.isLength
+      else if (isLength !== res.isLength && res.value !== 0) return null
+      total += term.sign * res.value
+    }
+    return { value: total, isLength: isLength ?? true }
+  }
+
+  // Multiplicative arithmetic (`50% * 2`, `200% / 2`).
+  const multFactors = splitTopLevelMultiplicativeTerms(token)
+  if (multFactors) {
+    let acc: ClipMathValue | null = null
+    for (const factor of multFactors) {
+      const res = evalClipMathValue(factor.expr, axisPx, style, depthLimit - 1)
+      if (!res || Number.isNaN(res.value)) return null
+      if (acc === null) {
+        acc = res
+        continue
+      }
+      if (factor.op === '*') {
+        if (acc.isLength && res.isLength) return null
+        acc = { value: acc.value * res.value, isLength: acc.isLength || res.isLength }
+      } else {
+        if (res.isLength || res.value === 0) return null
+        acc = { value: acc.value / res.value, isLength: acc.isLength }
+      }
+    }
+    return acc
+  }
+
+  // Strict whole-string length / number match (R12 P1-01: NEVER use loose `parseFloat` + `endsWith`).
+  const simpleMatch = token.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%|vw|vh|rem|em)?$/)
+  if (!simpleMatch) return null
+  const num = Number.parseFloat(simpleMatch[1])
+  const unit = simpleMatch[2] ?? ''
+  if (!Number.isFinite(num)) return null
+  if (!unit) {
+    return { value: num, isLength: num === 0 }
+  }
+  if (num === 0) return { value: 0, isLength: true }
+  if (unit === '%') return axisPx > 0 ? { value: (num / 100) * axisPx, isLength: true } : null
+  if (unit === 'px') return { value: num, isLength: true }
+  if (unit === 'vw') {
+    return typeof window !== 'undefined' && window.innerWidth > 0
+      ? { value: (num / 100) * window.innerWidth, isLength: true }
+      : null
+  }
+  if (unit === 'vh') {
+    return typeof window !== 'undefined' && window.innerHeight > 0
+      ? { value: (num / 100) * window.innerHeight, isLength: true }
+      : null
+  }
+  if (unit === 'rem' || unit === 'em') {
+    const fontPx = Number.parseFloat(style.fontSize || '') || 16
+    return { value: num * fontPx, isLength: true }
+  }
+  return null
+}
+
 function resolveClipLengthPx(
   rawToken: string | undefined,
   axisPx: number,
   style: CSSStyleDeclaration,
 ): number {
-  if (!rawToken) return Number.NaN
-  const token = rawToken.trim().toLowerCase()
-  if (!token) return Number.NaN
-  if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
-  if (token.startsWith('min(') && token.endsWith(')')) {
-    const args = splitTopLevelCsv(token.slice(4, -1))
-    if (args.length === 0) return Number.NaN
-    let best = Infinity
-    for (const arg of args) {
-      const v = resolveClipLengthPx(arg, axisPx, style)
-      if (Number.isNaN(v)) return Number.NaN
-      if (v < best) best = v
-    }
-    return best
-  }
-  if (token.startsWith('max(') && token.endsWith(')')) {
-    const args = splitTopLevelCsv(token.slice(4, -1))
-    if (args.length === 0) return Number.NaN
-    let best = -Infinity
-    for (const arg of args) {
-      const v = resolveClipLengthPx(arg, axisPx, style)
-      if (Number.isNaN(v)) return Number.NaN
-      if (v > best) best = v
-    }
-    return best
-  }
-  if (token.startsWith('clamp(') && token.endsWith(')')) {
-    const args = splitTopLevelCsv(token.slice(6, -1))
-    if (args.length !== 3) return Number.NaN
-    const lo = resolveClipLengthPx(args[0], axisPx, style)
-    const mid = resolveClipLengthPx(args[1], axisPx, style)
-    const hi = resolveClipLengthPx(args[2], axisPx, style)
-    if (Number.isNaN(lo) || Number.isNaN(mid) || Number.isNaN(hi)) return Number.NaN
-    return Math.max(lo, Math.min(mid, hi))
-  }
-  if (token.startsWith('calc(') && token.endsWith(')')) {
-    const inner = token.slice(5, -1).trim()
-    // Split additive terms `a + b - c` cleanly without splitting signs inside nested parens.
-    const terms: Array<{ sign: number; expr: string }> = []
-    let depth = 0
-    let sign = 1
-    let segStart = 0
-    for (let i = 0; i < inner.length; i += 1) {
-      const ch = inner[i]
-      if (ch === '(') depth += 1
-      else if (ch === ')' && depth > 0) depth -= 1
-      else if (depth === 0 && (ch === '+' || ch === '-') && i > segStart && /\s/.test(inner[i - 1])) {
-        const seg = inner.slice(segStart, i).trim()
-        if (seg) terms.push({ sign, expr: seg })
-        sign = ch === '-' ? -1 : 1
-        segStart = i + 1
-      }
-    }
-    const lastSeg = inner.slice(segStart).trim()
-    if (lastSeg) terms.push({ sign, expr: lastSeg })
-    if (terms.length > 0) {
-      let total = 0
-      for (const term of terms) {
-        const v = resolveClipLengthPx(term.expr, axisPx, style)
-        if (Number.isNaN(v)) return Number.NaN
-        total += term.sign * v
-      }
-      return total
-    }
-    return Number.NaN
-  }
-  const num = Number.parseFloat(token)
-  if (Number.isNaN(num)) return Number.NaN
-  if (token.endsWith('%')) return axisPx > 0 ? (num / 100) * axisPx : Number.NaN
-  if (token.endsWith('px')) return num
-  if (token.endsWith('vw')) {
-    return typeof window !== 'undefined' && window.innerWidth > 0 ? (num / 100) * window.innerWidth : Number.NaN
-  }
-  if (token.endsWith('vh')) {
-    return typeof window !== 'undefined' && window.innerHeight > 0 ? (num / 100) * window.innerHeight : Number.NaN
-  }
-  if (token.endsWith('rem') || token.endsWith('em')) {
-    const fontPx = Number.parseFloat(style.fontSize || '') || 16
-    return num * fontPx
-  }
-  return Number.NaN
+  const res = evalClipMathValue(rawToken, axisPx, style)
+  if (!res || !res.isLength || !Number.isFinite(res.value)) return Number.NaN
+  return res.value
 }
 
 function resolveClipPercentOrZero(rawToken: string | undefined): number {
   if (!rawToken) return Number.NaN
   const token = rawToken.trim().toLowerCase()
-  if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
-  if (token.endsWith('%')) return Number.parseFloat(token)
+  const simpleZero = token.match(/^([+-]?0(?:\.0+)?)(?:px|%|em|rem|vw|vh)?$/)
+  if (simpleZero) return 0
+  const simplePct = token.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))%$/)
+  if (simplePct) return Number.parseFloat(simplePct[1])
   if (
     (token.startsWith('calc(') || token.startsWith('min(') || token.startsWith('max(') || token.startsWith('clamp('))
     && token.endsWith(')')
   ) {
-    // Reference 100px axis so `calc(100% + 1px)` / `max(100%, 1px)` / `clamp(1px, 100%, 1000px)` resolve in 0x0 jsdom fallback.
+    // Reference 100px axis so `calc(100% + 1px)` / `max(100% + 1px, 0px)` / `clamp(0px, 100% + 1px, 1000px)` resolve in 0x0 jsdom fallback.
     return resolveClipLengthPx(token, 100, { fontSize: '16px' } as CSSStyleDeclaration)
   }
   return Number.NaN
@@ -1946,11 +2077,13 @@ function getPointerNoneVisualOccluders(
     }
 
     if (checkPseudos) {
-      const inTargetSubtree = isTarget || insideTarget
+      // R12 P1-03: check ALL visually opaque `::before`/`::after` pseudo-elements painted ABOVE `target`
+      // regardless of their `pointer-events` value (so an ancestor's interactive `.parent::after` overlay
+      // cannot hide a `pointer-events: none` disclosure host while `elementsFromPoint` hits `parent`).
+      // Merchant read-receipt `getElement2DVisibilityState` keeps `includePseudoElements = false` (`checkPseudos = false`).
       for (const pseudo of ['::before', '::after'] as const) {
         const pStyle = window.getComputedStyle(node, pseudo)
         if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
-        if (!inTargetSubtree && pStyle.pointerEvents !== 'none') continue
         if (!isPseudoVisuallyOpaque(node, pStyle)) continue
         const pRect = getPseudoElementClippedRect(node, pStyle)
         if (!pRect) continue
@@ -1973,7 +2106,6 @@ function getPointerNoneVisualOccluders(
     for (const pseudo of ['::before', '::after'] as const) {
       const pStyle = window.getComputedStyle(document.documentElement, pseudo)
       if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
-      if (pStyle.pointerEvents !== 'none') continue
       if (!isPseudoVisuallyOpaque(document.documentElement, pStyle)) continue
       const pRect = getPseudoElementClippedRect(document.documentElement, pStyle)
       if (!pRect) continue
