@@ -6,6 +6,7 @@ import ProductSupportButton, { type OpenSupport } from './ProductSupportButton'
 import type { SharedPreSalesEntryController } from '../../../hooks/usePreSalesEntry'
 import { publicSeller, ratingText } from './publicSeller'
 import PointCoin from '../../ui/PointCoin'
+import ShopCsPresenceBadge from '../../support/ShopCsPresenceBadge'
 import { Skeleton } from '../../ui/Skeleton'
 import type { ProductDetail as Product } from '../../../types/product'
 import type { ProductTemplateDefinition } from '../../../types/catalog'
@@ -322,7 +323,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                       onClick={preSalesEntry.openPreSales}
                       data-testid="presales-entry-button"
                       aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
-                      className="btn-secondary w-[112px] min-h-[44px] px-2.5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 text-[var(--color-primary)] border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] hover:bg-[var(--color-primary-tint-strong)]"
+                      className="btn-secondary min-w-[112px] w-auto min-h-[44px] px-2.5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 text-[var(--color-primary)] border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] hover:bg-[var(--color-primary-tint-strong)]"
                     >
                       <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>客服</span>
@@ -331,6 +332,11 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                           AI
                         </span>
                       )}
+                      <ShopCsPresenceBadge
+                        shopCsStatus={preSalesEntry.shopCsStatus}
+                        aiEnabled={preSalesEntry.aiEnabled}
+                        variant="compact"
+                      />
                     </button>
                   ) : null}
                   <button

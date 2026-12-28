@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type MutableRefObject,
 } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowUp,
   Headset,
@@ -26,12 +26,19 @@ import { useCsDegradedPolling } from '../../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
+import {
+  DEFAULT_TICKET_RETURN,
+  buildDesktopRailSwitchReturnState,
+  buildPassiveSupportReturnState,
+  isBareSupportInboxPath,
+} from '../../utils/supportReturnNavigation'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
 import ImConversationRow from './ImConversationRow'
 import InboxFilterSheet from './InboxFilterSheet'
-import { matchesWorkspaceRoutePath, useSupportWorkspace } from './SupportWorkspaceContext'
+import { matchesWorkspaceRoutePath, normalizeWorkspaceRouteKey, useSupportWorkspace } from './SupportWorkspaceContext'
+import { applyThreadPreviewOverlay } from './threadPreviewOverlay'
 import {
   formatUnreadBadge,
   getUnifiedInboxStatusPrefix,
@@ -75,6 +82,24 @@ const MAX_STALE_BG_RETRIES = 3
 /** Maximum bounded foreground stale refetches when unread summary invalidates an in-flight initial load (R6-03). */
 const MAX_STALE_FG_RETRIES = 2
 
+function getStateSearchOwner(locationState: unknown): string | null {
+  const fromState =
+    locationState && typeof locationState === 'object'
+      ? (locationState as { inboxSearchSessionKey?: unknown }).inboxSearchSessionKey
+      : null
+  return typeof fromState === 'string' && fromState.length > 0 ? fromState : null
+}
+
+function isForeignInboxSearchEntry(
+  rawQ: string,
+  locationState: unknown,
+  currentSessionKey: string | null,
+): boolean {
+  if (!rawQ) return false
+  const owner = getStateSearchOwner(locationState)
+  return owner !== null && owner !== currentSessionKey
+}
+
 interface ScopedInboxState {
   sessionKey: string | null
   queryKey: string
@@ -88,8 +113,25 @@ interface ScopedInboxState {
   snapshotUnreadToken: number
   snapshotCommitVersion: number
   snapshotRefreshEpoch: number
+  /** Shared workspace sync sequence captured before fetching page 1 of this snapshot (P1-03). */
+  snapshotStartSeq: number
+  /** Per-row display freshness sequence captured before the specific page request that returned each row (P1-03). */
+  rowSnapshotSeqByRoute: Readonly<Record<string, number>>
   /** True when a later page or external summary commit exceeded page 1's unread count (top-of-list arrival missed by page 1, R14-02 / R17-01). */
   snapshotHasUnfetchedTopArrival?: boolean
+}
+
+function stampRowSnapshotSeqs(
+  base: Readonly<Record<string, number>>,
+  items: readonly UnifiedInboxItem[],
+  seq: number,
+): Record<string, number> {
+  const next: Record<string, number> = { ...base }
+  for (const item of items) {
+    const key = normalizeWorkspaceRouteKey(item.routePath)
+    next[key] = Math.max(next[key] ?? 0, seq)
+  }
+  return next
 }
 
 interface ObservedSnapshotPeak {
@@ -167,11 +209,6 @@ function hasChannelStrictUnreadIncrease(
   return getChannelUnreadCount(channel, latest) > getChannelUnreadCount(channel, baseline)
 }
 
-function isBareSupportPath(pathname: string): boolean {
-  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
-  return normalized === '/support'
-}
-
 function matchesActiveRoutePath(activeRoutePath: string | null, itemRoutePath: string): boolean {
   return matchesWorkspaceRoutePath(activeRoutePath, itemRoutePath)
 }
@@ -207,12 +244,16 @@ export default function SupportInboxPanel({
     isRoutePathRevoked: isWorkspaceRoutePathRevoked,
     notifyInboxAccessRevoked: workspaceNotifyInboxAccessRevoked,
     notifyInboxRecovered: workspaceNotifyInboxRecovered,
+    allocateSyncSeq,
+    notifyActiveRowObserved,
+    previewOverlays,
   } = useSupportWorkspace()
   const reportInboxAccessRevoked = onInboxAccessRevoked ?? workspaceNotifyInboxAccessRevoked
   const reportInboxRecovered = onInboxRecovered ?? workspaceNotifyInboxRecovered
   const location = useLocation()
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const ownsInboxUrlParams = !isRail || isBareSupportPath(location.pathname)
+  const ownsInboxUrlParams = !isRail || isBareSupportInboxPath(location.pathname)
   const ownsInboxUrlParamsRef = useRef(ownsInboxUrlParams)
   ownsInboxUrlParamsRef.current = ownsInboxUrlParams
   const prevOwnsInboxUrlParamsRef = useRef(ownsInboxUrlParams)
@@ -230,6 +271,14 @@ export default function SupportInboxPanel({
   const isSupportUnreadRefreshInFlight = useAppStore((s) => s.isSupportUnreadRefreshInFlight)
   const syncSupportUnreadSummary = useAppStore((s) => s.syncSupportUnreadSummary)
 
+  const initialRawUrlQ = ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : ''
+  const initialForeignUrlSearch = isForeignInboxSearchEntry(
+    initialRawUrlQ,
+    location.state,
+    currentSessionKey,
+  )
+  const initialSafeUrlQ = initialForeignUrlSearch ? '' : initialRawUrlQ
+
   const [channel, setChannel] = useState<InboxChannelFilter>(() =>
     ownsInboxUrlParams ? parseInboxChannelParam(searchParams) : 'all',
   )
@@ -241,11 +290,11 @@ export default function SupportInboxPanel({
   )
   const [searchInputState, setSearchInputState] = useState<{ sessionKey: string | null; value: string }>(() => ({
     sessionKey: currentSessionKey,
-    value: ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '',
+    value: initialSafeUrlQ,
   }))
   const [debouncedQueryState, setDebouncedQueryState] = useState<{ sessionKey: string | null; value: string }>(() => ({
     sessionKey: currentSessionKey,
-    value: ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '',
+    value: initialSafeUrlQ,
   }))
   const [filterSheetState, setFilterSheetState] = useState<{ sessionKey: string | null; open: boolean }>({
     sessionKey: currentSessionKey,
@@ -317,7 +366,7 @@ export default function SupportInboxPanel({
   const bottomSpacerPxRef = useRef(0)
   const pendingAnchorRef = useRef<PendingScrollAnchor | null>(null)
   const prevSessionKeyRef = useRef<string | null>(currentSessionKey)
-  const lastSyncedUrlQRef = useRef<string>(ownsInboxUrlParams ? parseInboxSearchParam(searchParams) : '')
+  const lastSyncedUrlQRef = useRef<string>(initialSafeUrlQ)
 
   // P0-15 / P1-01 / P2-08: render-time session gates guarantee even Commit #1 after an account
   // switch renders zero prior-account rows, previews, search text, filter drawer, or banners.
@@ -434,13 +483,25 @@ export default function SupportInboxPanel({
     // In desktop workspace rail mode on `/support/:ticketNo` or `/pre-sales/:conversationNo`,
     // never overwrite the active thread's query string (e.g. `?productId=...`).
     if (!ownsInboxUrlParamsRef.current) return
+    const liveSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const resolvedQForState = normalizeInboxSearchQuery(next.q !== undefined ? next.q : debouncedQuery)
+    const existingStateObj =
+      location.state && typeof location.state === 'object'
+        ? (location.state as Record<string, unknown>)
+        : {}
+    const nextState: Record<string, unknown> = { ...existingStateObj }
+    if (resolvedQForState && liveSessionKey) {
+      nextState.inboxSearchSessionKey = liveSessionKey
+    } else {
+      delete nextState.inboxSearchSessionKey
+    }
     setSearchParams((prev) => {
       const sp = new URLSearchParams(prev)
       sp.delete('tab')
       const resolvedChannel = next.channel ?? channel
       const resolvedStatus = next.status ?? status
       const resolvedUnread = next.unreadOnly ?? unreadOnly
-      const resolvedQ = normalizeInboxSearchQuery(next.q !== undefined ? next.q : debouncedQuery)
+      const resolvedQ = resolvedQForState
       if (resolvedChannel === 'all') sp.delete('channel')
       else sp.set('channel', resolvedChannel)
       if (resolvedStatus === 'all') sp.delete('status')
@@ -451,13 +512,42 @@ export default function SupportInboxPanel({
       else sp.delete('q')
       lastSyncedUrlQRef.current = resolvedQ
       return sp.toString() === prev.toString() ? prev : sp
-    }, { replace: true })
-  }, [channel, status, unreadOnly, debouncedQuery, setSearchParams])
+    }, { replace: true, state: Object.keys(nextState).length > 0 ? nextState : undefined })
+  }, [channel, status, unreadOnly, debouncedQuery, location.state, setSearchParams])
 
-  // P2-07: Synchronize channel, status, unreadOnly, AND `q` whenever the `/support` URL changes
-  // via external links or browser Back/Forward history navigation. In rail mode, navigating onto
-  // a thread route preserves the rail's active filters and search without reading thread query params.
+  // P0-01: Persist session ownership onto the active `/support?q=...` history entry (including the
+  // initial `location.key === 'default'` direct-entry slot) before the user can leave the page,
+  // so browser Back after an account switch or refresh always detects foreign-session `q`.
   const searchParamsString = searchParams.toString()
+  useLayoutEffect(() => {
+    if (!ownsInboxUrlParams) return
+    const sp = new URLSearchParams(searchParamsString)
+    const rawQ = parseInboxSearchParam(sp)
+    if (!rawQ || !currentSessionKey) return
+    const stateOwner = getStateSearchOwner(location.state)
+    if (stateOwner !== null) return
+    const existingStateObj =
+      location.state && typeof location.state === 'object'
+        ? (location.state as Record<string, unknown>)
+        : {}
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: { ...existingStateObj, inboxSearchSessionKey: currentSessionKey },
+    })
+  }, [
+    ownsInboxUrlParams,
+    searchParamsString,
+    currentSessionKey,
+    location.pathname,
+    location.search,
+    location.hash,
+    location.state,
+    navigate,
+  ])
+
+  // P2-07 / P0-15: Synchronize channel, status, unreadOnly, AND `q` whenever the `/support` URL changes
+  // via external links or browser Back/Forward history navigation. Rejects and strips prior-session `q`
+  // when browser Back lands on a different account's `/support?q=...` entry.
   useEffect(() => {
     const wasOwning = prevOwnsInboxUrlParamsRef.current
     prevOwnsInboxUrlParamsRef.current = ownsInboxUrlParams
@@ -466,17 +556,36 @@ export default function SupportInboxPanel({
     const nextChannel = parseInboxChannelParam(sp)
     const nextStatus = parseInboxStatusParam(sp)
     const nextUnread = parseInboxUnreadOnlyParam(sp)
-    const nextQ = parseInboxSearchParam(sp)
+    const rawNextQ = parseInboxSearchParam(sp)
+    const scope = getAuthSessionScopeKey(useAuthStore.getState())
+    const foreignSearch = isForeignInboxSearchEntry(rawNextQ, location.state, scope)
+    const nextQ = foreignSearch ? '' : rawNextQ
     setChannel((prev) => (prev === nextChannel ? prev : nextChannel))
     setStatus((prev) => (prev === nextStatus ? prev : nextStatus))
     setUnreadOnly((prev) => (prev === nextUnread ? prev : nextUnread))
+    if (foreignSearch) {
+      lastSyncedUrlQRef.current = ''
+      setSearchInputState((prev) => (prev.sessionKey === scope && prev.value === '' ? prev : { sessionKey: scope, value: '' }))
+      setDebouncedQueryState((prev) => (prev.sessionKey === scope && prev.value === '' ? prev : { sessionKey: scope, value: '' }))
+      const existingStateObj =
+        location.state && typeof location.state === 'object'
+          ? (location.state as Record<string, unknown>)
+          : {}
+      const { inboxSearchSessionKey: _discardOwner, ...restState } = existingStateObj
+      setSearchParams((prev) => {
+        if (!prev.has('q')) return prev
+        const cleaned = new URLSearchParams(prev)
+        cleaned.delete('q')
+        return cleaned
+      }, { replace: true, state: Object.keys(restState).length > 0 ? restState : undefined })
+      return
+    }
     if (!wasOwning || nextQ !== lastSyncedUrlQRef.current) {
       lastSyncedUrlQRef.current = nextQ
-      const scope = getAuthSessionScopeKey(useAuthStore.getState())
       setSearchInputState((prev) => (prev.sessionKey === scope && prev.value === nextQ ? prev : { sessionKey: scope, value: nextQ }))
       setDebouncedQueryState((prev) => (prev.sessionKey === scope && prev.value === nextQ ? prev : { sessionKey: scope, value: nextQ }))
     }
-  }, [searchParamsString, ownsInboxUrlParams])
+  }, [searchParamsString, ownsInboxUrlParams, location.state, currentSessionKey, setSearchParams])
 
   // Debounce search input cleanly and keep URL `q` synchronized when committed.
   useEffect(() => {
@@ -1214,12 +1323,14 @@ export default function SupportInboxPanel({
         // snapshot was already invalidated by a newer unread summary (e.g. switching to unreadOnly
         // while the last unread item was read elsewhere and summary dropped 1 -> 0).
         let fgFirstPage: UnifiedInboxResponse | null = null
+        let fgSnapshotStartSeq = 0
         for (let fgAttempt = 0; fgAttempt <= MAX_STALE_FG_RETRIES; fgAttempt += 1) {
           if (fgAttempt > 0) {
             startCommitVersion = getSupportUnreadCommitVersion()
             startStoreSummary = useAppStore.getState().supportUnreadSummary
           }
           batchStartUnreadToken = beginSupportUnreadRequest()
+          fgSnapshotStartSeq = allocateSyncSeq()
           pageStartUnreadToken = 0
           unreadToken = batchStartUnreadToken
           batchStartSummary = null
@@ -1264,10 +1375,11 @@ export default function SupportInboxPanel({
         syncSupportUnreadSummary(fgFirstPage.unreadSummary, reqSessionKey, unreadToken)
         setErrorState(null)
         reportInboxRecovered(reqSessionKey)
+        const fgVisibleItems = filterOutRevokedItems(fgFirstPage.items, reqSessionKey)
         const nextInboxState: ScopedInboxState = {
           sessionKey: reqSessionKey,
           queryKey: reqQueryKey,
-          items: filterOutRevokedItems(fgFirstPage.items, reqSessionKey),
+          items: fgVisibleItems,
           nextCursor: fgFirstPage.nextCursor,
           hasMore: fgFirstPage.hasMore,
           loadedPages: 1,
@@ -1276,6 +1388,8 @@ export default function SupportInboxPanel({
           snapshotUnreadToken: unreadToken,
           snapshotCommitVersion: getSupportUnreadCommitVersion(),
           snapshotRefreshEpoch: refreshEpochRef.current,
+          snapshotStartSeq: fgSnapshotStartSeq,
+          rowSnapshotSeqByRoute: stampRowSnapshotSeqs({}, fgVisibleItems, fgSnapshotStartSeq),
           snapshotHasUnfetchedTopArrival: fgHasUnfetchedTopArrival,
         }
         inboxStateRef.current = nextInboxState
@@ -1288,6 +1402,7 @@ export default function SupportInboxPanel({
       }
 
       batchStartUnreadToken = beginSupportUnreadRequest()
+      const bgSnapshotStartSeq = allocateSyncSeq()
       pageStartUnreadToken = 0
       unreadToken = batchStartUnreadToken
 
@@ -1318,6 +1433,7 @@ export default function SupportInboxPanel({
 
       // Background reconciliation (R1-03, R1-04, R2-02..05, R3-01..03, R4-01..02):
       let combinedItems = firstPage.items.slice()
+      let combinedRowSnapshotSeqs = stampRowSnapshotSeqs({}, firstPage.items, bgSnapshotStartSeq)
       let combinedNextCursor = firstPage.nextCursor
       let combinedHasMore = firstPage.hasMore
       let combinedSummary = firstPage.unreadSummary
@@ -1410,6 +1526,7 @@ export default function SupportInboxPanel({
         pagePeakBeforeRequest = batchPeakUnread
         pageStartUnreadToken = beginSupportUnreadRequest()
         unreadToken = pageStartUnreadToken
+        const pageSnapshotStartSeq = allocateSyncSeq()
         const nextPage: UnifiedInboxResponse = await listSupportInbox({
           channel,
           status,
@@ -1439,6 +1556,7 @@ export default function SupportInboxPanel({
 
         const beforeLen = combinedItems.length
         combinedItems = appendInboxPage(combinedItems, nextPage.items)
+        combinedRowSnapshotSeqs = stampRowSnapshotSeqs(combinedRowSnapshotSeqs, nextPage.items, pageSnapshotStartSeq)
         combinedNextCursor = nextPage.nextCursor
         combinedHasMore = nextPage.hasMore
         combinedSummary = nextPage.unreadSummary
@@ -1569,6 +1687,8 @@ export default function SupportInboxPanel({
         snapshotUnreadToken: unreadToken,
         snapshotCommitVersion: getSupportUnreadCommitVersion(),
         snapshotRefreshEpoch: refreshEpochRef.current,
+        snapshotStartSeq: bgSnapshotStartSeq,
+        rowSnapshotSeqByRoute: { ...prevLatest.rowSnapshotSeqByRoute, ...combinedRowSnapshotSeqs },
         snapshotHasUnfetchedTopArrival: hasUnfetchedTopArrival,
       }
       inboxStateRef.current = nextInboxState
@@ -1587,7 +1707,7 @@ export default function SupportInboxPanel({
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'), httpStatus)
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看我的咨询列表'), httpStatus)
         return
       }
       if (!background) {
@@ -1623,6 +1743,7 @@ export default function SupportInboxPanel({
     hasSupportUnreadNonIncreasingSince,
     isSupportUnreadRefreshInFlight,
     isSupportUnreadRequestStale,
+    allocateSyncSeq,
     reportInboxRecovered,
     recordObservedPeakForSnapshot,
     recordUnresolvedManualIntent,
@@ -1699,6 +1820,7 @@ export default function SupportInboxPanel({
       ? mergePeakUnreadSummary(storeBaselineBeforePage, observedPeakBeforePage)
       : storeBaselineBeforePage
     const unreadToken = beginSupportUnreadRequest()
+    const loadMoreSnapshotStartSeq = allocateSyncSeq()
 
     let shouldRefetchFresh = false
     let reconcileMinPages = 0
@@ -1838,6 +1960,8 @@ export default function SupportInboxPanel({
               snapshotUnreadToken: unreadToken,
               snapshotCommitVersion: nextCommitVersion,
               snapshotRefreshEpoch: prev.snapshotRefreshEpoch,
+              snapshotStartSeq: prev.snapshotStartSeq,
+              rowSnapshotSeqByRoute: stampRowSnapshotSeqs(prev.rowSnapshotSeqByRoute, next.items, loadMoreSnapshotStartSeq),
               snapshotHasUnfetchedTopArrival: prev.snapshotHasUnfetchedTopArrival || manualHasUnfetchedTopArrival,
             }
             inboxStateRef.current = nextState
@@ -1855,7 +1979,7 @@ export default function SupportInboxPanel({
       }
       const httpStatus = (err as { response?: { status?: number } })?.response?.status
       if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) {
-        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看客服消息列表'), httpStatus)
+        evictOnAccessError(reqSessionKey, getApiErrorMessage(err, '无权查看我的咨询列表'), httpStatus)
         return
       }
       const latest = inboxStateRef.current
@@ -1939,6 +2063,7 @@ export default function SupportInboxPanel({
     status,
     unreadOnly,
     debouncedQuery,
+    allocateSyncSeq,
     beginSupportUnreadRequest,
     doesSnapshotNeedTopReconcile,
     evictOnAccessError,
@@ -2218,6 +2343,18 @@ export default function SupportInboxPanel({
 
   const activeFilterCount = (status !== 'all' ? 1 : 0) + (unreadOnly ? 1 : 0)
   const hasSearchOrFilter = activeFilterCount > 0 || debouncedQuery.length > 0
+  const isOnBareSupport = isBareSupportInboxPath(location.pathname)
+  const replaceThreadInRail = isRail && !isOnBareSupport
+  const threadNavigationState = isOnBareSupport
+    ? buildPassiveSupportReturnState({
+        location: { pathname: location.pathname, search: location.search },
+        currentSessionKey,
+        allowHistoryBack: true,
+        defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+      })
+    : replaceThreadInRail
+      ? buildDesktopRailSwitchReturnState(location.state, currentSessionKey, DEFAULT_TICKET_RETURN)
+      : undefined
 
   const channelUnreadCount = (value: InboxChannelFilter): number => {
     if (value === 'all') return unreadSummary.totalUnread
@@ -2226,14 +2363,35 @@ export default function SupportInboxPanel({
     return unreadSummary.platformTicketUnread
   }
 
+  // Publish verified server row watermark for the active thread so the center detail pane
+  // can immediately pull incremental updates whenever the left rail observes newer activity first.
+  useEffect(() => {
+    if (!isRail || !activeRoutePath || !activeInbox) return
+    const matched = activeInbox.items.find((item) => matchesActiveRoutePath(activeRoutePath, item.routePath))
+    if (!matched) return
+    const matchedRouteKey = normalizeWorkspaceRouteKey(matched.routePath)
+    notifyActiveRowObserved({
+      sessionKey: activeInbox.sessionKey,
+      routePath: matched.routePath,
+      lastMessageId: matched.lastMessage?.id ?? null,
+      lastVisibleActivityAt: matched.lastVisibleActivityAt,
+      status: matched.status,
+      receptionStatus: matched.receptionStatus,
+      readByCounterparty: matched.readByCounterparty,
+      snapshotStartSeq: activeInbox.rowSnapshotSeqByRoute[matchedRouteKey] ?? activeInbox.snapshotStartSeq,
+    })
+  }, [isRail, activeRoutePath, activeInbox, notifyActiveRowObserved])
+
   const headerControls = (
     <>
       <div className={`flex items-center justify-between gap-2 ${isRail ? 'mb-2.5' : 'mb-4'}`}>
         <h1 className={`font-heading font-bold text-[var(--color-text)] flex items-center gap-2 ${isRail ? 'text-base' : 'text-xl'}`}>
-          <Headset className={`${isRail ? 'w-4 h-4' : 'w-5 h-5'} text-[var(--color-primary)]`} aria-hidden="true" />客服消息
+          <Headset className={`${isRail ? 'w-4 h-4' : 'w-5 h-5'} text-[var(--color-primary)]`} aria-hidden="true" />我的咨询
         </h1>
         <Link
           to="/support/new"
+          replace={replaceThreadInRail}
+          state={threadNavigationState}
           className={`btn-primary inline-flex items-center gap-1 shrink-0 ${
             isRail ? '!px-2.5 !py-1.5 text-xs' : 'px-4 py-2 text-sm gap-1.5'
           }`}
@@ -2248,7 +2406,7 @@ export default function SupportInboxPanel({
       <div
         className={isRail ? 'grid grid-cols-4 gap-1 mb-2.5' : 'flex flex-wrap gap-2 mb-3'}
         role="tablist"
-        aria-label="客服消息频道"
+        aria-label="我的咨询频道"
       >
         {CHANNEL_TABS.map((tab) => {
           const selected = channel === tab.value
@@ -2298,7 +2456,7 @@ export default function SupportInboxPanel({
             onChange={(e) => setSearchInput(e.target.value)}
             maxLength={100}
             placeholder={isRail ? '搜索店铺、商品、订单/工单号' : '搜索店铺、商品、订单号、工单号或主题'}
-            aria-label="搜索客服消息"
+            aria-label="搜索我的咨询"
             data-testid="support-inbox-search"
             className={`input w-full pl-9 pr-8 ${isRail ? '!py-1.5 text-xs' : 'text-sm'}`}
           />
@@ -2429,7 +2587,7 @@ export default function SupportInboxPanel({
               <EmptyState
                 icon={channel === 'pre_sales' ? MessageCircle : Headset}
                 spotIcon="empty-support"
-                title={hasSearchOrFilter ? '未找到匹配的会话' : channel === 'pre_sales' ? '暂无售前咨询' : '暂无客服消息'}
+                title={hasSearchOrFilter ? '未找到匹配的会话' : channel === 'pre_sales' ? '暂无售前咨询' : '暂无咨询记录'}
                 description={
                   hasSearchOrFilter
                     ? '可以尝试更换关键词或清除筛选条件。'
@@ -2451,22 +2609,53 @@ export default function SupportInboxPanel({
             >
               {activeInbox.items.map((item) => {
                 const isMerchantChannel = item.channel === 'pre_sales' || item.channel === 'after_sales'
+                const routeKey = normalizeWorkspaceRouteKey(item.routePath)
+                const overlay = previewOverlays[routeKey]
+                const rowSnapshotStartSeq = activeInbox.rowSnapshotSeqByRoute[routeKey] ?? activeInbox.snapshotStartSeq
+                const applied = applyThreadPreviewOverlay(
+                  {
+                    lastMessage: item.lastMessage,
+                    activityAt: item.lastVisibleActivityAt,
+                    status: item.status,
+                    receptionStatus: item.receptionStatus,
+                    closedAt: item.closedAt,
+                    graceCloseAt: item.graceCloseAt,
+                    readByCounterparty: item.readByCounterparty,
+                  },
+                  overlay,
+                  rowSnapshotStartSeq,
+                  currentSessionKey,
+                )
+                const displayItem: UnifiedInboxItem = applied.hasActiveOverlay
+                  ? {
+                      ...item,
+                      lastMessage: applied.lastMessage,
+                      lastVisibleActivityAt: applied.activityAt,
+                      status: (applied.status as UnifiedInboxItem['status']) ?? item.status,
+                      receptionStatus: applied.receptionStatus ?? item.receptionStatus,
+                      closedAt: applied.closedAt !== undefined ? applied.closedAt : item.closedAt,
+                      graceCloseAt: applied.graceCloseAt !== undefined ? applied.graceCloseAt : item.graceCloseAt,
+                      readByCounterparty: applied.readByCounterparty,
+                    }
+                  : item
                 return (
                   <li key={item.key} data-inbox-key={item.key}>
                     <ImConversationRow
-                      to={item.routePath}
-                      testId={item.channel === 'pre_sales' ? 'presales-conversation-row' : 'support-ticket-row'}
+                      to={displayItem.routePath}
+                      testId={displayItem.channel === 'pre_sales' ? 'presales-conversation-row' : 'support-ticket-row'}
                       avatarKind={isMerchantChannel ? 'merchant' : 'platform'}
-                      avatarName={isMerchantChannel ? (item.merchantName || item.title) : '平台客服'}
-                      merchantAvatarUrl={isMerchantChannel ? item.merchantAvatarUrl : null}
-                      title={item.title}
-                      subtitle={item.subtitle}
-                      activityAt={item.lastVisibleActivityAt}
-                      statusPrefix={getUnifiedInboxStatusPrefix(item)}
-                      preview={resolveUnifiedInboxPreview(item)}
-                      unreadCount={item.unreadCount}
-                      showReadCue={isMerchantChannel && item.readByCounterparty === true}
-                      active={isRail && matchesActiveRoutePath(activeRoutePath, item.routePath)}
+                      avatarName={isMerchantChannel ? (displayItem.merchantName || displayItem.title) : '平台客服'}
+                      merchantAvatarUrl={isMerchantChannel ? displayItem.merchantAvatarUrl : null}
+                      title={displayItem.title}
+                      subtitle={displayItem.subtitle}
+                      activityAt={displayItem.lastVisibleActivityAt}
+                      statusPrefix={getUnifiedInboxStatusPrefix(displayItem)}
+                      preview={resolveUnifiedInboxPreview(displayItem)}
+                      unreadCount={displayItem.unreadCount}
+                      showReadCue={isMerchantChannel && displayItem.readByCounterparty === true}
+                      active={isRail && matchesActiveRoutePath(activeRoutePath, displayItem.routePath)}
+                      replace={replaceThreadInRail}
+                      linkState={threadNavigationState}
                     />
                   </li>
                 )

@@ -42,10 +42,10 @@ export const ADMIN_STATUS_LABELS: Record<TicketStatus, string> = {
 }
 
 export const STATUS_TONE: Record<TicketStatus, string> = {
-  open: 'bg-[var(--color-primary-tint)] text-[var(--color-primary)]',
+  open: 'bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] text-[var(--color-chat-action)]',
   waiting_requester: 'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)]',
   resolved: 'bg-[var(--color-success-bg)] text-[var(--color-success-text)]',
-  closed: 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]',
+  closed: 'bg-[var(--color-image-placeholder)] text-[var(--color-chat-muted)]',
 }
 
 export const RECEPTION_STATUS_LABELS: Record<ReceptionStatus, string> = {
@@ -56,8 +56,8 @@ export const RECEPTION_STATUS_LABELS: Record<ReceptionStatus, string> = {
 }
 
 export const RECEPTION_STATUS_TONE: Record<ReceptionStatus, string> = {
-  unclaimed: 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]',
-  ai_replied: 'bg-[var(--color-primary-tint)] text-[var(--color-primary)]',
+  unclaimed: 'bg-[var(--color-image-placeholder)] text-[var(--color-chat-muted)]',
+  ai_replied: 'bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] text-[var(--color-chat-action)]',
   waiting_human: 'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)]',
   human_active: 'bg-[var(--color-success-bg)] text-[var(--color-success-text)]',
 }
@@ -69,9 +69,9 @@ export const PRE_SALES_STATUS_LABELS: Record<PreSalesStatus, string> = {
 }
 
 export const PRE_SALES_STATUS_TONE: Record<PreSalesStatus, string> = {
-  open: 'bg-[var(--color-primary-tint)] text-[var(--color-primary)]',
+  open: 'bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-surface))] text-[var(--color-chat-action)]',
   grace: 'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)]',
-  closed: 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]',
+  closed: 'bg-[var(--color-image-placeholder)] text-[var(--color-chat-muted)]',
 }
 
 export const categoryLabel = (code: string) => CATEGORY_LABELS[code] ?? '其他'

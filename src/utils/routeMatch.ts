@@ -132,6 +132,10 @@ export function isSupportWorkspaceRoute(pathname: string): boolean {
   return matchesAny(SUPPORT_WORKSPACE_ROUTE_PATTERNS, pathname)
 }
 
+export function isMerchantSupportRoute(pathname: string): boolean {
+  return matchesAny(['/merchant-support'], pathname)
+}
+
 export function isConversationRoute(pathname: string): boolean {
   return matchesAny(CONVERSATION_ROUTE_PATTERNS, pathname)
 }
@@ -141,14 +145,19 @@ export type MobileBottomTabBarMode = 'floating' | 'inline' | 'hidden'
 /**
  * Single source of truth for mobile (<md) `BottomTabBar` presentation across
  * `Layout` and `BottomTabBar`:
- * - `hidden`: routes where a mobile bottom buy bar (`/product/:id`) or a
+ * - `hidden`: routes where a mobile bottom buy bar (`/product/:id`), a
  *   full-screen chat / ticket composer (`/pre-sales/new`, `/pre-sales/:conversationNo`,
- *   `/support/new`, `/support/:ticketNo`) owns the bottom viewport edge.
+ *   `/support/new`, `/support/:ticketNo`), or an active mobile merchant thread
+ *   (`/merchant-support?ticket=...` / `?preSales=...`) owns the bottom viewport edge.
  * - `inline`: `/recharge` renders the dock inline below the checkout form.
- * - `floating`: all other pages keep the floating pill dock.
+ * - `floating`: all other pages (including bare `/merchant-support`) keep the floating pill dock.
  */
-export function getMobileBottomTabBarMode(pathname: string): MobileBottomTabBarMode {
+export function getMobileBottomTabBarMode(pathname: string, search = ''): MobileBottomTabBarMode {
   if (isRechargeRoute(pathname)) return 'inline'
   if (isProductDetailRoute(pathname) || isConversationRoute(pathname)) return 'hidden'
+  if (isMerchantSupportRoute(pathname) && search) {
+    const params = new URLSearchParams(search)
+    if (params.get('ticket') || params.get('preSales')) return 'hidden'
+  }
   return 'floating'
 }

@@ -5,6 +5,7 @@ import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSale
 import { offerPeriodSubtitle, offerPeriodDetailNote } from '../../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../../utils/formatFileSize'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
+import ShopCsPresenceBadge from '../../../support/ShopCsPresenceBadge'
 import { Skeleton } from '../../../ui/Skeleton'
 import ProductSellerByline from '../ProductSellerByline'
 import ProductSupportButton, { type OpenSupport } from '../ProductSupportButton'
@@ -264,6 +265,11 @@ export default function DesktopPurchasePanel({
               {preSalesEntry.aiEnabled && (
                 <span className="pd-cs-ai-badge" aria-hidden="true">AI</span>
               )}
+              <ShopCsPresenceBadge
+                shopCsStatus={preSalesEntry.shopCsStatus}
+                aiEnabled={preSalesEntry.aiEnabled}
+                variant="compact"
+              />
             </button>
           ) : null}
           <FavoriteHeartButton

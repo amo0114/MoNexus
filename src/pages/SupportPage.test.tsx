@@ -687,7 +687,7 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(await screen.findByTestId('support-all-unread')).toHaveTextContent('46')
 
     // Start page 2 (held)
-    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    fireEvent.click(await screen.findByTestId('support-inbox-load-more'))
     await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
 
     // Complete background refresh with totalUnread=45
@@ -1015,7 +1015,7 @@ describe('SupportPage unified multi-channel inbox (Phase 2 PR 5)', () => {
     expect(await screen.findByTestId('support-all-unread')).toHaveTextContent('46')
 
     // Start page 2 (held)
-    fireEvent.click(screen.getByTestId('support-inbox-load-more'))
+    fireEvent.click(await screen.findByTestId('support-inbox-load-more'))
     await waitFor(() => expect(supportApi.listSupportInbox).toHaveBeenCalledTimes(2))
 
     // Independent refreshSupportUnread succeeds (45) while background inbox refresh returns 500

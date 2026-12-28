@@ -471,6 +471,7 @@ describe('support after-sales AI extensions (M1 Task 3.3)', () => {
     const ticketNo2 = conv2.body.ticketNo as string
     const ticket2 = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: ticketNo2 } })
 
+    await api.put('/api/merchant-support/duty-status').set(staff.h).send({ dutyStatus: 'active' }).expect(200)
     const claimed = await api.post(`/api/merchant-support/tickets/${ticketNo2}/claim`).set(staff.h).expect(200)
     expect(claimed.body.receptionStatus).toBe('human_active')
     expect(claimed.body.claimedBy.id).toBe(staff.user.id)
@@ -692,6 +693,14 @@ describe('support after-sales AI extensions (M1 Task 3.3)', () => {
     expect(buyerIncr.body.messages.some((m: { body: string }) => m.body === '仅店内可见备注')).toBe(false)
     expect(buyerIncr.body.messages.some((m: { body: string }) => m.body === '仅平台内部可见备注')).toBe(false)
 
+    // Enable shop shared-read mode so non-claimant colleague `staff` can read full text,
+    // incremental `afterMessageId`, and maintain an independent personal unread counter.
+    await api
+      .put('/api/merchant-support/settings/shared-read')
+      .set(owner.h)
+      .send({ enabled: true, reasonCode: 'owner_enable_collaboration' })
+      .expect(200)
+
     const merchantIncr = await api
       .get(`/api/merchant-support/tickets/${ticketNo}?afterMessageId=${merchantPublicMsg.id}`)
       .set(staff.h)
@@ -821,10 +830,16 @@ describe('support after-sales AI extensions (M1 Task 3.3)', () => {
     })
 
     const staffMerchantSummary = await api.get('/api/merchant-support/unread-summary').set(staff.h).expect(200)
-    expect(staffMerchantSummary.body).toEqual({
+    expect(staffMerchantSummary.body).toMatchObject({
+      merchantId: merchant.id,
       preSalesUnread: 1, // buyer's pre-sales message
       afterSalesUnread: 4, // 2 buyer + 1 admin public + 1 owner merchant_internal
       totalUnread: 5,
+      preSalesWaitingHuman: 0,
+      afterSalesWaitingHuman: 0,
+      totalWaitingHuman: 0,
     })
+    expect(typeof staffMerchantSummary.body.dutyTenureKey).toBe('string')
+    expect(staffMerchantSummary.body.dutyTenureKey).toMatch(new RegExp(`^m:${merchant.id}:staff:`))
   })
 })

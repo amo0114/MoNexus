@@ -34,6 +34,7 @@ import {
   isActivePanelNavRoute,
   isAdminRoute,
   isConversationRoute,
+  isMerchantSupportRoute,
   isPreSalesRoute,
   isProductDetailRoute,
   isSupportWorkspaceRoute,
@@ -72,7 +73,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const isProductDetailPage = isProductDetailRoute(location.pathname)
   const isPreSalesPage = isPreSalesRoute(location.pathname)
   const isConversationPage = isConversationRoute(location.pathname)
-  const bottomTabBarMode = getMobileBottomTabBarMode(location.pathname)
+  const isMerchantSupportPage = isMerchantSupportRoute(location.pathname)
+  const bottomTabBarMode = getMobileBottomTabBarMode(location.pathname, location.search)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
   const layoutShellRef = useRef<HTMLDivElement>(null)
@@ -108,6 +110,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
   const isDesktopSupportWorkspace = isDesktopViewport && isSupportWorkspaceRoute(location.pathname)
+  const isDesktopMerchantWorkbench = isDesktopViewport && isMerchantSupportPage
+  const isMobileMerchantThreadOpen = !isDesktopViewport && isMerchantSupportPage && bottomTabBarMode === 'hidden'
+  const isDesktopFullScreenWorkspace = isDesktopSupportWorkspace || isDesktopMerchantWorkbench
   const isMobilePreSalesImmersive = isMobileViewport && isPreSalesPage
   const mobilePreSalesViewport = useMobileVisualViewportRaw(isMobilePreSalesImmersive)
   // Lock mobile immersive pre-sales shell to visualViewport whenever not pinch-zoomed and
@@ -313,7 +318,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             : isMobilePreSalesKeyboardOpen
               ? 'fixed inset-0 h-[100dvh] overflow-y-auto overscroll-contain'
               : 'fixed inset-0 h-[100dvh] overflow-hidden'
-          : isDesktopSupportWorkspace
+          : isDesktopFullScreenWorkspace
             ? 'relative h-[100dvh] overflow-clip'
             : isPreSalesPage
               ? 'relative h-[100dvh] min-h-min'
@@ -376,7 +381,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           data-panel-island={isMobileViewport && navCompact && activePanelIslandScope ? activePanelIslandScope : undefined}
           tabIndex={-1}
           className={`navbar-shell chrome-bound ${isMobileViewport ? 't-resize' : ''} pointer-events-auto ${
-            isAdminPage
+            isAdminPage || isDesktopMerchantWorkbench
               ? 'max-w-[1600px] px-4 xl:px-6'
               : isDesktopSupportWorkspace
                 ? 'max-w-[1440px] px-4 xl:px-6'
@@ -575,33 +580,39 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               ? 'max-w-none px-0 shrink-0 h-full min-h-full overflow-hidden flex flex-col'
               : 'max-w-none px-0 flex-1 min-h-0 overflow-hidden flex flex-col'
             : 'max-w-none px-0 flex-1 min-h-min flex flex-col'
-          : isDesktopSupportWorkspace
-            ? 'max-w-[1440px] px-4 xl:px-6 flex-1 min-h-0 overflow-clip flex flex-col'
-            : isPreSalesPage
-              ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'
-              : isAdminPage
-                ? 'max-w-[1600px] px-4 xl:px-6'
-                : isProductDetailPage
-                  ? 'max-w-7xl px-0 md:px-6'
-                  : 'max-w-7xl px-4 sm:px-6'
+          : isDesktopMerchantWorkbench
+            ? 'max-w-[1600px] px-4 xl:px-6 flex-1 min-h-0 overflow-clip flex flex-col'
+            : isDesktopSupportWorkspace
+              ? 'max-w-[1440px] px-4 xl:px-6 flex-1 min-h-0 overflow-clip flex flex-col'
+              : isMobileMerchantThreadOpen
+                ? 'max-w-7xl px-2 sm:px-4 flex-1 min-h-0 flex flex-col'
+                : isPreSalesPage
+                  ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'
+                  : isAdminPage
+                    ? 'max-w-[1600px] px-4 xl:px-6'
+                    : isProductDetailPage
+                      ? 'max-w-7xl px-0 md:px-6'
+                      : 'max-w-7xl px-4 sm:px-6'
       } mx-auto w-full ${
         isMobilePreSalesImmersive
           ? 'pt-0 pb-0'
-          : isDesktopSupportWorkspace
+          : isDesktopFullScreenWorkspace
             ? 'py-2 xl:py-3'
-            : isPreSalesPage
-              ? 'pt-0 pb-4 lg:pb-6'
-              : isProductDetailPage
-                ? 'pt-0 md:pt-4'
-                : isConversationPage
-                  ? 'pt-3 md:pt-8'
-                  : 'pt-6 sm:pt-8'
+            : isMobileMerchantThreadOpen
+              ? 'pt-2 pb-2'
+              : isPreSalesPage
+                ? 'pt-0 pb-4 lg:pb-6'
+                : isProductDetailPage
+                  ? 'pt-0 md:pt-4'
+                  : isConversationPage
+                    ? 'pt-3 md:pt-8'
+                    : 'pt-6 sm:pt-8'
       } ${
-        isPreSalesPage || isDesktopSupportWorkspace
+        isPreSalesPage || isDesktopFullScreenWorkspace
           ? ''
           : bottomTabBarMode === 'floating'
             ? 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
-            : isConversationPage
+            : isConversationPage || isMobileMerchantThreadOpen
               ? 'max-md:pb-[calc(1rem+var(--safe-bottom))] md:pb-8'
               : 'max-md:pb-6 md:pb-8'
       } relative`}>
@@ -609,7 +620,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </main>
 
       {bottomTabBarMode === 'inline' && <BottomTabBar inline />}
-      {!isPreSalesPage && !isDesktopSupportWorkspace && <LayoutFooter />}
+      {!isPreSalesPage && !isDesktopFullScreenWorkspace && !isMobileMerchantThreadOpen && <LayoutFooter />}
     </div>
   )
 }

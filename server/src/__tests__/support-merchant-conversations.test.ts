@@ -92,6 +92,8 @@ describe('order conversations: members, visibility and staff', () => {
     await api.get(m(`/tickets/${ticketNo}`)).set(outsiderH).expect(404)
     await api.get(m('/tickets')).set(buyer.h).expect(403)
 
+    await api.put(m('/duty-status')).set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.post(m(`/tickets/${ticketNo}/claim`)).set(staff.h).expect(200)
     await api.post(m(`/tickets/${ticketNo}/messages`)).set(staff.h).set('Idempotency-Key', key()).field('body', '请重新登录试试').expect(200)
     await api.post(m(`/tickets/${ticketNo}/messages`)).set(owner.h).set('Idempotency-Key', key()).field('body', '店内备注').field('internal', 'true').expect(200)
     await api.post(`/api/admin/support-tickets/${ticketNo}/messages`).set(admin.h).set('Idempotency-Key', key()).field('body', '平台备注').field('internal', 'true').expect(200)
@@ -128,6 +130,8 @@ describe('order conversations: members, visibility and staff', () => {
     const candidate = await session('conv-candidate@test.local')
     const old = (await api.post(m('/staff/invites')).set(owner.h).expect(201)).body
     const { ticketNo } = (await open(buyer.h, order.id).expect(201)).body
+    await api.put(m('/duty-status')).set(staff.h).send({ dutyStatus: 'active' }).expect(200)
+    await api.post(m(`/tickets/${ticketNo}/claim`)).set(staff.h).expect(200)
     await api.put(`/api/admin/merchants/${merchant.id}/suspend`).set(admin.h).expect(200)
 
     const pausedOwner = authHeader((await loginAs(owner.user.email, 'pass123')).accessToken)

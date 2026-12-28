@@ -54,6 +54,9 @@ const PROTECTED_ROUTE_RULES: readonly ProtectedRouteRule[] = [
     canonicalPath: () => '/support',
     allowedParams: new Map<string, ParamValidator>([
       ['tab', (v) => v === 'tickets' || v === 'pre-sales'],
+      ['channel', (v) => v === 'pre_sales' || v === 'after_sales' || v === 'platform'],
+      ['status', (v) => v === 'active' || v === 'closed'],
+      ['unreadOnly', (v) => v === 'true'],
     ]),
   },
   {
@@ -153,6 +156,7 @@ const PROTECTED_ROUTE_RULES: readonly ProtectedRouteRule[] = [
     path: '/merchant/orders/:orderId',
     canonicalPath: ({ orderId }) => (orderId && isPositiveInt32(orderId) ? `/merchant/orders/${orderId}` : null),
   },
+  { path: '/merchant/customer-service', canonicalPath: () => '/merchant/customer-service' },
   { path: '/merchant/category-applications', canonicalPath: () => '/merchant/category-applications' },
 ]
 

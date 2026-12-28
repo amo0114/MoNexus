@@ -55,10 +55,31 @@ export function canReadMerchantOperations(user: AuthUser | null | undefined): bo
   return hasMerchantCapability(user, 'operations.read') || hasMerchantCapability(user, 'catalog.write')
 }
 
+/**
+ * Whether the current user has a live merchant support workbench entry (`/merchant-support`).
+ * Aligns with server `resolveMerchantMember`:
+ * - active shop owner (`role === 'merchant'` + `status === 'active'` + operating/history capability)
+ * - suspended shop owner with `history.read`
+ * - active customer-service staff (`Boolean(user.merchantStaff)`)
+ * Excludes admins, banned accounts, and `pending`/`rejected` applicants without active staff tenure.
+ */
+export function hasMerchantSupportEntry(user: AuthUser | null | undefined): boolean {
+  if (!user || user.role === 'admin' || user.accountStatus === 'banned') return false
+  if (user.merchantStaff) return true
+  const status = merchantStatus(user)
+  if (status === 'active' && user.role === 'merchant') {
+    return canReadMerchantOperations(user) || hasMerchantCapability(user, 'history.read')
+  }
+  if (status === 'suspended') {
+    return hasMerchantCapability(user, 'history.read')
+  }
+  return false
+}
+
 export function merchantStaffJoinBlocker(user: AuthUser | null | undefined): string | null {
   if (!user) return null
   if (user.role === 'admin') return '平台管理员不能加入店铺客服团队。'
   if (merchantStatus(user)) return '已有商家记录的账号不能加入其他店铺的客服团队。'
-  if (user.merchantStaff) return '你已经在一个店铺的客服团队，可从客服工作台查看。'
+  if (user.merchantStaff) return '你已经在一个店铺的客服团队，可从商家接待台查看。'
   return null
 }

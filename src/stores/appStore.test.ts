@@ -218,6 +218,39 @@ describe('refreshNotificationUnread — 代际保护 (PR-3 复审)', () => {
     await flush()
     expect(getUnreadCount).toHaveBeenCalledTimes(1)
   })
+
+  it('P2-02: refreshNotificationUnread({ force: true }) invalidates stale in-flight unread count even if the forced refresh fails', async () => {
+    useAuthStore.setState({ user: userA, token: 'tok-a', sessionId: 's-a' })
+    useAppStore.setState({ notificationUnreadCount: 2, notificationUnreadStatus: 'known' })
+
+    const staleInFlight = deferred<number>()
+    getUnreadCount
+      .mockImplementationOnce(() => staleInFlight.promise)
+      .mockResolvedValueOnce(1)
+
+    const pStale = useAppStore.getState().refreshNotificationUnread()
+    const pForced = useAppStore.getState().refreshNotificationUnread({ force: true })
+    await pForced
+    expect(useAppStore.getState().notificationUnreadCount).toBe(1)
+
+    // Pre-revocation in-flight response arriving late with higher stale count MUST be ignored
+    staleInFlight.resolve(9)
+    await pStale
+    expect(useAppStore.getState().notificationUnreadCount).toBe(1)
+
+    // Even when forced revocation refresh fails, stale pre-revocation response still MUST NOT write back!
+    const staleInFlight2 = deferred<number>()
+    getUnreadCount
+      .mockImplementationOnce(() => staleInFlight2.promise)
+      .mockRejectedValueOnce(new Error('network error'))
+
+    const pStale2 = useAppStore.getState().refreshNotificationUnread()
+    const pForcedFail = useAppStore.getState().refreshNotificationUnread({ force: true })
+    await pForcedFail
+    staleInFlight2.resolve(7)
+    await pStale2
+    expect(useAppStore.getState().notificationUnreadCount).toBe(1)
+  })
 })
 
 describe('Dynamic Island Live Activity & Demotion Protection', () => {

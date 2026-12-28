@@ -200,6 +200,12 @@ export type ErrorCode =
   | 'CS_AI_HARD_DISABLED'
   | 'CS_CIRCUIT_OPEN'
   | 'ALREADY_CLAIMED'
+  // add-multi-cs-access-p1: conversation-level authorization & duty-status codes
+  // (explicitly separated from shop-level FORBIDDEN so UI never evicts the whole workbench).
+  | 'CONVERSATION_CLAIM_REQUIRED'
+  | 'CONVERSATION_ACTION_FORBIDDEN'
+  | 'CONVERSATION_TAKEOVER_FORBIDDEN'
+  | 'DUTY_STATUS_NOT_ACTIVE'
   // add-ai-model-channel-registry: model/channel lacks verified capability for requested CS feature.
   | 'MODEL_CAPABILITY_UNAVAILABLE'
 
@@ -245,6 +251,10 @@ export function notFound(message = '资源不存在') {
 
 export function conflict(message: string) {
   return new HttpError(409, 'CONFLICT', message)
+}
+
+export function stateConflict(message: string) {
+  return new HttpError(409, 'STATE_CONFLICT', message)
 }
 
 export function mfaChallengeInvalid(message = 'MFA 验证请求无效或已过期') {
@@ -469,4 +479,20 @@ export function csCircuitOpen(message = 'AI 服务当前处于熔断保护状态
 
 export function alreadyClaimed(message = '该会话已由其他客服认领，如需接管请确认后再操作') {
   return new HttpError(409, 'ALREADY_CLAIMED', message)
+}
+
+export function conversationClaimRequired(message = '请先认领该会话后再查看或处理') {
+  return new HttpError(403, 'CONVERSATION_CLAIM_REQUIRED', message)
+}
+
+export function conversationActionForbidden(message = '当前视角仅支持查看，无权执行此操作') {
+  return new HttpError(403, 'CONVERSATION_ACTION_FORBIDDEN', message)
+}
+
+export function conversationTakeoverForbidden(message = '只有店主可以强制接管其他客服接待中的会话') {
+  return new HttpError(403, 'CONVERSATION_TAKEOVER_FORBIDDEN', message)
+}
+
+export function dutyStatusNotActive(message = '当前未处于接待中状态，请先点击「开始接待」后再认领新会话') {
+  return new HttpError(409, 'DUTY_STATUS_NOT_ACTIVE', message)
 }

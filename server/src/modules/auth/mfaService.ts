@@ -8,10 +8,11 @@ import {
   notFound,
 } from '../../lib/httpError.js'
 import { getRefreshTokenMaxAgeMs } from '../../lib/systemConfig.js'
+import { clearPresenceForRevokedSessions } from '../../lib/csPresenceSync.js'
 import {
   lockUserRefreshSessionMutations,
-  revokeAllUserRefreshTokens,
-  revokeSameUserRefreshCookieSession,
+  revokeAllUserRefreshTokensInTx,
+  revokeSameUserRefreshCookieSessionInTx,
 } from './sessionService.js'
 import { recordSecurityEvent } from './securityEvents.js'
 import {
@@ -280,7 +281,7 @@ export async function confirmAdminMfaEnrollment(input: {
       })
 
       const recoveryCodes = await replaceMfaRecoveryCodes(user.id, { tx })
-      await revokeAllUserRefreshTokens(user.id, tx, 'mfa_migration', {
+      const revoked = await revokeAllUserRefreshTokensInTx(user.id, tx, 'mfa_migration', {
         ip: input.ip,
         userAgent: input.userAgent,
         network: input.network,
@@ -297,6 +298,7 @@ export async function confirmAdminMfaEnrollment(input: {
         now,
         input.network,
       )
+      const revokedSessionIds = [...revoked.revokedSessionIds, ...session.evictedSessionIds]
       const enrolled = await tx.user.findUniqueOrThrow({
         where: { id: user.id },
         include: { pointAccount: true },
@@ -321,7 +323,7 @@ export async function confirmAdminMfaEnrollment(input: {
         detail: { method: 'totp' },
       }, tx)
 
-      return { kind: 'issued', user: enrolled, session, recoveryCodes }
+      return { kind: 'issued', user: enrolled, session, recoveryCodes, revokedSessionIds }
     })
   } catch (err) {
     if (err instanceof MfaChallengeChangedError) throw mfaVerificationFailed()
@@ -329,6 +331,11 @@ export async function confirmAdminMfaEnrollment(input: {
   }
 
   if (outcome.kind !== 'issued') return mapMfaVerificationOutcome(outcome)
+  if ('revokedSessionIds' in outcome && Array.isArray(outcome.revokedSessionIds) && outcome.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(outcome.user.id, outcome.revokedSessionIds, {
+      trigger: 'mfa_migration',
+    })
+  }
   return issueMfaLoginResponse(outcome)
 }
 
@@ -403,7 +410,7 @@ export async function verifyAdminMfaLogin(input: {
       }
 
       const now = new Date()
-      await revokeSameUserRefreshCookieSession(tx, {
+      const replaced = await revokeSameUserRefreshCookieSessionInTx(tx, {
         userId: user.id,
         tokenHash: input.existingRefreshToken ? hashRefreshToken(input.existingRefreshToken) : null,
         now,
@@ -421,6 +428,10 @@ export async function verifyAdminMfaLogin(input: {
         now,
         input.network,
       )
+      const revokedSessionIds = [
+        ...(replaced.revokedSessionId ? [replaced.revokedSessionId] : []),
+        ...session.evictedSessionIds,
+      ]
       const recoveryCodeRemaining = input.method === 'recovery'
         ? await countUnusedMfaRecoveryCodes(user.id, tx)
         : undefined
@@ -446,7 +457,7 @@ export async function verifyAdminMfaLogin(input: {
         detail: { method },
       }, tx)
 
-      return { kind: 'issued', user, session, recoveryCodeRemaining }
+      return { kind: 'issued', user, session, recoveryCodeRemaining, revokedSessionIds }
     })
   } catch (err) {
     if (err instanceof MfaChallengeChangedError) throw mfaVerificationFailed()
@@ -454,6 +465,11 @@ export async function verifyAdminMfaLogin(input: {
   }
 
   if (outcome.kind !== 'issued') return mapMfaVerificationOutcome(outcome)
+  if ('revokedSessionIds' in outcome && Array.isArray(outcome.revokedSessionIds) && outcome.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(outcome.user.id, outcome.revokedSessionIds, {
+      trigger: 'mfa_login_replaced',
+    })
+  }
   return issueMfaLoginResponse(outcome)
 }
 
@@ -475,7 +491,7 @@ export async function resetAdminMfaForBreakGlass(input: BreakGlassMfaResetInput)
     throw notFound('管理员不存在')
   }
 
-  return prisma.$transaction(async tx => {
+  const txRes = await prisma.$transaction(async tx => {
     await lockUserRefreshSessionMutations(tx, input.userId)
     const admin = await tx.user.findUnique({
       where: { id: input.userId },
@@ -501,7 +517,7 @@ export async function resetAdminMfaForBreakGlass(input: BreakGlassMfaResetInput)
       where: { userId: admin.id, consumedAt: null },
       data: { consumedAt: now, secretEncrypted: null },
     })
-    const revokedCount = await revokeAllUserRefreshTokens(
+    const revoked = await revokeAllUserRefreshTokensInTx(
       admin.id,
       tx,
       'mfa_break_glass_reset',
@@ -509,9 +525,21 @@ export async function resetAdminMfaForBreakGlass(input: BreakGlassMfaResetInput)
     await recordSecurityEvent({
       type: 'mfa_break_glass_reset',
       userId: admin.id,
-      detail: { caseRef: input.caseRef, revokedCount },
+      detail: { caseRef: input.caseRef, revokedCount: revoked.revokedCount },
     }, tx)
 
-    return { revokedCount, mfaVersion: admin.mfaVersion + 1 }
+    return {
+      revokedCount: revoked.revokedCount,
+      mfaVersion: admin.mfaVersion + 1,
+      revokedSessionIds: revoked.revokedSessionIds,
+    }
   })
+
+  if (txRes.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(input.userId, txRes.revokedSessionIds, {
+      trigger: 'mfa_break_glass_reset',
+    })
+  }
+
+  return { revokedCount: txRes.revokedCount, mfaVersion: txRes.mfaVersion }
 }

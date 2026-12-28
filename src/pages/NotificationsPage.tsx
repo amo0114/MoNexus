@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Bell, BellOff, CheckCheck, Inbox } from 'lucide-react'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
@@ -10,20 +10,35 @@ import {
   markAsRead,
 } from '../api/notifications'
 import { getApiErrorMessage } from '../api/error'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
+import { useAuthStore } from '../stores/authStore'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { broadcastReadInvalidation } from '../realtime/readSyncBroadcast'
 import type { Notification, NotificationCategory } from '../types/notification'
-import { appendUniqueNotifications, mergeNotificationFirstPage } from '../utils/notificationMerge'
+import {
+  appendUniqueNotifications,
+  mergeNotificationFirstPage,
+  pruneSupportNotifications,
+} from '../utils/notificationMerge'
 import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
+import {
+  DEFAULT_PRESALES_RETURN,
+  DEFAULT_TICKET_RETURN,
+  isBuyerSupportEntryRoute,
+  prepareSupportReturnStateForPush,
+  readBrowserHistoryIdx,
+} from '../utils/supportReturnNavigation'
 import NotificationCard from '../components/NotificationCard'
 
 type FilterTab = 'all' | 'order' | 'support' | 'system'
 
 export default function NotificationsPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const showToast = useAppStore((s) => s.showToast)
   const refreshNotificationUnread = useAppStore((s) => s.refreshNotificationUnread)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
 
   const [filter, setFilter] = useState<FilterTab>('all')
   const [items, setItems] = useState<Notification[]>([])
@@ -39,10 +54,35 @@ export default function NotificationsPage() {
   const [appendError, setAppendError] = useState<string | null>(null)
   const filterRef = useRef<FilterTab>(filter)
   const itemsFilterRef = useRef<FilterTab>(filter)
+  const itemsRef = useRef<Notification[]>(items)
   const loadRequestRef = useRef(0)
+  const activeForegroundLoadRef = useRef(0)
+  const authoritativeRefreshPendingRef = useRef(false)
+  const authoritativePreserveHistoryRef = useRef(false)
+  const prunedSupportIdsRef = useRef<Set<number>>(new Set())
   const backgroundRequestRef = useRef(0)
   const backgroundLandedSeqRef = useRef(0)
   const hasPaginationBoundaryRef = useRef(false)
+  const mountedRef = useRef(true)
+  const navSeqRef = useRef(0)
+  const latestLocationKeyRef = useRef(location.key)
+  const latestSessionKeyRef = useRef(currentSessionKey)
+  itemsRef.current = items
+  if (latestLocationKeyRef.current !== location.key || latestSessionKeyRef.current !== currentSessionKey) {
+    navSeqRef.current += 1
+    latestLocationKeyRef.current = location.key
+    latestSessionKeyRef.current = currentSessionKey
+  }
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      navSeqRef.current += 1
+    }
+  }, [])
+  useEffect(() => {
+    setWorkingId(null)
+  }, [location.key, currentSessionKey])
   filterRef.current = filter
 
   const load = useCallback(async (opts?: { append?: boolean; cursor?: number | null }) => {
@@ -54,6 +94,7 @@ export default function NotificationsPage() {
       setLoadingMore(true)
       setAppendError(null)
     } else {
+      activeForegroundLoadRef.current = request
       setLoading(true)
       setAppendError(null)
     }
@@ -67,7 +108,10 @@ export default function NotificationsPage() {
       })
       if (request !== loadRequestRef.current || filterRef.current !== requestedFilter) return
       if (append && itemsFilterRef.current !== requestedFilter) return
-      if (!append) itemsFilterRef.current = requestedFilter
+      if (!append) {
+        itemsFilterRef.current = requestedFilter
+        authoritativeRefreshPendingRef.current = false
+      }
       const realtimeLandedFirst = !append && backgroundLandedSeqRef.current > bgSeqAtStart
       setItems((prev) => {
         if (append) return appendUniqueNotifications(prev, data.notifications)
@@ -99,6 +143,7 @@ export default function NotificationsPage() {
         }
       }
     } finally {
+      if (activeForegroundLoadRef.current === request) activeForegroundLoadRef.current = 0
       if (request === loadRequestRef.current) { setLoading(false); setLoadingMore(false) }
     }
   }, [filter, showToast])
@@ -107,14 +152,110 @@ export default function NotificationsPage() {
     void load()
   }, [load])
 
+  // Multi-CS P1 (R2-P1-02): authority/claim/policy changes must synchronously drop cached
+  // support rows, invalidate all earlier in-flight list/append requests, and never union-merge
+  // revoked support rows back into state. On `all.visible` with `filter === 'all'`, preserve
+  // already-paginated non-support history & cursor (SPEC-NOTIFY-RT-001 T-FE-003) while still
+  // pruning all cached support rows and discarding stale in-flight initial/append loads.
+  const reloadAuthoritativeSupportAccess = useCallback(async (opts?: { preserveNonSupportHistory?: boolean }) => {
+    const requestedFilter = filterRef.current
+    const preserveNonSupportHistory = opts?.preserveNonSupportHistory === true && requestedFilter === 'all'
+    void refreshNotificationUnread({ force: true })
+    if (requestedFilter !== 'all' && requestedFilter !== 'support') {
+      return
+    }
+    // Invalidate both foreground (including load-more append) and earlier background requests.
+    loadRequestRef.current += 1
+    activeForegroundLoadRef.current = 0
+    authoritativeRefreshPendingRef.current = true
+    authoritativePreserveHistoryRef.current = preserveNonSupportHistory
+    const request = ++backgroundRequestRef.current
+    backgroundLandedSeqRef.current += 1
+    setLoadingMore(false)
+    for (const item of itemsRef.current) {
+      if (item.category === 'support') {
+        prunedSupportIdsRef.current.add(item.id)
+      }
+    }
+    setItems((prev) => pruneSupportNotifications(prev))
+    try {
+      const category: NotificationCategory | undefined = requestedFilter === 'all' ? undefined : requestedFilter
+      const data = await getNotifications({ limit: 20, category })
+      if (
+        !mountedRef.current
+        || request !== backgroundRequestRef.current
+        || filterRef.current !== requestedFilter
+        || itemsFilterRef.current !== requestedFilter
+      ) {
+        return
+      }
+      authoritativeRefreshPendingRef.current = false
+      authoritativePreserveHistoryRef.current = false
+      const minFirstPageId = data.notifications.reduce(
+        (min, n) => (n.id < min ? n.id : min),
+        Number.POSITIVE_INFINITY,
+      )
+      const firstPageCutoff = data.nextCursor ?? minFirstPageId
+      const prunedSupportBeyondFirstPage = [...prunedSupportIdsRef.current].some((id) => id < firstPageCutoff)
+      prunedSupportIdsRef.current.clear()
+      backgroundLandedSeqRef.current += 1
+      if (preserveNonSupportHistory) {
+        setItems((prev) => mergeNotificationFirstPage(data.notifications, pruneSupportNotifications(prev)))
+        // Preserve non-support pagination boundary when no support rows were pruned beyond page 1;
+        // if a page-2+ support notification was pruned, rewind cursor to fresh page 1's boundary so
+        // still-authorized historical support notifications remain reachable via "加载更多" (deduped by id).
+        if (!hasPaginationBoundaryRef.current || prunedSupportBeyondFirstPage) {
+          setNextCursor(data.nextCursor)
+          setHasMore(data.hasMore)
+          hasPaginationBoundaryRef.current = true
+        }
+      } else {
+        setItems(data.notifications)
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+        hasPaginationBoundaryRef.current = true
+      }
+      setLoadError(null)
+      setLoading(false)
+    } catch (err) {
+      // Cached support rows stay pruned so revoked items never linger; always end loading
+      // and surface retryable failure state if the latest authoritative refresh fails (P2-01).
+      if (
+        mountedRef.current
+        && request === backgroundRequestRef.current
+        && filterRef.current === requestedFilter
+        && itemsFilterRef.current === requestedFilter
+      ) {
+        const disabled = (err as { response?: { status?: number } })?.response?.status === 404
+        setLoading(false)
+        if (!hasPaginationBoundaryRef.current) {
+          setLoadError(disabled ? 'disabled' : 'failed')
+        } else {
+          showToast(getApiErrorMessage(err, '同步最新消息失败，请稍后重试'), 'error')
+        }
+      }
+    }
+  }, [refreshNotificationUnread, showToast])
+
   // SPEC-NOTIFY-RT-001 (T-FE-003): realtime notifications reload the current
   // filter's first page in the background — keep existing content, no skeleton,
   // and never corrupt pagination (dedupe by id, no append to history).
+  // If an authoritative support-access refresh is still pending on 'all'/'support',
+  // preserve authoritative replacement semantics & error/loading termination.
   const reloadFirstPageBackground = useCallback(async () => {
+    const requestedFilter = filterRef.current
+    if (
+      authoritativeRefreshPendingRef.current
+      && (requestedFilter === 'all' || requestedFilter === 'support')
+    ) {
+      await reloadAuthoritativeSupportAccess({
+        preserveNonSupportHistory: authoritativePreserveHistoryRef.current,
+      })
+      return
+    }
     const request = ++backgroundRequestRef.current
-    const requestedFilter = filter
     try {
-      const category: NotificationCategory | undefined = filter === 'all' ? undefined : filter
+      const category: NotificationCategory | undefined = requestedFilter === 'all' ? undefined : requestedFilter
       const data = await getNotifications({ limit: 20, category })
       if (request !== backgroundRequestRef.current
         || filterRef.current !== requestedFilter
@@ -132,13 +273,40 @@ export default function NotificationsPage() {
       setLoadError(null)
       setLoading(false)
       void refreshNotificationUnread()
-    } catch {
-      // keep old values; wait for the next calibration/fallback tick
+    } catch (err) {
+      // If no live foreground load remains to terminate loading (e.g. superseded earlier),
+      // end loading and surface retryable failure state rather than leaving a permanent skeleton.
+      if (
+        mountedRef.current
+        && request === backgroundRequestRef.current
+        && filterRef.current === requestedFilter
+        && itemsFilterRef.current === requestedFilter
+        && activeForegroundLoadRef.current !== loadRequestRef.current
+      ) {
+        setLoading(false)
+        if (!hasPaginationBoundaryRef.current) {
+          const disabled = (err as { response?: { status?: number } })?.response?.status === 404
+          setLoadError(disabled ? 'disabled' : 'failed')
+        }
+      }
     }
-  }, [filter, refreshNotificationUnread])
+  }, [refreshNotificationUnread, reloadAuthoritativeSupportAccess])
+
+  const handleAllVisibleInvalidation = useCallback(() => {
+    const activeFilter = filterRef.current
+    // Always run authoritative support pruning on 'all'/'support' even when initial load is still in flight
+    // with empty items (so a late pre-revocation initial load can never merge revoked support rows back in),
+    // while preserving non-support paginated history & cursor on 'all' (SPEC-NOTIFY-RT-001 T-FE-003).
+    if (activeFilter === 'all' || activeFilter === 'support') {
+      void reloadAuthoritativeSupportAccess({ preserveNonSupportHistory: activeFilter === 'all' })
+      return
+    }
+    void reloadFirstPageBackground()
+  }, [reloadAuthoritativeSupportAccess, reloadFirstPageBackground])
 
   useNotificationInvalidation('notifications', reloadFirstPageBackground)
-  useNotificationInvalidation('all.visible', reloadFirstPageBackground)
+  useNotificationInvalidation('notifications.cs_access', reloadAuthoritativeSupportAccess)
+  useNotificationInvalidation('all.visible', handleAllVisibleInvalidation)
 
   function changeFilter(next: FilterTab) {
     if (next === filter) return
@@ -147,6 +315,10 @@ export default function NotificationsPage() {
     // also the new filter's merge base if a realtime refresh wins the race with
     // the ordinary first-page load.
     loadRequestRef.current += 1
+    activeForegroundLoadRef.current = 0
+    authoritativeRefreshPendingRef.current = false
+    authoritativePreserveHistoryRef.current = false
+    prunedSupportIdsRef.current.clear()
     backgroundRequestRef.current += 1
     backgroundLandedSeqRef.current += 1
     hasPaginationBoundaryRef.current = false
@@ -161,25 +333,84 @@ export default function NotificationsPage() {
     setFilter(next)
   }
 
+  function navigateToNotificationDeeplink(
+    deeplink: string,
+    origin: { pathname: string; search: string; sessionKey: string | null; idx: number | null },
+  ) {
+    if (isBuyerSupportEntryRoute(deeplink)) {
+      const returnState = prepareSupportReturnStateForPush({
+        location: { pathname: origin.pathname, search: origin.search },
+        currentSessionKey: origin.sessionKey,
+        allowHistoryBack: true,
+        defaultSupportLabel: deeplink.startsWith('/pre-sales')
+          ? DEFAULT_PRESALES_RETURN.returnLabel
+          : DEFAULT_TICKET_RETURN.returnLabel,
+        capturedOriginIdx: origin.idx,
+      })
+      navigate(deeplink, returnState ? { state: returnState } : undefined)
+      return
+    }
+    navigate(deeplink)
+  }
+
   async function handleMarkRead(group: NotificationGroup) {
     const item = group.latest
+    const reqSeq = ++navSeqRef.current
+    const originSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const originLocationKey = location.key
+    const originPathname = location.pathname
+    const originSearch = location.search
+    const originIdx = readBrowserHistoryIdx()
+    const stillOwnsReadSync = () =>
+      getAuthSessionScopeKey(useAuthStore.getState()) === originSessionKey
+    const stillOwnsNavigation = () =>
+      mountedRef.current
+      && navSeqRef.current === reqSeq
+      && latestLocationKeyRef.current === originLocationKey
+      && stillOwnsReadSync()
+      && readBrowserHistoryIdx() === originIdx
+
     if (group.unreadIds.length === 0) {
-      navigate(item.deeplink)
+      navigateToNotificationDeeplink(item.deeplink, {
+        pathname: originPathname,
+        search: originSearch,
+        sessionKey: originSessionKey,
+        idx: originIdx,
+      })
       return
     }
     setWorkingId(item.id)
     try {
       // Opening the order card reads every update of that order it summarises.
       await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
-      setItems((prev) => markGroupRead(prev, group.unreadIds))
+      // P1-03: Always sync unread count & cross-tab broadcast within the same auth session
+      // once the server confirms markAsRead, even if navigation was superseded or unmounted.
+      if (!stillOwnsReadSync()) return
+      if (mountedRef.current) {
+        setItems((prev) => markGroupRead(prev, group.unreadIds))
+      }
       void refreshNotificationUnread()
       // PR-5：提示同浏览器其他 Tab 刷新未读数（实时关闭时的兜底通道）。
       broadcastReadInvalidation()
-      navigate(item.deeplink)
+      if (!stillOwnsNavigation()) return
+      navigateToNotificationDeeplink(item.deeplink, {
+        pathname: originPathname,
+        search: originSearch,
+        sessionKey: originSessionKey,
+        idx: originIdx,
+      })
     } catch (err) {
-      showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 404 && item.category === 'support') {
+        void reloadAuthoritativeSupportAccess()
+      }
+      if (stillOwnsNavigation()) {
+        showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
+      }
     } finally {
-      setWorkingId(null)
+      if (mountedRef.current) {
+        setWorkingId((current) => (current === item.id && navSeqRef.current === reqSeq ? null : current))
+      }
     }
   }
 

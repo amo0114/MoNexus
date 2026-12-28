@@ -1,20 +1,22 @@
-import { useState } from 'react'
-import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import { useLayoutEffect, useState, type MouseEvent } from 'react'
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import RechargeCheckout from './recharge/RechargeCheckout'
 import RechargeHistory from './recharge/RechargeHistory'
 import RechargeResult from './recharge/RechargeResult'
-import { isRechargeOrderId, peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
+import { peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
+import {
+  hasRechargeApprovalReturnParams,
+  registerActiveRechargeIntent,
+  resolveRechargeNavigationState,
+  resolveRechargePendingOrderId,
+} from '../domain/recharge/returnState'
 import { parseSafeProductReturnTo } from '../utils/returnTo'
+import {
+  DEFAULT_TICKET_RETURN,
+  prepareSupportReturnStateForPush,
+} from '../utils/supportReturnNavigation'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
-
-function hasApprovalReturnParams(params: URLSearchParams): boolean {
-  return params.has('token')
-    || params.has('PayerID')
-    || params.has('paymentId')
-    || params.has('redirect_status')
-    || params.has('success')
-}
 
 export default function RechargePage() {
   const session = useAuthStore(getAuthSessionScopeKey)
@@ -24,33 +26,40 @@ export default function RechargePage() {
 function RechargePageSession() {
   const [params] = useSearchParams()
   const location = useLocation()
-  const rawOrder = params.get('order')
-  const orderParam = isRechargeOrderId(rawOrder) ? rawOrder : null
-  const history = params.get('history') === '1'
-  const rawSwitch = params.get('switchFrom')
-  const switchSourceId = isRechargeOrderId(rawSwitch) ? rawSwitch : null
-  const [sessionOrderId, setSessionOrderId] = useState(() => {
-    const pending = peekPendingOrder()
-    if (!isRechargeOrderId(pending)) return null
-    if (rawOrder !== null && pending !== orderParam) return null
-    if (!orderParam && history) return null
-    return pending
+  const navigate = useNavigate()
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const [sessionOrderId, setSessionOrderId] = useState(() => resolveRechargePendingOrderId(params))
+  const {
+    rawOrder,
+    orderParam,
+    history,
+    switchSourceId,
+    orderId,
+    explicitCancel,
+    resumePayment,
+  } = resolveRechargeNavigationState({
+    search: location.search,
+    locationState: location.state,
+    currentSessionKey,
+    sessionOrderId,
   })
-  const orderId = orderParam ?? (switchSourceId ? null : sessionOrderId)
   const previousOrderId = orderId ?? switchSourceId
   const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (previousOrderId ? readRechargeReturnTo(previousOrderId) : null)
-  const stateResumeOrderId = typeof (location.state as { resumeRechargeOrderId?: unknown } | null)?.resumeRechargeOrderId === 'string'
-    ? (location.state as { resumeRechargeOrderId: string }).resumeRechargeOrderId
-    : null
-  const explicitCancel = params.get('success') === 'false' || params.get('redirect_status') === 'canceled'
-    || params.get('redirect_status') === 'cancelled' || params.get('redirect_status') === 'failed'
-  const resumePayment = !explicitCancel && (
-    Boolean(sessionOrderId && orderId === sessionOrderId)
-    || hasApprovalReturnParams(params)
-    || Boolean(orderId && stateResumeOrderId === orderId)
-  )
 
-  if (!orderId && !history && !switchSourceId && (rawOrder !== null || hasApprovalReturnParams(params))) {
+  // Persist the live cancel/resume intent for this mounted RechargePage location so any support
+  // navigation (page link or top-bar AnnouncementCenter) still preserves same-key retries even
+  // after RechargeResult's first lookup consumes the sessionStorage pending marker.
+  useLayoutEffect(() => {
+    if (!orderId || !currentSessionKey || (!explicitCancel && !resumePayment)) return
+    return registerActiveRechargeIntent({
+      locationKey: location.key,
+      sessionKey: currentSessionKey,
+      orderId,
+      mode: explicitCancel ? 'cancel' : 'resume',
+    })
+  }, [location.key, currentSessionKey, orderId, explicitCancel, resumePayment])
+
+  if (!orderId && !history && !switchSourceId && (rawOrder !== null || hasRechargeApprovalReturnParams(params))) {
     // Storage can be unavailable after a provider hand-off. Never guess an
     // order or initiate a new checkout when there is no usable reference.
     return <Navigate replace to="/recharge?history=1" />
@@ -71,6 +80,28 @@ function RechargePageSession() {
     setSessionOrderId(null)
   }
 
+  function handleContactPlatformClick(event: MouseEvent<HTMLAnchorElement>) {
+    if (
+      event.defaultPrevented
+      || event.button !== 0
+      || event.metaKey
+      || event.ctrlKey
+      || event.shiftKey
+      || event.altKey
+    ) {
+      return
+    }
+    event.preventDefault()
+    const returnState = prepareSupportReturnStateForPush({
+      location: { pathname: location.pathname, search: location.search },
+      locationKey: location.key,
+      currentSessionKey,
+      allowHistoryBack: true,
+      defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+    })
+    navigate('/support/new?category=recharge', returnState ? { state: returnState } : undefined)
+  }
+
   return (
     <div className="fade-in max-w-3xl mx-auto space-y-5" data-testid="recharge-page">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -78,7 +109,14 @@ function RechargePageSession() {
           <h1 className="font-heading text-2xl font-bold text-[var(--color-text)]">积分充值</h1>
           <p className="text-sm text-[var(--color-text-muted)] mt-1">
             到账以本页订单状态为准，不会根据跳转参数显示成功。
-            <Link to="/support/new?category=recharge" className="text-[var(--color-primary)] font-semibold hover:underline" data-testid="recharge-contact-platform">充值遇到问题</Link>
+            <Link
+              to="/support/new?category=recharge"
+              onClick={handleContactPlatformClick}
+              className="text-[var(--color-primary)] font-semibold hover:underline"
+              data-testid="recharge-contact-platform"
+            >
+              充值遇到问题
+            </Link>
           </p>
         </div>
         {!orderId && (

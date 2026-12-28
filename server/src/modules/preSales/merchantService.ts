@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { loadPreSalesMerchantListPageAtomic } from '../../lib/conversationListSummaries.js'
 import {
   countPreSalesUnreadByConversationIds,
   getPublicReceiptMessageId,
@@ -6,14 +7,31 @@ import {
   upsertReadCursorMonotonic,
 } from '../../lib/conversationReadState.js'
 import {
+  canForceTakeover,
+  evaluatePreSalesAccess,
+  isValidPublicReceiptEpoch,
+  type ViewerAccess,
+} from '../../lib/csAccessPolicy.js'
+import {
   lockAccountGovernanceSharedAsc,
   lockCsReadReceiptsConfigShared,
+  lockMerchantCsDutyShared,
   lockMerchantRowShared,
   lockMerchantStaffShared,
   lockPreSalesConversationForUpdate,
+  lockPreSalesConversationShared,
   readDbClockTimestamp,
 } from '../../lib/csLocks.js'
-import { alreadyClaimed, conflict, forbidden, notFound } from '../../lib/httpError.js'
+import {
+  alreadyClaimed,
+  conversationActionForbidden,
+  conversationClaimRequired,
+  conversationTakeoverForbidden,
+  dutyStatusNotActive,
+  HttpError,
+  notFound,
+  stateConflict,
+} from '../../lib/httpError.js'
 import { csPreSalesEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
@@ -28,11 +46,13 @@ import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
 import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
 import { NotificationDispatcher } from '../notifications/dispatcher.js'
+import { readMemberDutyState } from '../support/csDutyState.js'
+import { recordOwnerTakeoverAuditInTx } from '../support/csTeamPolicy.js'
 import {
   assertActiveMerchantMemberReadInTx,
   assertActiveMerchantMemberWriteInTx,
-  requireFreshMerchantMemberRead,
   type MerchantMember,
+  type VerifiedMerchantMemberTx,
 } from '../support/merchantMembers.js'
 import {
   appendPreSalesEvent,
@@ -40,6 +60,7 @@ import {
   emitPreSalesCsSyncInTx,
   idempotencyReused,
   notifyPreSalesMerchantSide,
+  type Tx,
 } from './core.js'
 import type { merchantListQuerySchema } from './schema.js'
 import {
@@ -47,11 +68,16 @@ import {
   PRE_SALES_MESSAGE_INCLUDE,
   serializeMerchantDetail,
   serializeMerchantListItem,
+  type PreSalesConversationRow,
 } from './serializers.js'
 import type { z } from 'zod'
 
+export type MerchantPreSalesRedactedAction = 'released' | 'closed'
+
 /** A shop member never handles a pre-sales conversation they opened as a buyer. */
-function memberPreSalesWhere(member: MerchantMember): Prisma.PreSalesConversationWhereInput {
+function memberPreSalesWhere(
+  member: Pick<MerchantMember, 'merchantId' | 'userId'>,
+): Prisma.PreSalesConversationWhereInput {
   return {
     merchantId: member.merchantId,
     buyerUserId: { not: member.userId },
@@ -63,65 +89,121 @@ export async function listMerchantPreSales(
   query: z.infer<typeof merchantListQuerySchema>,
 ) {
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
-  const dbNow = await readDbClockTimestamp(prisma)
+  return prisma.$transaction(async (tx) => {
+    // Linearize list authorization against concurrent revokeStaff and updateSharedRead (Slot 3.5 EX).
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    const [dbNow, csConfig, candidateGroups] = await Promise.all([
+      readDbClockTimestamp(tx),
+      readMerchantCsConfig(tx, member.merchantId, { lockShare: true }),
+      tx.customerServicePeriodGroup.findMany({
+        where: { merchantId: actor.merchantId },
+        select: { id: true },
+      }),
+    ])
 
-  const viewWhere: Record<typeof query.view, Prisma.PreSalesConversationWhereInput> = {
-    active: { status: { in: ['open', 'grace'] } },
-    waiting_human: { status: { in: ['open', 'grace'] }, receptionStatus: 'waiting_human' },
-    mine: { status: { in: ['open', 'grace'] }, claimedByUserId: member.userId },
-    closed: { status: 'closed' },
-    all: {},
-  }
-  const where: Prisma.PreSalesConversationWhereInput = {
-    AND: [memberPreSalesWhere(member), viewWhere[query.view]],
-  }
+    const allLogicalStates = await readPeriodGroupLogicalStatesBatch(
+      tx,
+      candidateGroups.map((g) => g.id),
+      dbNow,
+    )
+    const logicallyClosedGroupIds = [...allLogicalStates.entries()]
+      .filter(([, state]) => state.logicalStatus === 'closed')
+      .map(([groupId]) => groupId)
 
-  const [rows, total, csConfig] = await Promise.all([
-    prisma.preSalesConversation.findMany({
-      where,
-      include: PRE_SALES_CONVERSATION_INCLUDE,
-      orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-    prisma.preSalesConversation.count({ where }),
-    readMerchantCsConfig(prisma, member.merchantId),
-  ])
+    // F4 + P0-04: single-statement MVCC atomic snapshot for discoverability, view filter,
+    // exact cross-page total, pagination, live auth + claim/timestamps, and LATERAL preview.
+    const atomicPage = await loadPreSalesMerchantListPageAtomic(tx, {
+      actor,
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicallyClosedGroupIds,
+      view: query.view,
+      page,
+      pageSize,
+    })
 
-  const [logicalStates, unreadMap] = await Promise.all([
-    readPeriodGroupLogicalStatesBatch(prisma, rows.map((r) => r.servicePeriodGroupId), dbNow),
-    countPreSalesUnreadByConversationIds(prisma, member.userId, 'merchant', rows.map((r) => r.id)),
-  ])
+    const rowIds = atomicPage.rows.map((row) => row.id)
+    const [hydratedRows, unreadMap] = rowIds.length > 0
+      ? await Promise.all([
+          tx.preSalesConversation.findMany({
+            where: { id: { in: rowIds } },
+            include: PRE_SALES_CONVERSATION_INCLUDE,
+          }),
+          countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', rowIds),
+        ])
+      : [[], new Map<number, number>()]
+    const hydratedById = new Map(hydratedRows.map((row) => [row.id, row]))
 
-  return {
-    items: rows.map((conv) =>
-      serializeMerchantListItem(
-        conv,
-        logicalStates.get(conv.servicePeriodGroupId),
-        csConfig.serviceHoursText,
-        unreadMap.get(conv.id) ?? 0,
-      ),
-    ),
-    total,
-    page,
-    pageSize,
-  }
+    const serializedItems: ReturnType<typeof serializeMerchantListItem>[] = []
+    for (const entry of atomicPage.rows) {
+      const hydrated = hydratedById.get(entry.id)
+      if (!hydrated) continue
+      const logical = allLogicalStates.get(hydrated.servicePeriodGroupId)
+      const logicalClosed = !logical || logical.logicalStatus === 'closed'
+      const { liveAuth } = entry
+      const liveConv: PreSalesConversationRow = {
+        ...hydrated,
+        status: liveAuth.status,
+        closeReason: liveAuth.closeReason,
+        sourceProductId: liveAuth.sourceProductId,
+        sourceProduct: liveAuth.sourceProduct,
+        receptionStatus: liveAuth.receptionStatus,
+        claimedByUserId: liveAuth.claimedByUserId,
+        claimedBy: liveAuth.claimedByUserId !== null
+          ? { id: liveAuth.claimedByUserId, nickname: liveAuth.claimedByNickname }
+          : null,
+        claimedAt: liveAuth.claimedAt,
+        claimExpiresAt: liveAuth.claimExpiresAt,
+        lastHandledByUserId: liveAuth.lastHandledByUserId,
+        lastHandledStaffId: liveAuth.lastHandledStaffId,
+        claimEpoch: liveAuth.claimEpoch,
+        closedAt: liveAuth.closedAt,
+        graceCloseAt: liveAuth.graceCloseAt,
+        lastActivityAt: liveAuth.lastActivityAt,
+      }
+      const liveAccess = evaluatePreSalesAccess(actor, liveConv, {
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+        logicalClosed,
+      })
+      if (!liveAccess.canDiscover) continue
+      const lastMessage =
+        liveAccess.viewerAccess.canReadFullText && entry.authorized
+          ? entry.lastMessage
+          : null
+      serializedItems.push(
+        serializeMerchantListItem(
+          liveConv,
+          logical,
+          csConfig.serviceHoursText,
+          unreadMap.get(entry.id) ?? 0,
+          liveAccess.viewerAccess,
+          lastMessage,
+        ),
+      )
+    }
+
+    return {
+      items: serializedItems,
+      total: atomicPage.total,
+      page,
+      pageSize,
+    }
+  })
 }
 
-export async function getMerchantPreSales(
-  member: MerchantMember,
-  conversationNo: string,
+async function serializePreSalesDetailInTx(
+  tx: Tx,
+  actor: VerifiedMerchantMemberTx,
+  conv: PreSalesConversationRow,
+  logicalState: Awaited<ReturnType<typeof readPeriodGroupLogicalState>>,
+  serviceHoursText: string | null,
+  viewerAccess: ViewerAccess,
   afterMessageId?: number,
 ) {
-  const conv = await prisma.preSalesConversation.findFirst({
-    where: { conversationNo, ...memberPreSalesWhere(member) },
-    include: PRE_SALES_CONVERSATION_INCLUDE,
-  })
-  if (!conv) throw notFound('售前会话不存在')
-
-  const dbNow = await readDbClockTimestamp(prisma)
-  const [messages, logicalState, csConfig, unreadMap, receiptsEnabled] = await Promise.all([
-    prisma.preSalesMessage.findMany({
+  const [messages, unreadMap, receiptsEnabled] = await Promise.all([
+    tx.preSalesMessage.findMany({
       where: {
         conversationId: conv.id,
         ...(afterMessageId != null ? { id: { gt: afterMessageId } } : {}),
@@ -129,20 +211,115 @@ export async function getMerchantPreSales(
       include: PRE_SALES_MESSAGE_INCLUDE,
       orderBy: [{ id: 'asc' }],
     }),
-    readPeriodGroupLogicalState(prisma, conv.servicePeriodGroupId, dbNow),
-    readMerchantCsConfig(prisma, member.merchantId),
-    countPreSalesUnreadByConversationIds(prisma, member.userId, 'merchant', [conv.id]),
-    getSystemConfigValue('csReadReceiptsEnabled'),
+    countPreSalesUnreadByConversationIds(tx, actor.userId, 'merchant', [conv.id]),
+    getSystemConfigValue('csReadReceiptsEnabled', tx),
   ])
 
   return serializeMerchantDetail(
     conv,
     messages,
     logicalState,
-    csConfig.serviceHoursText,
+    serviceHoursText,
     unreadMap.get(conv.id) ?? 0,
     receiptsEnabled === 1 ? CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT.toISOString() : null,
+    viewerAccess,
   )
+}
+
+/**
+ * Linearizable pre-sales full-text / incremental detail read (P0-02):
+ * Holds Slot 3 SH -> 3.5 SH -> 4 SH -> 5 SH (PreSalesConversation FOR SHARE) ->
+ * 6 SH (MerchantCsConfig FOR SHARE) -> 7 SH (PeriodGroup/Entitlement FOR SHARE).
+ */
+export async function getMerchantPreSales(
+  member: MerchantMember,
+  conversationNo: string,
+  afterMessageId?: number,
+) {
+  const pointer = await prisma.preSalesConversation.findFirst({
+    where: { conversationNo, ...memberPreSalesWhere(member) },
+    select: { id: true },
+  })
+  if (!pointer) throw notFound('售前会话不存在')
+
+  return prisma.$transaction(async (tx) => {
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    await lockPreSalesConversationShared(tx, pointer.id)
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
+    const conv = await tx.preSalesConversation.findUnique({
+      where: { id: pointer.id },
+      include: PRE_SALES_CONVERSATION_INCLUDE,
+    })
+    if (!conv || conv.merchantId !== actor.merchantId || conv.buyerUserId === actor.userId) {
+      throw notFound('售前会话不存在')
+    }
+    const logicalState = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const access = evaluatePreSalesAccess(actor, conv, {
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicalClosed: !logicalState || logicalState.logicalStatus === 'closed',
+    })
+    if (!access.canDiscover) throw notFound('售前会话不存在')
+    if (!access.canReadFullText) {
+      throw conversationClaimRequired('严格模式下请先认领该售前会话后再查看全文')
+    }
+    return serializePreSalesDetailInTx(
+      tx,
+      actor,
+      conv,
+      logicalState,
+      csConfig.serviceHoursText,
+      access.viewerAccess,
+      afterMessageId,
+    )
+  })
+}
+
+async function readPostActionPreSalesResult(
+  member: MerchantMember,
+  conversationId: number,
+  action: MerchantPreSalesRedactedAction,
+) {
+  return prisma.$transaction(async (tx) => {
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    await lockPreSalesConversationShared(tx, conversationId)
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
+    const conv = await tx.preSalesConversation.findUnique({
+      where: { id: conversationId },
+      include: PRE_SALES_CONVERSATION_INCLUDE,
+    })
+    if (!conv || conv.merchantId !== actor.merchantId || conv.buyerUserId === actor.userId) {
+      throw notFound('售前会话不存在')
+    }
+    const logicalState = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const access = evaluatePreSalesAccess(actor, conv, {
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicalClosed: !logicalState || logicalState.logicalStatus === 'closed',
+    })
+    if (access.canReadFullText) {
+      return serializePreSalesDetailInTx(
+        tx,
+        actor,
+        conv,
+        logicalState,
+        csConfig.serviceHoursText,
+        access.viewerAccess,
+      )
+    }
+    return {
+      accessState: 'redacted_after_action' as const,
+      action,
+      conversationNo: conv.conversationNo,
+      status: !logicalState || logicalState.logicalStatus === 'closed' ? 'closed' : conv.status,
+      receptionStatus: conv.receptionStatus,
+      viewerAccess: access.viewerAccess,
+    }
+  })
 }
 
 export async function claimPreSalesConversation(
@@ -157,11 +334,12 @@ export async function claimPreSalesConversation(
   if (!pointer) throw notFound('售前会话不存在')
 
   await prisma.$transaction(async (tx) => {
-    // P0-01: canonical lock order 3 (account gov SH) -> 3.5 (merchant-staff SH) -> 4 (Merchant SH) -> re-verify -> 5 (conv EX) -> 7 (period SH).
+    // Canonical lock order: 3 SH -> 3.5 SH -> 4 SH -> 4.5 SH (duty) -> 5 EX (conv) -> 6 SH (config) -> 7 SH (period).
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
-    await assertActiveMerchantMemberWriteInTx(tx, member)
+    const actor = await assertActiveMerchantMemberWriteInTx(tx, member)
+    await lockMerchantCsDutyShared(tx, member.merchantId, member.userId)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
 
     const conv = await tx.preSalesConversation.findFirst({
@@ -169,36 +347,45 @@ export async function claimPreSalesConversation(
     })
     if (!conv) throw notFound('售前会话不存在')
 
-    // P2-02: evaluate logical state using authoritative DB clock strictly AFTER acquiring Slot 7 locks.
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
     const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
     const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
-    if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
-      throw conflict('该售前会话已关闭，不能认领')
+    const logicalClosed = conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed'
+
+    const access = evaluatePreSalesAccess(actor, conv, {
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicalClosed,
+    })
+
+    // Step 3: strict-mode hidden (or lost queue claim race to colleague) ALWAYS returns 404!
+    if (!access.canDiscover) throw notFound('售前会话不存在')
+
+    // Step 5b: status check (including logically closed grace period)
+    if (logicalClosed) {
+      throw stateConflict('该售前会话已关闭，不能认领')
     }
 
-    // M3a multi-staff guard (owner | staff):
-    // - Already claimed by self -> idempotent 200 without resetting claimedAt or writing takeover event.
-    // - Claimed by another member -> staff gets 409 ALREADY_CLAIMED (403 on takeover:true);
-    //   owner gets 409 ALREADY_CLAIMED unless explicit takeover:true (atomic takeover + system event).
-    if (conv.receptionStatus === 'human_active' && conv.claimedByUserId === member.userId) {
-      if (takeover && member.memberRole !== 'owner') {
-        throw forbidden('只有店主可以发起强制接管')
-      }
+    // Step 5c: takeover authorization
+    if (takeover && !canForceTakeover(actor)) {
+      throw conversationTakeoverForbidden('只有店主可以发起强制接管')
+    }
+
+    // Idempotent self-claim
+    if (access.isActiveClaimant) {
       return
     }
-    const claimedByOther = conv.receptionStatus === 'human_active'
-      && conv.claimedByUserId !== null
-      && conv.claimedByUserId !== member.userId
-    if (claimedByOther) {
-      if (takeover) {
-        if (member.memberRole !== 'owner') {
-          throw forbidden('只有店主可以强制接管他人已认领的售前会话')
-        }
-      } else {
+
+    // Step 5d: reception conflict
+    if (access.isClaimedByOther) {
+      if (!takeover) {
         throw alreadyClaimed('该售前会话已由其他客服认领，如需强制接管请由店主确认后操作')
       }
-    } else if (takeover && member.memberRole !== 'owner') {
-      throw forbidden('只有店主可以发起强制接管')
+    } else if (!access.isOwner) {
+      // Step 5e: ordinary staff claiming an unclaimed pre-sales conversation requires `dutyStatus === 'active'`.
+      const duty = await readMemberDutyState(tx, actor)
+      if (duty.dutyStatus !== 'active') {
+        throw dutyStatusNotActive()
+      }
     }
 
     const hasUnansweredBuyerMessage = conv.latestBuyerMessageId != null
@@ -222,29 +409,37 @@ export async function claimPreSalesConversation(
       where: { id: conv.id },
       data: {
         receptionStatus: 'human_active',
-        claimedByUserId: member.userId,
+        claimedByUserId: actor.userId,
         claimedAt: dbNow,
         claimExpiresAt,
+        lastHandledByUserId: actor.userId,
+        lastHandledStaffId: actor.staffId,
+        claimEpoch: { increment: 1 },
         clarifyConsecutive: 0,
-        // P2-01: ordinary claim emits no public PreSalesMessage, so never bump buyer-visible lastActivityAt;
-        // owner takeover writes a public `owner_takeover` event below and advances lastActivityAt.
-        ...(claimedByOther && takeover ? { lastActivityAt: dbNow } : {}),
+        ...(access.isClaimedByOther && takeover ? { lastActivityAt: dbNow } : {}),
         version: { increment: 1 },
       },
     })
 
-    if (claimedByOther && takeover) {
+    if (access.isClaimedByOther && takeover && conv.claimedByUserId !== null) {
       await appendPreSalesEvent(tx, conv.id, 'owner_takeover', '店主已接管该售前会话', dbNow)
+      await recordOwnerTakeoverAuditInTx(tx, {
+        merchantId: actor.merchantId,
+        actorUserId: actor.userId,
+        channel: 'pre_sales',
+        targetRef: conv.conversationNo,
+        previousClaimantUserId: conv.claimedByUserId,
+        nextClaimantUserId: actor.userId,
+        now: dbNow,
+      })
     }
 
     await supersedeActiveTasksInTx(tx, 'pre_sales', conv.id, 'superseded_by_human_claim', dbNow)
-    // E1: claim emits cs.sync to buyer & merchant even without a bell notification.
-    await emitPreSalesCsSyncInTx(tx, conv, claimedByOther && takeover ? 'presales_owner_takeover' : 'presales_claimed')
-    csPreSalesEventsTotal.inc({ event: 'claim', outcome: claimedByOther && takeover ? 'takeover' : 'claimed' })
+    await emitPreSalesCsSyncInTx(tx, conv, access.isClaimedByOther && takeover ? 'presales_owner_takeover' : 'presales_claimed')
+    csPreSalesEventsTotal.inc({ event: 'claim', outcome: access.isClaimedByOther && takeover ? 'takeover' : 'claimed' })
   })
 
-  const freshMember = await requireFreshMerchantMemberRead(member)
-  return getMerchantPreSales(freshMember, conversationNo)
+  return getMerchantPreSales(member, conversationNo)
 }
 
 export async function releasePreSalesConversation(member: MerchantMember, conversationNo: string) {
@@ -258,7 +453,7 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
-    await assertActiveMerchantMemberWriteInTx(tx, member)
+    const actor = await assertActiveMerchantMemberWriteInTx(tx, member)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
 
     const conv = await tx.preSalesConversation.findFirst({
@@ -266,17 +461,27 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
     })
     if (!conv) throw notFound('售前会话不存在')
 
-    // P2-02: real-time logical grace-close enforcement after Slot 7 lock.
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
     const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
     const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
-    if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
-      throw conflict('该售前会话已关闭，无法释放接待')
-    }
-    if (conv.receptionStatus !== 'human_active') return
+    const logicalClosed = conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed'
+    const access = evaluatePreSalesAccess(actor, conv, {
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicalClosed,
+    })
 
-    // M3a multi-staff guard: only current claimant or shop owner may release.
-    if (conv.claimedByUserId !== member.userId && member.memberRole !== 'owner') {
-      throw forbidden('仅当前认领客服或店主可释放该售前会话接待')
+    if (!access.canDiscover) throw notFound('售前会话不存在')
+    if (!access.canReadFullText) {
+      throw new HttpError(409, 'STATE_CONFLICT', '该售前会话当前未被认领，无需释放')
+    }
+    if (logicalClosed) {
+      throw stateConflict('该售前会话已关闭，无法释放接待')
+    }
+    if (conv.receptionStatus !== 'human_active') {
+      throw new HttpError(409, 'STATE_CONFLICT', '该售前会话当前未被认领，无需释放')
+    }
+    if (!access.isActiveClaimant && !access.isOwner) {
+      throw conversationActionForbidden('仅当前认领客服或店主可释放该售前会话接待')
     }
 
     await tx.preSalesConversation.update({
@@ -286,6 +491,9 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastHandledByUserId: null,
+        lastHandledStaffId: null,
+        claimEpoch: { increment: 1 },
         lastActivityAt: dbNow,
         version: { increment: 1 },
       },
@@ -294,17 +502,16 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
     await supersedeActiveTasksInTx(tx, 'pre_sales', conv.id, 'superseded_by_human_release', dbNow)
     await notifyPreSalesMerchantSide(
       tx,
-      { ...conv, claimedByUserId: null },
+      { ...conv, receptionStatus: 'waiting_human', claimedByUserId: null },
       'presales.buyer_handoff_merchant',
       event.id,
-      { actorUserId: member.userId, everyone: true },
+      { actorUserId: actor.userId, everyone: true },
     )
     await emitPreSalesCsSyncInTx(tx, conv, 'presales_released')
     csPreSalesEventsTotal.inc({ event: 'release', outcome: 'released' })
   })
 
-  const freshMember = await requireFreshMerchantMemberRead(member)
-  return getMerchantPreSales(freshMember, conversationNo)
+  return readPostActionPreSalesResult(member, pointer.id, 'released')
 }
 
 export async function replyAsMerchantPreSales(
@@ -320,7 +527,7 @@ export async function replyAsMerchantPreSales(
   })
   if (!pointer) throw notFound('售前会话不存在')
 
-  // M1 backwards-compatible canonical payload hash (design.md §3.2):
+  // M1 backwards-compatible canonical payload hash:
   // omit `takeover` unless explicitly `true` so M1 historical == M3a omitted == M3a `false`.
   const legacyPayload = {
     op: 'pre_sales_merchant_reply',
@@ -332,63 +539,96 @@ export async function replyAsMerchantPreSales(
     ...(takeover === true ? { takeover: true } : {}),
   })
 
+  let exactReplayDenied = false
+
   try {
     await prisma.$transaction(async (tx) => {
-      // P0-01 + P1-02:
-      // 1. Identity & resource permission re-verification under canonical lock order (3 -> 3.5 -> 4 -> 5).
+      // Canonical lock order: 3 SH -> 3.5 SH -> 4 SH -> 4.5 SH (all claim/auto-claim paths) -> 5 EX -> 6 SH -> 7 SH.
       await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
       await lockMerchantStaffShared(tx, member.merchantId)
       await lockMerchantRowShared(tx, member.merchantId)
-      await assertActiveMerchantMemberWriteInTx(tx, member)
+      const actor = await assertActiveMerchantMemberWriteInTx(tx, member)
+      await lockMerchantCsDutyShared(tx, member.merchantId, member.userId)
       await lockPreSalesConversationForUpdate(tx, pointer.id)
-
-      // 2. Succeeded request replay & digest conflict check BEFORE claim/takeover check (P1-02):
-      //    replaying an already-succeeded reply MUST NEVER return 409 ALREADY_CLAIMED or re-takeover.
-      const raced = await tx.preSalesMessage.findFirst({
-        where: { authorUserId: member.userId, requestKey },
-        select: { id: true, conversationId: true, requestHash: true },
-      })
-      if (raced) {
-        if (raced.conversationId !== pointer.id || raced.requestHash !== hash) throw idempotencyReused()
-        return
-      }
 
       const conv = await tx.preSalesConversation.findFirst({
         where: { id: pointer.id, ...memberPreSalesWhere(member) },
       })
       if (!conv) throw notFound('售前会话不存在')
 
+      const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
       const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
       const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
-      if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
-        throw conflict('该售前会话已关闭，无法继续回复')
+      const logicalClosed = conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed'
+      const access = evaluatePreSalesAccess(actor, conv, {
+        sharedReadEnabled: csConfig.staffSharedReadEnabled,
+        logicalClosed,
+      })
+
+      // Step 3: exact same-key + same-hash replay FIRST (never writes duplicate; 404 if lost access).
+      const raced = await tx.preSalesMessage.findFirst({
+        where: { authorUserId: actor.userId, requestKey },
+        select: { id: true, conversationId: true, requestHash: true },
+      })
+      if (raced && raced.conversationId === conv.id && raced.requestHash === hash) {
+        if (!access.canReadFullText) {
+          exactReplayDenied = true
+        }
+        return
       }
 
-      // 3. Current claim conflict & explicit owner takeover guard.
-      const claimedByOther = conv.receptionStatus === 'human_active'
-        && conv.claimedByUserId !== null
-        && conv.claimedByUserId !== member.userId
-      if (claimedByOther) {
-        if (takeover) {
-          if (member.memberRole !== 'owner') {
-            throw forbidden('只有店主可以强制接管他人已认领的售前会话')
-          }
-        } else {
+      // Step 3: `!canDiscover` ALWAYS returns 404 BEFORE digest conflict / status / takeover!
+      if (!access.canDiscover) throw notFound('售前会话不存在')
+      // Step 4: strict-mode unclaimed queue -> 403 CONVERSATION_CLAIM_REQUIRED
+      if (!access.canReadFullText) {
+        throw conversationClaimRequired('严格模式下请先认领该售前会话后再回复')
+      }
+      // Step 5a: same key with different digest
+      if (raced) throw idempotencyReused()
+      // Step 5b: status check
+      if (logicalClosed) {
+        throw stateConflict('该售前会话已关闭，无法继续回复')
+      }
+      // Step 5c: takeover authorization
+      if (takeover && !canForceTakeover(actor)) {
+        throw conversationTakeoverForbidden('只有店主可以发起强制接管')
+      }
+
+      let performingOwnerTakeover = false
+      let establishingNewClaim = false
+
+      // Step 5d / 5f: reception ownership check
+      if (access.isClaimedByOther) {
+        if (!takeover) {
           throw alreadyClaimed('该售前会话已由其他客服认领，如需接管回复请由店主确认后操作')
         }
-      } else if (takeover && member.memberRole !== 'owner') {
-        throw forbidden('只有店主可以发起强制接管')
+        performingOwnerTakeover = true
+        establishingNewClaim = true
+      } else if (!access.isActiveClaimant) {
+        // Unclaimed pre-sales conversation: only owner may auto-claim on direct reply; ordinary staff must claim first.
+        if (!access.isOwner) {
+          throw conversationClaimRequired('请先认领该售前会话后再回复买家')
+        }
+        establishingNewClaim = true
       }
 
-      if (claimedByOther && takeover) {
+      if (performingOwnerTakeover && conv.claimedByUserId !== null) {
         await appendPreSalesEvent(tx, conv.id, 'owner_takeover', '店主已接管该售前会话', dbNow)
+        await recordOwnerTakeoverAuditInTx(tx, {
+          merchantId: actor.merchantId,
+          actorUserId: actor.userId,
+          channel: 'pre_sales',
+          targetRef: conv.conversationNo,
+          previousClaimantUserId: conv.claimedByUserId,
+          nextClaimantUserId: actor.userId,
+          now: dbNow,
+        })
       }
 
-      // 4. Persist public merchant message and update reception state.
       const message = await tx.preSalesMessage.create({
         data: {
           conversationId: conv.id,
-          authorUserId: member.userId,
+          authorUserId: actor.userId,
           authorRole: 'merchant',
           senderType: 'human',
           kind: 'message',
@@ -401,9 +641,7 @@ export async function replyAsMerchantPreSales(
       })
 
       const shouldSyncGrace = conv.status === 'open' && logicalPeriod.logicalStatus === 'grace'
-      const nextClaimedAt = conv.receptionStatus === 'human_active' && conv.claimedByUserId === member.userId
-        ? (conv.claimedAt ?? dbNow)
-        : dbNow
+      const nextClaimedAt = access.isActiveClaimant ? (conv.claimedAt ?? dbNow) : dbNow
       await tx.preSalesConversation.update({
         where: { id: conv.id },
         data: {
@@ -411,10 +649,12 @@ export async function replyAsMerchantPreSales(
             ? { status: 'grace', graceCloseAt: logicalPeriod.effectiveGraceCloseAt }
             : {}),
           receptionStatus: 'human_active',
-          claimedByUserId: member.userId,
+          claimedByUserId: actor.userId,
           claimedAt: nextClaimedAt,
-          // Human replied -> clear idle countdown (design.md §3.2).
           claimExpiresAt: null,
+          lastHandledByUserId: actor.userId,
+          lastHandledStaffId: actor.staffId,
+          ...(establishingNewClaim ? { claimEpoch: { increment: 1 } } : {}),
           clarifyConsecutive: 0,
           lastActivityAt: dbNow,
           version: { increment: 1 },
@@ -444,8 +684,10 @@ export async function replyAsMerchantPreSales(
     throw err
   }
 
-  const freshMember = await requireFreshMerchantMemberRead(member)
-  return getMerchantPreSales(freshMember, conversationNo)
+  if (exactReplayDenied) {
+    throw notFound('售前会话不存在')
+  }
+  return getMerchantPreSales(member, conversationNo)
 }
 
 export async function closeAsMerchantPreSales(member: MerchantMember, conversationNo: string) {
@@ -459,21 +701,46 @@ export async function closeAsMerchantPreSales(member: MerchantMember, conversati
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
-    await assertActiveMerchantMemberWriteInTx(tx, member)
+    const actor = await assertActiveMerchantMemberWriteInTx(tx, member)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
 
     const conv = await tx.preSalesConversation.findFirst({
       where: { id: pointer.id, ...memberPreSalesWhere(member) },
     })
     if (!conv) throw notFound('售前会话不存在')
-    if (conv.status === 'closed') return
 
-    // P2-02: reject manual close once the 7-day grace window has logically ended so `service_grace_ended` is never overwritten.
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
     const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
     const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
-    if (!logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
-      throw conflict('该售前会话已因服务期收尾结束关闭')
+    const logicalClosed = conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed'
+    const access = evaluatePreSalesAccess(actor, conv, {
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicalClosed,
+    })
+
+    if (!access.canDiscover) throw notFound('售前会话不存在')
+    if (!access.canReadFullText) {
+      throw conversationClaimRequired('严格模式下请先认领该售前会话后再关闭')
     }
+    if (conv.status === 'closed') {
+      if (access.isOwner || access.isTerminalHandler) return
+      throw conversationActionForbidden('只有当前接待客服或店主可以关闭售前会话')
+    }
+    if (!logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
+      throw stateConflict('该售前会话已因服务期收尾结束关闭')
+    }
+    if (!access.isActiveClaimant && !access.isOwner) {
+      throw conversationActionForbidden('只有当前接待客服或店主可以关闭售前会话')
+    }
+
+    const nextLastHandledByUserId =
+      conv.receptionStatus === 'human_active' && conv.claimedByUserId !== null
+        ? conv.claimedByUserId
+        : (conv.lastHandledByUserId ?? actor.userId)
+    const nextLastHandledStaffId =
+      conv.receptionStatus === 'human_active' && conv.claimedByUserId !== null
+        ? conv.lastHandledStaffId
+        : (conv.lastHandledByUserId !== null ? conv.lastHandledStaffId : actor.staffId)
 
     await tx.preSalesConversation.update({
       where: { id: conv.id },
@@ -485,6 +752,9 @@ export async function closeAsMerchantPreSales(member: MerchantMember, conversati
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastHandledByUserId: nextLastHandledByUserId,
+        lastHandledStaffId: nextLastHandledStaffId,
+        claimEpoch: { increment: 1 },
         lastActivityAt: dbNow,
         version: { increment: 1 },
       },
@@ -494,8 +764,7 @@ export async function closeAsMerchantPreSales(member: MerchantMember, conversati
     await emitPreSalesCsSyncInTx(tx, conv, 'presales_closed')
   })
 
-  const freshMember = await requireFreshMerchantMemberRead(member)
-  return getMerchantPreSales(freshMember, conversationNo)
+  return readPostActionPreSalesResult(member, pointer.id, 'closed')
 }
 
 export async function markMerchantPreSalesRead(
@@ -503,22 +772,54 @@ export async function markMerchantPreSalesRead(
   conversationNo: string,
   requestedLastReadMessageId: number,
   requestedPublicReceiptMessageId?: number,
+  requestedPublicReceiptEpoch?: string,
 ) {
+  const pointer = await prisma.preSalesConversation.findFirst({
+    where: { conversationNo, ...memberPreSalesWhere(member) },
+    select: { id: true },
+  })
+  if (!pointer) throw notFound('售前会话不存在')
+
   const { result, pendingMetrics } = await prisma.$transaction(async (tx) => {
     const metrics: PendingCsSyncMetric[] = []
-    // Canonical shared locks (Slot 2 -> 3 -> 3.5 -> 4) serialize against kill-switch toggles
-    // and concurrent staff revocation / ban without blocking concurrent readers.
+    // Canonical shared locks (Slot 2 -> 3 -> 3.5 -> 4 -> 5 SH -> 6 SH -> 7 SH) linearize against kill-switch,
+    // shared-read toggle, staff revocation, ban, and concurrent claim/takeover.
     await lockCsReadReceiptsConfigShared(tx)
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
-    await assertActiveMerchantMemberReadInTx(tx, member)
+    const actor = await assertActiveMerchantMemberReadInTx(tx, member)
+    await lockPreSalesConversationShared(tx, pointer.id)
+    const csConfig = await readMerchantCsConfig(tx, member.merchantId, { lockShare: true })
 
-    const conv = await tx.preSalesConversation.findFirst({
-      where: { conversationNo, ...memberPreSalesWhere(member) },
-      select: { id: true, buyerUserId: true },
+    const conv = await tx.preSalesConversation.findUnique({
+      where: { id: pointer.id },
+      select: {
+        id: true,
+        merchantId: true,
+        buyerUserId: true,
+        servicePeriodGroupId: true,
+        status: true,
+        receptionStatus: true,
+        claimedByUserId: true,
+        lastHandledByUserId: true,
+        lastHandledStaffId: true,
+        claimEpoch: true,
+      },
     })
-    if (!conv) throw notFound('售前会话不存在')
+    if (!conv || conv.merchantId !== actor.merchantId || conv.buyerUserId === actor.userId) {
+      throw notFound('售前会话不存在')
+    }
+
+    const logicalState = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const access = evaluatePreSalesAccess(actor, conv, {
+      sharedReadEnabled: csConfig.staffSharedReadEnabled,
+      logicalClosed: !logicalState || logicalState.logicalStatus === 'closed',
+    })
+    if (!access.canDiscover) throw notFound('售前会话不存在')
+    if (!access.canReadFullText) {
+      throw conversationClaimRequired('严格模式下请先认领该售前会话后再标记已读')
+    }
 
     const dbNow = await readDbClockTimestamp(tx)
     const latest = await tx.preSalesMessage.findFirst({
@@ -528,7 +829,7 @@ export async function markMerchantPreSalesRead(
     })
     const clamped = Math.min(requestedLastReadMessageId, latest?.id ?? 0)
     const saved = await upsertReadCursorMonotonic(tx, {
-      principalUserId: member.userId,
+      principalUserId: actor.userId,
       participantRole: 'merchant',
       conversationType: 'pre_sales',
       conversationId: conv.id,
@@ -540,43 +841,49 @@ export async function markMerchantPreSalesRead(
     let publicReceiptMessageId: number | null = null
     let publicReceiptAdvanced = false
 
-    if (receiptsEnabled) {
+    // Bystander viewing NEVER advances public read receipts (returns null, 0 buyer sync).
+    // Advancing public receipts ALSO requires non-empty exact-matching `publicReceiptEpoch` (R3-P1-01).
+    if (receiptsEnabled && access.canEmitPublicReceipt) {
       if (
         requestedPublicReceiptMessageId !== undefined
         && requestedPublicReceiptMessageId <= saved.lastReadMessageId
       ) {
-        // Exact target match only (never clamp to latest): must be a post-cutoff buyer human public message.
-        const eligibleTarget = await tx.preSalesMessage.findFirst({
-          where: {
-            id: requestedPublicReceiptMessageId,
-            conversationId: conv.id,
-            kind: 'message',
-            authorRole: 'buyer',
-            senderType: 'human',
-            authorUserId: conv.buyerUserId,
-            createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
-          },
-          select: { id: true },
-        })
-        if (eligibleTarget) {
-          const receipt = await upsertPublicReceiptMonotonic(tx, {
-            conversationType: 'pre_sales',
-            conversationId: conv.id,
-            targetMessageId: eligibleTarget.id,
-            now: dbNow,
+        if (isValidPublicReceiptEpoch(requestedPublicReceiptEpoch, access.publicReceiptEpoch)) {
+          const eligibleTarget = await tx.preSalesMessage.findFirst({
+            where: {
+              id: requestedPublicReceiptMessageId,
+              conversationId: conv.id,
+              kind: 'message',
+              authorRole: 'buyer',
+              senderType: 'human',
+              authorUserId: conv.buyerUserId,
+              createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
+            },
+            select: { id: true },
           })
-          publicReceiptMessageId = receipt.lastViewedPublicMessageId > 0 ? receipt.lastViewedPublicMessageId : null
-          publicReceiptAdvanced = receipt.advanced
+          if (eligibleTarget) {
+            const receipt = await upsertPublicReceiptMonotonic(tx, {
+              conversationType: 'pre_sales',
+              conversationId: conv.id,
+              targetMessageId: eligibleTarget.id,
+              now: dbNow,
+            })
+            publicReceiptMessageId = receipt.lastViewedPublicMessageId > 0 ? receipt.lastViewedPublicMessageId : null
+            publicReceiptAdvanced = receipt.advanced
+          } else {
+            publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'pre_sales', conv.id)
+          }
         } else {
-          publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'pre_sales', conv.id)
+          publicReceiptMessageId = null
         }
       } else {
-        publicReceiptMessageId = await getPublicReceiptMessageId(tx, 'pre_sales', conv.id)
+        // When caller did not request a public receipt update, return null rather than echoing historical watermark.
+        publicReceiptMessageId = null
       }
     }
 
     if (saved.advanced) {
-      await emitCsSyncInTx(tx, member.userId, 'merchant', 'read_cursor', { deferMetrics: metrics })
+      await emitCsSyncInTx(tx, actor.userId, 'merchant', 'read_cursor', { deferMetrics: metrics })
     }
     if (publicReceiptAdvanced) {
       await emitCsSyncInTx(tx, conv.buyerUserId, 'buyer', 'read_receipt', { deferMetrics: metrics })
@@ -593,7 +900,6 @@ export async function markMerchantPreSalesRead(
     }
   })
 
-  // Record metrics strictly after transaction commit so rollbacks never inflate counters (P2-01).
   recordCsSyncMetrics(pendingMetrics)
   return result
 }

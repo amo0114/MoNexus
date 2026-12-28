@@ -29,6 +29,38 @@ const merchantApi = vi.hoisted(() => ({
   claimMemberTicket: vi.fn(),
   releaseMemberTicket: vi.fn(),
   markMemberTicketRead: vi.fn().mockResolvedValue({ ticketNo: '', lastReadMessageId: 0, lastReadAt: '' }),
+  heartbeatMerchantPresence: vi.fn().mockImplementation(async (input: { leaseId: string; expectedTenureKey: string }) => ({
+    ok: false,
+    presenceMode: 'disabled',
+    leaseId: input.leaseId,
+    dutyTenureKey: input.expectedTenureKey,
+    activeLeaseCount: null,
+    leaseExpiresAt: null,
+    leaseTtlMs: 120000,
+    heartbeatIntervalMs: 45000,
+    shopPresence: {
+      presenceMode: 'disabled',
+      asOf: '2026-12-26T00:00:00Z',
+      leaseTtlMs: 120000,
+      heartbeatIntervalMs: 45000,
+      shopStatus: 'unknown',
+      summary: { totalMembers: 0, onlineActiveCount: null, onlinePausedCount: null, disconnectedActiveCount: null, connectedCount: null },
+      self: { userId: 1, dutyStatus: 'active', dutyTenureKey: input.expectedTenureKey, isConnected: null, activeLeaseCount: null, presenceState: 'unknown' },
+      members: [],
+    },
+  })),
+  releaseMerchantPresence: vi.fn().mockResolvedValue({ ok: true, presenceMode: 'disabled', released: false }),
+  releaseMerchantPresenceKeepalive: vi.fn().mockReturnValue(false),
+  getMerchantPresence: vi.fn().mockResolvedValue({
+    presenceMode: 'disabled',
+    asOf: '2026-12-26T00:00:00Z',
+    leaseTtlMs: 120000,
+    heartbeatIntervalMs: 45000,
+    shopStatus: 'unknown',
+    summary: { totalMembers: 0, onlineActiveCount: null, onlinePausedCount: null, disconnectedActiveCount: null, connectedCount: null },
+    self: { userId: 1, dutyStatus: 'active', dutyTenureKey: 'm:1:owner', isConnected: null, activeLeaseCount: null, presenceState: 'unknown' },
+    members: [],
+  }),
 }))
 vi.mock('../api/merchantSupport', () => merchantApi)
 
@@ -218,8 +250,9 @@ describe('P1-05 / E5 cs.sync live consumers & immediate revocation eviction', ()
       </MemoryRouter>,
     )
 
-    // Initial load shows open ticket message body in sheet.
-    expect(await screen.findByText('SENSITIVE-MERCHANT-THREAD-BODY')).toBeInTheDocument()
+    // Initial load shows open ticket message body in detail pane (and projects preview onto the left rail).
+    const detailPane = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(detailPane).findByText('SENSITIVE-MERCHANT-THREAD-BODY')).toBeInTheDocument()
 
     // Positive suspended shop cs.sync: shop suspended (owner unbanned) keeps canWrite=true & refreshes messages.
     const updatedAfterSuspended: MemberTicket = {
@@ -243,7 +276,7 @@ describe('P1-05 / E5 cs.sync live consumers & immediate revocation eviction', ()
     await act(async () => {
       getInvalidationScheduler().publishNow('cs.merchant')
     })
-    expect(await screen.findByText('SUSPENDED-MANUAL-FOLLOWUP')).toBeInTheDocument()
+    expect(await within(detailPane).findByText('SUSPENDED-MANUAL-FOLLOWUP')).toBeInTheDocument()
 
     // Revocation cs.sync (NO new bell notification): staff removed -> 403 immediately clears list & detail from DOM!
     const forbiddenErr = { response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '你不是任何店铺的成员' } } } }

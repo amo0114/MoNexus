@@ -11,6 +11,7 @@ import {
   type PeerReadReceipt,
 } from '../../lib/conversationReadState.js'
 import { readDbClockTimestamp } from '../../lib/csLocks.js'
+import { readBuyerShopCsStatus } from '../../lib/csPresenceSync.js'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
@@ -119,12 +120,18 @@ export async function getMyTicket(
     && ticket.status === 'open'
     && ticket.escalatedAt == null,
   )
+  const shopCsStatus =
+    db === prisma && ticket.channel === 'merchant' && ticket.merchantId != null
+      ? await readBuyerShopCsStatus(ticket.merchantId)
+      : undefined
+
   return serializeRequesterTicket(ticket, messages, {
     unreadCount: unreadMap.get(ticket.id) ?? 0,
     aiEnabled: ticketAiEnabled,
     aiDisclosureVersion: ticketAiEnabled ? aiContext?.aiDisclosureVersion ?? null : null,
     serviceHoursText: ticket.channel === 'merchant' ? aiContext?.serviceHoursText ?? null : null,
     peerReadReceipt,
+    ...(shopCsStatus !== undefined ? { shopCsStatus } : {}),
   })
 }
 
@@ -364,6 +371,9 @@ export async function replyAsRequester(
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
+            lastHandledByUserId: null,
+            lastHandledStaffId: null,
+            claimEpoch: { increment: 1 },
             latestBuyerMessageId: message.id,
             buyerMessageEpoch: nextEpoch,
           }
@@ -470,6 +480,12 @@ async function closeByRequester(userId: number, ticketNo: string, mode: 'confirm
         claimedByUserId: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastHandledByUserId:
+          locked.receptionStatus === 'human_active' && locked.claimedByUserId !== null
+            ? locked.claimedByUserId
+            : locked.lastHandledByUserId,
+        lastHandledStaffId: locked.lastHandledStaffId,
+        claimEpoch: { increment: 1 },
         clarifyConsecutive: 0,
       },
     })

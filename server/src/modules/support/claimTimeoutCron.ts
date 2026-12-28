@@ -71,6 +71,9 @@ export async function releaseExpiredReceptionClaims(nowOverride?: Date): Promise
           claimedByUserId: null,
           claimedAt: null,
           claimExpiresAt: null,
+          lastHandledByUserId: null,
+          lastHandledStaffId: null,
+          claimEpoch: { increment: 1 },
         },
       })
       const event = await appendEvent(
@@ -117,6 +120,9 @@ export async function releaseExpiredReceptionClaims(nowOverride?: Date): Promise
           claimedByUserId: null,
           claimedAt: null,
           claimExpiresAt: null,
+          lastHandledByUserId: null,
+          lastHandledStaffId: null,
+          claimEpoch: { increment: 1 },
           lastActivityAt: txNow,
           version: { increment: 1 },
         },

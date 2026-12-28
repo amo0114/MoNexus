@@ -99,6 +99,12 @@ export async function closeExpiredGracePreSalesConversations(nowOverride?: Date)
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
+            lastHandledByUserId:
+              conv.receptionStatus === 'human_active' && conv.claimedByUserId !== null
+                ? conv.claimedByUserId
+                : conv.lastHandledByUserId,
+            lastHandledStaffId: conv.lastHandledStaffId,
+            claimEpoch: { increment: 1 },
             lastActivityAt: txNow,
             version: { increment: 1 },
           },

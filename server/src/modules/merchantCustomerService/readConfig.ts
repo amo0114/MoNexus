@@ -14,6 +14,9 @@ export interface MerchantCsConfigReadSnapshot {
   activeKnowledgeVersionNo: number | null
   authEpoch: number
   serviceHoursText: string | null
+  staffSharedReadEnabled: boolean
+  staffSharedReadUpdatedAt: Date | null
+  staffSharedReadUpdatedByUserId: number | null
 }
 
 type DbClient = Prisma.TransactionClient | typeof prisma
@@ -41,6 +44,9 @@ export async function readMerchantCsConfig(
       aiGraceDelaySec: true,
       activeKnowledgeVersionId: true,
       authEpoch: true,
+      staffSharedReadEnabled: true,
+      staffSharedReadUpdatedAt: true,
+      staffSharedReadUpdatedByUserId: true,
       activeKnowledgeVersion: {
         select: {
           versionNo: true,
@@ -62,6 +68,9 @@ export async function readMerchantCsConfig(
       activeKnowledgeVersionNo: null,
       authEpoch: 1,
       serviceHoursText: null,
+      staffSharedReadEnabled: false,
+      staffSharedReadUpdatedAt: null,
+      staffSharedReadUpdatedByUserId: null,
     }
   }
   return {
@@ -77,6 +86,9 @@ export async function readMerchantCsConfig(
     authEpoch: row.authEpoch,
     // P1-06: public read model MUST ONLY expose the published knowledge snapshot, never unpublished draft `serviceHoursText`.
     serviceHoursText: row.activeKnowledgeVersion?.serviceHoursTextSnapshot ?? null,
+    staffSharedReadEnabled: row.staffSharedReadEnabled,
+    staffSharedReadUpdatedAt: row.staffSharedReadUpdatedAt,
+    staffSharedReadUpdatedByUserId: row.staffSharedReadUpdatedByUserId,
   }
 }
 

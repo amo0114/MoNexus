@@ -12,12 +12,12 @@ export interface MerchantReceiptCandidate {
   eligible: boolean
 }
 
-export type MerchantReceiptCommitResult = 'ok' | 'retryable' | 'fatal' | void
+export type MerchantReceiptCommitResult = 'ok' | 'ignored' | 'retryable' | 'fatal' | void
 
 export interface UseMerchantReadReceiptDwellOptions {
   /** Unique scope for the active open conversation/session (null when closed or unloaded). */
   scopeKey: string | null
-  /** Must be true only when conversation is loaded and `receiptEffectiveAt` is non-null. */
+  /** Must be true only when conversation is loaded, `receiptEffectiveAt` is non-null, and viewer holds public-receipt authority. */
   enabled: boolean
   /** Pause and reset continuous dwell clocks while a modal/confirm dialog occludes the panel. */
   blocked?: boolean
@@ -29,6 +29,8 @@ export interface UseMerchantReadReceiptDwellOptions {
   dwellMs?: number
   /** Commits `publicReceiptMessageId` via merchant `/read` API. */
   onCommitReceipt: (publicReceiptMessageId: number) => Promise<MerchantReceiptCommitResult> | MerchantReceiptCommitResult
+  /** Optional callback invoked once when server returns `'ignored'` (stale epoch / bystander); dwell stays halted until `scopeKey` changes. */
+  onReceiptIgnored?: (publicReceiptMessageId: number) => void
 }
 
 /**
@@ -52,6 +54,7 @@ export function useMerchantReadReceiptDwell({
   scrollContainerRef,
   dwellMs = MERCHANT_READ_RECEIPT_DWELL_MS,
   onCommitReceipt,
+  onReceiptIgnored,
 }: UseMerchantReadReceiptDwellOptions) {
   const elementsRef = useRef<Map<number, HTMLElement>>(new Map())
   const visibleSinceRef = useRef<Map<number, number>>(new Map())
@@ -68,6 +71,8 @@ export function useMerchantReadReceiptDwell({
 
   const onCommitRef = useRef(onCommitReceipt)
   onCommitRef.current = onCommitReceipt
+  const onReceiptIgnoredRef = useRef(onReceiptIgnored)
+  onReceiptIgnoredRef.current = onReceiptIgnored
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
   const blockedRef = useRef(blocked)
@@ -228,6 +233,13 @@ export function useMerchantReadReceiptDwell({
             haltedRef.current = true
             visibleSinceRef.current.clear()
             clearTimers()
+            return
+          }
+          if (outcome === 'ignored') {
+            haltedRef.current = true
+            visibleSinceRef.current.clear()
+            clearTimers()
+            onReceiptIgnoredRef.current?.(commitId)
             return
           }
           if (outcome === 'retryable') {

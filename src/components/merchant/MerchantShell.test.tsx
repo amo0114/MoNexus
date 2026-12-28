@@ -168,7 +168,7 @@ describe('MerchantShell & unified merchant navigation', () => {
       expect(screen.queryByTestId(`merchant-nav-item-${hidden}`)).not.toBeInTheDocument()
     }
 
-    // Pending merchant loses reviews while keeping historical tabs
+    // Pending merchant without active staff tenure loses both reviews and 商家接待台 (P1-06) while keeping historical orders.
     useAuthStore.setState({
       user: {
         ...suspendedOwner,
@@ -180,7 +180,7 @@ describe('MerchantShell & unified merchant navigation', () => {
     rerender(<MerchantNav activeKey="orders" onSelect={vi.fn()} />)
     expect(screen.queryByTestId('merchant-nav-item-reviews')).not.toBeInTheDocument()
     expect(screen.getByTestId('merchant-nav-item-orders')).toBeInTheDocument()
-    expect(screen.getByTestId('merchant-nav-item-conversations')).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-nav-item-conversations')).not.toBeInTheDocument()
   })
 
   it('routes path tabs directly and uses onSelectLocalTab or /merchant router state for local panels', async () => {
@@ -256,8 +256,11 @@ describe('MerchantShell & unified merchant navigation', () => {
     expect(await screen.findByTestId('merchant-support-page')).toBeInTheDocument()
     const trigger = screen.getByTestId('merchant-mobile-nav-trigger')
     expect(trigger).toHaveTextContent('商家中心')
-    expect(trigger).toHaveTextContent('订单会话')
-    expect(screen.getByTestId('merchant-nav-item-conversations')).toHaveAttribute('aria-current', 'page')
+    expect(trigger).toHaveTextContent('商家接待台')
+    // Full-screen workbench uses MerchantShell navPresentation="drawer" (no fixed desktop sidebar).
+    expect(screen.queryByTestId('merchant-nav-item-conversations')).not.toBeInTheDocument()
+    fireEvent.click(trigger)
+    expect(await screen.findByTestId('merchant-mobile-nav-item-conversations')).toHaveAttribute('aria-current', 'page')
     ownerView.unmount()
 
     // 2. Plain staff stays on clean standalone workbench with zero owner-only nav entries
@@ -510,7 +513,7 @@ describe('MerchantShell & unified merchant navigation', () => {
     })
 
     const supportTrigger = await screen.findByTestId('merchant-mobile-nav-trigger')
-    expect(supportTrigger).toHaveTextContent('订单会话')
+    expect(supportTrigger).toHaveTextContent('商家接待台')
     await waitFor(() => {
       expect(document.activeElement).toBe(supportTrigger)
     })

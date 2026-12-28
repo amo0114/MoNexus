@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { useIsMobileViewport } from './useMediaQuery'
+import { MOBILE_MEDIA_QUERY } from './mobileViewport'
+import { useMediaQuery } from './useMediaQuery'
+
+const TABLET_OR_MOBILE_MEDIA_QUERY = '(max-width: 1023px)'
 
 export const KEYBOARD_SHRINK_THRESHOLD_PX = 80
 export const PINCH_ZOOM_SCALE_THRESHOLD = 1.01
@@ -184,11 +187,18 @@ function readCurrentRaw(baselineRef: { width: number; height: number }): RawMobi
 
 /**
  * Low-level mobile `visualViewport` measurement hook.
- * Attaches no listeners on desktop (`>=768px`) or when disabled.
+ * By default attaches no listeners at `>=768px` or when disabled.
+ * Pass `{ includeTablet: true }` for standalone `<1024px` layouts (e.g. `SupportTicketPage`)
+ * that also receive virtual keyboards on tablet viewports (`768–1023px`).
  */
-export function useMobileVisualViewportRaw(enabled: boolean): RawMobileVisualViewport {
-  const isMobile = useIsMobileViewport()
-  const active = enabled && isMobile
+export function useMobileVisualViewportRaw(
+  enabled: boolean,
+  options?: { includeTablet?: boolean },
+): RawMobileVisualViewport {
+  const withinBreakpoint = useMediaQuery(
+    options?.includeTablet ? TABLET_OR_MOBILE_MEDIA_QUERY : MOBILE_MEDIA_QUERY,
+  )
+  const active = enabled && withinBreakpoint
   const baselineRef = useRef({ width: 0, height: 0 })
   const [raw, setRaw] = useState<RawMobileVisualViewport>(() => (active ? readCurrentRaw(baselineRef.current) : DEFAULT_RAW))
 

@@ -11,10 +11,11 @@ import { renderMail } from '../../lib/mailer/templates/index.js'
 import { logger } from '../../lib/logger.js'
 import { passwordPolicyIssue, type PasswordContext } from '../../lib/passwordPolicy.js'
 import { hashRefreshToken } from './sessionIssuance.js'
+import { clearPresenceForRevokedSessions } from '../../lib/csPresenceSync.js'
 import {
   activeRefreshTokenWhere,
   lockUserRefreshSessionMutations,
-  revokeAllUserRefreshTokens,
+  revokeAllUserRefreshTokensInTx,
   type SessionRequestMetadata,
 } from './sessionService.js'
 import {
@@ -215,7 +216,7 @@ export async function resetPasswordWithToken(
       },
       data: { used: true },
     })
-    if (claim.count !== 1) return false
+    if (claim.count !== 1) return { ok: false as const, revokedSessionIds: [] as string[] }
 
     const user = await tx.user.findUnique({
       where: { id: stored.userId },
@@ -231,11 +232,16 @@ export async function resetPasswordWithToken(
     })
     // Revoke every refresh token outstanding for this user — if the
     // password is being reset, assume the prior session is compromised.
-    await revokeAllUserRefreshTokens(stored.userId, tx, 'revoke_all', metadata)
-    return true
+    const revoked = await revokeAllUserRefreshTokensInTx(stored.userId, tx, 'revoke_all', metadata)
+    return { ok: true as const, revokedSessionIds: revoked.revokedSessionIds }
   })
 
-  if (!consumed) throw badRequest('重置链接已被使用或已过期', 'BAD_REQUEST')
+  if (!consumed.ok) throw badRequest('重置链接已被使用或已过期', 'BAD_REQUEST')
+  if (consumed.revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(stored.userId, consumed.revokedSessionIds, {
+      trigger: 'password_reset',
+    })
+  }
 }
 
 export type ChangePasswordOptions = SessionRequestMetadata & {
@@ -257,7 +263,7 @@ export async function changePassword(
   const hashed = await bcrypt.hash(newPassword, PASSWORD_BCRYPT_ROUNDS)
   const shouldClearCookie = options.clearCookie === true
 
-  await prisma.$transaction(async tx => {
+  const revokedSessionIds = await prisma.$transaction(async tx => {
     await lockUserRefreshSessionMutations(tx, userId)
     const user = await tx.user.findUnique({ where: { id: userId } })
     if (!user) throw notFound('用户不存在')
@@ -319,12 +325,19 @@ export async function changePassword(
       where: { userId, used: false },
       data: { used: true },
     })
-    await revokeAllUserRefreshTokens(userId, tx, 'revoke_all', {
+    const revoked = await revokeAllUserRefreshTokensInTx(userId, tx, 'revoke_all', {
       ip: options.ip,
       userAgent: options.userAgent,
       network: options.network,
     }, now)
+    return revoked.revokedSessionIds
   })
+
+  if (revokedSessionIds.length > 0) {
+    await clearPresenceForRevokedSessions(userId, revokedSessionIds, {
+      trigger: 'password_changed',
+    })
+  }
 
   return { shouldClearCookie }
 }

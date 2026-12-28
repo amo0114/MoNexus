@@ -56,6 +56,10 @@ describe('parseSafeProtectedReturnTo & buildProtectedReturnTo', () => {
     expect(parseSafeProtectedReturnTo('/support/new?category=recharge')).toBe('/support/new?category=recharge')
     expect(parseSafeProtectedReturnTo('/support/new?to=merchant&orderId=42')).toBe('/support/new?to=merchant&orderId=42')
     expect(parseSafeProtectedReturnTo('/support?tab=pre-sales')).toBe('/support?tab=pre-sales')
+    expect(parseSafeProtectedReturnTo('/support?channel=pre_sales&status=active&unreadOnly=true')).toBe(
+      '/support?channel=pre_sales&status=active&unreadOnly=true',
+    )
+    expect(parseSafeProtectedReturnTo('/merchant/customer-service')).toBe('/merchant/customer-service')
     expect(parseSafeProtectedReturnTo('/shops/10')).toBe('/shops/10')
     expect(parseSafeProtectedReturnTo('/pre-sales/new?merchantId=10&productId=202')).toBe('/pre-sales/new?merchantId=10&productId=202')
     expect(parseSafeProtectedReturnTo('/pre-sales/MNPS-01?productId=202')).toBe('/pre-sales/MNPS-01?productId=202')
@@ -91,6 +95,9 @@ describe('parseSafeProtectedReturnTo & buildProtectedReturnTo', () => {
     expect(parseSafeProtectedReturnTo('/merchant-support/join?token=' + 'a'.repeat(64))).toBeNull()
     expect(parseSafeProtectedReturnTo('/orders\n/evil')).toBeNull()
     expect(parseSafeProtectedReturnTo('/orders/../admin')).toBeNull()
+    expect(parseSafeProtectedReturnTo('/support?q=secret')).toBeNull()
+    expect(parseSafeProtectedReturnTo('/support?channel=unknown')).toBeNull()
+    expect(parseSafeProtectedReturnTo('/support?unreadOnly=false')).toBeNull()
   })
 
   it('buildProtectedReturnTo preserves valid deep links while stripping sensitive or unknown params', () => {

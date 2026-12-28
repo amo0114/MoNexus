@@ -233,13 +233,26 @@ export async function emitPreSalesCsSyncInTx(
 
 export async function notifyPreSalesMerchantSide(
   tx: Tx,
-  conv: { id: number; conversationNo: string; merchantId: number; buyerUserId: number; claimedByUserId?: number | null },
+  conv: {
+    id: number
+    conversationNo: string
+    merchantId: number
+    buyerUserId: number
+    receptionStatus?: string
+    claimedByUserId?: number | null
+  },
   type: PreSalesNotificationType,
   occurrenceId: number | string,
   options: { actorUserId?: number | null; everyone?: boolean } = {},
 ): Promise<void> {
   const members = await merchantMemberIds(tx, conv.merchantId)
-  const recipients = options.everyone || !conv.claimedByUserId ? members : [conv.claimedByUserId]
+  const activeClaimant =
+    conv.claimedByUserId
+    && (conv.receptionStatus === undefined || conv.receptionStatus === 'human_active')
+    && members.includes(conv.claimedByUserId)
+      ? conv.claimedByUserId
+      : null
+  const recipients = options.everyone || !activeClaimant ? members : [activeClaimant]
   for (const userId of new Set(recipients)) {
     if (!userId || userId === options.actorUserId || userId === conv.buyerUserId) continue
     if (await isAccountBanned(userId, tx)) continue

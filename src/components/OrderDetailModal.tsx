@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useIsMobileViewport } from '../hooks/useMediaQuery'
 import { useOrderRenewal } from '../hooks/useOrderRenewal'
 import PointCoin from './ui/PointCoin'
@@ -36,6 +36,11 @@ import { formatOrderRef } from '../utils/governance'
 import { formatCapBpsPercent } from '../lib/pointBuckets'
 import { formatDate } from '../utils/datetime'
 import { getOpenConversation } from '../api/support'
+import {
+  DEFAULT_TICKET_RETURN,
+  prepareSupportReturnStateForPush,
+  readBrowserHistoryIdx,
+} from '../utils/supportReturnNavigation'
 import CollapsibleSection from './orders/CollapsibleSection'
 import OrderProgressSteps from './orders/OrderProgressSteps'
 import OrderStageCard from './orders/OrderStageCard'
@@ -167,11 +172,7 @@ type ReviewDialogState =
 
 export default function OrderDetailModal({ order: initialOrder, ownerSessionKey, initialReviewModal = null, onClose, onUpdated }: OrderDetailModalProps) {
   const navigate = useNavigate()
-  // An order has at most one open conversation per buyer: reopen it rather than start another.
-  async function contactMerchant(orderId: number) {
-    const existing = await getOpenConversation(orderId).catch(() => null)
-    navigate(existing ? `/support/${existing}` : `/support/new?to=merchant&orderId=${orderId}`)
-  }
+  const location = useLocation()
   const isMobileViewport = useIsMobileViewport()
   const showToast = useAppStore((s) => s.showToast)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
@@ -188,6 +189,78 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
     !sessionRevokedRef.current
     && effectiveOwnerSessionKey !== null
     && currentSessionKey === effectiveOwnerSessionKey
+
+  const modalMountedRef = useRef(true)
+  const contactNavSeqRef = useRef(0)
+  const latestLocationKeyRef = useRef(location.key)
+  const activeOrderIdRef = useRef(initialOrder.id)
+  if (latestLocationKeyRef.current !== location.key || activeOrderIdRef.current !== initialOrder.id) {
+    contactNavSeqRef.current += 1
+    latestLocationKeyRef.current = location.key
+    activeOrderIdRef.current = initialOrder.id
+  }
+  useEffect(() => {
+    modalMountedRef.current = true
+    return () => {
+      modalMountedRef.current = false
+      contactNavSeqRef.current += 1
+    }
+  }, [])
+  useEffect(() => {
+    if (!sessionAuthorized) {
+      contactNavSeqRef.current += 1
+    }
+  }, [sessionAuthorized])
+
+  // An order has at most one open conversation per buyer: reopen it rather than start another.
+  // P1-04: capture session, route key, history idx & request generation at click time so
+  // late responses after modal close, route leave, account switch, or re-click never navigate.
+  async function contactMerchant(orderId: number) {
+    if (!sessionAuthorized) return
+    const reqSeq = ++contactNavSeqRef.current
+    const originSessionKey = effectiveOwnerSessionKey
+    const originLocationKey = location.key
+    const originPathname = location.pathname
+    const originSearch = location.search
+    const originIdx = readBrowserHistoryIdx()
+    const existing = await getOpenConversation(orderId).catch(() => null)
+    if (
+      !modalMountedRef.current
+      || reqSeq !== contactNavSeqRef.current
+      || activeOrderIdRef.current !== orderId
+      || latestLocationKeyRef.current !== originLocationKey
+      || getAuthSessionScopeKey(useAuthStore.getState()) !== originSessionKey
+      || readBrowserHistoryIdx() !== originIdx
+    ) {
+      return
+    }
+    const returnState = prepareSupportReturnStateForPush({
+      location: { pathname: originPathname, search: originSearch },
+      currentSessionKey: originSessionKey,
+      allowHistoryBack: true,
+      defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+      capturedOriginIdx: originIdx,
+    })
+    navigate(
+      existing ? `/support/${existing}` : `/support/new?to=merchant&orderId=${orderId}`,
+      returnState ? { state: returnState } : undefined,
+    )
+  }
+
+  function contactPlatform(orderId: number) {
+    if (!sessionAuthorized) return
+    contactNavSeqRef.current += 1
+    const returnState = prepareSupportReturnStateForPush({
+      location: { pathname: location.pathname, search: location.search },
+      currentSessionKey: effectiveOwnerSessionKey,
+      allowHistoryBack: true,
+      defaultSupportLabel: DEFAULT_TICKET_RETURN.returnLabel,
+    })
+    navigate(
+      `/support/new?category=order&orderId=${orderId}`,
+      returnState ? { state: returnState } : undefined,
+    )
+  }
 
   // The parent replaces this authoritative REST projection after realtime or
   // fallback invalidation. Keeping the first prop in useState freezes an open
@@ -814,7 +887,7 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
                 type="button"
                 className="text-[var(--color-primary)] font-semibold hover:underline cursor-pointer"
                 data-testid="order-contact-platform"
-                onClick={() => navigate(`/support/new?category=order&orderId=${order.id}`)}
+                onClick={() => contactPlatform(order.id)}
               >
                 联系平台
               </button>

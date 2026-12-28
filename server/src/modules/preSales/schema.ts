@@ -88,6 +88,8 @@ export const merchantMarkReadSchema = z
   .object({
     lastReadMessageId: z.number().int().min(0),
     publicReceiptMessageId: z.number().int().positive().optional(),
+    /** Raw un-trimmed public receipt epoch; empty or mismatched values still allow personal cursor update while rejecting public receipt in-tx. */
+    publicReceiptEpoch: z.string().max(128).optional(),
   })
   .strict()
   .refine(

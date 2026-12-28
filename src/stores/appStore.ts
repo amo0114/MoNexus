@@ -5,13 +5,23 @@ import { getConfigRegistry } from '../api/registry'
 import { getOrderAttentionCount } from '../api/orders'
 import { getUnreadCount as fetchNotificationUnreadCount } from '../api/notifications'
 import { getSupportUnreadSummary } from '../api/support'
-import type { SupportUnreadSummary } from '../types/support'
+import { getMerchantUnreadSummary } from '../api/merchantSupport'
+import type { MerchantUnreadSummary, SupportUnreadSummary } from '../types/support'
+import { hasMerchantSupportEntry, merchantStatus } from '../auth/merchantAccess'
 import { registerIdentityScopedMetadataCleanup, useAuthStore } from './authStore'
 import { getAuthSessionScopeKey, readAccessTokenIdentity } from '../auth/sessionContext'
 import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning'
 export type PanelNavScope = 'admin' | 'merchant'
+
+export interface MerchantSupportSummaryScope {
+  sessionKey: string
+  merchantId: number | null
+  dutyTenureKey: string | null
+}
+
+export type MerchantSupportSummaryStatus = 'idle' | 'loading' | 'ready' | 'forbidden' | 'error'
 
 export interface PanelNavPendingFocus {
   scope: PanelNavScope
@@ -237,7 +247,7 @@ interface AppState {
   /** SPEC-NOTIFY-001：事务消息未读数（与公告未读独立） */
   notificationUnreadCount: number
   notificationUnreadStatus: 'unknown' | 'known'
-  refreshNotificationUnread: () => Promise<void>
+  refreshNotificationUnread: (opts?: { force?: boolean }) => Promise<void>
   /** SPEC-NOTIFY-RT-001：realtime stream 状态（observability / UI glue） */
   notificationStreamState: string
   setNotificationStreamState: (state: string) => void
@@ -264,6 +274,36 @@ interface AppState {
   isSupportUnreadRefreshInFlight: (expectedSessionKey?: string | null) => boolean
   /** Sync unread summary from an authoritative snapshot (e.g. GET /support/inbox) with session-scope & monotonic token gating. */
   syncSupportUnreadSummary: (summary: SupportUnreadSummary, expectedSessionKey: string | null, requestToken?: number) => void
+  /** Unified merchant workbench summary (nav badges + workbench auto-routing + cross-channel waiting-human banner). */
+  merchantSupportSummary: MerchantUnreadSummary | null
+  merchantSupportSummaryStatus: MerchantSupportSummaryStatus
+  merchantSupportSummaryScope: MerchantSupportSummaryScope | null
+  merchantSupportSummaryForbiddenScope: MerchantSupportSummaryScope | null
+  merchantSupportSummaryForbiddenReason: string | null
+  merchantSupportSummaryEpoch: number
+  /** Current monotonic forbidden verdict generation of the merchant summary coordinator (P1-01). */
+  getMerchantSupportForbiddenGen: () => number
+  /** Confirm authoritative `(sessionKey, merchantId, dutyTenureKey)` from `/merchant-support/self` and align summary state. */
+  confirmMerchantSupportScope: (
+    scope: {
+      sessionKey: string
+      merchantId: number
+      dutyTenureKey: string | null
+    },
+    opts?: {
+      /** Forbidden generation already observed when `/self` started (`null` if store was not `forbidden`). */
+      startedWithForbiddenGen?: number | null
+      allowSameScopeRecovery?: boolean
+    },
+  ) => Promise<void>
+  /** Invalidate in-flight merchant summary requests (and optionally purge cached counts immediately). */
+  invalidateMerchantSupportSummary: (opts?: { clearSummary?: boolean }) => void
+  /** Single-flight merchant summary refresh with same-dispatch dedupe and tenure-epoch protection (P1-05). */
+  refreshMerchantSupportSummary: (opts?: {
+    dispatchSeq?: number
+    force?: boolean
+    expectedScope?: { sessionKey: string; merchantId: number; dutyTenureKey: string | null }
+  }) => Promise<void>
 }
 
 let toastId = 0
@@ -295,6 +335,55 @@ const supportUnreadLastNonIncreasingSeq: Record<'all' | 'pre_sales' | 'after_sal
 let supportUnreadInFlightScope: string | null = null
 let supportUnreadInFlightSeq = 0
 let supportUnreadTrailingScope: string | null = null
+
+/** 商家接待台摘要协调器状态（P1-05：权威任职作用域 + 同事件 dispatchSeq 去重 + 代次防迟到 403）。 */
+let merchantSummaryAccessEpoch = 0
+let merchantSummaryRequestSeq = 0
+let merchantSummaryAppliedSeq = 0
+let merchantSummaryForbiddenGen = 0
+let merchantSummaryConfirmedScope: {
+  sessionKey: string
+  merchantId: number
+  dutyTenureKey: string | null
+  confirmedSeq: number
+} | null = null
+let merchantSummaryInFlight: {
+  epoch: number
+  sessionKey: string
+  seq: number
+  dispatchSeq: number
+  promise: Promise<void>
+} | null = null
+let merchantSummaryTrailing: {
+  epoch: number
+  sessionKey: string
+  dispatchSeq: number
+  force: boolean
+  expectedScope?: { sessionKey: string; merchantId: number; dutyTenureKey: string | null }
+} | null = null
+
+function buildMerchantEntrySignature(user: ReturnType<typeof useAuthStore.getState>['user']): string {
+  if (!user) return 'none'
+  return [
+    hasMerchantSupportEntry(user) ? '1' : '0',
+    user.role,
+    user.accountStatus ?? '',
+    merchantStatus(user) ?? '',
+    user.merchant?.id ?? '',
+    user.merchantStaff?.merchantId ?? '',
+  ].join(':')
+}
+
+function resetMerchantSummaryModuleState(): number {
+  merchantSummaryAccessEpoch += 1
+  merchantSummaryRequestSeq += 1
+  merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+  merchantSummaryForbiddenGen += 1
+  merchantSummaryConfirmedScope = null
+  merchantSummaryInFlight = null
+  merchantSummaryTrailing = null
+  return merchantSummaryAccessEpoch
+}
 
 function hasAnySupportUnreadDecrease(prev: SupportUnreadSummary, next: SupportUnreadSummary): boolean {
   return (
@@ -370,6 +459,7 @@ let previousAuthUserId = useAuthStore.getState().user?.id ?? null
 let previousAuthSessionId = getCurrentSessionId(useAuthStore.getState())
 let previousAuthEpoch = useAuthStore.getState().authEpoch
 let previousAuthSessionScopeKey = getAuthSessionScopeKey(useAuthStore.getState())
+let previousMerchantEntrySignature = buildMerchantEntrySignature(useAuthStore.getState().user)
 /** 补拉性质刷新的最小间隔：合并首次挂载时「登录初始化」与「stream ready」
     的双重触发；事件驱动（buyer.orders / 下单成功）永不节流。 */
 const ORDER_ATTENTION_IF_STALE_MIN_INTERVAL_MS = 1_000
@@ -427,6 +517,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
   notificationStreamState: 'disabled',
   supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
   supportUnreadRefreshSettledVersion: 0,
+  merchantSupportSummary: null,
+  merchantSupportSummaryStatus: 'idle',
+  merchantSupportSummaryScope: null,
+  merchantSupportSummaryForbiddenScope: null,
+  merchantSupportSummaryForbiddenReason: null,
+  merchantSupportSummaryEpoch: 0,
   setActiveTab: (tab) => set({ activeTab: tab }),
   setNotificationStreamState: (state) => set({ notificationStreamState: state }),
   setStoreQuery: (q) => set({ storeQuery: q }),
@@ -788,9 +884,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  refreshNotificationUnread: async () => {
+  refreshNotificationUnread: async (opts?: { force?: boolean }) => {
     // PR-3 复审 + 会话作用域单飞：同一会话并发合并为单飞+最多一次 trailing，
     // 切换用户时允许新用户立即发出请求，A 的慢响应绝不写入 B 的界面。
+    // Multi-CS P1 (P2-02): `force: true`（客服权限/认领撤权事件）立即递增请求代次作废在途旧计数并重拉。
     const authState = useAuthStore.getState()
     if (!authState.user) {
       notificationUnreadRequestSeq++
@@ -800,7 +897,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return
     }
     const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
-    if (notificationUnreadInFlightScope === scope) {
+    const force = opts?.force === true
+    if (!force && notificationUnreadInFlightScope === scope) {
       notificationUnreadTrailingScope = scope
       return
     }
@@ -815,7 +913,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         set({ notificationUnreadCount: Math.max(0, count), notificationUnreadStatus: 'known' })
       }
     } catch (err) {
-      // Feature flag off (404) or network: keep last known count quietly.
+      // Feature flag off (404) or network: keep last known count quietly; forced revocation already invalidated stale in-flight responses.
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || isAuthRefreshUncertainError(err)) {
         skipTrailingForAuthFailure = true
@@ -828,13 +926,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
         set({ notificationUnreadCount: 0, notificationUnreadStatus: 'known' })
       }
     } finally {
-      if (notificationUnreadInFlightScope === scope) {
+      if (notificationUnreadInFlightScope === scope && seq === notificationUnreadRequestSeq) {
         notificationUnreadInFlightScope = null
       }
       if (skipTrailingForAuthFailure && notificationUnreadTrailingScope === scope) {
         notificationUnreadTrailingScope = null
       }
-      if (notificationUnreadTrailingScope === scope) {
+      if (notificationUnreadTrailingScope === scope && seq === notificationUnreadRequestSeq) {
         notificationUnreadTrailingScope = null
         const latestAuth = useAuthStore.getState()
         const latestScope = latestAuth.user
@@ -996,23 +1094,431 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
     }
   },
+
+  invalidateMerchantSupportSummary: (opts) => {
+    const clearSummary = opts?.clearSummary === true
+    merchantSummaryAccessEpoch += 1
+    merchantSummaryRequestSeq += 1
+    merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+    merchantSummaryInFlight = null
+    merchantSummaryTrailing = null
+    if (clearSummary) {
+      merchantSummaryConfirmedScope = null
+      set({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'idle',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
+        merchantSupportSummaryEpoch: merchantSummaryAccessEpoch,
+      })
+    } else {
+      set({ merchantSupportSummaryEpoch: merchantSummaryAccessEpoch })
+    }
+  },
+
+  getMerchantSupportForbiddenGen: () => merchantSummaryForbiddenGen,
+
+  confirmMerchantSupportScope: async (scope, opts) => {
+    const authState = useAuthStore.getState()
+    if (!authState.user) return
+    const currentSessionKey = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
+    if (currentSessionKey !== scope.sessionKey) return
+
+    const nextTenure = scope.dutyTenureKey ?? null
+    const prevConfirmed = merchantSummaryConfirmedScope
+    const storeScope = get().merchantSupportSummaryScope
+    const storeStatus = get().merchantSupportSummaryStatus
+    const forbiddenScope = get().merchantSupportSummaryForbiddenScope
+
+    const isSameConfirmedScope = prevConfirmed !== null
+      && prevConfirmed.sessionKey === scope.sessionKey
+      && prevConfirmed.merchantId === scope.merchantId
+      && (
+        (nextTenure === null && prevConfirmed.dutyTenureKey === null)
+        || (nextTenure !== null && prevConfirmed.dutyTenureKey === nextTenure)
+      )
+    const confirmedChanged = prevConfirmed !== null && !isSameConfirmedScope
+    const cachedMismatched = storeScope !== null && (
+      storeScope.sessionKey !== scope.sessionKey
+      || (storeScope.merchantId !== null && storeScope.merchantId !== scope.merchantId)
+      || (nextTenure !== null && storeScope.dutyTenureKey !== null && storeScope.dutyTenureKey !== nextTenure)
+    )
+    const forbiddenBelongsToDifferentScope = storeStatus === 'forbidden' && (
+      forbiddenScope === null
+      || forbiddenScope.sessionKey !== scope.sessionKey
+      || (forbiddenScope.merchantId !== null && forbiddenScope.merchantId !== scope.merchantId)
+      || (nextTenure !== null && forbiddenScope.dutyTenureKey !== null && forbiddenScope.dutyTenureKey !== nextTenure)
+    )
+    // P1-01: same-scope recovery requires BOTH a foreground `/self` AND that `/self` started
+    // AFTER the exact current `forbidden` verdict was already observed (`startedWithForbiddenGen === merchantSummaryForbiddenGen`).
+    // A foreground `/self` started BEFORE summary 403 committed has `startedWithForbiddenGen = null`
+    // (or an older gen) and MUST NOT swallow the newly confirmed 403!
+    const canRecoverSameScopeForbidden = storeStatus === 'forbidden'
+      && !forbiddenBelongsToDifferentScope
+      && opts?.allowSameScopeRecovery === true
+      && opts.startedWithForbiddenGen !== undefined
+      && opts.startedWithForbiddenGen !== null
+      && opts.startedWithForbiddenGen === merchantSummaryForbiddenGen
+
+    if (confirmedChanged || cachedMismatched || forbiddenBelongsToDifferentScope || canRecoverSameScopeForbidden) {
+      merchantSummaryAccessEpoch += 1
+      merchantSummaryRequestSeq += 1
+      merchantSummaryAppliedSeq = merchantSummaryRequestSeq
+      merchantSummaryInFlight = null
+      merchantSummaryTrailing = null
+      merchantSummaryConfirmedScope = {
+        sessionKey: scope.sessionKey,
+        merchantId: scope.merchantId,
+        dutyTenureKey: nextTenure,
+        confirmedSeq: merchantSummaryRequestSeq,
+      }
+      set({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'loading',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
+        merchantSupportSummaryEpoch: merchantSummaryAccessEpoch,
+      })
+      await get().refreshMerchantSupportSummary({
+        force: true,
+        expectedScope: {
+          sessionKey: scope.sessionKey,
+          merchantId: scope.merchantId,
+          dutyTenureKey: nextTenure,
+        },
+      })
+      return
+    }
+
+    // F2: if current exact scope is already confirmed forbidden (and this is not a newer
+    // foreground recovery or a tenure transition), never clear forbidden or bump confirmedSeq.
+    if (storeStatus === 'forbidden') {
+      return
+    }
+
+    // F2: Do NOT bump `confirmedSeq` when `/self` confirms the EXACT SAME `(sessionKey, merchantId, dutyTenureKey)`.
+    // Only an actual scope transition (handled above) invalidates older in-flight summary 403s;
+    // a concurrent same-tenure `/self` success MUST NOT swallow a live 403 for the active tenure!
+    if (!isSameConfirmedScope) {
+      merchantSummaryConfirmedScope = {
+        sessionKey: scope.sessionKey,
+        merchantId: scope.merchantId,
+        dutyTenureKey: nextTenure,
+        confirmedSeq: 0,
+      }
+    }
+
+    if (
+      storeStatus === 'ready'
+      && storeScope?.sessionKey === scope.sessionKey
+      && (storeScope.merchantId === null || storeScope.merchantId === scope.merchantId)
+      && (nextTenure === null || storeScope.dutyTenureKey === null || storeScope.dutyTenureKey === nextTenure)
+    ) {
+      if (storeScope.merchantId !== scope.merchantId || storeScope.dutyTenureKey !== nextTenure) {
+        const currentSummary = get().merchantSupportSummary
+        set({
+          merchantSupportSummaryScope: {
+            sessionKey: scope.sessionKey,
+            merchantId: scope.merchantId,
+            dutyTenureKey: nextTenure,
+          },
+          merchantSupportSummary: currentSummary
+            ? {
+                ...currentSummary,
+                merchantId: scope.merchantId,
+                ...(nextTenure !== null ? { dutyTenureKey: nextTenure } : {}),
+              }
+            : null,
+        })
+      }
+      return
+    }
+
+    if (
+      merchantSummaryInFlight
+      && merchantSummaryInFlight.epoch === merchantSummaryAccessEpoch
+      && merchantSummaryInFlight.sessionKey === scope.sessionKey
+    ) {
+      await merchantSummaryInFlight.promise
+      return
+    }
+
+    await get().refreshMerchantSupportSummary({
+      expectedScope: {
+        sessionKey: scope.sessionKey,
+        merchantId: scope.merchantId,
+        dutyTenureKey: nextTenure,
+      },
+    })
+  },
+
+  refreshMerchantSupportSummary: async (opts) => {
+    const authState = useAuthStore.getState()
+    if (!authState.user || (!hasMerchantSupportEntry(authState.user) && !opts?.expectedScope)) {
+      const nextEpoch = resetMerchantSummaryModuleState()
+      set({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'idle',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
+        merchantSupportSummaryEpoch: nextEpoch,
+      })
+      return
+    }
+
+    const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
+    if (opts?.expectedScope && opts.expectedScope.sessionKey !== scope) return
+
+    const force = opts?.force === true
+    const dispatchSeq = opts?.dispatchSeq ?? 0
+    const currentEpoch = merchantSummaryAccessEpoch
+
+    if (
+      merchantSummaryInFlight
+      && merchantSummaryInFlight.epoch === currentEpoch
+      && merchantSummaryInFlight.sessionKey === scope
+    ) {
+      if (force || (dispatchSeq > 0 && dispatchSeq > merchantSummaryInFlight.dispatchSeq)) {
+        const prevTrailing = merchantSummaryTrailing
+        const nextDispatchSeq = Math.max(
+          dispatchSeq,
+          prevTrailing && prevTrailing.epoch === currentEpoch && prevTrailing.sessionKey === scope
+            ? prevTrailing.dispatchSeq
+            : 0,
+        )
+        merchantSummaryTrailing = {
+          epoch: currentEpoch,
+          sessionKey: scope,
+          dispatchSeq: nextDispatchSeq,
+          force: force || Boolean(prevTrailing?.force),
+          expectedScope: opts?.expectedScope ?? prevTrailing?.expectedScope,
+        }
+      }
+      await merchantSummaryInFlight.promise
+      return
+    }
+
+    const seq = ++merchantSummaryRequestSeq
+    const userId = authState.user.id
+    if (get().merchantSupportSummaryStatus === 'idle') {
+      set({ merchantSupportSummaryStatus: 'loading', merchantSupportSummaryEpoch: currentEpoch })
+    }
+
+    let skipTrailingForAuthFailure = false
+    let mismatchNeedsRefresh = false
+
+    const inFlightPromise = (async () => {
+      try {
+        const raw = await getMerchantUnreadSummary()
+        const latestAuth = useAuthStore.getState()
+        const latestScope = latestAuth.user
+          ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+          : null
+        if (
+          currentEpoch !== merchantSummaryAccessEpoch
+          || seq < merchantSummaryAppliedSeq
+          || latestAuth.user?.id !== userId
+          || latestScope !== scope
+        ) {
+          return
+        }
+
+        const serverMerchantId = typeof raw.merchantId === 'number' ? raw.merchantId : null
+        const serverTenureKey = typeof raw.dutyTenureKey === 'string' && raw.dutyTenureKey.length > 0
+          ? raw.dutyTenureKey
+          : null
+        const confirmed = merchantSummaryConfirmedScope && merchantSummaryConfirmedScope.sessionKey === scope
+          ? merchantSummaryConfirmedScope
+          : null
+
+        if (confirmed && seq < confirmed.confirmedSeq) {
+          const shopMismatch = serverMerchantId !== null && serverMerchantId !== confirmed.merchantId
+          const tenureMismatch = serverTenureKey !== null
+            && confirmed.dutyTenureKey !== null
+            && serverTenureKey !== confirmed.dutyTenureKey
+          if (shopMismatch || tenureMismatch) {
+            mismatchNeedsRefresh = true
+            return
+          }
+        }
+
+        const effectiveMerchantId = serverMerchantId ?? confirmed?.merchantId ?? opts?.expectedScope?.merchantId ?? null
+        const effectiveTenureKey = serverTenureKey ?? confirmed?.dutyTenureKey ?? opts?.expectedScope?.dutyTenureKey ?? null
+
+        if (serverMerchantId !== null && serverTenureKey !== null) {
+          if (
+            !confirmed
+            || (seq > confirmed.confirmedSeq
+              && (confirmed.merchantId !== serverMerchantId || confirmed.dutyTenureKey !== serverTenureKey))
+          ) {
+            merchantSummaryConfirmedScope = {
+              sessionKey: scope,
+              merchantId: serverMerchantId,
+              dutyTenureKey: serverTenureKey,
+              confirmedSeq: seq,
+            }
+          }
+        }
+
+        const preSalesUnread = Math.max(0, raw.preSalesUnread ?? 0)
+        const afterSalesUnread = Math.max(0, raw.afterSalesUnread ?? 0)
+        const totalUnread = Math.max(0, raw.totalUnread ?? (preSalesUnread + afterSalesUnread))
+        const preSalesWaitingHuman = Math.max(0, raw.preSalesWaitingHuman ?? 0)
+        const afterSalesWaitingHuman = Math.max(0, raw.afterSalesWaitingHuman ?? 0)
+        const totalWaitingHuman = Math.max(
+          0,
+          raw.totalWaitingHuman ?? (preSalesWaitingHuman + afterSalesWaitingHuman),
+        )
+
+        merchantSummaryAppliedSeq = seq
+        set({
+          merchantSupportSummary: {
+            ...(effectiveMerchantId !== null ? { merchantId: effectiveMerchantId } : {}),
+            ...(effectiveTenureKey !== null ? { dutyTenureKey: effectiveTenureKey } : {}),
+            preSalesUnread,
+            afterSalesUnread,
+            totalUnread,
+            preSalesWaitingHuman,
+            afterSalesWaitingHuman,
+            totalWaitingHuman,
+          },
+          merchantSupportSummaryStatus: 'ready',
+          merchantSupportSummaryScope: {
+            sessionKey: scope,
+            merchantId: effectiveMerchantId,
+            dutyTenureKey: effectiveTenureKey,
+          },
+          merchantSupportSummaryForbiddenScope: null,
+          merchantSupportSummaryForbiddenReason: null,
+          merchantSupportSummaryEpoch: currentEpoch,
+        })
+      } catch (err) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (status === 401 || isAuthRefreshUncertainError(err)) {
+          skipTrailingForAuthFailure = true
+        }
+        const latestAuth = useAuthStore.getState()
+        const latestScope = latestAuth.user
+          ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+          : null
+        if (
+          currentEpoch !== merchantSummaryAccessEpoch
+          || seq < merchantSummaryAppliedSeq
+          || latestAuth.user?.id !== userId
+          || latestScope !== scope
+        ) {
+          return
+        }
+        if (status === 401 || status === 403 || status === 404) {
+          const confirmed = merchantSummaryConfirmedScope && merchantSummaryConfirmedScope.sessionKey === scope
+            ? merchantSummaryConfirmedScope
+            : null
+          if (status !== 401 && confirmed && seq < confirmed.confirmedSeq) {
+            // Stale 403/404 started before `/self` confirmed live membership (e.g. re-hire race):
+            // never clobber the newly confirmed scope; re-fetch under the confirmed tenure instead.
+            mismatchNeedsRefresh = true
+            return
+          }
+          const rawErrMessage = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
+          const forbiddenReason = typeof rawErrMessage === 'string' && rawErrMessage.trim()
+            ? rawErrMessage.trim()
+            : '无法进入店铺工作台'
+          merchantSummaryAppliedSeq = seq
+          merchantSummaryForbiddenGen += 1
+          set({
+            merchantSupportSummary: null,
+            merchantSupportSummaryStatus: 'forbidden',
+            merchantSupportSummaryScope: null,
+            merchantSupportSummaryForbiddenScope: {
+              sessionKey: scope,
+              merchantId: confirmed?.merchantId ?? opts?.expectedScope?.merchantId ?? null,
+              dutyTenureKey: confirmed?.dutyTenureKey ?? opts?.expectedScope?.dutyTenureKey ?? null,
+            },
+            merchantSupportSummaryForbiddenReason: forbiddenReason,
+            merchantSupportSummaryEpoch: currentEpoch,
+          })
+        } else if (
+          get().merchantSupportSummaryStatus !== 'ready'
+          && get().merchantSupportSummaryStatus !== 'forbidden'
+        ) {
+          set({
+            merchantSupportSummaryStatus: 'error',
+            merchantSupportSummaryEpoch: currentEpoch,
+          })
+        }
+      } finally {
+        if (merchantSummaryInFlight?.seq === seq) {
+          merchantSummaryInFlight = null
+        }
+        const trailing = merchantSummaryTrailing
+        const shouldRunTrailing = !skipTrailingForAuthFailure && (
+          mismatchNeedsRefresh
+          || (trailing !== null && trailing.epoch === currentEpoch && trailing.sessionKey === scope)
+        )
+        if (trailing && trailing.epoch === currentEpoch && trailing.sessionKey === scope) {
+          merchantSummaryTrailing = null
+        }
+        if (shouldRunTrailing && currentEpoch === merchantSummaryAccessEpoch) {
+          const latestAuth = useAuthStore.getState()
+          const latestScope = latestAuth.user
+            ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+            : null
+          if (latestScope === scope) {
+            void get().refreshMerchantSupportSummary({
+              dispatchSeq: trailing?.dispatchSeq,
+              force: mismatchNeedsRefresh ? true : trailing?.force,
+              expectedScope: trailing?.expectedScope ?? opts?.expectedScope,
+            })
+          }
+        }
+      }
+    })()
+
+    merchantSummaryInFlight = {
+      epoch: currentEpoch,
+      sessionKey: scope,
+      seq,
+      dispatchSeq,
+      promise: inFlightPromise,
+    }
+    await inFlightPromise
+  },
 }))
 
 useAuthStore.subscribe((authState) => {
   const nextAuthUserId = authState.user?.id ?? null
   const nextAuthSessionId = getCurrentSessionId(authState)
   const nextAuthSessionScopeKey = getAuthSessionScopeKey(authState)
+  const nextMerchantEntrySignature = buildMerchantEntrySignature(authState.user)
   const sameIdentity = previousAuthEpoch === authState.authEpoch
     && previousAuthUserId === nextAuthUserId
     && previousAuthSessionId === nextAuthSessionId
     && previousAuthSessionScopeKey === nextAuthSessionScopeKey
 
-  if (sameIdentity) return
+  if (sameIdentity) {
+    if (previousMerchantEntrySignature !== nextMerchantEntrySignature) {
+      previousMerchantEntrySignature = nextMerchantEntrySignature
+      const nextEpoch = resetMerchantSummaryModuleState()
+      useAppStore.setState({
+        merchantSupportSummary: null,
+        merchantSupportSummaryStatus: 'idle',
+        merchantSupportSummaryScope: null,
+        merchantSupportSummaryForbiddenScope: null,
+        merchantSupportSummaryForbiddenReason: null,
+        merchantSupportSummaryEpoch: nextEpoch,
+      })
+    }
+    return
+  }
 
   previousAuthUserId = nextAuthUserId
   previousAuthSessionId = nextAuthSessionId
   previousAuthEpoch = authState.authEpoch
   previousAuthSessionScopeKey = nextAuthSessionScopeKey
+  previousMerchantEntrySignature = nextMerchantEntrySignature
   orderAttentionRequestSeq++
   orderAttentionTrailing = false
   orderAttentionLastFetchAt = 0
@@ -1025,6 +1531,7 @@ useAuthStore.subscribe((authState) => {
   supportUnreadInFlightScope = null
   supportUnreadInFlightSeq = 0
   supportUnreadTrailingScope = null
+  const nextMerchantSummaryEpoch = resetMerchantSummaryModuleState()
   useAppStore.setState((state) => ({
     orderAttentionCount: authState.user ? -1 : 0,
     notificationUnreadCount: 0,
@@ -1032,6 +1539,12 @@ useAuthStore.subscribe((authState) => {
     notificationStreamState: 'disabled',
     supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
     supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+    merchantSupportSummary: null,
+    merchantSupportSummaryStatus: 'idle',
+    merchantSupportSummaryScope: null,
+    merchantSupportSummaryForbiddenScope: null,
+    merchantSupportSummaryForbiddenReason: null,
+    merchantSupportSummaryEpoch: nextMerchantSummaryEpoch,
     pointsHistoryOpen: authState.user ? state.pointsHistoryOpen : false,
     checkinModalOpen: false,
     activeNavbarPopover: null,
@@ -1074,10 +1587,17 @@ registerIdentityScopedMetadataCleanup(() => {
   supportUnreadInFlightScope = null
   supportUnreadInFlightSeq = 0
   supportUnreadTrailingScope = null
+  const nextMerchantSummaryEpoch = resetMerchantSummaryModuleState()
   useAppStore.setState((state) => ({
     registry: null,
     registryStatus: 'idle',
     supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
     supportUnreadRefreshSettledVersion: state.supportUnreadRefreshSettledVersion + 1,
+    merchantSupportSummary: null,
+    merchantSupportSummaryStatus: 'idle',
+    merchantSupportSummaryScope: null,
+    merchantSupportSummaryForbiddenScope: null,
+    merchantSupportSummaryForbiddenReason: null,
+    merchantSupportSummaryEpoch: nextMerchantSummaryEpoch,
   }))
 })

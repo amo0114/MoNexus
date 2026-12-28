@@ -1,16 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  ArrowLeftRight,
   ArrowUpRight,
   Clock,
   Headphones,
-  Loader2,
-  Package,
-  Send,
   ShoppingBag,
   Store,
 } from 'lucide-react'
+import ProductContextCard from '../support/ProductContextCard'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
 import SideSheet from '../ui/SideSheet'
 import type { PreSalesProductBrief, PreSalesStatus, ReceptionStatus } from '../../types/support'
@@ -41,26 +38,6 @@ export function resolveBuyerReceptionSummary({
   if (receptionStatus === 'human_active') return '当前由店铺人工客服接待。'
   if (receptionStatus === 'waiting_human') return '已提交转人工申请，等待店铺人工客服接待。'
   return 'AI 辅助回复，可随时转人工客服。'
-}
-
-function ProductThumb({ product, sizeClass = 'w-16 h-16' }: { product: PreSalesProductBrief; sizeClass?: string }) {
-  if (product.imageUrl) {
-    return (
-      <img
-        src={product.imageUrl}
-        alt={product.name}
-        className={`${sizeClass} rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)] shrink-0`}
-      />
-    )
-  }
-  return (
-    <div
-      className={`${sizeClass} rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)] shrink-0`}
-      aria-hidden="true"
-    >
-      <Package className="w-5 h-5" />
-    </div>
-  )
 }
 
 export interface PreSalesRightRailProps extends PreSalesServiceInfoProps {
@@ -94,75 +71,29 @@ function PreSalesContextCards({
     <>
       {/* Explicit candidate product switch card on top when arriving from another product in the same shop */}
       {showSwitchProductCard && candidateProduct && (
-        <section
-          className="card !p-[18px] flex flex-col gap-3 border-[var(--color-primary-border-subtle)]"
-          data-testid="presales-switch-product-card"
-        >
-          <div className="flex items-center gap-1.5 text-sm font-bold text-[var(--color-text)]">
-            <ArrowLeftRight className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
-            <span>正在浏览同店另一款商品</span>
-          </div>
-          <div className="flex items-center gap-3 min-w-0">
-            <ProductThumb product={candidateProduct} />
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="text-sm font-semibold leading-5 text-[var(--color-text)] line-clamp-2" title={candidateProduct.name}>
-                {candidateProduct.name}
-              </div>
-              <div className="text-[17px] font-bold leading-tight text-[var(--color-points)] tabular-nums">
-                {candidateProduct.price.toLocaleString('zh-CN')}
-                <span className="text-xs font-medium text-[var(--color-text-muted)] ml-1">积分</span>
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn-primary w-full !py-2 !px-3 !text-xs min-h-[38px]"
-            disabled={switchingProduct}
-            onClick={onSwitchProduct}
-            data-testid="presales-switch-product-confirm"
-          >
-            {switchingProduct ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Send className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            {switchingProduct ? '发送中…' : '发送此商品'}
-          </button>
-        </section>
+        <ProductContextCard
+          product={candidateProduct}
+          mode="switch"
+          variant="rail"
+          switching={switchingProduct}
+          onSwitch={onSwitchProduct}
+          testId="presales-switch-product-card"
+        />
       )}
 
       {/* Current conversation product (or planned product on /pre-sales/new) */}
       {displayProduct && (
-        <section className="card !p-[18px] flex flex-col gap-3" data-testid="presales-current-product-card">
-          <div className="flex items-center gap-1.5 text-sm font-bold text-[var(--color-text)]">
-            <Package className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
-            <span>{isNewConversation ? '拟咨询商品' : '当前咨询商品'}</span>
-          </div>
-          <div className="flex items-center gap-3 min-w-0">
-            <ProductThumb product={displayProduct} />
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="text-sm font-semibold leading-5 text-[var(--color-text)] line-clamp-2" title={displayProduct.name}>
-                {displayProduct.name}
-              </div>
-              <div className="text-[17px] font-bold leading-tight text-[var(--color-points)] tabular-nums">
-                {displayProduct.price.toLocaleString('zh-CN')}
-                <span className="text-xs font-medium text-[var(--color-text-muted)] ml-1">积分</span>
-              </div>
-            </div>
-          </div>
-          <Link
-            to={`/product/${displayProduct.id}`}
-            onClick={onNavigateLink}
-            className="btn-secondary w-full !py-2 !px-3 !text-xs min-h-[38px]"
-          >
-            <span>查看商品详情</span>
-            <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </Link>
-        </section>
+        <ProductContextCard
+          product={displayProduct}
+          mode={isNewConversation ? 'planned' : 'current'}
+          variant="rail"
+          onNavigateLink={onNavigateLink}
+          testId="presales-current-product-card"
+        />
       )}
 
       {/* Shop service info & after-sales boundary card */}
-      <section className="card !p-[18px] flex flex-col gap-3" data-testid="presales-shop-service-card">
+      <section className="card !p-3.5 flex flex-col gap-2.5" data-testid="presales-shop-service-card">
         <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--color-border)]">
           <div className="flex items-center gap-1.5 text-[15px] font-bold text-[var(--color-text)] min-w-0">
             <Store className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
