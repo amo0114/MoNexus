@@ -27,6 +27,8 @@ export interface LlmStructuredResult {
   model: string
   /** Set only when the output did not follow the structured-output contract as returned. */
   outputCompat?: LlmOutputCompat
+  /** Probe-only HTTP status (populated strictly when `captureUpstreamError` is enabled for admin probes). */
+  probeHttpStatus?: number
 }
 
 export interface LlmProvider {

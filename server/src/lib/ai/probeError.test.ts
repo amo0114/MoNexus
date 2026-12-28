@@ -145,6 +145,23 @@ describe('probeError scrubbing & upstream parsing', () => {
       expect(classified.upstreamSummary, tc.msg).toBeNull()
       expect(JSON.stringify(classified), tc.msg).not.toContain(tc.secret)
     }
+
+    // R16 P0-01: non-standard Authorization schemes (`ApiKey`, `AWS4-HMAC-SHA256`, custom schemes) AND
+    // multi-item Cookie / Set-Cookie headers MUST be fully redacted without scheme enumeration or `;` stop.
+    const r16HeaderLeaks = [
+      { msg: 'Authorization: ApiKey synth-r16-apikey-val-111', secret: 'synth-r16-apikey-val-111' },
+      { msg: 'Authorization: AWS4-HMAC-SHA256 Credential=synth-aws-222/2026, Signature=synth-sig-333', secret: 'synth-sig-333' },
+      { msg: 'Cookie: locale=zh; session=synth-r16-cookie-val-444; theme=dark', secret: 'synth-r16-cookie-val-444' },
+      { msg: 'Set-Cookie: sid=synth-r16-setcookie-555; Path=/; HttpOnly', secret: 'synth-r16-setcookie-555' },
+    ]
+    for (const tc of r16HeaderLeaks) {
+      const scrubbed = scrubProbeErrorText(tc.msg, customKey)
+      expect(scrubbed, tc.msg).not.toContain(tc.secret)
+      expect(scrubbed, tc.msg).toContain('[REDACTED]')
+    }
+    // Prose mentioning Authorization / Cookie without header assignment stays intact
+    expect(scrubProbeErrorText('Authorization failed for account', customKey)).toBe('Authorization failed for account')
+    expect(scrubProbeErrorText('Missing Cookie header', customKey)).toBe('Missing Cookie header')
     expect(
       extractUpstreamErrorFromSdkError(
         {
@@ -937,6 +954,24 @@ describe('classifyProbeError', () => {
       code: 'invalid_parameters',
       category: 'parameters',
       httpStatus: 422,
+    })
+
+    // R16 P2-01: ordinary bracketed gateway prefixes like `[gateway] Insufficient balance` MUST retain
+    // classification signal & summary, while `[gateway] {"headers":[["X-Api-Key","..."]]}` still fails closed.
+    const bracketedBalance = extractUpstreamErrorFromBody(
+      JSON.stringify({ error: { message: '[gateway] Insufficient balance' } }),
+    )
+    expect(classifyProbeError(new LlmError('bad_request', 400, undefined, bracketedBalance))).toMatchObject({
+      code: 'insufficient_balance',
+      category: 'balance',
+      httpStatus: 400,
+      upstreamSummary: '[gateway] Insufficient balance',
+    })
+    const bracketedLeak = extractUpstreamErrorFromBody(
+      JSON.stringify({ error: { message: '[gateway] {"headers":[["X-Api-Key","synth-bracket-999"]]}' } }),
+    )
+    expect(classifyProbeError(new LlmError('bad_request', 400, undefined, bracketedLeak))).toMatchObject({
+      upstreamSummary: null,
     })
 
     // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403

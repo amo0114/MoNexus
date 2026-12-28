@@ -2715,6 +2715,59 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: null,
         },
       },
+      {
+        name: '400 non-standard Authorization ApiKey scheme MUST NOT leak credential (R16 P0-01)',
+        status: 400,
+        body: { error: { message: 'Authorization: ApiKey synth-r16-apikey-777' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'Authorization: [REDACTED]',
+        },
+      },
+      {
+        name: '400 multi-item Cookie header MUST NOT leak subsequent cookie value (R16 P0-01)',
+        status: 400,
+        body: { error: { message: 'Cookie: locale=zh; session=synth-r16-cookie-888' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'Cookie: [REDACTED]',
+        },
+      },
+      {
+        name: '400 bracketed gateway prefix (`[gateway] Insufficient balance`) preserves balance classification (R16 P2-01)',
+        status: 400,
+        body: { error: { message: '[gateway] Insufficient balance' } },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: '[gateway] Insufficient balance',
+        },
+      },
+      {
+        name: '201 strict probe output rejection (`{"ok":false}`) records actual httpStatus 201 instead of hardcoded 200 (R16 P2-03)',
+        status: 201,
+        body: {
+          id: 'chatcmpl-201',
+          model: 'deepseek-v4.1-flash',
+          choices: [{ finish_reason: 'stop', message: { content: '{"ok":false}' } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        },
+        expected: {
+          code: 'output_unparseable',
+          category: 'output',
+          httpStatus: 201,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2759,6 +2812,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(serialized).not.toContain('synth-r15-tuple-111')
       expect(serialized).not.toContain('synth-r15-nv-222')
       expect(serialized).not.toContain('synth-r15-nested-333')
+      expect(serialized).not.toContain('synth-r16-apikey-777')
+      expect(serialized).not.toContain('synth-r16-cookie-888')
       expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2780,6 +2835,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-tuple-111')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-nv-222')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-nested-333')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r16-apikey-777')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r16-cookie-888')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2819,6 +2876,10 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['bad_request', 'parameters', 400, null],
       ['bad_request', 'parameters', 400, null],
       ['output_unparseable', 'output', 200, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['insufficient_balance', 'balance', 400, null],
+      ['output_unparseable', 'output', 201, null],
     ])
 
     // R14 P2-01: verify FastAPI `loc: ["body", "model"]` vs `["model"]` vs `["body", "max_tokens"]`
@@ -2908,6 +2969,74 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['model_unavailable', 'model', 422, null],
       ['model_unavailable', 'model', 422, 'value_error'],
       ['invalid_parameters', 'parameters', 422, 'value_error'],
+    ])
+
+    // R16 P2-02: verify `openai_responses` protocol HTTP 200 invalid payloads (`{"choices":[]}`, `{}`, invalid JSON)
+    // classify as `output_unparseable` with `httpStatus: 200` in both API response and `AdminLog` (never `unavailable / null`).
+    await saveAiConfig(adminToken, {
+      apiKey: synthNonWordKey,
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'gpt-6-luna',
+      customerServiceAiEnabled: false,
+    })
+    const rtResp = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    const createdResp = (
+      await api
+        .post('/api/admin/ai/model-registry')
+        .set(authHeader(adminToken))
+        .send({
+          expectedRuntimeVersion: rtResp.body.version,
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.oai-o.com/v1',
+          modelId: 'gpt-6-luna',
+          contextWindowTokens: 65_536,
+          maxOutputTokens: 4_096,
+          sourceKind: 'manual',
+          evidenceNote: 'R16 Responses HTTP 200 无效输出回归',
+          manualConfirmed: true,
+        })
+        .expect(201)
+    ).body.item
+    let respVersion = createdResp.version
+    for (const [label, rawBody] of [
+      ['responses 200 {"choices":[]}', JSON.stringify({ choices: [] })],
+      ['responses 200 {}', JSON.stringify({})],
+      ['responses 200 invalid JSON', 'not-valid-json'],
+    ] as const) {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(rawBody, { status: 200, headers: { 'content-type': 'application/json' } }),
+      )
+      const res = await api
+        .post(`/api/admin/ai/model-registry/${createdResp.id}/verify`)
+        .set(authHeader(adminToken))
+        .send({ expectedVersion: respVersion, expectedRuntimeVersion: rtResp.body.version })
+        .expect(200)
+      expectStrictOpenApiResponse(res, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+      expect(res.body, label).toMatchObject({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'output_unparseable',
+        probeError: {
+          code: 'output_unparseable',
+          category: 'output',
+          httpStatus: 200,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      })
+      respVersion = res.body.item.version
+    }
+    const respLogs = await prisma.adminLog.findMany({
+      where: { targetType: 'aiModelChannelRegistry', targetId: createdResp.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'asc' },
+    })
+    expect(
+      respLogs.map((l) => JSON.parse(l.detail ?? '{}')).map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus, d.probeUpstreamCode]),
+    ).toEqual([
+      ['output_unparseable', 'output', 200, null],
+      ['output_unparseable', 'output', 200, null],
+      ['output_unparseable', 'output', 200, null],
     ])
   })
 })

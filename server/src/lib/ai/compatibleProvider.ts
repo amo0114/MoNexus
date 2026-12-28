@@ -129,7 +129,7 @@ export function createCompatibleProvider(
       const { output, compat } = parsed
       const usage = object(response.usage)
       if (typeof response.model !== 'string' || !response.model || response.model.length > 200) throw new LlmError('output_unparseable', probeStatus, 'model_missing')
-      return { output, model: response.model, ...(compat ? { outputCompat: compat } : {}), usage: {
+      return { output, model: response.model, ...(compat ? { outputCompat: compat } : {}), ...(probeStatus !== undefined ? { probeHttpStatus: probeStatus } : {}), usage: {
         inputTokens: tokens(anthropic ? usage.input_tokens : usage.prompt_tokens),
         outputTokens: tokens(anthropic ? usage.output_tokens : usage.completion_tokens),
       } }

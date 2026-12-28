@@ -488,6 +488,47 @@ describe('isDisclosureBannerActuallyVisible', () => {
       noticeChild.getBoundingClientRect = origNoticeRect
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
+      // R16 P1-01: `mask-repeat: round` MUST evaluate absolute `px` gradient stops on the final rounded
+      // tile size (`336px`) without rescaling `100px` to `140px`.
+      contentWrap.getBoundingClientRect = () => makeRect(10, 200, 336, 50)
+      noticeChild.getBoundingClientRect = () => makeRect(10, 200, 336, 50)
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(to right, black 100px, transparent 100px)')
+      contentWrap.style.setProperty('mask-size', '240px 100%')
+      contentWrap.style.setProperty('mask-repeat', 'round')
+      contentWrap.style.clipPath = 'inset(0px 50% 0px 110px)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.clipPath = 'inset(0px 75% 0px 0px)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.clipPath = ''
+      contentWrap.style.removeProperty('mask-image')
+      contentWrap.style.removeProperty('mask-size')
+      contentWrap.style.removeProperty('mask-repeat')
+      contentWrap.getBoundingClientRect = origContentRect
+      noticeChild.getBoundingClientRect = origNoticeRect
+
+      // R16 P1-02 (disclosure-only): transparent-background `pointer-events:none` overlays painted with
+      // opaque `box-shadow: inset` OR thick opaque `border-top` MUST block disclosure while keeping
+      // merchant read-receipt `getElement2DVisibilityState` strictly at baseline.
+      const insetShadowCover = document.createElement('div')
+      insetShadowCover.style.cssText =
+        'position:fixed;left:0;top:0;width:390px;height:80px;background:transparent;box-shadow:inset 0 0 0 100px white;pointer-events:none;z-index:2147483647;'
+      insetShadowCover.getBoundingClientRect = () => makeRect(0, 0, 390, 80)
+      document.body.appendChild(insetShadowCover)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      insetShadowCover.remove()
+
+      const borderCover = document.createElement('div')
+      borderCover.style.cssText =
+        'position:fixed;left:0;top:0;width:390px;height:80px;background:transparent;border-top:80px solid white;box-sizing:border-box;pointer-events:none;z-index:2147483647;'
+      borderCover.getBoundingClientRect = () => makeRect(0, 0, 390, 80)
+      document.body.appendChild(borderCover)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      borderCover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
       noticeChild.style.color = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
       expect(getElement2DVisibilityState(banner)).toBe('visible')

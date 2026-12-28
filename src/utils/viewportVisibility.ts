@@ -569,18 +569,17 @@ function projectAxisTileIntervals(
   }
 
   if (effectiveRep === 'round') {
-    const count = Math.max(1, Math.round(originLen / tileLen))
-    const scaledTile = originLen / count
-    const scale = scaledTile / tileLen
-    // R15 P1-01: `round` scales the tile to divide `originLen` evenly AND still tiles periodically from `pos`!
-    const kStart = Math.floor((clipMin - pos) / scaledTile) - 1
-    const kEnd = Math.ceil((clipMax - pos) / scaledTile) + 1
+    // R15/R16 P1-01: `tileLen` is ALREADY the final rounded tile length (`effTileW`/`effTileH`) on which
+    // gradient color stops (including absolute `px` stops!) were resolved; tile periodically from `pos`
+    // WITHOUT re-scaling `localIntervals`.
+    const kStart = Math.floor((clipMin - pos) / tileLen) - 1
+    const kEnd = Math.ceil((clipMax - pos) / tileLen) + 1
     if (kEnd - kStart > MAX_MASK_VISIBLE_RECTS) {
       return coversFullTile(localIntervals, tileLen) ? [[clipMin, clipMax]] : null
     }
     for (let k = kStart; k <= kEnd; k += 1) {
-      const offset = pos + k * scaledTile
-      for (const [a, b] of localIntervals) out.push([offset + a * scale, offset + b * scale])
+      const offset = pos + k * tileLen
+      for (const [a, b] of localIntervals) out.push([offset + a, offset + b])
     }
     return normalizeDisjointIntervals(out, clipMin, clipMax)
   }
@@ -829,10 +828,11 @@ function getDisclosureMaskVisibleRects(
     const posPair = resolveMaskPositionPair(posRaw, originW, originH, effTileW, effTileH, style)
     if (!posPair) continue
 
-    // Parse linear-gradient direction and exact color stops (CSS Images 3 §3.4.3).
+    // Parse linear-gradient direction and exact color stops against the FINAL concrete tile size
+    // `(effTileW, effTileH)` so `mask-repeat: round` never rescales absolute `px` stops (R16 P1-01).
     const args = splitTopLevelCsv(gradInner)
     if (args.length < 2) continue
-    const dirParsed = parseLinearGradientDirection(args[0], tileW, tileH)
+    const dirParsed = parseLinearGradientDirection(args[0], effTileW, effTileH)
     if (!dirParsed) continue
     const stopArgs = dirParsed.consumed ? args.slice(1) : args
     if (stopArgs.length < 2) continue
@@ -939,24 +939,24 @@ function getDisclosureMaskVisibleRects(
     if (dirParsed.direction.kind === 'diagonal') {
       // Only accept diagonal gradient masks when EVERY stop is visibly opaque (entire tile opaque).
       if (!stops.every((s) => s.vis > 0.01)) continue
-      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, originW, clipMinX, clipMaxX, posPair.x, repX)
-      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, originH, clipMinY, clipMaxY, posPair.y, repY)
+      xIntervals = projectAxisTileIntervals([[0, effTileW]], effTileW, originW, clipMinX, clipMaxX, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals([[0, effTileH]], effTileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     } else if (dirParsed.direction.kind === 'x') {
       const localX: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
         dirParsed.direction.kind === 'x' && dirParsed.direction.dir === 1
-          ? [a * tileW, b * tileW]
-          : [(1 - b) * tileW, (1 - a) * tileW],
+          ? [a * effTileW, b * effTileW]
+          : [(1 - b) * effTileW, (1 - a) * effTileW],
       )
-      xIntervals = projectAxisTileIntervals(localX, tileW, originW, clipMinX, clipMaxX, posPair.x, repX)
-      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, originH, clipMinY, clipMaxY, posPair.y, repY)
+      xIntervals = projectAxisTileIntervals(localX, effTileW, originW, clipMinX, clipMaxX, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals([[0, effTileH]], effTileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     } else {
       const localY: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
         dirParsed.direction.kind === 'y' && dirParsed.direction.dir === 1
-          ? [a * tileH, b * tileH]
-          : [(1 - b) * tileH, (1 - a) * tileH],
+          ? [a * effTileH, b * effTileH]
+          : [(1 - b) * effTileH, (1 - a) * effTileH],
       )
-      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, originW, clipMinX, clipMaxX, posPair.x, repX)
-      yIntervals = projectAxisTileIntervals(localY, tileH, originH, clipMinY, clipMaxY, posPair.y, repY)
+      xIntervals = projectAxisTileIntervals([[0, effTileW]], effTileW, originW, clipMinX, clipMaxX, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals(localY, effTileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     }
 
     if (!xIntervals || !yIntervals) continue
@@ -2731,6 +2731,97 @@ function isDescendantPaintedAboveTargetContent(node: Element, target: Element): 
   return true
 }
 
+function getDisclosureBorderAndInsetShadowRects(
+  node: Element,
+  style: CSSStyleDeclaration,
+  r: VisibleRect2D,
+  extraOpacityMultiplier = 1,
+): VisibleRect2D[] {
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+    return []
+  }
+  const effectiveOpacity = getEffectiveOpacity(node) * extraOpacityMultiplier
+  if (effectiveOpacity <= 0.05) return []
+
+  const rects: VisibleRect2D[] = []
+  const isSolidBorderStyle = (bs: string | undefined) => {
+    const s = (bs || '').trim().toLowerCase()
+    return s === 'solid' || s === 'double' || s === 'groove' || s === 'ridge' || s === 'inset' || s === 'outset'
+  }
+
+  // 1. Opaque solid border strips (R16 P1-02: e.g. transparent-background overlay with thick `border-top`).
+  const bTop = pxOrZero(style.borderTopWidth)
+  const bRight = pxOrZero(style.borderRightWidth)
+  const bBottom = pxOrZero(style.borderBottomWidth)
+  const bLeft = pxOrZero(style.borderLeftWidth)
+  if (bTop > 0.5 && isSolidBorderStyle(style.borderTopStyle) && parseColorAlpha(style.borderTopColor) * effectiveOpacity >= 0.2) {
+    rects.push({ left: r.left, top: r.top, right: r.right, bottom: Math.min(r.bottom, r.top + bTop) })
+  }
+  if (bBottom > 0.5 && isSolidBorderStyle(style.borderBottomStyle) && parseColorAlpha(style.borderBottomColor) * effectiveOpacity >= 0.2) {
+    rects.push({ left: r.left, top: Math.max(r.top, r.bottom - bBottom), right: r.right, bottom: r.bottom })
+  }
+  if (bLeft > 0.5 && isSolidBorderStyle(style.borderLeftStyle) && parseColorAlpha(style.borderLeftColor) * effectiveOpacity >= 0.2) {
+    rects.push({ left: r.left, top: r.top, right: Math.min(r.right, r.left + bLeft), bottom: r.bottom })
+  }
+  if (bRight > 0.5 && isSolidBorderStyle(style.borderRightStyle) && parseColorAlpha(style.borderRightColor) * effectiveOpacity >= 0.2) {
+    rects.push({ left: Math.max(r.left, r.right - bRight), top: r.top, right: r.right, bottom: r.bottom })
+  }
+
+  // 2. Opaque `box-shadow: inset ...` coverage inside padding box (R16 P1-02: e.g. `inset 0 0 0 100px white`).
+  const rawShadow = (style.boxShadow || '').trim()
+  if (rawShadow && rawShadow !== 'none' && /\binset\b/i.test(rawShadow)) {
+    const pbLeft = r.left + bLeft
+    const pbRight = r.right - bRight
+    const pbTop = r.top + bTop
+    const pbBottom = r.bottom - bBottom
+    if (pbRight > pbLeft + 0.5 && pbBottom > pbTop + 0.5) {
+      for (const layer of splitTopLevelCsv(rawShadow)) {
+        const tokens = splitTopLevelWhitespace(layer)
+        if (!tokens.some((t) => t.toLowerCase() === 'inset')) continue
+        let colorToken: string | null = null
+        const lengthPx: number[] = []
+        for (const tok of tokens) {
+          const low = tok.toLowerCase()
+          if (low === 'inset') continue
+          const pxMatch = low.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:px)?$/)
+          if (pxMatch) {
+            lengthPx.push(Number.parseFloat(pxMatch[1]))
+          } else if (!colorToken) {
+            colorToken = tok
+          }
+        }
+        if (lengthPx.length < 2) continue
+        const alpha = colorToken ? parseColorAlpha(colorToken) : parseColorAlpha(style.color)
+        if (alpha * effectiveOpacity < 0.2) continue
+        const offX = lengthPx[0]
+        const offY = lengthPx[1]
+        const blur = Math.max(0, lengthPx[2] ?? 0)
+        const spread = lengthPx[3] ?? 0
+        const solidSpread = spread - blur * 0.5
+        // Top, bottom, left, right solid inset shadow strips inside padding box:
+        const topReach = solidSpread + offY
+        if (topReach > 0.5) {
+          rects.push({ left: pbLeft, top: pbTop, right: pbRight, bottom: Math.min(pbBottom, pbTop + topReach) })
+        }
+        const bottomReach = solidSpread - offY
+        if (bottomReach > 0.5) {
+          rects.push({ left: pbLeft, top: Math.max(pbTop, pbBottom - bottomReach), right: pbRight, bottom: pbBottom })
+        }
+        const leftReach = solidSpread + offX
+        if (leftReach > 0.5) {
+          rects.push({ left: pbLeft, top: pbTop, right: Math.min(pbRight, pbLeft + leftReach), bottom: pbBottom })
+        }
+        const rightReach = solidSpread - offX
+        if (rightReach > 0.5) {
+          rects.push({ left: Math.max(pbLeft, pbRight - rightReach), top: pbTop, right: pbRight, bottom: pbBottom })
+        }
+      }
+    }
+  }
+
+  return rects
+}
+
 function getPointerNoneVisualOccluders(
   target: HTMLElement,
   ixLeft: number,
@@ -2765,32 +2856,48 @@ function getPointerNoneVisualOccluders(
         && r.bottom > ixTop
         && r.top < ixBottom
       ) {
-        if (style.pointerEvents === 'none' && isVisuallyOpaqueOccluder(node, style)) {
-          const clipped = getClipped2DVisibleBounds(node)
-          if (clipped) {
-            const ol = Math.max(r.left, clipped.left)
-            const or = Math.min(r.right, clipped.right)
-            const ot = Math.max(r.top, clipped.top)
-            const ob = Math.min(r.bottom, clipped.bottom)
-            if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
-              if (!targetChain) targetChain = getStackingChain(target)
-              if (isPaintedAbove(node, target, targetChain)) {
-                occluders.push({ left: ol, top: ot, right: or, bottom: ob })
+        if (style.pointerEvents === 'none') {
+          const fullOpaque = isVisuallyOpaqueOccluder(node, style)
+          const extraRects =
+            !fullOpaque && includePseudoElements
+              ? getDisclosureBorderAndInsetShadowRects(node, style, r)
+              : []
+          if (fullOpaque || extraRects.length > 0) {
+            const clipped = getClipped2DVisibleBounds(node)
+            if (clipped) {
+              const candidateRects = fullOpaque
+                ? [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }]
+                : extraRects
+              let paintedAbove: boolean | null = null
+              for (const cand of candidateRects) {
+                const ol = Math.max(cand.left, clipped.left)
+                const or = Math.min(cand.right, clipped.right)
+                const ot = Math.max(cand.top, clipped.top)
+                const ob = Math.min(cand.bottom, clipped.bottom)
+                if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+                  if (paintedAbove === null) {
+                    if (!targetChain) targetChain = getStackingChain(target)
+                    paintedAbove = isPaintedAbove(node, target, targetChain)
+                  }
+                  if (paintedAbove) {
+                    occluders.push({ left: ol, top: ot, right: or, bottom: ob })
+                  }
+                }
               }
             }
           }
         }
       }
     } else if (includePseudoElements && insideTarget) {
-      // R5 P1-02 (disclosure-only): detect a positioned opaque solid descendant inside `target`
-      // (e.g. `position: fixed/absolute; inset: 0; background: #fff; pointer-events: none|auto`)
-      // that paints over the disclosure text while leaving legitimate static icons/text untouched.
+      // R5/R16 P1-02 (disclosure-only): detect a positioned opaque solid descendant inside `target`
+      // (including opaque border / inset box-shadow overlays) that paints over the disclosure text
+      // while leaving legitimate static icons/text untouched.
       const pos = style.position || 'static'
       const isOverlayPositioned =
         pos === 'fixed'
         || pos === 'absolute'
         || (style.pointerEvents === 'none' && (pos !== 'static' || Boolean(style.transform && style.transform !== 'none')))
-      if (isOverlayPositioned && isVisuallyOpaqueOccluder(node, style) && isDescendantPaintedAboveTargetContent(node, target)) {
+      if (isOverlayPositioned && isDescendantPaintedAboveTargetContent(node, target)) {
         const r = node.getBoundingClientRect()
         if (
           r.width > 0
@@ -2800,14 +2907,23 @@ function getPointerNoneVisualOccluders(
           && r.bottom > ixTop
           && r.top < ixBottom
         ) {
-          const clipped = getClipped2DVisibleBounds(node)
-          if (clipped) {
-            const ol = Math.max(r.left, clipped.left)
-            const or = Math.min(r.right, clipped.right)
-            const ot = Math.max(r.top, clipped.top)
-            const ob = Math.min(r.bottom, clipped.bottom)
-            if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
-              occluders.push({ left: ol, top: ot, right: or, bottom: ob })
+          const fullOpaque = isVisuallyOpaqueOccluder(node, style)
+          const extraRects = !fullOpaque ? getDisclosureBorderAndInsetShadowRects(node, style, r) : []
+          if (fullOpaque || extraRects.length > 0) {
+            const clipped = getClipped2DVisibleBounds(node)
+            if (clipped) {
+              const candidateRects = fullOpaque
+                ? [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }]
+                : extraRects
+              for (const cand of candidateRects) {
+                const ol = Math.max(cand.left, clipped.left)
+                const or = Math.min(cand.right, clipped.right)
+                const ot = Math.max(cand.top, clipped.top)
+                const ob = Math.min(cand.bottom, clipped.bottom)
+                if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+                  occluders.push({ left: ol, top: ot, right: or, bottom: ob })
+                }
+              }
             }
           }
         }
@@ -2815,20 +2931,34 @@ function getPointerNoneVisualOccluders(
     }
 
     if (checkPseudos) {
-      // R12 P1-03: check ALL visually opaque `::before`/`::after` pseudo-elements painted ABOVE `target`
-      // regardless of their `pointer-events` value (so an ancestor's interactive `.parent::after` overlay
-      // cannot hide a `pointer-events: none` disclosure host while `elementsFromPoint` hits `parent`).
+      // R12 P1-03 & R16 P1-02: check ALL visually opaque `::before`/`::after` pseudo-elements painted ABOVE
+      // `target` (including opaque solid border / inset box-shadow pseudo-elements) regardless of `pointer-events`.
       // Merchant read-receipt `getElement2DVisibilityState` keeps `includePseudoElements = false` (`checkPseudos = false`).
       for (const pseudo of ['::before', '::after'] as const) {
         const pStyle = window.getComputedStyle(node, pseudo)
         if (!pStyle || !hasGeneratedPseudoContent(pStyle)) continue
-        if (!isPseudoVisuallyOpaque(node, pStyle)) continue
         const pRect = getPseudoElementClippedRect(node, pStyle)
         if (!pRect) continue
-        if (pRect.right > ixLeft && pRect.left < ixRight && pRect.bottom > ixTop && pRect.top < ixBottom) {
-          if (!targetChain) targetChain = getStackingChain(target)
-          if (isPseudoPaintedAbove(node, pseudo, pStyle, target, targetChain)) {
+        if (pRect.right <= ixLeft || pRect.left >= ixRight || pRect.bottom <= ixTop || pRect.top >= ixBottom) continue
+        const fullOpaque = isPseudoVisuallyOpaque(node, pStyle)
+        const extraRects = !fullOpaque
+          ? getDisclosureBorderAndInsetShadowRects(node, pStyle, pRect, parseSingleOpacity(pStyle.opacity))
+          : []
+        if (!fullOpaque && extraRects.length === 0) continue
+        if (!targetChain) targetChain = getStackingChain(target)
+        if (isPseudoPaintedAbove(node, pseudo, pStyle, target, targetChain)) {
+          if (fullOpaque) {
             occluders.push(pRect)
+          } else {
+            for (const cand of extraRects) {
+              const ol = Math.max(cand.left, pRect.left)
+              const or = Math.min(cand.right, pRect.right)
+              const ot = Math.max(cand.top, pRect.top)
+              const ob = Math.min(cand.bottom, pRect.bottom)
+              if (or > ixLeft && ol < ixRight && ob > ixTop && ot < ixBottom) {
+                occluders.push({ left: ol, top: ot, right: or, bottom: ob })
+              }
+            }
           }
         }
       }

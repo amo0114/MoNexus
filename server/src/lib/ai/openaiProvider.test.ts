@@ -526,4 +526,55 @@ describe('OpenAI connection probe', () => {
       upstreamCode: 'quota_not_enough',
     })
   })
+
+  it('maps HTTP 200 malformed Responses payloads (`{"choices":[]}`, `{}`, invalid JSON) to output_unparseable with httpStatus 200 and preserves 201 probeHttpStatus (R16 P2-02 / P2-03)', async () => {
+    const { classifyProbeError } = await import('./probeError.js')
+    for (const [label, body, contentType] of [
+      ['chat-shaped choices', JSON.stringify({ choices: [] }), 'application/json'],
+      ['empty object', JSON.stringify({}), 'application/json'],
+      ['invalid JSON', 'not-valid-json', 'application/json'],
+    ] as const) {
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(body, { status: 200, headers: { 'content-type': contentType } }),
+      )
+      const err = await createOpenAiProvider(
+        undefined,
+        'sk-test-R16_RESP_1234567890',
+        'https://gateway.example/v1',
+        { outputMode: 'json_schema', reasoningMode: 'default' },
+        { captureUpstreamError: true, fetcher },
+      ).generateStructured(request()).catch(e => e)
+      expect(err, label).toBeInstanceOf(LlmError)
+      expect(classifyProbeError(err), label).toEqual({
+        code: 'output_unparseable',
+        category: 'output',
+        httpStatus: 200,
+        upstreamCode: null,
+        upstreamSummary: null,
+      })
+    }
+
+    // Valid HTTP 201 Responses payload exposes actual probeHttpStatus=201 ONLY when captureUpstreamError=true
+    const valid201Body = JSON.stringify({
+      id: 'resp_201',
+      status: 'completed',
+      model: 'gpt-6-luna',
+      output_text: '{"ok":false}',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '{"ok":false}' }] }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    const probeRes = await createOpenAiProvider(
+      undefined,
+      'sk-test-R16_RESP_1234567890',
+      'https://gateway.example/v1',
+      { outputMode: 'json_schema', reasoningMode: 'default' },
+      {
+        captureUpstreamError: true,
+        fetcher: vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(valid201Body, { status: 201, headers: { 'content-type': 'application/json' } }),
+        ),
+      },
+    ).generateStructured(request())
+    expect(probeRes.probeHttpStatus).toBe(201)
+  })
 })

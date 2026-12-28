@@ -582,6 +582,12 @@ export function scrubProbeErrorText(
 
   // Replace PEM blocks before collapsing newlines so multi-line blocks are fully removed.
   out = out.replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi, '[REDACTED]')
+  // R16 P0-01: redact full Authorization / Proxy-Authorization / Cookie / Set-Cookie header lines
+  // BEFORE collapsing newlines so arbitrary auth schemes and multi-item cookies never leak.
+  out = out.replace(
+    /^([ \t]*(?:["']?)\b(?:(?:proxy-)?authorization|set-cookie|cookie)\b(?:["']?)\s*[:=]\s*).+$/gim,
+    '$1[REDACTED]',
+  )
   // Strip control characters and normalize whitespace to a single line.
   out = out.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim()
   if (!out) return null
@@ -593,10 +599,20 @@ export function scrubProbeErrorText(
     /([?&](?:api[-_]?key|apikey|key|token|access[-_]?token|auth|secret|sig|signature|password)=)[^&\s'"<>]+/gi,
     '$1[REDACTED]',
   )
+  // R16 P0-01: redact inline Authorization / Proxy-Authorization / Cookie / Set-Cookie headers
+  // across arbitrary auth schemes (`ApiKey`, `AWS4-HMAC-SHA256`, `Digest`, custom schemes) AND
+  // semicolon-separated multi-cookie values without relying on scheme enumeration or single delimiters.
+  out = out.replace(
+    /(?:\\*["'])?\b(authorization|proxy-authorization|set-cookie|cookie)\b(?:\\*["'])?\s*([:=])\s*(?:\[[^\]]*\]|\\*"(?:\\.|[^"\\])*\\*"|\\*'(?:\\.|[^'\\])*\\*'|[^|\r\n}\])]+)/gi,
+    (match, keyName: string, sep: string) => {
+      const quoted = match.startsWith('"') ? '"' : match.startsWith("'") ? "'" : ''
+      return `${quoted}${keyName}${quoted}${sep} [REDACTED]`
+    },
+  )
   // Redact explicit header / key-value credential assignments (both unquoted and JSON/quoted keys,
   // escaped JSON keys `\"X-Api-Key\":\"...\"`, scalar values AND JSON array values, R14/R15 P0-01).
   out = out.replace(
-    /(?:\\*["'])?\b(authorization|proxy-authorization|x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie)\b(?:\\*["'])?\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:\[[^\]]*\]|\\*"(?:\\.|[^"\\])*\\*"|\\*'(?:\\.|[^'\\])*\\*'|[^\s,;'"`}\]]+)/gi,
+    /(?:\\*["'])?\b(x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd)\b(?:\\*["'])?\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:\[[^\]]*\]|\\*"(?:\\.|[^"\\])*\\*"|\\*'(?:\\.|[^'\\])*\\*'|[^\s,;'"`}\]]+)/gi,
     (match, keyName: string, sep: string) => {
       const quoted = match.startsWith('"') ? '"' : match.startsWith("'") ? "'" : ''
       return `${quoted}${keyName}${quoted}${sep} [REDACTED]`
@@ -669,10 +685,12 @@ function scrubSummaryAndSignal(
   allowNestedJsonExtract = true,
 ): { display: string; signal: string } | null {
   const trimmed = raw.trim()
-  // R15 P0-01: if an upstream stuffs a raw JSON object/array dump inside an allowlisted message field
-  // (e.g. `error.message = '{"headers":[["X-Api-Key","..."]]}'` or `'{"diagnostic":"..."}'`), NEVER
-  // treat the raw JSON dump as free text — only extract allowlisted inner prose message (depth 1).
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+  // R15 P0-01 & R16 P2-01: if an upstream stuffs a raw JSON object/array dump inside an allowlisted
+  // message field (e.g. `{"headers":[["X-Api-Key","..."]]}` or `[["X-Api-Key","..."]]`), NEVER treat
+  // the raw JSON dump as free text — only extract allowlisted inner prose message (depth 1).
+  // Preserve ordinary bracketed gateway prefixes like `[gateway] Insufficient balance` (not starting
+  // with `{`, `["`, `['`, `[[`, `[{`, or `[ `).
+  if (trimmed.startsWith('{') || /^\[[\s"'\[{]/.test(trimmed)) {
     if (!allowNestedJsonExtract) return null
     try {
       const inner = JSON.parse(trimmed)

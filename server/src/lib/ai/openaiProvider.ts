@@ -82,15 +82,24 @@ function mapSdkError(
 }
 
 function readStructuredText(response: OpenAI.Responses.Response): string {
+  if (!response || typeof response !== 'object') {
+    throw new LlmError('output_unparseable', undefined, 'body_not_json')
+  }
   if (response.status === 'incomplete') throw new LlmError('output_unparseable', undefined, 'incomplete')
+  if (!Array.isArray(response.output)) {
+    throw new LlmError('output_unparseable', undefined, 'body_not_json')
+  }
   for (const item of response.output) {
-    if (item.type !== 'message') continue
+    if (!item || typeof item !== 'object' || item.type !== 'message') continue
+    if (!Array.isArray(item.content)) continue
     for (const part of item.content) {
-      if (part.type === 'refusal') throw new LlmError('refused')
+      if (part && typeof part === 'object' && part.type === 'refusal') throw new LlmError('refused')
     }
   }
   if (response.status !== 'completed') throw new LlmError('output_unparseable', undefined, 'not_completed')
-  if (!response.output_text) throw new LlmError('output_unparseable', undefined, 'empty_text')
+  if (typeof response.output_text !== 'string' || !response.output_text) {
+    throw new LlmError('output_unparseable', undefined, 'empty_text')
+  }
   return response.output_text
 }
 
@@ -166,6 +175,22 @@ export function createOpenAiProvider(
           { signal: req.signal },
         )
       } catch (err) {
+        // R16 P2-02: if the server already returned a 2xx HTTP response on an admin probe and the
+        // SDK failed while parsing an invalid body (e.g. non-JSON 200), report `output_unparseable`
+        // with the actual 2xx HTTP status instead of misclassifying as a network `unavailable` error.
+        if (
+          captureEnabled
+          && probeResponseStatus !== undefined
+          && probeResponseStatus >= 200
+          && probeResponseStatus < 300
+          && !req.signal?.aborted
+          && !(err instanceof LlmError)
+          && !(err instanceof OpenAI.APIUserAbortError)
+          && !(err instanceof OpenAI.APIConnectionTimeoutError)
+          && !(err instanceof OpenAI.APIError)
+        ) {
+          throw new LlmError('output_unparseable', probeResponseStatus, 'body_not_json')
+        }
         throw mapSdkError(
           err,
           captureEnabled
@@ -177,8 +202,11 @@ export function createOpenAiProvider(
       try {
         const text = readStructuredText(response)
         // `output_text` joins every message; some gateways repeat the message.
-        const messages = response.output.filter(item => item.type === 'message').length
+        const messages = response.output.filter(item => item && typeof item === 'object' && item.type === 'message').length
         const { output, compat } = parseStructuredText(text, messages > 1 ? 'multiple_messages' : undefined)
+        if (typeof response.model !== 'string' || !response.model) {
+          throw new LlmError('output_unparseable', undefined, 'model_missing')
+        }
         return {
           output,
           usage: {
@@ -187,11 +215,19 @@ export function createOpenAiProvider(
           },
           model: response.model,
           ...(compat ? { outputCompat: compat } : {}),
+          ...(captureEnabled && probeResponseStatus !== undefined ? { probeHttpStatus: probeResponseStatus } : {}),
         }
       } catch (err) {
-        // R15 P2-02: preserve actual 2xx HTTP status (e.g. 200) on admin probe structural/refusal errors.
-        if (captureEnabled && probeResponseStatus !== undefined && err instanceof LlmError && err.providerStatus === undefined) {
-          throw new LlmError(err.code, probeResponseStatus, err.detail)
+        // R15/R16 P2-02: preserve actual 2xx HTTP status (e.g. 200/201) on admin probe structural/refusal errors,
+        // including any unexpected non-LlmError structural parse failure after a 2xx HTTP response.
+        if (captureEnabled && probeResponseStatus !== undefined) {
+          if (err instanceof LlmError) {
+            if (err.providerStatus === undefined) {
+              throw new LlmError(err.code, probeResponseStatus, err.detail)
+            }
+            throw err
+          }
+          throw new LlmError('output_unparseable', probeResponseStatus, 'body_not_json')
         }
         throw err
       }

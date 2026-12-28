@@ -643,8 +643,74 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(51)
       expect(submittedVersions[50]).toBe('1.2')
 
-      // 17. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      // 17. R16 P1-01 & P1-02: `mask-repeat: round` with absolute `px` gradient stops (`100px` on `240px`
+      // rounded to `336px`) + `inset(0 50% 0 110px)`, AND transparent-background `pointer-events:none`
+      // overlays using opaque `box-shadow: inset 0 0 0 100px white` or full-height solid `border-top`
+      // MUST omit `aiDisclosureVersion`, while positive controls & removal recover `1.2`.
       await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.padding = ''
+        contentChild.style.removeProperty('mask-origin')
+        contentChild.style.removeProperty('mask-position')
+        contentChild.style.setProperty('mask-image', 'linear-gradient(to right, black 100px, transparent 100px)')
+        contentChild.style.setProperty('mask-size', '240px 100%')
+        contentChild.style.setProperty('mask-repeat', 'round')
+        contentChild.style.clipPath = 'inset(0 50% 0 110px)'
+      })
+      await sendReply('round绝对像素色标裁剪隐藏回复')
+      await expect.poll(() => submittedVersions.length).toBe(52)
+      expect(submittedVersions[51]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.clipPath = 'inset(0 75% 0 0)'
+      })
+      await sendReply('round绝对像素色标可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(53)
+      expect(submittedVersions[52]).toBe('1.2')
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (contentChild) {
+          contentChild.style.clipPath = ''
+          contentChild.style.removeProperty('mask-image')
+          contentChild.style.removeProperty('mask-size')
+          contentChild.style.removeProperty('mask-repeat')
+        }
+        if (!bannerEl) return
+        const br = bannerEl.getBoundingClientRect()
+        const cover = document.createElement('div')
+        cover.id = 'e2e-disc-inset-shadow-cover'
+        cover.style.cssText = `position:fixed;left:0;top:${br.top}px;width:100vw;height:${Math.ceil(br.height)}px;background:transparent;box-shadow:inset 0 0 0 100px white;pointer-events:none;z-index:2147483647;`
+        document.body.appendChild(cover)
+      })
+      await sendReply('透明背景内阴影遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(54)
+      expect(submittedVersions[53]).toBeNull()
+
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-inset-shadow-cover')?.remove()
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (!bannerEl) return
+        const br = bannerEl.getBoundingClientRect()
+        const h = Math.ceil(br.height)
+        const cover = document.createElement('div')
+        cover.id = 'e2e-disc-border-cover'
+        cover.style.cssText = `position:fixed;left:0;top:${br.top}px;width:100vw;height:${h}px;box-sizing:border-box;background:transparent;border-top:${h}px solid white;pointer-events:none;z-index:2147483647;`
+        document.body.appendChild(cover)
+      })
+      await sendReply('透明背景实色边框遮挡回复')
+      await expect.poll(() => submittedVersions.length).toBe(55)
+      expect(submittedVersions[54]).toBeNull()
+
+      // 18. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        document.getElementById('e2e-disc-border-cover')?.remove()
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         const contentChild = bannerEl?.firstElementChild as HTMLElement | null
         if (contentChild) {
@@ -654,12 +720,13 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
           contentChild.style.removeProperty('mask-image')
           contentChild.style.removeProperty('mask-mode')
           contentChild.style.removeProperty('mask-repeat')
+          contentChild.style.removeProperty('mask-size')
           contentChild.style.removeProperty('mask-position')
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(52)
-      expect(submittedVersions[51]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(56)
+      expect(submittedVersions[55]).toBe('1.2')
     } finally {
       await context.close()
     }

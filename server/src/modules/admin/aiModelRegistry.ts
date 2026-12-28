@@ -1132,9 +1132,13 @@ export async function verifyAiModelRegistryEntry(
         probeOk = false
         probeError = makeStructuredProbeError('timeout')
       } else if (result.outputCompat !== undefined || !isValidStrictProbeOutput(result.output)) {
-        // P1-04: Reject non-strict outputs (extra keys or compat-repaired repeated JSON).
+        // P1-04 & R16 P2-03: Reject non-strict outputs and report the actual upstream HTTP status
+        // returned by the probe (e.g. 200 or 201) rather than hardcoding 200.
         probeOk = false
-        probeError = makeStructuredProbeError('output_unparseable', 200)
+        probeError = makeStructuredProbeError(
+          'output_unparseable',
+          typeof result.probeHttpStatus === 'number' ? result.probeHttpStatus : null,
+        )
       } else {
         probeOk = true
       }
