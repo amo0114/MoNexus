@@ -5,11 +5,13 @@
   - **R1 (`053d897c..7e6a230e`)**: `REQUEST_CHANGES`（1 P0 / 4 P1 / 3 P2）— [Astra 代码 R1 独立复审（053d897c..7e6a230e）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r1-7e6a230e)
   - **R2 (`053d897c..8f44d338`)**: `REQUEST_CHANGES`（1 P0 / 3 P1 / 3 P2）— [Astra 代码 R2 独立复审（053d897c..8f44d338）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r2-8f44d338)
   - **R3 (`053d897c..3ca33385`)**: `REQUEST_CHANGES`（0 P0 / 3 P1 / 1 P2）— [Astra 代码 R3 独立复审（053d897c..3ca33385）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r3-3ca33385)
-  - **R4（第 3 轮也是最后一轮“审查→修复→复审”闭环）**: 待本次 R3 修复快照提交后发起 Astra R4 独立复审（若仍未 `APPROVE` 则严格停下交 Owner 决策）
+  - **R4 (`053d897c..198db004`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 3 P2）— [Astra 代码 R4 独立复审（053d897c..198db004）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r4-198db004)
+- **当前状态**: **已停等 Owner 决策**（已达 `docs/agent-workflow.md` §7 默认 3 轮“审查→修复→复审”上限；未推送、未创建 PR、未合并）
 - **写入负责人**: Antigravity（更新时间 2026-12-28）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
 - **Base**: `origin/develop@053d897cbb0c418acf355ea2edbb77e4278c86e7`
-- **隔离资源**: 独立可丢弃 PostgreSQL 16 Docker 容器 `monexus-test-debt-cleanup`（`127.0.0.1:55439`，测试库 `monexus_test_debt`，tmpfs PGDATA；终态交付前清理容器）
+- **代码最新固定 SHA**: `198db004c32c52245834c825780b2fa91555c449`
+- **隔离资源**: 临时 PG16 容器 `monexus-test-debt-cleanup` 已清理
 
 ## 已完成（附证据）
 
@@ -44,10 +46,16 @@
 5. **红线守卫**
    - 未触碰 `AiDisclosureBanner.tsx`、单向已读回执/800ms dwell/商家已读水印逻辑（`getElement2DVisibilityState` 与 `origin/develop` 基线完全等价）、支付/充值开关、`prisma/schema.prisma`、迁移、CI workflow、Dockerfile 或依赖版本。
 
-## 待完成
+## 待完成（已暂停，等待 Owner 决策）
 
-- 提交 R3 修复快照并发起 Astra R4（`gpt-6.3-astra` `high+priority`）独立复审（第 3 轮闭环）。
-- 达到 `APPROVE` 后补充终态交付段，清理本地临时 PG16 容器，推送分支并创建带 `run-e2e` 标签的独立 PR（`base: develop`），核对 GitHub Actions CI（含 CodeQL 确认 Alert #24 消除与全量 E2E）逐项全绿后停等 Owner 批准合入 `develop`。
+- R3 全部 4 项核心项中：R3 P1-01（商家已读基线还原）、R3 P1-02（后代伪元素遮挡）、R3 P1-03 原反例已关闭；R4 新增/相邻检出 1 P0、2 P1、3 P2：
+  1. **[R4 P0-01]** `server/src/lib/ai/probeError.ts:236-239, 274-276`：掩码密钥前后 4 位若紧邻赋值符号/句末标点（如 `key=abcd****wxyz.`）或使用圆点掩码（`••••`），因依赖整 token 首尾匹配仍会渗出 `probeError.upstreamSummary`（未写入 `AdminLog`）。
+  2. **[R4 P1-01]** `server/src/lib/ai/endpoint.ts:76-95`、`openaiProvider.ts:26-33`、`probeError.ts:470-485`：OpenAI SDK 路径对扁平错误体（字符串 `error` + 顶层 `code`/`message`）在 SDK 有损转换时丢失同级 `code`，导致 400 `quota_not_enough`/`invalid_api_key`/`billing_not_active` 与 422 `invalid_model` 分类丢失。
+  3. **[R4 P1-02]** `src/pages/SupportNewPage.tsx:232-253`：新建会话 GET 核对使用 `detail.messages.some()`，可能将其他客户端所建会话的后续同正文回复误判为本次创建已送达（后端创建正文必为首条消息）。
+  4. **[R4 P2-01]** `src/pages/SupportNewPage.tsx:220-265`：带附件新建首次成功但响应丢失后，离屏重试触发 GET 发现会话，恢复可见再次重试未区分 409 已确认冲突与 GET 未确认会话，阻断了原键重放确认。
+  5. **[R4 P2-02]** `server/src/lib/ai/probeError.ts:694-708`：HTTP 403 通用 `model_unavailable` 兜底位于 `EXPLICIT_PARAMETER_CODES` 之前，会覆盖 `403 + invalid_parameters`。
+  6. **[R4 P2-03]** `src/components/admin/AdminAiModelRegistrySection.tsx:109, 1117-1128`：限流提示文案硬编码 `（429）`，当上游以 HTTP 400 返回 `rate_limit_exceeded` 时与真实 `httpStatus` 冲突。
+- **需 Owner 决策**：是否授权继续追加第 4 轮修复 + Astra R5 复审（6 项均为定位明确的局部代码修复，预计单轮可闭环）后再推送创建带 `run-e2e` 标签的 PR 并验证 CI/CodeQL。
 
 ## 已批准的设计决策
 
@@ -55,7 +63,8 @@
 
 ## 风险与阻断
 
-- 当前无阻断；CodeQL Alert #24 消除状态与全量 E2E 回归将在带 `run-e2e` 标签的 PR CI 中以 GitHub Actions / Code Scanning 结果做最终核实。
+- **阻断**：Astra R4 返回 `REQUEST_CHANGES`（1 P0 / 2 P1 / 3 P2），且已触达 `docs/agent-workflow.md` §7 默认 3 轮 Review-Fix 上限，自动循环已按规程停止，等待 Owner 授权是否继续下一轮修复复审。
+- CodeQL Alert #24 消除状态与全量 E2E 回归待达到 `APPROVE` 并推送 PR 后在 GitHub Actions / Code Scanning 中最终核实。
 
 ## 验证记录（R3 修复提交前，基于 `3ca33385` + 全部 R3 修复）
 
@@ -77,4 +86,4 @@
 
 ## 下一步
 
-- 提交当前快照，发起 Astra R4 独立代码复审（第 3 轮闭环）。
+- 停等 Owner 明确指示：批准追加修复 R4 剩余 6 项（1 P0 / 2 P1 / 3 P2）并发起 Astra R5 复审，或调整验收范围/拆分处理。
