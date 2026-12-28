@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeft, CheckCircle2, ChevronDown, Loader2, MailCheck, RefreshCw, XCircle } from 'lucide-react'
 import {
@@ -247,10 +247,24 @@ export default function RegisterCompletePage() {
     setConfirmedSwitchSessionKey((prev) => (prev && prev === currentSessionKey ? prev : null))
   }, [currentSessionKey])
 
-  function clearInMemoryCredentials() {
+  const clearInMemoryCredentials = useCallback(() => {
     tokenRef.current = null
     preflightRef.current = null
-  }
+  }, [])
+
+  const clearTerminalFormState = useCallback(() => {
+    clearInMemoryCredentials()
+    setPassword('')
+    setConfirmPassword('')
+    setNickname('')
+    setInviteCode('')
+    setInviteExpanded(false)
+    setAgreementsChecked(false)
+    setConfirmedSwitchSessionKey(null)
+    setFieldErrors({})
+    setFormError(null)
+    setNetworkUncertain(false)
+  }, [clearInMemoryCredentials])
 
   // Extract `#token=` once, scrub URL, then preflight inspect + registration status
   // reusing a single in-flight Promise across React StrictMode double-invocations.
@@ -264,7 +278,7 @@ export default function RegisterCompletePage() {
 
     const token = tokenRef.current
     if (!token) {
-      clearInMemoryCredentials()
+      clearTerminalFormState()
       setTerminalMessage('注册确认链接缺失或已失效，请重新申请注册。')
       setPhase('invalid')
       return
@@ -289,7 +303,7 @@ export default function RegisterCompletePage() {
         }
         if (!active) return
         if (!status.registrationEnabled) {
-          clearInMemoryCredentials()
+          clearTerminalFormState()
           setPhase('disabled')
           return
         }
@@ -306,7 +320,7 @@ export default function RegisterCompletePage() {
         if (!active) return
         const code = getApiErrorCode(err)
         if (code === 'REGISTRATION_DISABLED') {
-          clearInMemoryCredentials()
+          clearTerminalFormState()
           setPhase('disabled')
           return
         }
@@ -317,7 +331,7 @@ export default function RegisterCompletePage() {
           setPhase('service_error')
           return
         }
-        clearInMemoryCredentials()
+        clearTerminalFormState()
         setTerminalMessage(getApiErrorMessage(err, '注册确认链接无效或已过期，请重新申请注册。'))
         setPhase('invalid')
       })
@@ -325,15 +339,15 @@ export default function RegisterCompletePage() {
     return () => {
       active = false
     }
-  }, [preflightAttempt])
+  }, [preflightAttempt, clearTerminalFormState])
 
-  // Ensure all in-memory credential refs are cleared when reaching terminal states
-  // (never on transient `service_error`).
+  // Ensure all in-memory credential refs and sensitive form inputs are cleared when
+  // reaching terminal states (never on transient `service_error`) (P1-R2-01, P1-R3-01).
   useEffect(() => {
     if (phase === 'invalid' || phase === 'disabled' || phase === 'created_relogin') {
-      clearInMemoryCredentials()
+      clearTerminalFormState()
     }
-  }, [phase])
+  }, [phase, clearTerminalFormState])
 
   async function handleLogoutCurrentAccount() {
     if (browserSession.kind !== 'local' || loggingOut) return
@@ -351,18 +365,25 @@ export default function RegisterCompletePage() {
     }
   }
 
-  async function refreshLegalRequirementAfterStale() {
+  async function refreshLegalRequirementAfterStale(): Promise<boolean> {
     try {
       const status = await getRegistrationStatus()
       if (!status.registrationEnabled) {
-        clearInMemoryCredentials()
+        clearTerminalFormState()
         setPhase('disabled')
-        return
+        return false
       }
       setInviteRequired(status.inviteRequired)
       setLegalRequirement(status.legalRequirement ?? null)
-    } catch {
+      return true
+    } catch (err) {
+      if (getApiErrorCode(err) === 'REGISTRATION_DISABLED') {
+        clearTerminalFormState()
+        setPhase('disabled')
+        return false
+      }
       // Keep form actionable so user can retry.
+      return true
     }
   }
 
@@ -374,6 +395,7 @@ export default function RegisterCompletePage() {
 
     const token = tokenRef.current
     if (!token) {
+      clearTerminalFormState()
       setTerminalMessage('注册确认链接已失效，请重新申请注册。')
       setPhase('invalid')
       return
@@ -490,8 +512,7 @@ export default function RegisterCompletePage() {
           if (!login(profile, issuedAccessToken, transitionAuthEpoch, commitProof)) {
             throw new Error('LOCAL_AUTH_PERSIST_FAILED')
           }
-          setPassword('')
-          setConfirmPassword('')
+          clearTerminalFormState()
           showToast('注册成功，欢迎加入 MoNexus！')
           navigate('/', { replace: true })
         },
@@ -518,9 +539,7 @@ export default function RegisterCompletePage() {
     } catch (err) {
       if (accountCreatedRef.current) {
         // Account was already created, but post-commit /me or local persistence failed.
-        clearInMemoryCredentials()
-        setPassword('')
-        setConfirmPassword('')
+        clearTerminalFormState()
         setPhase('created_relogin')
         return
       }
@@ -536,9 +555,7 @@ export default function RegisterCompletePage() {
       const code = getApiErrorCode(err)
 
       if (code === 'REGISTRATION_DISABLED') {
-        clearInMemoryCredentials()
-        setPassword('')
-        setConfirmPassword('')
+        clearTerminalFormState()
         setPhase('disabled')
         return
       }
@@ -546,8 +563,10 @@ export default function RegisterCompletePage() {
       if (code === 'LEGAL_AGREEMENT_STALE') {
         setAgreementsChecked(false)
         setFieldErrors({ agreements: '协议版本已更新，请重新阅读并勾选同意' })
-        await refreshLegalRequirementAfterStale()
-        agreementCheckboxRef.current?.focus()
+        const stillEnabled = await refreshLegalRequirementAfterStale()
+        if (stillEnabled) {
+          agreementCheckboxRef.current?.focus()
+        }
         return
       }
 
@@ -588,9 +607,7 @@ export default function RegisterCompletePage() {
       }
 
       if (status === 400 && /链接|无效|过期/.test(message)) {
-        clearInMemoryCredentials()
-        setPassword('')
-        setConfirmPassword('')
+        clearTerminalFormState()
         setTerminalMessage(message)
         setPhase('invalid')
         return

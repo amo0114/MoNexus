@@ -616,4 +616,279 @@ describe('RegisterCompletePage', () => {
     expect(collectFiberHookValues(renderedD.container).some((v) => containsStringDeep(v, tokenCanary))).toBe(false)
     renderedD.unmount()
   })
+
+  it('clears password, confirmPassword, nickname, inviteCode, consent, switch confirmation, and token refs on direct REGISTRATION_DISABLED (P1-R3-01)', async () => {
+    const tokenCanary = 'token-direct-disabled-r3-01'
+    const passwordCanary = 'Sensitive#Pass-Direct-2026!'
+    const nicknameCanary = 'NickDirect301'
+    const inviteCanary = 'ABCD1234'
+
+    function collectFiberHookValues(container: HTMLElement): unknown[] {
+      const rootEl = container.firstElementChild as unknown as Record<string, unknown> | null
+      if (!rootEl) return []
+      const fiberKey = Object.keys(rootEl).find((key) => key.startsWith('__reactFiber$'))
+      if (!fiberKey) return []
+      type FiberNode = {
+        type?: unknown
+        return?: FiberNode | null
+        memoizedState?: { memoizedState?: unknown; next?: unknown } | null
+      }
+      let cursor = rootEl[fiberKey] as FiberNode | null
+      while (cursor && cursor.type !== RegisterCompletePage) {
+        cursor = cursor.return ?? null
+      }
+      expect(cursor?.type).toBe(RegisterCompletePage)
+
+      const values: unknown[] = []
+      let hook = cursor?.memoizedState ?? null
+      while (hook) {
+        values.push(hook.memoizedState)
+        hook = (hook.next as typeof hook) ?? null
+      }
+      return values
+    }
+
+    function containsStringDeep(value: unknown, needle: string, seen = new Set<unknown>(), depth = 0): boolean {
+      if (depth > 4 || value == null) return false
+      if (typeof value === 'string') return value.includes(needle)
+      if (typeof value !== 'object') return false
+      if (value instanceof Node || value === window) return false
+      if (seen.has(value)) return false
+      seen.add(value)
+      for (const entry of Object.values(value as Record<string, unknown>)) {
+        if (containsStringDeep(entry, needle, seen, depth + 1)) return true
+      }
+      return false
+    }
+
+    const tokenA = createJwt(301, 'sid-r3-direct')
+    const epochA = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 301, email: 'existing-direct@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      tokenA,
+      epochA,
+      beginPendingAuthSessionCommit(tokenA),
+    )
+
+    window.history.replaceState({}, '', `/register/complete#token=${tokenCanary}`)
+    mocks.getRegistrationStatus.mockResolvedValueOnce({
+      registrationEnabled: true,
+      registrationAvailable: true,
+      inviteRequired: false,
+      challenge: null,
+      legalRequirement: {
+        enforcement: 'enforce',
+        required: [{ document: 'terms', version: '1.0', title: '服务协议', contentHash: 'h1' }],
+      },
+    })
+    mocks.completeRegistration.mockRejectedValueOnce({
+      response: { status: 403, data: { error: { code: 'REGISTRATION_DISABLED', message: '当前暂不开放注册' } } },
+    })
+
+    const { container } = render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/register/complete']}>
+          <RegisterCompletePage />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('register-confirm-switch'))
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: passwordCanary } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: passwordCanary } })
+    fireEvent.change(screen.getByLabelText(/昵称/), { target: { value: nicknameCanary } })
+    fireEvent.click(screen.getByRole('button', { name: /我有邀请码/ }))
+    fireEvent.change(screen.getByLabelText(/邀请码/), { target: { value: inviteCanary } })
+    fireEvent.click(screen.getByLabelText('我已阅读并同意相关协议'))
+
+    // Sanity check before submit: sensitive inputs and switch confirmation are live in hook state.
+    const hooksBefore = collectFiberHookValues(container)
+    expect(hooksBefore.some((v) => containsStringDeep(v, passwordCanary))).toBe(true)
+    expect(hooksBefore.some((v) => containsStringDeep(v, inviteCanary))).toBe(true)
+    expect(hooksBefore.some((v) => typeof v === 'string' && v.includes('local:301:'))).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    expect(await screen.findByTestId('register-complete-disabled')).toBeInTheDocument()
+
+    const hooks = collectFiberHookValues(container)
+    expect(hooks.some((v) => containsStringDeep(v, tokenCanary))).toBe(false)
+    expect(hooks.some((v) => containsStringDeep(v, passwordCanary))).toBe(false)
+    expect(hooks.some((v) => containsStringDeep(v, nicknameCanary))).toBe(false)
+    expect(hooks.some((v) => containsStringDeep(v, inviteCanary))).toBe(false)
+    expect(hooks.some((v) => typeof v === 'string' && v.includes('local:301:'))).toBe(false)
+    // Also proves boolean form states (agreementsChecked, inviteExpanded, submitting) are reset to false.
+    expect(hooks.filter((v) => v === true)).toEqual([])
+  })
+
+  it('clears all sensitive inputs when 409 LEGAL_AGREEMENT_STALE refreshes into registrationEnabled=false, while preserving retry inputs when still enabled (P1-R3-01)', async () => {
+    const tokenCanary = 'token-stale-disabled-r3-01'
+    const passwordCanary = 'Sensitive#Pass-Stale-2026!'
+    const nicknameCanary = 'NickStale302'
+    const inviteCanary = 'WXYZ5678'
+
+    function collectFiberHookValues(container: HTMLElement): unknown[] {
+      const rootEl = container.firstElementChild as unknown as Record<string, unknown> | null
+      if (!rootEl) return []
+      const fiberKey = Object.keys(rootEl).find((key) => key.startsWith('__reactFiber$'))
+      if (!fiberKey) return []
+      type FiberNode = {
+        type?: unknown
+        return?: FiberNode | null
+        memoizedState?: { memoizedState?: unknown; next?: unknown } | null
+      }
+      let cursor = rootEl[fiberKey] as FiberNode | null
+      while (cursor && cursor.type !== RegisterCompletePage) {
+        cursor = cursor.return ?? null
+      }
+      expect(cursor?.type).toBe(RegisterCompletePage)
+
+      const values: unknown[] = []
+      let hook = cursor?.memoizedState ?? null
+      while (hook) {
+        values.push(hook.memoizedState)
+        hook = (hook.next as typeof hook) ?? null
+      }
+      return values
+    }
+
+    function containsStringDeep(value: unknown, needle: string, seen = new Set<unknown>(), depth = 0): boolean {
+      if (depth > 4 || value == null) return false
+      if (typeof value === 'string') return value.includes(needle)
+      if (typeof value !== 'object') return false
+      if (value instanceof Node || value === window) return false
+      if (seen.has(value)) return false
+      seen.add(value)
+      for (const entry of Object.values(value as Record<string, unknown>)) {
+        if (containsStringDeep(entry, needle, seen, depth + 1)) return true
+      }
+      return false
+    }
+
+    // Part A: 409 LEGAL_AGREEMENT_STALE -> refresh discovers registrationEnabled=false -> disabled clears everything.
+    const tokenA = createJwt(302, 'sid-r3-stale')
+    const epochA = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 302, email: 'existing-stale@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      tokenA,
+      epochA,
+      beginPendingAuthSessionCommit(tokenA),
+    )
+
+    window.history.replaceState({}, '', `/register/complete#token=${tokenCanary}`)
+    mocks.getRegistrationStatus
+      .mockResolvedValueOnce({
+        registrationEnabled: true,
+        registrationAvailable: true,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: {
+          enforcement: 'enforce',
+          required: [{ document: 'terms', version: '1.0', title: '服务协议', contentHash: 'h1' }],
+        },
+      })
+      .mockResolvedValueOnce({
+        registrationEnabled: false,
+        registrationAvailable: false,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: null,
+      })
+    mocks.completeRegistration.mockRejectedValueOnce({
+      response: { status: 409, data: { error: { code: 'LEGAL_AGREEMENT_STALE', message: '协议版本已更新' } } },
+    })
+
+    const renderedA = render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/register/complete']}>
+          <RegisterCompletePage />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('register-confirm-switch'))
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: passwordCanary } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: passwordCanary } })
+    fireEvent.change(screen.getByLabelText(/昵称/), { target: { value: nicknameCanary } })
+    fireEvent.click(screen.getByRole('button', { name: /我有邀请码/ }))
+    fireEvent.change(screen.getByLabelText(/邀请码/), { target: { value: inviteCanary } })
+    fireEvent.click(screen.getByLabelText('我已阅读并同意相关协议'))
+
+    const hooksABefore = collectFiberHookValues(renderedA.container)
+    expect(hooksABefore.some((v) => containsStringDeep(v, passwordCanary))).toBe(true)
+    expect(hooksABefore.some((v) => containsStringDeep(v, inviteCanary))).toBe(true)
+    expect(hooksABefore.some((v) => typeof v === 'string' && v.includes('local:302:'))).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    expect(await screen.findByTestId('register-complete-disabled')).toBeInTheDocument()
+
+    const hooksA = collectFiberHookValues(renderedA.container)
+    expect(hooksA.some((v) => containsStringDeep(v, tokenCanary))).toBe(false)
+    expect(hooksA.some((v) => containsStringDeep(v, passwordCanary))).toBe(false)
+    expect(hooksA.some((v) => containsStringDeep(v, nicknameCanary))).toBe(false)
+    expect(hooksA.some((v) => containsStringDeep(v, inviteCanary))).toBe(false)
+    expect(hooksA.some((v) => typeof v === 'string' && v.includes('local:302:'))).toBe(false)
+    expect(hooksA.filter((v) => v === true)).toEqual([])
+    renderedA.unmount()
+
+    // Part B: 409 LEGAL_AGREEMENT_STALE -> refresh stays enabled -> unchecks consent but preserves inputs for retry.
+    vi.clearAllMocks()
+    localStorage.clear()
+    useAuthStore.setState(useAuthStore.getInitialState())
+    window.history.replaceState({}, '', `/register/complete#token=${tokenCanary}`)
+    mocks.inspectRegistration.mockResolvedValueOnce({
+      maskedEmail: 'ok***@test.local',
+      hasInviteCode: false,
+      expiresAt: new Date(Date.now() + 25 * 60_000).toISOString(),
+    })
+    mocks.getRegistrationStatus
+      .mockResolvedValueOnce({
+        registrationEnabled: true,
+        registrationAvailable: true,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: {
+          enforcement: 'enforce',
+          required: [{ document: 'terms', version: '1.0', title: '服务协议', contentHash: 'h1' }],
+        },
+      })
+      .mockResolvedValueOnce({
+        registrationEnabled: true,
+        registrationAvailable: true,
+        inviteRequired: false,
+        challenge: null,
+        legalRequirement: {
+          enforcement: 'enforce',
+          required: [{ document: 'terms', version: '1.1', title: '服务协议', contentHash: 'h2' }],
+        },
+      })
+    mocks.completeRegistration.mockRejectedValueOnce({
+      response: { status: 409, data: { error: { code: 'LEGAL_AGREEMENT_STALE', message: '协议版本已更新' } } },
+    })
+
+    const renderedB = render(
+      <MemoryRouter initialEntries={['/register/complete']}>
+        <RegisterCompletePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '完成账号注册' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('设置密码'), { target: { value: passwordCanary } })
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: passwordCanary } })
+    fireEvent.change(screen.getByLabelText(/昵称/), { target: { value: nicknameCanary } })
+    fireEvent.click(screen.getByRole('button', { name: /我有邀请码/ }))
+    fireEvent.change(screen.getByLabelText(/邀请码/), { target: { value: inviteCanary } })
+    const consentBox = screen.getByLabelText('我已阅读并同意相关协议') as HTMLInputElement
+    fireEvent.click(consentBox)
+
+    fireEvent.click(screen.getByRole('button', { name: '完成注册' }))
+    expect(await screen.findByText('协议版本已更新，请重新阅读并勾选同意')).toBeInTheDocument()
+    expect(consentBox.checked).toBe(false)
+    expect(screen.getByLabelText('设置密码')).toHaveValue(passwordCanary)
+    expect(screen.getByLabelText('确认密码')).toHaveValue(passwordCanary)
+    expect(screen.getByLabelText(/昵称/)).toHaveValue(nicknameCanary)
+    expect(screen.getByLabelText(/邀请码/)).toHaveValue(inviteCanary)
+    renderedB.unmount()
+  })
 })
