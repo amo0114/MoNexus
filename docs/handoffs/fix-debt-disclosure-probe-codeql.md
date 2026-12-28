@@ -6,11 +6,13 @@
   - **R2 (`053d897c..8f44d338`)**: `REQUEST_CHANGES`（1 P0 / 3 P1 / 3 P2）— [Astra 代码 R2 独立复审（053d897c..8f44d338）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r2-8f44d338)
   - **R3 (`053d897c..3ca33385`)**: `REQUEST_CHANGES`（0 P0 / 3 P1 / 1 P2）— [Astra 代码 R3 独立复审（053d897c..3ca33385）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r3-3ca33385)
   - **R4 (`053d897c..198db004`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 3 P2）— [Astra 代码 R4 独立复审（053d897c..198db004）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ace32ac2d-c3cb-46db-b3e1-795b5ccd30d1%3Adelegate-task%3Aastra-code-review-r4-198db004)
-  - **R5（Owner 明确授权追加 1 轮修复 + Astra R5 复审）**: 待本次 R4 修复快照提交后发起 Astra R5 独立复审
+  - **R5 (`053d897c..76cfbb98`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 2 P2）— [Astra 代码 R5 独立复审（053d897c..76cfbb98）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r5-76cfbb98)
+- **当前状态**: **已停等 Owner 决策**（Owner 授权追加的 1 轮修复 + Astra R5 已完成，R5 仍为 `REQUEST_CHANGES`，按规程停止自动循环；未推送、未创建 PR、未合并）
 - **写入负责人**: Antigravity（更新时间 2026-12-28）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
 - **Base**: `origin/develop@053d897cbb0c418acf355ea2edbb77e4278c86e7`
-- **隔离资源**: 独立可丢弃 PostgreSQL 16 Docker 容器 `monexus-test-debt-cleanup`（`127.0.0.1:55439`，测试库 `monexus_test_debt`，tmpfs PGDATA；达到 `APPROVE` 后交付前清理容器）
+- **代码最新固定 SHA**: `76cfbb983809c20fc476430c4bc23fed4c1c1825`
+- **隔离资源**: 临时 PG16 容器 `monexus-test-debt-cleanup` 已清理
 
 ## 已完成（附证据）
 
@@ -41,10 +43,14 @@
 5. **红线守卫**
    - 未触碰 `AiDisclosureBanner.tsx`、单向已读回执/800ms dwell/商家已读水印逻辑（`getElement2DVisibilityState` 与 `origin/develop` 基线一致）、业务 AI 默认脱敏边界、支付/充值开关、`prisma/schema.prisma`、迁移、CI workflow、Dockerfile 或依赖版本。
 
-## 待完成
+## 待完成（已暂停，等待 Owner 决策）
 
-- 提交 R4 修复快照并发起 Astra R5（`gpt-6.3-astra` `high+priority`）独立复审。
-- 达到 `APPROVE` 后追加终态交付段、清理临时 PG16 容器、推送分支并创建 `base: develop` 独立 PR（带 `run-e2e` 标签），盯齐 GitHub Actions CI（含 CodeQL 确认 Alert #24 消除与全量 E2E）逐项全绿后停等 Owner 批准合入 `develop`。
+- R4 的 6 项发现中，R4 P1-02（首条消息核对）、R4 P2-01（带附件原键重放）、R4 P2-03（限流文案去硬编码 429）已关闭；R5 检出剩余/相邻 5 项（1 P0 / 2 P1 / 2 P2）：
+  1. **[R5 P0-01]** `server/src/lib/ai/probeError.ts:275-297`：单侧空格分隔掩码（`key=<前4> ****.` / `key=•••• <后4>.`）及全角星号（`＊＊＊＊`）仍可渗出 `probeError.upstreamSummary`（未入 `AdminLog`）。建议做 NFKC 归一化 + 统一单/双侧可选空白与泛化掩码符，或对含可疑密钥前/后缀的自由文本直接保守降级丢弃。
+  2. **[R5 P1-01]** `server/src/lib/ai/probeError.ts:420-438`：扁平错误体同时含 `detail` 与顶层 `code`/`message` 时，`extractFastApiDetail()` 提前返回导致顶层 `code`（如 `quota_not_enough`）丢失。
+  3. **[R5 P1-02]** `src/utils/viewportVisibility.ts:195, 233-249, 851`：测试注入的告知条内部固定不透明 `pointer-events:none` 实体子节点，或告知节点 `filter: opacity(0)` 时仍提交 `aiDisclosureVersion`（Astra 备注：上述样式由测试注入，未确认现有正常页面操作会主动生成）。
+  4. **[R5 P2-01]** `server/src/lib/ai/probeError.ts:207, 715-729`：HTTP 403 `code=invalid_parameters` 且 `message="Invalid model parameters"` 时，模糊文本正则 `invalid[_\s-]?model` 抢先命中覆盖明确参数码。
+  5. **[R5 P2-02]** `server/src/lib/ai/openaiProvider.ts:111-144`：同一开启 `captureUpstreamError` 的 provider 实例并发调用时，共享 `lastPreSdkUpstream` 会串线（当前 `aiModelRegistry.ts` 每次验证均新建单次实例，实际路由未触发）。
 
 ## 已批准的设计决策
 
@@ -52,7 +58,8 @@
 
 ## 风险与阻断
 
-- 当前无阻断；CodeQL Alert #24 消除状态与全量 E2E 回归将在带 `run-e2e` 标签的 PR CI 中以 GitHub Actions / Code Scanning 结果做最终核实。
+- **阻断**：Owner 授权追加的 1 轮修复 + Astra R5 复审结果为 `REQUEST_CHANGES`（1 P0 / 2 P1 / 2 P2），已按规程停止自动修复循环，等待 Owner 决策。
+- CodeQL Alert #24 消除状态与全量 E2E 回归待 Owner 决策并推送 PR 后在 GitHub Actions / Code Scanning 中最终核实。
 
 ## 验证记录（R4 修复提交前，基于 `89622912` + 全部 R4 修复）
 
@@ -73,4 +80,4 @@
 
 ## 下一步
 
-- 提交当前快照，发起 Astra R5 独立代码复审。
+- 停等 Owner 决策：是否批准再追加一轮针对 R5 剩余 5 项（尤其确定 P0-01 脱敏策略：继续收紧 NFKC/泛化掩码匹配，或对任何命中已知 Key 4 字符前后缀+掩码/非字母符号的自由文本直接保守清空 `upstreamSummary`；以及是否补齐 P1-02 两类测试注入 CSS 边角）并复审至 `APPROVE`。
