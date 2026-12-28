@@ -2438,6 +2438,44 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'Insufficient account balance',
         },
       },
+      {
+        name: '400 model-parameter incompatibility (`max_tokens` not supported for model) classifies as invalid_parameters (R8 P1-02)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'max_tokens',
+            message: 'For this model, max_tokens is not supported; use max_completion_tokens instead.',
+          },
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'For this model, max_tokens is not supported; use max_completion_tokens instead.',
+        },
+      },
+      {
+        name: '422 model-parameter incompatibility (`temperature` not supported for model) classifies as invalid_parameters (R8 P1-02)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'temperature',
+            message: 'For this model, temperature is not supported; use default instead.',
+          },
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'For this model, temperature is not supported; use default instead.',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2514,6 +2552,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
       ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
       ['insufficient_balance', 'balance', 422, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 400, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 422, 'invalid_request_error'],
     ])
   })
 })

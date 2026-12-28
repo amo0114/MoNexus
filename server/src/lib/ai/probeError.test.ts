@@ -648,6 +648,66 @@ describe('classifyProbeError', () => {
       })
     }
 
+    // R8 P1-02: `"For this model, <param> is not supported"` MUST classify as `invalid_parameters` (NOT `model_unavailable`)
+    for (const status of [400, 422] as const) {
+      for (const paramName of ['max_tokens', 'temperature', 'response_format'] as const) {
+        const withParam = extractUpstreamErrorFromBody(
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              param: paramName,
+              message: `For this model, ${paramName} is not supported; use an alternative instead.`,
+            },
+            detail: 'rejected by gateway',
+          }),
+        )
+        expect(
+          classifyProbeError(new LlmError('bad_request', status, undefined, withParam)),
+          `${paramName}@${status} with param`,
+        ).toMatchObject({
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: status,
+          upstreamCode: 'invalid_request_error',
+        })
+
+        // Also when upstream omits `param` field
+        const withoutParam = extractUpstreamErrorFromBody(
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              message: `For this model, ${paramName} is not supported.`,
+            },
+          }),
+        )
+        expect(
+          classifyProbeError(new LlmError('bad_request', status, undefined, withoutParam)),
+          `${paramName}@${status} without param`,
+        ).toMatchObject({
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: status,
+          upstreamCode: 'invalid_request_error',
+        })
+      }
+    }
+
+    // Genuine model unavailability phrasing MUST still classify as `model_unavailable`
+    const modelNotExist = extractUpstreamErrorFromBody(
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          param: 'model',
+          message: 'The model `gpt-missing` does not exist',
+        },
+      }),
+    )
+    expect(classifyProbeError(new LlmError('bad_request', 400, undefined, modelNotExist))).toMatchObject({
+      code: 'model_unavailable',
+      category: 'model',
+      httpStatus: 400,
+    })
+
     // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403
     const explicitParamWithModelText = extractUpstreamErrorFromBody(
       JSON.stringify({

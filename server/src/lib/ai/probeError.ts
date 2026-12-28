@@ -235,10 +235,10 @@ const RATE_LIMIT_SIGNAL_RE =
   /(?:rate[_\s-]?limit(?:ed|[_\s-]?(?:exceeded|reached|error))?|too[_\s-]?many[_\s-]?requests|requests[_\s-]+per[_\s-]+(?:minute|second|day)[_\s-]+limit|tokens[_\s-]+per[_\s-]+(?:minute|second|day)[_\s-]+limit|触发限流|请求过于频繁)/i
 
 const MODEL_UNAVAILABLE_SIGNAL_RE =
-  /(?:model[_\s-]?not[_\s-]?(?:found|available|supported|enabled|accessible)|invalid[_\s-]?model\b(?!\s+(?:param|parameter|argument|option|config|setting))|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\b(?:does\s+not\s+exist|not\s+found|is\s+not\s+available|is\s+unavailable|is\s+disabled|is\s+deprecated|is\s+not\s+supported)|channel\s+not\s+found|no\s+available\s+channel|无可用渠道|模型不存在|未找到模型|模型不可用|不支持该模型)/i
+  /(?:model[_\s-]?not[_\s-]?(?:found|available|supported|enabled|accessible)|invalid[_\s-]?model\b(?!\s+(?:param|parameter|argument|option|config|setting))|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model(?:\s+['"`]?[A-Za-z0-9._:/-]{1,64}['"`]?)?\s+(?:does\s+not\s+exist|is\s+not\s+found|is\s+not\s+available|is\s+unavailable|is\s+disabled|is\s+deprecated|is\s+not\s+supported\s+for\s+this\s+(?:key|account|tier|endpoint))|channel\s+not\s+found|no\s+available\s+channel|无可用渠道|模型不存在|未找到模型|模型不可用|不支持该模型)/i
 
 const PARAMETER_SIGNAL_RE =
-  /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|structured[_\s-]?output|参数错误|不支持该参数|不支持.*结构化)/i
+  /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|\btemperature\b|\btop_p\b|structured[_\s-]?output|is\s+not\s+supported|does\s+not\s+support|参数错误|不支持该参数|不支持.*结构化)/i
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -1016,6 +1016,12 @@ export function classifyProbeError(
     }
     if (httpStatus === 429 || (signalText && RATE_LIMIT_SIGNAL_RE.test(signalText))) {
       return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
+    }
+    // R8 P1-02: a structured non-model `upstream.param` (e.g. `max_tokens`, `temperature`, `response_format`)
+    // identifies a parameter incompatibility and MUST beat fuzzy model-unavailability phrasing.
+    const hasNonModelParam = Boolean(upstream?.param && upstream.param.trim().toLowerCase() !== 'model')
+    if (hasNonModelParam) {
+      return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
     }
     if (signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText)) {
       return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)

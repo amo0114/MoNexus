@@ -331,10 +331,17 @@ describe('isDisclosureBannerActuallyVisible', () => {
       banner.style.clipPath = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
-      // R7 P1-01: mixed-unit one-sided inset (`inset(0px 100% 0px 0px)`) on content child MUST block disclosure
-      contentWrap.style.clipPath = 'inset(0px 100% 0px 0px)'
-      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
-      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      // R7/R8 P1-01: mixed-unit one-sided inset, calc() inset, and off-element circle/ellipse clips MUST block disclosure
+      for (const clip of [
+        'inset(0px 100% 0px 0px)',
+        'inset(0px calc(100% + 1px) 0px 0px)',
+        'circle(1px at -20px -20px)',
+        'ellipse(2px 2px at 150% 150%)',
+      ]) {
+        contentWrap.style.clipPath = clip
+        expect(isDisclosureBannerActuallyVisible(banner), clip).toBe(false)
+        expect(getElement2DVisibilityState(banner), clip).toBe('visible')
+      }
       contentWrap.style.clipPath = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 

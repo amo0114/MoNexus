@@ -378,6 +378,73 @@ function isDisclosureMaskFullyTransparent(style: CSSStyleDeclaration): boolean {
   })
 }
 
+function extractCssFunctionArgs(raw: string, fnName: string): string | null {
+  const re = new RegExp(`(?:^|[\\s,(])${fnName}\\(`, 'i')
+  const match = re.exec(raw)
+  if (!match) return null
+  const openIdx = match.index + match[0].length - 1
+  let depth = 0
+  let inQuote: string | null = null
+  for (let i = openIdx; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (inQuote) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inQuote) inQuote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch
+    } else if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth -= 1
+      if (depth === 0) {
+        return raw.slice(openIdx + 1, i).trim()
+      }
+    }
+  }
+  return null
+}
+
+function splitTopLevelWhitespace(value: string): string[] {
+  const tokens: string[] = []
+  let depth = 0
+  let inQuote: string | null = null
+  let start = -1
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    if (inQuote) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inQuote) inQuote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      if (start < 0) start = i
+      inQuote = ch
+    } else if (ch === '(') {
+      if (start < 0) start = i
+      depth += 1
+    } else if (ch === ')' && depth > 0) {
+      depth -= 1
+    } else if (/\s/.test(ch) && depth === 0) {
+      if (start >= 0) {
+        tokens.push(value.slice(start, i))
+        start = -1
+      }
+    } else if (start < 0) {
+      start = i
+    }
+  }
+  if (start >= 0) tokens.push(value.slice(start))
+  return tokens
+}
+
 function resolveClipLengthPx(
   rawToken: string | undefined,
   axisPx: number,
@@ -389,14 +456,30 @@ function resolveClipLengthPx(
   if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
   if (token.startsWith('calc(') && token.endsWith(')')) {
     const inner = token.slice(5, -1).trim()
-    const parts = inner.match(/[+-]?\s*[^+-]+/g)
-    if (parts && parts.length > 0) {
+    // Split additive terms `a + b - c` cleanly without splitting signs inside nested parens.
+    const terms: Array<{ sign: number; expr: string }> = []
+    let depth = 0
+    let sign = 1
+    let segStart = 0
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i]
+      if (ch === '(') depth += 1
+      else if (ch === ')' && depth > 0) depth -= 1
+      else if (depth === 0 && (ch === '+' || ch === '-') && i > segStart && /\s/.test(inner[i - 1])) {
+        const seg = inner.slice(segStart, i).trim()
+        if (seg) terms.push({ sign, expr: seg })
+        sign = ch === '-' ? -1 : 1
+        segStart = i + 1
+      }
+    }
+    const lastSeg = inner.slice(segStart).trim()
+    if (lastSeg) terms.push({ sign, expr: lastSeg })
+    if (terms.length > 0) {
       let total = 0
-      for (const part of parts) {
-        const cleaned = part.replace(/\s+/g, '')
-        const v = resolveClipLengthPx(cleaned, axisPx, style)
+      for (const term of terms) {
+        const v = resolveClipLengthPx(term.expr, axisPx, style)
         if (Number.isNaN(v)) return Number.NaN
-        total += v
+        total += term.sign * v
       }
       return total
     }
@@ -424,7 +507,43 @@ function resolveClipPercentOrZero(rawToken: string | undefined): number {
   const token = rawToken.trim().toLowerCase()
   if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
   if (token.endsWith('%')) return Number.parseFloat(token)
+  if (token.startsWith('calc(') && token.endsWith(')')) {
+    // Reference 100px axis so `calc(100% + 1px)` resolves to `101` (>= 99.9%) even in 0x0 jsdom fallback.
+    return resolveClipLengthPx(token, 100, { fontSize: '16px' } as CSSStyleDeclaration)
+  }
   return Number.NaN
+}
+
+function resolveClipPositionCoord(
+  rawToken: string | undefined,
+  axis: 'x' | 'y',
+  axisPx: number,
+  style: CSSStyleDeclaration,
+): number {
+  if (!rawToken) return axisPx * 0.5
+  const tok = rawToken.trim().toLowerCase()
+  if (tok === 'center') return axisPx * 0.5
+  if (axis === 'x' && tok === 'left') return 0
+  if (axis === 'x' && tok === 'right') return axisPx
+  if (axis === 'y' && tok === 'top') return 0
+  if (axis === 'y' && tok === 'bottom') return axisPx
+  return resolveClipLengthPx(tok, axisPx, style)
+}
+
+function resolveShapeRadiusPx(
+  rawToken: string | undefined,
+  refLen: number,
+  centerOffset: number,
+  axisPx: number,
+  style: CSSStyleDeclaration,
+): number {
+  if (!rawToken || rawToken === 'farthest-side') {
+    return Math.max(Math.abs(centerOffset), Math.abs(axisPx - centerOffset))
+  }
+  if (rawToken === 'closest-side') {
+    return Math.min(Math.abs(centerOffset), Math.abs(axisPx - centerOffset))
+  }
+  return resolveClipLengthPx(rawToken, refLen, style)
 }
 
 function getDisclosureClipPathRect(
@@ -443,10 +562,11 @@ function getDisclosureClipPathRect(
   const hasBox = rect.width > 0 && rect.height > 0
 
   if (rawClipPath && rawClipPath !== 'none') {
-    // 1. `inset(top right bottom left [round ...])` — handles mixed units (`inset(0px 100% 0px 0px)`) and zero lengths (R7 P1-01).
-    const insetMatch = rawClipPath.match(/inset\(\s*([^)]+)\)/)
-    if (insetMatch) {
-      const vals = insetMatch[1].split(/\s+round\b/)[0].trim().split(/\s+/).filter(Boolean)
+    // 1. `inset(top right bottom left [round ...])` — balanced-paren args support nested `calc(...)` and mixed units (R7/R8 P1-01).
+    const insetArgs = extractCssFunctionArgs(rawClipPath, 'inset')
+    if (insetArgs !== null) {
+      const beforeRound = insetArgs.split(/\s+round\b/)[0].trim()
+      const vals = splitTopLevelWhitespace(beforeRound)
       const vTop = vals[0]
       const vRight = vals[1] ?? vTop
       const vBottom = vals[2] ?? vTop
@@ -469,7 +589,6 @@ function getDisclosureClipPathRect(
         }
         return { left: clippedLeft, top: clippedTop, right: clippedRight, bottom: clippedBottom }
       }
-      // Fallback when box has no layout (e.g. jsdom with 0x0 rect): treat `0px`/`0` as `0%` so mixed-unit `inset(0px 100% 0px 0px)` is still caught.
       const topPct = resolveClipPercentOrZero(vTop)
       const rightPct = resolveClipPercentOrZero(vRight)
       const bottomPct = resolveClipPercentOrZero(vBottom)
@@ -487,9 +606,9 @@ function getDisclosureClipPathRect(
     }
 
     // 2. `xywh(x y w h [round ...])`
-    const xywhMatch = rawClipPath.match(/xywh\(\s*([^)]+)\)/)
-    if (xywhMatch) {
-      const vals = xywhMatch[1].split(/\s+round\b/)[0].trim().split(/\s+/).filter(Boolean)
+    const xywhArgs = extractCssFunctionArgs(rawClipPath, 'xywh')
+    if (xywhArgs !== null) {
+      const vals = splitTopLevelWhitespace(xywhArgs.split(/\s+round\b/)[0].trim())
       if (vals.length >= 4) {
         const wZero = /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(vals[2])
         const hZero = /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(vals[3])
@@ -500,39 +619,103 @@ function getDisclosureClipPathRect(
           const w = resolveClipLengthPx(vals[2], rect.width, style)
           const h = resolveClipLengthPx(vals[3], rect.height, style)
           if (!Number.isNaN(x) && !Number.isNaN(y) && !Number.isNaN(w) && !Number.isNaN(h)) {
-            if (w <= 0.01 || h <= 0.01) return 'collapsed'
-            return { left: rect.left + x, top: rect.top + y, right: rect.left + x + w, bottom: rect.top + y + h }
+            const left = Math.max(rect.left, rect.left + x)
+            const top = Math.max(rect.top, rect.top + y)
+            const right = Math.min(rect.right, rect.left + x + w)
+            const bottom = Math.min(rect.bottom, rect.top + y + h)
+            if (w <= 0.01 || h <= 0.01 || right <= left + 0.01 || bottom <= top + 0.01) return 'collapsed'
+            return { left, top, right, bottom }
           }
         }
       }
     }
 
     // 3. `rect(top right bottom left [round ...])`
-    const cssRectMatch = rawClipPath.match(/rect\(\s*([^)]+)\)/)
-    if (cssRectMatch) {
-      const vals = cssRectMatch[1].split(/\s+round\b/)[0].trim().split(/[\s,]+/).filter(Boolean)
-      if (vals.length >= 4 && hasBox) {
+    const cssRectArgs = extractCssFunctionArgs(rawClipPath, 'rect')
+    if (cssRectArgs !== null && hasBox) {
+      const vals = splitTopLevelWhitespace(cssRectArgs.split(/\s+round\b/)[0].replace(/,/g, ' ').trim())
+      if (vals.length >= 4) {
         const top = vals[0] === 'auto' ? 0 : resolveClipLengthPx(vals[0], rect.height, style)
         const right = vals[1] === 'auto' ? rect.width : resolveClipLengthPx(vals[1], rect.width, style)
         const bottom = vals[2] === 'auto' ? rect.height : resolveClipLengthPx(vals[2], rect.height, style)
         const left = vals[3] === 'auto' ? 0 : resolveClipLengthPx(vals[3], rect.width, style)
         if (!Number.isNaN(top) && !Number.isNaN(right) && !Number.isNaN(bottom) && !Number.isNaN(left)) {
-          if (bottom <= top + 0.01 || right <= left + 0.01) return 'collapsed'
-          return { left: rect.left + left, top: rect.top + top, right: rect.left + right, bottom: rect.top + bottom }
+          const cl = Math.max(rect.left, rect.left + left)
+          const ct = Math.max(rect.top, rect.top + top)
+          const cr = Math.min(rect.right, rect.left + right)
+          const cb = Math.min(rect.bottom, rect.top + bottom)
+          if (cb <= ct + 0.01 || cr <= cl + 0.01) return 'collapsed'
+          return { left: cl, top: ct, right: cr, bottom: cb }
         }
       }
     }
 
-    // 4. `circle(...)` / `ellipse(...)`
-    if (/circle\(\s*0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\))/.test(rawClipPath)) return 'collapsed'
-    if (/ellipse\(\s*(?:0(?:\.0+)?(?:px|%|em|rem|vw|vh)?\s|\S+\s+0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\)))/.test(rawClipPath)) {
-      return 'collapsed'
+    // 4. `circle([r] [at cx cy])` — computes full circle bounding box vs element rect (R8 P1-01).
+    const circleArgs = extractCssFunctionArgs(rawClipPath, 'circle')
+    if (circleArgs !== null) {
+      const tokens = splitTopLevelWhitespace(circleArgs)
+      const atIdx = tokens.indexOf('at')
+      const rTok = atIdx === 0 ? undefined : tokens[0]
+      const posToks = atIdx >= 0 ? tokens.slice(atIdx + 1) : []
+      if (rTok && /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(rTok)) return 'collapsed'
+      if (hasBox) {
+        const cx = resolveClipPositionCoord(posToks[0], 'x', rect.width, style)
+        const cy = resolveClipPositionCoord(posToks[1] ?? (posToks[0] === 'top' || posToks[0] === 'bottom' ? posToks[0] : undefined), 'y', rect.height, style)
+        const diagRef = Math.hypot(rect.width, rect.height) / Math.SQRT2
+        let r = Number.NaN
+        if (!rTok || rTok === 'closest-side') {
+          r = Math.min(Math.abs(cx), Math.abs(rect.width - cx), Math.abs(cy), Math.abs(rect.height - cy))
+        } else if (rTok === 'farthest-side') {
+          r = Math.max(Math.abs(cx), Math.abs(rect.width - cx), Math.abs(cy), Math.abs(rect.height - cy))
+        } else {
+          r = resolveClipLengthPx(rTok, diagRef, style)
+        }
+        if (!Number.isNaN(cx) && !Number.isNaN(cy) && !Number.isNaN(r)) {
+          if (r <= 0.01) return 'collapsed'
+          const cl = Math.max(rect.left, rect.left + cx - r)
+          const ct = Math.max(rect.top, rect.top + cy - r)
+          const cr = Math.min(rect.right, rect.left + cx + r)
+          const cb = Math.min(rect.bottom, rect.top + cy + r)
+          if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
+          return { left: cl, top: ct, right: cr, bottom: cb }
+        }
+      }
     }
 
-    // 5. `polygon(...)` — check degenerate zero-area polygons and compute tight bounding box in real layout
-    const polyMatch = rawClipPath.match(/polygon\(\s*([^)]+)\)/)
-    if (polyMatch) {
-      const items = splitTopLevelCsv(polyMatch[1]).filter(
+    // 5. `ellipse([rx ry] [at cx cy])` — computes full ellipse bounding box vs element rect (R8 P1-01).
+    const ellipseArgs = extractCssFunctionArgs(rawClipPath, 'ellipse')
+    if (ellipseArgs !== null) {
+      const tokens = splitTopLevelWhitespace(ellipseArgs)
+      const atIdx = tokens.indexOf('at')
+      const rToks = atIdx >= 0 ? tokens.slice(0, atIdx) : tokens
+      const posToks = atIdx >= 0 ? tokens.slice(atIdx + 1) : []
+      if (
+        (rToks[0] && /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(rToks[0]))
+        || (rToks[1] && /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(rToks[1]))
+      ) {
+        return 'collapsed'
+      }
+      if (hasBox) {
+        const cx = resolveClipPositionCoord(posToks[0], 'x', rect.width, style)
+        const cy = resolveClipPositionCoord(posToks[1], 'y', rect.height, style)
+        const rx = resolveShapeRadiusPx(rToks[0], rect.width, cx, rect.width, style)
+        const ry = resolveShapeRadiusPx(rToks[1] ?? rToks[0], rect.height, cy, rect.height, style)
+        if (!Number.isNaN(cx) && !Number.isNaN(cy) && !Number.isNaN(rx) && !Number.isNaN(ry)) {
+          if (rx <= 0.01 || ry <= 0.01) return 'collapsed'
+          const cl = Math.max(rect.left, rect.left + cx - rx)
+          const ct = Math.max(rect.top, rect.top + cy - ry)
+          const cr = Math.min(rect.right, rect.left + cx + rx)
+          const cb = Math.min(rect.bottom, rect.top + cy + ry)
+          if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
+          return { left: cl, top: ct, right: cr, bottom: cb }
+        }
+      }
+    }
+
+    // 6. `polygon(...)` — check degenerate zero-area polygons and compute tight bounding box in real layout
+    const polyArgs = extractCssFunctionArgs(rawClipPath, 'polygon')
+    if (polyArgs !== null) {
+      const items = splitTopLevelCsv(polyArgs).filter(
         (part) => part && part !== 'nonzero' && part !== 'evenodd',
       )
       if (items.length < 3) return 'collapsed'
@@ -541,7 +724,7 @@ function getDisclosureClipPathRect(
       const pts: Array<[number, number]> = []
       let allResolved = true
       for (const item of items) {
-        const coords = item.trim().split(/\s+/)
+        const coords = splitTopLevelWhitespace(item.trim())
         if (coords.length < 2) {
           allResolved = false
           break
@@ -571,17 +754,17 @@ function getDisclosureClipPathRect(
         }
         if (Math.abs(twiceArea) * 0.5 <= 0.1) return 'collapsed'
         if (hasBox) {
-          return {
-            left: rect.left + minX,
-            top: rect.top + minY,
-            right: rect.left + maxX,
-            bottom: rect.top + maxY,
-          }
+          const cl = Math.max(rect.left, rect.left + minX)
+          const ct = Math.max(rect.top, rect.top + minY)
+          const cr = Math.min(rect.right, rect.left + maxX)
+          const cb = Math.min(rect.bottom, rect.top + maxY)
+          if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
+          return { left: cl, top: ct, right: cr, bottom: cb }
         }
       }
     }
 
-    // 6. Empty `path("")`
+    // 7. Empty `path("")`
     if (/path\(\s*["']\s*["']\s*\)/.test(rawClipPath)) return 'collapsed'
   }
 
@@ -905,10 +1088,12 @@ export function isDisclosureBannerActuallyVisible(
     ixBottom = bannerEff.bottom
   }
 
-  // R7 P1-01: in real browser layout with mandatory disclosure nodes, intersect EVERY mandatory
-  // text-bearing node with the full effective clip region (outer overflow ancestors + viewport +
-  // clip-path) and sample points strictly inside visible disclosure content — never empty banner padding.
-  let samplePoints: Array<[number, number]>
+  // R7/R8 P1-01: in real browser layout with mandatory disclosure nodes, intersect EVERY mandatory
+  // text-bearing node (and its actual client line boxes) with the full effective clip region AND bind
+  // hit-test sampling directly to that mandatory target (`top === target || target.contains(top)`) so
+  // Blink's native hit-tester rejects ANY CSS clip-path (`circle`, `ellipse`, `inset(calc(...))`, `path`,
+  // SVG `<clipPath>`) that clips away disclosure text while leaving banner host background exposed.
+  let sampleEntries: Array<{ x: number; y: number; target: HTMLElement | null }>
   let occluderRegion: VisibleRect2D = { left: ixLeft, top: ixTop, right: ixRight, bottom: ixBottom }
   if (isRealBrowserLayout && mandatoryNodes.length > 0) {
     const contentTargets: HTMLElement[] = []
@@ -922,21 +1107,43 @@ export function isDisclosureBannerActuallyVisible(
         contentTargets.push(node)
       }
     }
-    const visibleContentRects: VisibleRect2D[] = []
+    const visibleTargetBoxes: Array<{ target: HTMLElement; rect: VisibleRect2D }> = []
     for (const target of contentTargets) {
       const eff = getDisclosureEffectiveVisibleRect(target, bounds)
-      if (eff) visibleContentRects.push(eff)
+      if (!eff) continue
+      const clientRects = typeof target.getClientRects === 'function' ? Array.from(target.getClientRects()) : []
+      let addedLine = false
+      for (const cr of clientRects) {
+        if (cr.width <= 0 || cr.height <= 0) continue
+        const l = Math.max(cr.left, eff.left)
+        const t = Math.max(cr.top, eff.top)
+        const r = Math.min(cr.right, eff.right)
+        const b = Math.min(cr.bottom, eff.bottom)
+        if (r > l && b > t) {
+          visibleTargetBoxes.push({ target, rect: { left: l, top: t, right: r, bottom: b } })
+          addedLine = true
+        }
+      }
+      if (!addedLine) {
+        visibleTargetBoxes.push({ target, rect: eff })
+      }
     }
-    if (visibleContentRects.length === 0) return false
-    samplePoints = visibleContentRects.flatMap((r) => getDisclosureSamplePointsForRect(r))
+    if (visibleTargetBoxes.length === 0) return false
+    sampleEntries = visibleTargetBoxes.flatMap(({ target, rect: r }) =>
+      getDisclosureSamplePointsForRect(r).map(([x, y]) => ({ x, y, target })),
+    )
     occluderRegion = {
-      left: Math.min(...visibleContentRects.map((r) => r.left)),
-      top: Math.min(...visibleContentRects.map((r) => r.top)),
-      right: Math.max(...visibleContentRects.map((r) => r.right)),
-      bottom: Math.max(...visibleContentRects.map((r) => r.bottom)),
+      left: Math.min(...visibleTargetBoxes.map((entry) => entry.rect.left)),
+      top: Math.min(...visibleTargetBoxes.map((entry) => entry.rect.top)),
+      right: Math.max(...visibleTargetBoxes.map((entry) => entry.rect.right)),
+      bottom: Math.max(...visibleTargetBoxes.map((entry) => entry.rect.bottom)),
     }
   } else {
-    samplePoints = getDisclosureSamplePointsForRect(occluderRegion)
+    sampleEntries = getDisclosureSamplePointsForRect(occluderRegion).map(([x, y]) => ({
+      x,
+      y,
+      target: null,
+    }))
   }
 
   const hasElementsFromPoint =
@@ -946,13 +1153,18 @@ export function isDisclosureBannerActuallyVisible(
 
   let pointerNoneOccluders: Array<{ left: number; top: number; right: number; bottom: number }> | null = null
 
-  const pointIsUnoccluded = (x: number, y: number): boolean => {
+  const pointIsUnoccluded = (x: number, y: number, target: HTMLElement | null): boolean => {
+    const matchesExpectedHit = (top: Element | null | undefined): boolean => {
+      if (!top) return false
+      if (target && window.getComputedStyle(target).pointerEvents !== 'none') {
+        return top === target || target.contains(top)
+      }
+      return top === el || el.contains(top)
+    }
     if (hasElementsFromPoint) {
-      const top = document.elementsFromPoint(x, y)[0]
-      if (!top || (top !== el && !el.contains(top))) return false
+      if (!matchesExpectedHit(document.elementsFromPoint(x, y)[0])) return false
     } else if (hasElementFromPoint) {
-      const top = document.elementFromPoint(x, y)
-      if (!top || (top !== el && !el.contains(top))) return false
+      if (!matchesExpectedHit(document.elementFromPoint(x, y))) return false
     }
     if (pointerNoneOccluders === null) {
       pointerNoneOccluders = getPointerNoneVisualOccluders(
@@ -969,7 +1181,7 @@ export function isDisclosureBannerActuallyVisible(
     )
   }
 
-  return samplePoints.some(([x, y]) => pointIsUnoccluded(x, y))
+  return sampleEntries.some(({ x, y, target }) => pointIsUnoccluded(x, y, target))
 }
 
 export type Element2DVisibilityState = 'visible' | 'occluded' | 'outside'
