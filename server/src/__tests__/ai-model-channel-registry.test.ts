@@ -2309,6 +2309,23 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'gateway rejected 7-char slice [REDACTED] from header',
         },
       },
+      {
+        name: '401 masked 4-char prefix/suffix echoes with assignment punctuation and bullet mask (R4 P0-01)',
+        status: 401,
+        body: {
+          error: {
+            code: 'invalid_api_key',
+            message: `Rejected key=${TEST_AI_KEY.slice(0, 4)}****${TEST_AI_KEY.slice(-4)}. Also ${TEST_AI_KEY.slice(0, 4)}••••${TEST_AI_KEY.slice(-4)}.`,
+          },
+        },
+        expected: {
+          code: 'unauthorized',
+          category: 'auth',
+          httpStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamSummary: 'Rejected key=[REDACTED]. Also [REDACTED].',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2343,6 +2360,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(10, 17))
+      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(0, 4))
+      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(-4))
       currentVersion = res.body.item.version
     }
 
@@ -2368,6 +2387,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['bad_request', 'parameters', 400, null],
       ['bad_request', 'parameters', 400, null],
       ['bad_request', 'parameters', 400, null],
+      ['unauthorized', 'auth', 401, 'invalid_api_key'],
     ])
   })
 })

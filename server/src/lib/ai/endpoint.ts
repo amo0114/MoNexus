@@ -67,6 +67,7 @@ export function createBoundedErrorAiFetch(
   baseUrl: string,
   maxErrorBytes = MAX_UPSTREAM_ERROR_BYTES,
   baseFetcher?: typeof globalThis.fetch,
+  onErrorBody?: (info: { status: number; bodyText: string; signal?: AbortSignal | null }) => void,
 ): typeof globalThis.fetch {
   const guardedFetch = baseFetcher ?? createAiFetch(baseUrl)
   return async (input, init) => {
@@ -82,6 +83,9 @@ export function createBoundedErrorAiFetch(
       const abortErr = new Error('The operation was aborted')
       abortErr.name = 'AbortError'
       throw abortErr
+    }
+    if (onErrorBody) {
+      onErrorBody({ status: response.status, bodyText: boundedText, signal: init?.signal ?? null })
     }
     const headers = new Headers()
     const contentType = response.headers.get('content-type')

@@ -106,7 +106,7 @@ const DISCOVERY_STATUS_LABELS: Record<AdminAiDiscoveryReport['status'], { label:
 const PROBE_ERROR_LABELS: Record<string, string> = {
   hard_disabled: '已开启 AI_OUTBOUND_HARD_DISABLED 硬熔断，探针未发出。',
   timeout: '探针请求超时，请检查上游响应速度。',
-  rate_limited: '上游触发限流（429），请稍后重试。',
+  rate_limited: '上游触发限流，请稍后重试。',
   unauthorized: '鉴权失败：API Key 无效、已过期或无权认证，请检查并更换密钥。',
   insufficient_balance: '余额/额度不足：上游账户欠费或配额已用尽，请检查服务商账单与余额。',
   model_unavailable: '模型不可用：上游返回模型不存在或当前密钥无权访问该模型。',

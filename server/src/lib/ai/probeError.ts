@@ -198,13 +198,13 @@ function hasExplicitCodeIn(
 }
 
 const BALANCE_SIGNAL_RE =
-  /(?:insufficient[_\s-]?(?:quota|balance|credit|credits|funds|user[_\s-]?quota)|quota[_\s-]?exceeded|billing[_\s-]?hard[_\s-]?limit|payment[_\s-]?required|credit[_\s-]?balance[_\s-]?(?:is[_\s-]?)?too[_\s-]?low|balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|exhausted|zero)|out[_\s-]?of[_\s-]?credit|exceeded\s+your\s+current\s+quota|not\s+enough\s+(?:credit|credits|balance)|account\s+balance\s+(?:is\s+)?(?:insufficient|low|empty|zero)|余额不足|额度不足|额度已用尽|欠费|请充值)/i
+  /(?:insufficient[_\s-]?(?:quota|balance|credit|credits|funds|user[_\s-]?quota)|quota[_\s-]?(?:exceeded|not[_\s-]?enough)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active)|payment[_\s-]?required|credit[_\s-]?balance[_\s-]?(?:is[_\s-]?)?too[_\s-]?low|balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|exhausted|zero)|out[_\s-]?of[_\s-]?credit|exceeded\s+your\s+current\s+quota|not\s+enough\s+(?:credit|credits|balance)|account\s+balance\s+(?:is\s+)?(?:insufficient|low|empty|zero)|余额不足|额度不足|额度已用尽|欠费|请充值)/i
 
 const AUTH_SIGNAL_RE =
   /(?:invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|token|credentials?)|incorrect[_\s-]?api[_\s-]?key|authentication[_\s-]?(?:error|failed)|unauthorized|expired[_\s-]?(?:api[_\s-]?key|token)|api[_\s-]?key[_\s-]?(?:is[_\s-]?)?(?:invalid|missing|expired|revoked|disabled)|invalid\s+x-api-key|missing\s+bearer|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|鉴权失败|身份验证失败|未授权)/i
 
 const MODEL_UNAVAILABLE_SIGNAL_RE =
-  /(?:model[_\s-]?not[_\s-]?found|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\bdoes\s+not\s+exist|model[_\s-]?(?:is[_\s-]?)?(?:not\s+available|unavailable|disabled|not\s+supported\s+for\s+this\s+key)|channel\s+not\s+found|无可用渠道|模型不存在|未找到模型)/i
+  /(?:model[_\s-]?not[_\s-]?(?:found|available)|invalid[_\s-]?model|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\bdoes\s+not\s+exist|model[_\s-]?(?:is[_\s-]?)?(?:not\s+available|unavailable|disabled|not\s+supported\s+for\s+this\s+key)|channel\s+not\s+found|无可用渠道|模型不存在|未找到模型)/i
 
 const PARAMETER_SIGNAL_RE =
   /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|structured[_\s-]?output|参数错误|不支持该参数|不支持.*结构化)/i
@@ -265,13 +265,35 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
   }
 
   if (key.length >= 8) {
+    // R4 P0-01: directly scrub masked prefix/suffix echoes BEFORE token scanning so adjacent
+    // assignment operators (`key=abcd****wxyz.`), quotes, punctuation, and bullet masks (`••••`)
+    // never defeat whole-token startsWith/endsWith matching. Quantifiers stay strictly bounded.
+    const prefix3 = escapeRegExp(key.slice(0, 3))
+    const suffix3 = escapeRegExp(key.slice(-3))
+    const prefix4 = escapeRegExp(key.slice(0, 4))
+    const suffix4 = escapeRegExp(key.slice(-4))
+    const maskRun = '(?:\\*{2,}|\\.{2,}|…+|•{2,}|●{2,}|·{2,}|∗{2,}|‧{2,}|∙{2,}|#{2,}|-{3,}|_{3,}|[xX]{3,})'
+    const keyChar = '(?:[A-Za-z0-9_~+/-]|\\.(?!\\.))'
+    out = out.replace(
+      new RegExp(`${prefix3}${keyChar}{0,24}\\s*${maskRun}\\s*${keyChar}{0,24}${suffix3}`, 'gi'),
+      '[REDACTED]',
+    )
+    out = out.replace(
+      new RegExp(`${prefix4}${keyChar}{0,24}${maskRun}[A-Za-z0-9_~+/*•●·∗‧∙…#-]{0,16}`, 'gi'),
+      '[REDACTED]',
+    )
+    out = out.replace(
+      new RegExp(`[A-Za-z0-9_~+/*•●·∗‧∙…#-]{0,16}${maskRun}${keyChar}{0,24}${suffix4}`, 'gi'),
+      '[REDACTED]',
+    )
+
     const keyLower = key.toLowerCase()
     // Match every 6-char contiguous slice (or 4–5 chars for shorter keys) at all even & odd offsets
     // so valid >=16-char admin keys never leak 6-, 7-, or 8-char middle fragments.
     const fragmentLen = Math.min(6, Math.max(4, Math.floor(keyLower.length / 2)))
     const keyFragments = buildKeyFragmentSet(keyLower, fragmentLen)
     const keyFragments5 = keyLower.length >= 10 && fragmentLen > 5 ? buildKeyFragmentSet(keyLower, 5) : new Set<string>()
-    out = out.replace(/[A-Za-z0-9._~+/*…:=-]{5,}/g, (token) =>
+    out = out.replace(/[A-Za-z0-9._~+/*•●·∗…:=-]{5,}/g, (token) =>
       sharesKeyFragment(token.toLowerCase(), keyLower, fragmentLen, keyFragments, keyFragments5) ? '[REDACTED]' : token,
     )
   }
@@ -314,9 +336,9 @@ export function scrubProbeErrorText(
   )
   // Redact Bearer tokens (`Bearer ...`).
   out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/*…=-]{6,}/gi, '$1 [REDACTED]')
-  // Redact well-known provider key prefixes (including partially masked echoes with `*` or `…`).
+  // Redact well-known provider key prefixes (including partially masked echoes with `*`, `…`, or bullet chars).
   out = out.replace(
-    /\b(?:sk|pk|rk|ak|gsk|xai|hf|pplx|r8|pat|ghp|gho|ghs|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9*…]{6,}/gi,
+    /\b(?:sk|pk|rk|ak|gsk|xai|hf|pplx|r8|pat|ghp|gho|ghs|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9*…•●·∗]{6,}/gi,
     '[REDACTED]',
   )
   // Redact JWTs.
@@ -690,15 +712,14 @@ export function classifyProbeError(
     if (httpStatus === 429 || hasExplicitCodeIn(upstream, EXPLICIT_RATE_LIMIT_CODES)) {
       return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 4. Model missing / unavailable explicit codes & text signals on 400/403/422, or remaining generic 403 permission denial.
+    // 4. Explicit model missing / unavailable codes & text signals on 400/403/422.
     if (
       hasExplicitCodeIn(upstream, EXPLICIT_MODEL_UNAVAILABLE_CODES)
       || (signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText))
-      || httpStatus === 403
     ) {
       return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)
     }
-    // 5. 422 Unprocessable Entity or 400 with explicit parameter/schema/format code or signal.
+    // 5. 422 Unprocessable Entity or 400/403 with explicit parameter/schema/format code or signal (R4 P2-02: precedes generic 403 fallback).
     if (
       httpStatus === 422
       || hasExplicitCodeIn(upstream, EXPLICIT_PARAMETER_CODES)
@@ -706,6 +727,10 @@ export function classifyProbeError(
       || (signalText && PARAMETER_SIGNAL_RE.test(signalText))
     ) {
       return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
+    }
+    // 6. Remaining generic 403 permission denial maps to model_unavailable.
+    if (httpStatus === 403) {
+      return makeStructuredProbeError('model_unavailable', 403, upstreamCode, upstreamSummary)
     }
     return makeStructuredProbeError('bad_request', httpStatus, upstreamCode, upstreamSummary)
   }

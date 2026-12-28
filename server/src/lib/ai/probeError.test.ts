@@ -39,13 +39,23 @@ describe('probeError scrubbing & upstream parsing', () => {
     expect(scrubbed).not.toContain('abc123def456')
     expect(scrubbed).toContain('[REDACTED]')
 
-    // Non-sk custom key partially masked with short 6-char prefix + **** + 4-char suffix
+    // Non-sk custom key partially masked with short 4-char prefix/suffix, adjacent assignment/punctuation, and bullet masks (R4 P0-01)
     const customKey = 'relay_custom_998877665544'
-    const customScrubbed = scrubProbeErrorText(
-      `Key rejected: ${customKey.slice(0, 6)}****${customKey.slice(-4)}`,
-      customKey,
-    )!
-    expect(customScrubbed).toBe('Key rejected: [REDACTED]')
+    const p4 = customKey.slice(0, 4)
+    const s4 = customKey.slice(-4)
+    for (const sample of [
+      `Key rejected: ${customKey.slice(0, 6)}****${s4}`,
+      `Invalid auth key=${p4}****${s4}.`,
+      `Invalid auth: ${p4}••••${s4}.`,
+      `Rejected (${p4}...${s4}), please check`,
+      `key=${p4}****`,
+      `ending ****${s4}.`,
+    ]) {
+      const scrubbedSample = scrubProbeErrorText(sample, customKey)!
+      expect(scrubbedSample, sample).not.toContain(p4)
+      expect(scrubbedSample, sample).not.toContain(s4)
+      expect(scrubbedSample, sample).toContain('[REDACTED]')
+    }
 
     // R1/R2 P0 regression: 6-, 7-, and 8-char middle fragments at both odd & even offsets in error.code & error.message
     const synthKey = 'alphaBetaGammaDeltaEpsilon99'
@@ -470,7 +480,9 @@ describe('classifyProbeError', () => {
       ['model_not_available', 400, 'model_unavailable', 'model'],
       ['model_not_available', 422, 'model_unavailable', 'model'],
       ['invalid_parameters', 400, 'invalid_parameters', 'parameters'],
+      ['invalid_parameters', 403, 'invalid_parameters', 'parameters'],
       ['invalid_parameters', 422, 'invalid_parameters', 'parameters'],
+      ['unsupported_parameter', 403, 'invalid_parameters', 'parameters'],
       ['rate_limit_exceeded', 400, 'rate_limited', 'rate_limit'],
     ]
 

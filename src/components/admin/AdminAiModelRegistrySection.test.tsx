@@ -1374,6 +1374,23 @@ describe('AdminAiModelRegistrySection', () => {
         downgradedCsPaidPurchaseMode: null,
         downgradedCsTrialMode: null,
       })
+      .mockResolvedValueOnce({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'rate_limited',
+        probeError: {
+          code: 'rate_limited',
+          category: 'rate_limit',
+          httpStatus: 400,
+          upstreamCode: 'rate_limit_exceeded',
+          upstreamSummary: 'Too many requests from gateway',
+        },
+        latencyMs: 120,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'rate_limited', version: 5 },
+        currentResolution: pendingRes,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
 
     render(
       <AdminAiModelRegistrySection
@@ -1409,5 +1426,12 @@ describe('AdminAiModelRegistrySection', () => {
       '[invalid_api_key] Incorrect API key provided: [REDACTED]',
     )
     expect(screen.getByTestId('registry-row-98')).toHaveTextContent('鉴权失败 (unauthorized)')
+
+    // 4. R4 P2-03: 400 rate_limit_exceeded MUST show HTTP 400 without conflicting hardcoded 429 copy
+    fireEvent.click(screen.getByTestId('btn-verify-row-98'))
+    await waitFor(() => expect(screen.getByTestId('admin-ai-probe-error-category')).toHaveTextContent('上游限流'))
+    expect(screen.getByTestId('admin-ai-probe-http-status')).toHaveTextContent('HTTP 400')
+    expect(screen.getByTestId('admin-ai-probe-feedback')).toHaveTextContent('上游触发限流，请稍后重试。')
+    expect(screen.getByTestId('admin-ai-probe-feedback')).not.toHaveTextContent('429')
   })
 })

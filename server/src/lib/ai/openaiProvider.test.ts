@@ -284,4 +284,55 @@ describe('OpenAI connection probe', () => {
     expect(err.probeCode).toBe('model_unavailable')
     expect(err.providerStatus).toBeUndefined()
   })
+
+  it('preserves flat string-error + top-level code classification through the real OpenAI SDK for both generation and connection probes (R4 P1-01 / P2-02)', async () => {
+    const { classifyProbeError } = await import('./probeError.js')
+    const cases: Array<[number, string, string, string]> = [
+      [400, 'quota_not_enough', 'insufficient_balance', 'balance'],
+      [400, 'invalid_api_key', 'unauthorized', 'auth'],
+      [400, 'billing_not_active', 'insufficient_balance', 'balance'],
+      [422, 'invalid_model', 'model_unavailable', 'model'],
+      [403, 'invalid_parameters', 'invalid_parameters', 'parameters'],
+    ]
+
+    for (const [status, upstreamCode, expectedCode, expectedCategory] of cases) {
+      const flatBody = JSON.stringify({
+        error: 'upstream rejected',
+        code: upstreamCode,
+        message: 'flat gateway error',
+      })
+      const genFetcher = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(flatBody, { status, headers: { 'content-type': 'application/json' } }),
+      )
+      const genErr = await createOpenAiProvider(
+        undefined,
+        'sk-test-FLAT_SDK_1234567890',
+        'https://gateway.example/v1',
+        { outputMode: 'json_schema', reasoningMode: 'default' },
+        { captureUpstreamError: true, fetcher: genFetcher },
+      ).generateStructured(request()).catch(e => e)
+      const genClassified = classifyProbeError(genErr, { apiKey: 'sk-test-FLAT_SDK_1234567890' })
+      expect(genClassified, `gen ${upstreamCode}@${status}`).toMatchObject({
+        code: expectedCode,
+        category: expectedCategory,
+        httpStatus: status,
+        upstreamCode,
+      })
+
+      const connFetcher = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(flatBody, { status, headers: { 'content-type': 'application/json' } }),
+      )
+      const connErr = await probeOpenAiConnection(
+        'sk-test-FLAT_SDK_1234567890',
+        'gpt-6-luna',
+        'https://gateway.example/v1',
+        undefined,
+        connFetcher,
+      ).catch(e => e)
+      expect(connErr, `conn ${upstreamCode}@${status}`).toBeInstanceOf(LlmError)
+      expect(connErr.providerStatus).toBe(status)
+      expect(connErr.probeCode).toBe(expectedCode)
+      expect(connErr.upstreamError).toBeUndefined()
+    }
+  })
 })
