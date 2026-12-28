@@ -360,6 +360,20 @@ describe('OpenAI connection probe', () => {
         'invalid_request_error',
       ],
       [
+        400,
+        { type: 'invalid_request_error', message: 'Insufficient account balance', detail: 'rejected by gateway' },
+        'insufficient_balance',
+        'balance',
+        'invalid_request_error',
+      ],
+      [
+        422,
+        { type: 'invalid_request_error', message: 'Insufficient account balance', detail: 'rejected by gateway' },
+        'insufficient_balance',
+        'balance',
+        'invalid_request_error',
+      ],
+      [
         403,
         { error: { code: 'invalid_parameters', message: 'Invalid model parameters' } },
         'invalid_parameters',

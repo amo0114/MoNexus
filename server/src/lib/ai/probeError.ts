@@ -226,13 +226,16 @@ export function pickPreferredUpstreamCode(candidates: ReadonlyArray<string | nul
 }
 
 const BALANCE_SIGNAL_RE =
-  /(?:insufficient[_\s-]?(?:quota|balance|credit|credits|funds|user[_\s-]?quota)|quota[_\s-]?(?:exceeded|not[_\s-]?enough)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active)|payment[_\s-]?required|credit[_\s-]?balance[_\s-]?(?:is[_\s-]?)?too[_\s-]?low|balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|exhausted|zero)|out[_\s-]?of[_\s-]?credit|exceeded\s+your\s+current\s+quota|not\s+enough\s+(?:credit|credits|balance)|account\s+balance\s+(?:is\s+)?(?:insufficient|low|empty|zero)|余额不足|额度不足|额度已用尽|欠费|请充值)/i
+  /(?:insufficient[_\s-]?(?:(?:account|user|credit|credits|billing|wallet|remaining|available|current|api|token)[_\s-]+)?(?:quota|balance|credit|credits|funds)|quota[_\s-]?(?:exceeded|exhausted|depleted|not[_\s-]?enough|insufficient|limit[_\s-]?reached|used[_\s-]?up)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|inactive|suspended|disabled|required|issue|error)|payment[_\s-]?required|(?:credit|account|wallet|user|remaining|available)?[_\s-]?balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|low|exhausted|depleted|empty|zero|not[_\s-]?enough)|(?:credit|credits|funds|quota)[_\s-]?(?:is|are|has|have)?[_\s-]?(?:insufficient|too[_\s-]?low|exhausted|depleted|used[_\s-]?up|run[_\s-]?out|zero)|out[_\s-]?of[_\s-]?(?:credit|credits|quota|balance|funds)|(?:exceeded|reached)[_\s]+(?:your[_\s]+|the[_\s]+)?(?:current[_\s]+|monthly[_\s]+|spending[_\s]+|usage[_\s]+|hard[_\s]+|billing[_\s]+)?(?:quota|credits?|spending[_\s-]+limit|billing[_\s-]+limit|usage[_\s-]+limit)|not[_\s]+enough[_\s]+(?:(?:account|user|remaining|available)[_\s]+)?(?:credit|credits|balance|quota|funds)|no[_\s]+(?:remaining[_\s]+)?(?:credits?|quota|balance|funds)|account[_\s]+(?:has[_\s]+)?(?:insufficient|no|zero)[_\s]+(?:balance|credits?|funds?|quota)|please[_\s]+(?:top[_\s-]*up|recharge|add[_\s]+(?:credits?|funds?|balance))|余额不足|账户余额不足|可用余额不足|额度不足|额度已用尽|额度耗尽|配额不足|欠费|请充值|积分不足)/i
 
 const AUTH_SIGNAL_RE =
-  /(?:invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|token|credentials?)|incorrect[_\s-]?api[_\s-]?key|authentication[_\s-]?(?:error|failed)|unauthorized|expired[_\s-]?(?:api[_\s-]?key|token)|api[_\s-]?key[_\s-]?(?:is[_\s-]?)?(?:invalid|missing|expired|revoked|disabled)|invalid\s+x-api-key|missing\s+bearer|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|鉴权失败|身份验证失败|未授权)/i
+  /(?:invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|token|credentials?|access[_\s-]?token|bearer[_\s-]?token|secret[_\s-]?key)|incorrect[_\s-]?(?:api[_\s-]?key|credentials?|token)|authentication[_\s-]?(?:error|failed|required|invalid)|unauthorized|unauthenticated|(?:expired|revoked|disabled|missing|malformed)[_\s-]?(?:api[_\s-]?key|token|credentials?)|(?:api[_\s-]?key|token|credentials?)[_\s-]?(?:is[_\s-]?)?(?:invalid|incorrect|missing|expired|revoked|disabled|not[_\s-]?found|unrecognized)|invalid\s+x-api-key|missing\s+(?:authorization|bearer|x-api-key)|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|密钥错误|密钥已过期|鉴权失败|认证失败|身份验证失败|未授权)/i
+
+const RATE_LIMIT_SIGNAL_RE =
+  /(?:rate[_\s-]?limit(?:ed|[_\s-]?(?:exceeded|reached|error))?|too[_\s-]?many[_\s-]?requests|requests[_\s-]+per[_\s-]+(?:minute|second|day)[_\s-]+limit|tokens[_\s-]+per[_\s-]+(?:minute|second|day)[_\s-]+limit|触发限流|请求过于频繁)/i
 
 const MODEL_UNAVAILABLE_SIGNAL_RE =
-  /(?:model[_\s-]?not[_\s-]?(?:found|available)|invalid[_\s-]?model\b(?!\s+(?:param|parameter|argument|option|config|setting))|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\bdoes\s+not\s+exist|model[_\s-]?(?:is[_\s-]?)?(?:not\s+available|unavailable|disabled|not\s+supported\s+for\s+this\s+key)|channel\s+not\s+found|无可用渠道|模型不存在|未找到模型)/i
+  /(?:model[_\s-]?not[_\s-]?(?:found|available|supported|enabled|accessible)|invalid[_\s-]?model\b(?!\s+(?:param|parameter|argument|option|config|setting))|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\b(?:does\s+not\s+exist|not\s+found|is\s+not\s+available|is\s+unavailable|is\s+disabled|is\s+deprecated|is\s+not\s+supported)|channel\s+not\s+found|no\s+available\s+channel|无可用渠道|模型不存在|未找到模型|模型不可用|不支持该模型)/i
 
 const PARAMETER_SIGNAL_RE =
   /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|structured[_\s-]?output|参数错误|不支持该参数|不支持.*结构化)/i
@@ -635,6 +638,7 @@ function hasDiagnosticTextSignal(text: string): boolean {
   return (
     BALANCE_SIGNAL_RE.test(text)
     || AUTH_SIGNAL_RE.test(text)
+    || RATE_LIMIT_SIGNAL_RE.test(text)
     || MODEL_UNAVAILABLE_SIGNAL_RE.test(text)
     || PARAMETER_SIGNAL_RE.test(text)
   )
@@ -1010,8 +1014,8 @@ export function classifyProbeError(
     if (httpStatus !== 429 && signalText && AUTH_SIGNAL_RE.test(signalText)) {
       return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
     }
-    if (httpStatus === 429) {
-      return makeStructuredProbeError('rate_limited', 429, upstreamCode, upstreamSummary)
+    if (httpStatus === 429 || (signalText && RATE_LIMIT_SIGNAL_RE.test(signalText))) {
+      return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
     }
     if (signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText)) {
       return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)

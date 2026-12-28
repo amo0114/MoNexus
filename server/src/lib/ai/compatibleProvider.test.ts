@@ -254,5 +254,40 @@ describe('bounded structured-output compatibility (SPEC-AI-001 §6.4)', () => {
     const plain = await createCompatibleProvider('openai_chat', key, base, settings, mockFetch(chat)).generateStructured(req)
     expect(plain).not.toHaveProperty('outputCompat')
   })
+
+  it('classifies HTTP 400/422 "Insufficient account balance" with generic invalid_request_error + detail across openai_chat and anthropic_messages probes (R7 P1-02)', async () => {
+    const { classifyProbeError } = await import('./probeError.js')
+    const payload = JSON.stringify({
+      type: 'invalid_request_error',
+      message: 'Insufficient account balance',
+      detail: 'rejected by gateway',
+    })
+    for (const status of [400, 422] as const) {
+      for (const protocol of ['openai_chat', 'anthropic_messages'] as const) {
+        const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(payload, { status, headers: { 'content-type': 'application/json' } }),
+        )
+        const err = await createCompatibleProvider(protocol, key, base, settings, fetcher, {
+          captureUpstreamError: true,
+        }).generateStructured(req).catch(e => e)
+        expect(classifyProbeError(err, { apiKey: key }), `${protocol}@${status}`).toEqual({
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: status,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Insufficient account balance',
+        })
+      }
+
+      const connFetcher = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(payload, { status, headers: { 'content-type': 'application/json' } }),
+      )
+      const connErr = await probeAnthropicConnection(key, 'claude-sonnet-4-5', base, connFetcher).catch(e => e)
+      expect(connErr, `anthropic conn@${status}`).toBeInstanceOf(LlmError)
+      expect(connErr.providerStatus).toBe(status)
+      expect(connErr.probeCode).toBe('insufficient_balance')
+      expect(connErr.upstreamError).toBeUndefined()
+    }
+  })
 })
 

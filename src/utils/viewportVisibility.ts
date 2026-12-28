@@ -378,7 +378,59 @@ function isDisclosureMaskFullyTransparent(style: CSSStyleDeclaration): boolean {
   })
 }
 
-function isDisclosureClipPathCollapsed(style: CSSStyleDeclaration): boolean {
+function resolveClipLengthPx(
+  rawToken: string | undefined,
+  axisPx: number,
+  style: CSSStyleDeclaration,
+): number {
+  if (!rawToken) return Number.NaN
+  const token = rawToken.trim().toLowerCase()
+  if (!token) return Number.NaN
+  if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
+  if (token.startsWith('calc(') && token.endsWith(')')) {
+    const inner = token.slice(5, -1).trim()
+    const parts = inner.match(/[+-]?\s*[^+-]+/g)
+    if (parts && parts.length > 0) {
+      let total = 0
+      for (const part of parts) {
+        const cleaned = part.replace(/\s+/g, '')
+        const v = resolveClipLengthPx(cleaned, axisPx, style)
+        if (Number.isNaN(v)) return Number.NaN
+        total += v
+      }
+      return total
+    }
+    return Number.NaN
+  }
+  const num = Number.parseFloat(token)
+  if (Number.isNaN(num)) return Number.NaN
+  if (token.endsWith('%')) return axisPx > 0 ? (num / 100) * axisPx : Number.NaN
+  if (token.endsWith('px')) return num
+  if (token.endsWith('vw')) {
+    return typeof window !== 'undefined' && window.innerWidth > 0 ? (num / 100) * window.innerWidth : Number.NaN
+  }
+  if (token.endsWith('vh')) {
+    return typeof window !== 'undefined' && window.innerHeight > 0 ? (num / 100) * window.innerHeight : Number.NaN
+  }
+  if (token.endsWith('rem') || token.endsWith('em')) {
+    const fontPx = Number.parseFloat(style.fontSize || '') || 16
+    return num * fontPx
+  }
+  return Number.NaN
+}
+
+function resolveClipPercentOrZero(rawToken: string | undefined): number {
+  if (!rawToken) return Number.NaN
+  const token = rawToken.trim().toLowerCase()
+  if (/^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex)?$/.test(token)) return 0
+  if (token.endsWith('%')) return Number.parseFloat(token)
+  return Number.NaN
+}
+
+function getDisclosureClipPathRect(
+  node: HTMLElement,
+  style: CSSStyleDeclaration,
+): VisibleRect2D | 'collapsed' | null {
   const rawClipPath = (
     style.clipPath
     || (style as unknown as { webkitClipPath?: string }).webkitClipPath
@@ -386,37 +438,174 @@ function isDisclosureClipPathCollapsed(style: CSSStyleDeclaration): boolean {
     || style.getPropertyValue?.('-webkit-clip-path')
     || ''
   ).trim().toLowerCase()
+
+  const rect = node.getBoundingClientRect()
+  const hasBox = rect.width > 0 && rect.height > 0
+
   if (rawClipPath && rawClipPath !== 'none') {
-    const insetMatch = rawClipPath.match(/^inset\(\s*([^)]+)\)/)
+    // 1. `inset(top right bottom left [round ...])` — handles mixed units (`inset(0px 100% 0px 0px)`) and zero lengths (R7 P1-01).
+    const insetMatch = rawClipPath.match(/inset\(\s*([^)]+)\)/)
     if (insetMatch) {
-      const vals = insetMatch[1].split(/\s+round\b/)[0].trim().split(/\s+/)
-      const pct = (v: string | undefined) => (v && v.endsWith('%') ? Number.parseFloat(v) : Number.NaN)
-      const top = pct(vals[0])
-      const right = pct(vals[1] ?? vals[0])
-      const bottom = pct(vals[2] ?? vals[0])
-      const left = pct(vals[3] ?? vals[1] ?? vals[0])
+      const vals = insetMatch[1].split(/\s+round\b/)[0].trim().split(/\s+/).filter(Boolean)
+      const vTop = vals[0]
+      const vRight = vals[1] ?? vTop
+      const vBottom = vals[2] ?? vTop
+      const vLeft = vals[3] ?? vRight
+      if (hasBox) {
+        const topPx = resolveClipLengthPx(vTop, rect.height, style)
+        const rightPx = resolveClipLengthPx(vRight, rect.width, style)
+        const bottomPx = resolveClipLengthPx(vBottom, rect.height, style)
+        const leftPx = resolveClipLengthPx(vLeft, rect.width, style)
+        const effTop = Number.isNaN(topPx) ? 0 : Math.max(0, topPx)
+        const effBottom = Number.isNaN(bottomPx) ? 0 : Math.max(0, bottomPx)
+        const effLeft = Number.isNaN(leftPx) ? 0 : Math.max(0, leftPx)
+        const effRight = Number.isNaN(rightPx) ? 0 : Math.max(0, rightPx)
+        const clippedTop = rect.top + effTop
+        const clippedBottom = rect.bottom - effBottom
+        const clippedLeft = rect.left + effLeft
+        const clippedRight = rect.right - effRight
+        if (clippedBottom <= clippedTop + 0.01 || clippedRight <= clippedLeft + 0.01) {
+          return 'collapsed'
+        }
+        return { left: clippedLeft, top: clippedTop, right: clippedRight, bottom: clippedBottom }
+      }
+      // Fallback when box has no layout (e.g. jsdom with 0x0 rect): treat `0px`/`0` as `0%` so mixed-unit `inset(0px 100% 0px 0px)` is still caught.
+      const topPct = resolveClipPercentOrZero(vTop)
+      const rightPct = resolveClipPercentOrZero(vRight)
+      const bottomPct = resolveClipPercentOrZero(vBottom)
+      const leftPct = resolveClipPercentOrZero(vLeft)
       if (
-        (!Number.isNaN(top) && !Number.isNaN(bottom) && top + bottom >= 99.9)
-        || (!Number.isNaN(left) && !Number.isNaN(right) && left + right >= 99.9)
+        (!Number.isNaN(topPct) && topPct >= 99.9)
+        || (!Number.isNaN(bottomPct) && bottomPct >= 99.9)
+        || (!Number.isNaN(leftPct) && leftPct >= 99.9)
+        || (!Number.isNaN(rightPct) && rightPct >= 99.9)
+        || (!Number.isNaN(topPct) && !Number.isNaN(bottomPct) && topPct + bottomPct >= 99.9)
+        || (!Number.isNaN(leftPct) && !Number.isNaN(rightPct) && leftPct + rightPct >= 99.9)
       ) {
-        return true
+        return 'collapsed'
       }
     }
-    if (/^circle\(\s*0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\))/.test(rawClipPath)) return true
-    if (/^ellipse\(\s*(?:0(?:\.0+)?(?:px|%|em|rem|vw|vh)?\s|\S+\s+0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\)))/.test(rawClipPath)) {
-      return true
+
+    // 2. `xywh(x y w h [round ...])`
+    const xywhMatch = rawClipPath.match(/xywh\(\s*([^)]+)\)/)
+    if (xywhMatch) {
+      const vals = xywhMatch[1].split(/\s+round\b/)[0].trim().split(/\s+/).filter(Boolean)
+      if (vals.length >= 4) {
+        const wZero = /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(vals[2])
+        const hZero = /^[+-]?0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/.test(vals[3])
+        if (wZero || hZero) return 'collapsed'
+        if (hasBox) {
+          const x = resolveClipLengthPx(vals[0], rect.width, style)
+          const y = resolveClipLengthPx(vals[1], rect.height, style)
+          const w = resolveClipLengthPx(vals[2], rect.width, style)
+          const h = resolveClipLengthPx(vals[3], rect.height, style)
+          if (!Number.isNaN(x) && !Number.isNaN(y) && !Number.isNaN(w) && !Number.isNaN(h)) {
+            if (w <= 0.01 || h <= 0.01) return 'collapsed'
+            return { left: rect.left + x, top: rect.top + y, right: rect.left + x + w, bottom: rect.top + y + h }
+          }
+        }
+      }
+    }
+
+    // 3. `rect(top right bottom left [round ...])`
+    const cssRectMatch = rawClipPath.match(/rect\(\s*([^)]+)\)/)
+    if (cssRectMatch) {
+      const vals = cssRectMatch[1].split(/\s+round\b/)[0].trim().split(/[\s,]+/).filter(Boolean)
+      if (vals.length >= 4 && hasBox) {
+        const top = vals[0] === 'auto' ? 0 : resolveClipLengthPx(vals[0], rect.height, style)
+        const right = vals[1] === 'auto' ? rect.width : resolveClipLengthPx(vals[1], rect.width, style)
+        const bottom = vals[2] === 'auto' ? rect.height : resolveClipLengthPx(vals[2], rect.height, style)
+        const left = vals[3] === 'auto' ? 0 : resolveClipLengthPx(vals[3], rect.width, style)
+        if (!Number.isNaN(top) && !Number.isNaN(right) && !Number.isNaN(bottom) && !Number.isNaN(left)) {
+          if (bottom <= top + 0.01 || right <= left + 0.01) return 'collapsed'
+          return { left: rect.left + left, top: rect.top + top, right: rect.left + right, bottom: rect.top + bottom }
+        }
+      }
+    }
+
+    // 4. `circle(...)` / `ellipse(...)`
+    if (/circle\(\s*0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\))/.test(rawClipPath)) return 'collapsed'
+    if (/ellipse\(\s*(?:0(?:\.0+)?(?:px|%|em|rem|vw|vh)?\s|\S+\s+0(?:\.0+)?(?:px|%|em|rem|vw|vh)?(?:\s|$|\)))/.test(rawClipPath)) {
+      return 'collapsed'
+    }
+
+    // 5. `polygon(...)` — check degenerate zero-area polygons and compute tight bounding box in real layout
+    const polyMatch = rawClipPath.match(/polygon\(\s*([^)]+)\)/)
+    if (polyMatch) {
+      const items = splitTopLevelCsv(polyMatch[1]).filter(
+        (part) => part && part !== 'nonzero' && part !== 'evenodd',
+      )
+      if (items.length < 3) return 'collapsed'
+      const refW = hasBox ? rect.width : 100
+      const refH = hasBox ? rect.height : 100
+      const pts: Array<[number, number]> = []
+      let allResolved = true
+      for (const item of items) {
+        const coords = item.trim().split(/\s+/)
+        if (coords.length < 2) {
+          allResolved = false
+          break
+        }
+        const x = resolveClipLengthPx(coords[0], refW, style)
+        const y = resolveClipLengthPx(coords[1], refH, style)
+        if (Number.isNaN(x) || Number.isNaN(y)) {
+          allResolved = false
+          break
+        }
+        pts.push([x, y])
+      }
+      if (allResolved && pts.length >= 3) {
+        let twiceArea = 0
+        let minX = Infinity
+        let maxX = -Infinity
+        let minY = Infinity
+        let maxY = -Infinity
+        for (let i = 0; i < pts.length; i += 1) {
+          const [x1, y1] = pts[i]
+          const [x2, y2] = pts[(i + 1) % pts.length]
+          twiceArea += x1 * y2 - x2 * y1
+          if (x1 < minX) minX = x1
+          if (x1 > maxX) maxX = x1
+          if (y1 < minY) minY = y1
+          if (y1 > maxY) maxY = y1
+        }
+        if (Math.abs(twiceArea) * 0.5 <= 0.1) return 'collapsed'
+        if (hasBox) {
+          return {
+            left: rect.left + minX,
+            top: rect.top + minY,
+            right: rect.left + maxX,
+            bottom: rect.top + maxY,
+          }
+        }
+      }
+    }
+
+    // 6. Empty `path("")`
+    if (/path\(\s*["']\s*["']\s*\)/.test(rawClipPath)) return 'collapsed'
+  }
+
+  // Legacy CSS `clip: rect(top, right, bottom, left)`
+  const rawClip = (style.clip || '').trim().toLowerCase()
+  const legacyRectMatch = rawClip.match(
+    /^rect\(\s*([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px\s*\)$/,
+  )
+  if (legacyRectMatch) {
+    const top = Number.parseFloat(legacyRectMatch[1])
+    const right = Number.parseFloat(legacyRectMatch[2])
+    const bottom = Number.parseFloat(legacyRectMatch[3])
+    const left = Number.parseFloat(legacyRectMatch[4])
+    if (top >= bottom || left >= right) return 'collapsed'
+    if (hasBox) {
+      return {
+        left: rect.left + left,
+        top: rect.top + top,
+        right: rect.left + right,
+        bottom: rect.top + bottom,
+      }
     }
   }
-  const rawClip = (style.clip || '').trim().toLowerCase()
-  const rectMatch = rawClip.match(/^rect\(\s*([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px[,\s]+([+-]?[0-9.]+)px\s*\)$/)
-  if (rectMatch) {
-    const top = Number.parseFloat(rectMatch[1])
-    const right = Number.parseFloat(rectMatch[2])
-    const bottom = Number.parseFloat(rectMatch[3])
-    const left = Number.parseFloat(rectMatch[4])
-    if (top >= bottom || left >= right) return true
-  }
-  return false
+  return null
 }
 
 function getFilterVisibilityFactor(style: CSSStyleDeclaration): number {
@@ -466,7 +655,7 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
     effectiveFilter *= getFilterVisibilityFactor(style)
     if (effectiveFilter <= 0.01) return false
     if (isDisclosureMaskFullyTransparent(style)) return false
-    if (isDisclosureClipPathCollapsed(style)) return false
+    if (getDisclosureClipPathRect(cur, style) === 'collapsed') return false
     if (cur === document.documentElement) break
     cur = cur.parentElement
   }
@@ -545,19 +734,67 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
   return right > left && bottom > top
 }
 
-function isDisclosureContentVisiblyRendered(el: HTMLElement, isRealBrowserLayout: boolean): boolean {
-  if (!isDisclosureChainRenderable(el)) return false
+/**
+ * Computes the true effective 2D visible rectangle of a disclosure node in real browser layout
+ * by intersecting its own layout rect with:
+ * - `viewportBounds` (full 2D visualViewport + outer overflow/paint-clipping ancestors),
+ * - `getClipped2DVisibleBounds(node)` (every internal & external overflow/paint-clipping ancestor), AND
+ * - every CSS `clip-path` (`inset`/`xywh`/`rect`/`polygon`) or legacy `clip` box along `node`'s ancestor chain (R7 P1-01).
+ */
+function getDisclosureEffectiveVisibleRect(
+  node: HTMLElement,
+  viewportBounds: VisibleRect2D,
+): VisibleRect2D | null {
+  const rect = node.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
 
-  // Verify mandatory v1.2 disclosure nodes inside `AiDisclosureBanner` (R6 P1-01):
-  // if a wrapper or mandatory text node is hidden via `filter: opacity(0)`, `content-visibility: hidden`,
-  // transparent `mask-image`, zero `clip-path`, `opacity: 0`, `color: transparent`, `font-size: 0`,
-  // or collapsed geometry (`transform: scale(0)` / `width: 0; overflow: hidden`), block submission.
-  const mandatoryNodes = Array.from(
+  const nodeClippedBounds = getClipped2DVisibleBounds(node)
+  if (!nodeClippedBounds) return null
+
+  let left = Math.max(rect.left, viewportBounds.left, nodeClippedBounds.left)
+  let top = Math.max(rect.top, viewportBounds.top, nodeClippedBounds.top)
+  let right = Math.min(rect.right, viewportBounds.right, nodeClippedBounds.right)
+  let bottom = Math.min(rect.bottom, viewportBounds.bottom, nodeClippedBounds.bottom)
+  if (right <= left || bottom <= top) return null
+
+  let cur: HTMLElement | null = node
+  while (cur) {
+    const style = window.getComputedStyle(cur)
+    const clipRect = getDisclosureClipPathRect(cur, style)
+    if (clipRect === 'collapsed') return null
+    if (clipRect !== null) {
+      left = Math.max(left, clipRect.left)
+      top = Math.max(top, clipRect.top)
+      right = Math.min(right, clipRect.right)
+      bottom = Math.min(bottom, clipRect.bottom)
+      if (right <= left || bottom <= top) return null
+    }
+    if (cur === document.documentElement) break
+    cur = cur.parentElement
+  }
+
+  return { left, top, right, bottom }
+}
+
+function getDisclosureMandatoryNodes(el: HTMLElement): HTMLElement[] {
+  return Array.from(
     el.querySelectorAll<HTMLElement>(
       '[data-testid="cs-ai-disclosure-notice"], [data-testid="cs-ai-disclosure-sensitive"], a[href*="/privacy"]',
     ),
   )
+}
 
+function isDisclosureContentVisiblyRendered(
+  el: HTMLElement,
+  isRealBrowserLayout: boolean,
+  mandatoryNodes: HTMLElement[],
+): boolean {
+  if (!isDisclosureChainRenderable(el)) return false
+
+  // Verify mandatory v1.2 disclosure nodes inside `AiDisclosureBanner` (R6/R7 P1-01):
+  // if a wrapper or mandatory text node is hidden via `filter: opacity(0)`, `content-visibility: hidden`,
+  // transparent `mask-image`, zero/mixed-unit `clip-path`, `opacity: 0`, `color: transparent`, `font-size: 0`,
+  // or collapsed geometry (`transform: scale(0)` / `width: 0; overflow: hidden`), block submission.
   if (mandatoryNodes.length > 0) {
     for (const node of mandatoryNodes) {
       if (!isDisclosureChainRenderable(node)) return false
@@ -597,13 +834,30 @@ function isDisclosureContentVisiblyRendered(el: HTMLElement, isRealBrowserLayout
   return true
 }
 
+function getDisclosureSamplePointsForRect(r: VisibleRect2D): Array<[number, number]> {
+  const w = r.right - r.left
+  const h = r.bottom - r.top
+  return [
+    [r.left + w * 0.5, r.top + h * 0.5],
+    [r.left + w * 0.25, r.top + h * 0.5],
+    [r.left + w * 0.75, r.top + h * 0.5],
+    [r.left + w * 0.5, r.top + h * 0.25],
+    [r.left + w * 0.5, r.top + h * 0.75],
+    [r.left + w * 0.25, r.top + h * 0.25],
+    [r.left + w * 0.75, r.top + h * 0.25],
+    [r.left + w * 0.25, r.top + h * 0.75],
+    [r.left + w * 0.75, r.top + h * 0.75],
+  ]
+}
+
 /**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
  * not blocked by an active modal/drawer, in a visible tab, not CSS-hidden,
  * content-visibility-hidden, mask-transparent, clip-collapsed, or filter-transparent
  * (including its mandatory disclosure content subtree), visibly intersects `visualViewport`
  * as well as every clipping/scrollable ancestor in 2D, AND has at least one unoccluded point
- * (not completely covered by a fixed header, drawer, modal, or visually opaque
+ * on its actual visible disclosure content (not merely empty banner padding when clipped, and
+ * not completely covered by a fixed header, drawer, modal, or visually opaque
  * `pointer-events: none` element / descendant / pseudo-element painted above it).
  *
  * In non-layout test environments (e.g. jsdom with zero-sized `documentElement`
@@ -627,36 +881,68 @@ export function isDisclosureBannerActuallyVisible(
     rootRect.width > 0
     && rootRect.height > 0
     && !(typeof navigator !== 'undefined' && /\bjsdom\b/i.test(navigator.userAgent))
-  if (!isDisclosureContentVisiblyRendered(el, isRealBrowserLayout)) return false
+  const mandatoryNodes = getDisclosureMandatoryNodes(el)
+  if (!isDisclosureContentVisiblyRendered(el, isRealBrowserLayout, mandatoryNodes)) return false
   if (!hasRealLayout) return true
   if (rect.width <= 0 || rect.height <= 0) return false
 
   const bounds = getClipped2DVisibleBounds(el)
   if (!bounds) return false
 
-  const ixLeft = Math.max(rect.left, bounds.left)
-  const ixRight = Math.min(rect.right, bounds.right)
-  const ixTop = Math.max(rect.top, bounds.top)
-  const ixBottom = Math.min(rect.bottom, bounds.bottom)
-  const ixW = ixRight - ixLeft
-  const ixH = ixBottom - ixTop
-  if (ixW <= 0 || ixH <= 0) return false
+  let ixLeft = Math.max(rect.left, bounds.left)
+  let ixRight = Math.min(rect.right, bounds.right)
+  let ixTop = Math.max(rect.top, bounds.top)
+  let ixBottom = Math.min(rect.bottom, bounds.bottom)
+  if (ixRight <= ixLeft || ixBottom <= ixTop) return false
+
+  // Intersect banner rect with any ancestor/self `clip-path` box in real browser layout.
+  if (isRealBrowserLayout) {
+    const bannerEff = getDisclosureEffectiveVisibleRect(el, bounds)
+    if (!bannerEff) return false
+    ixLeft = bannerEff.left
+    ixRight = bannerEff.right
+    ixTop = bannerEff.top
+    ixBottom = bannerEff.bottom
+  }
+
+  // R7 P1-01: in real browser layout with mandatory disclosure nodes, intersect EVERY mandatory
+  // text-bearing node with the full effective clip region (outer overflow ancestors + viewport +
+  // clip-path) and sample points strictly inside visible disclosure content — never empty banner padding.
+  let samplePoints: Array<[number, number]>
+  let occluderRegion: VisibleRect2D = { left: ixLeft, top: ixTop, right: ixRight, bottom: ixBottom }
+  if (isRealBrowserLayout && mandatoryNodes.length > 0) {
+    const contentTargets: HTMLElement[] = []
+    for (const node of mandatoryNodes) {
+      const textLeaves = Array.from(node.querySelectorAll<HTMLElement>('*')).filter(
+        (desc) => hasDirectNonWhitespaceText(desc),
+      )
+      if (textLeaves.length > 0) {
+        contentTargets.push(...textLeaves)
+      } else {
+        contentTargets.push(node)
+      }
+    }
+    const visibleContentRects: VisibleRect2D[] = []
+    for (const target of contentTargets) {
+      const eff = getDisclosureEffectiveVisibleRect(target, bounds)
+      if (eff) visibleContentRects.push(eff)
+    }
+    if (visibleContentRects.length === 0) return false
+    samplePoints = visibleContentRects.flatMap((r) => getDisclosureSamplePointsForRect(r))
+    occluderRegion = {
+      left: Math.min(...visibleContentRects.map((r) => r.left)),
+      top: Math.min(...visibleContentRects.map((r) => r.top)),
+      right: Math.max(...visibleContentRects.map((r) => r.right)),
+      bottom: Math.max(...visibleContentRects.map((r) => r.bottom)),
+    }
+  } else {
+    samplePoints = getDisclosureSamplePointsForRect(occluderRegion)
+  }
 
   const hasElementsFromPoint =
     typeof document !== 'undefined' && typeof document.elementsFromPoint === 'function'
   const hasElementFromPoint =
     typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
-  const samplePoints: Array<[number, number]> = [
-    [ixLeft + ixW * 0.5, ixTop + ixH * 0.5],
-    [ixLeft + ixW * 0.25, ixTop + ixH * 0.5],
-    [ixLeft + ixW * 0.75, ixTop + ixH * 0.5],
-    [ixLeft + ixW * 0.5, ixTop + ixH * 0.25],
-    [ixLeft + ixW * 0.5, ixTop + ixH * 0.75],
-    [ixLeft + ixW * 0.25, ixTop + ixH * 0.25],
-    [ixLeft + ixW * 0.75, ixTop + ixH * 0.25],
-    [ixLeft + ixW * 0.25, ixTop + ixH * 0.75],
-    [ixLeft + ixW * 0.75, ixTop + ixH * 0.75],
-  ]
 
   let pointerNoneOccluders: Array<{ left: number; top: number; right: number; bottom: number }> | null = null
 
@@ -669,7 +955,14 @@ export function isDisclosureBannerActuallyVisible(
       if (!top || (top !== el && !el.contains(top))) return false
     }
     if (pointerNoneOccluders === null) {
-      pointerNoneOccluders = getPointerNoneVisualOccluders(el, ixLeft, ixTop, ixRight, ixBottom, true)
+      pointerNoneOccluders = getPointerNoneVisualOccluders(
+        el,
+        occluderRegion.left,
+        occluderRegion.top,
+        occluderRegion.right,
+        occluderRegion.bottom,
+        true,
+      )
     }
     return !pointerNoneOccluders.some(
       (occ) => x >= occ.left && x <= occ.right && y >= occ.top && y <= occ.bottom,

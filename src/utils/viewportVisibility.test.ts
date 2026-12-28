@@ -331,6 +331,13 @@ describe('isDisclosureBannerActuallyVisible', () => {
       banner.style.clipPath = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
+      // R7 P1-01: mixed-unit one-sided inset (`inset(0px 100% 0px 0px)`) on content child MUST block disclosure
+      contentWrap.style.clipPath = 'inset(0px 100% 0px 0px)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.clipPath = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
       noticeChild.style.color = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
       expect(getElement2DVisibilityState(banner)).toBe('visible')

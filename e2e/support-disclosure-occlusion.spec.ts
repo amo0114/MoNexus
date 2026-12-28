@@ -311,17 +311,51 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(11)
       expect(submittedVersions[10]).toBeNull()
 
-      // 11. Remove all overlays/filters/masks -> recovers and submits aiDisclosureVersion = "1.2"
+      // 11. R7 P1-01 Scenario A: outer parent clipped to 4px height (only banner padding visible, all mandatory text clipped) -> omits aiDisclosureVersion
       await page.evaluate(() => {
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         if (bannerEl) {
           bannerEl.style.removeProperty('mask-image')
           bannerEl.style.removeProperty('-webkit-mask-image')
+          const parent = bannerEl.parentElement
+          if (parent) {
+            parent.style.height = '4px'
+            parent.style.overflow = 'hidden'
+          }
+        }
+      })
+      await sendReply('外层裁切仅剩内边距回复')
+      await expect.poll(() => submittedVersions.length).toBe(12)
+      expect(submittedVersions[11]).toBeNull()
+
+      // 12. R7 P1-01 Scenario B: first content child clipped by one-sided mixed-unit `clip-path: inset(0 100% 0 0)` -> omits aiDisclosureVersion
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (bannerEl) {
+          const parent = bannerEl.parentElement
+          if (parent) {
+            parent.style.height = ''
+            parent.style.overflow = ''
+          }
+          const contentChild = bannerEl.firstElementChild as HTMLElement | null
+          if (contentChild) contentChild.style.clipPath = 'inset(0 100% 0 0)'
+        }
+      })
+      await sendReply('单侧inset裁切回复')
+      await expect.poll(() => submittedVersions.length).toBe(13)
+      expect(submittedVersions[12]).toBeNull()
+
+      // 13. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        if (bannerEl) {
+          const contentChild = bannerEl.firstElementChild as HTMLElement | null
+          if (contentChild) contentChild.style.clipPath = ''
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(12)
-      expect(submittedVersions[11]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(14)
+      expect(submittedVersions[13]).toBe('1.2')
     } finally {
       await context.close()
     }

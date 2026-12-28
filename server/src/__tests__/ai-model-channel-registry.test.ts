@@ -2406,6 +2406,38 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'Your credit balance is too low to access the API.',
         },
       },
+      {
+        name: '400 generic type + Insufficient account balance + detail preserves balance diagnosis (R7 P1-02)',
+        status: 400,
+        body: {
+          type: 'invalid_request_error',
+          message: 'Insufficient account balance',
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Insufficient account balance',
+        },
+      },
+      {
+        name: '422 generic type + Insufficient account balance + detail preserves balance diagnosis (R7 P1-02)',
+        status: 422,
+        body: {
+          type: 'invalid_request_error',
+          message: 'Insufficient account balance',
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Insufficient account balance',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2480,6 +2512,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['bad_request', 'parameters', 400, null],
       ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
       ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['insufficient_balance', 'balance', 422, 'invalid_request_error'],
     ])
   })
 })

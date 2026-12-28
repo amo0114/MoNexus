@@ -627,6 +627,27 @@ describe('classifyProbeError', () => {
       })
     }
 
+    // R7 P1-02: `"Insufficient account balance"` with generic `invalid_request_error` + `detail` on HTTP 400 / 402 / 422
+    for (const status of [400, 402, 422] as const) {
+      const parsed = extractUpstreamErrorFromBody(
+        JSON.stringify({
+          type: 'invalid_request_error',
+          message: 'Insufficient account balance',
+          detail: 'rejected by gateway',
+        }),
+      )
+      expect(
+        classifyProbeError(new LlmError('bad_request', status, undefined, parsed)),
+        `Insufficient account balance @ ${status}`,
+      ).toEqual({
+        code: 'insufficient_balance',
+        category: 'balance',
+        httpStatus: status,
+        upstreamCode: 'invalid_request_error',
+        upstreamSummary: 'Insufficient account balance',
+      })
+    }
+
     // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403
     const explicitParamWithModelText = extractUpstreamErrorFromBody(
       JSON.stringify({
