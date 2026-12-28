@@ -373,6 +373,58 @@ describe('isDisclosureBannerActuallyVisible', () => {
       contentWrap.style.pointerEvents = ''
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
+      // R13 P1-01: non-translation transform (`scaleX(2)`) combined with `clip-path` + `pointer-events:none`
+      // MUST fail closed even when scaled `getBoundingClientRect().width` > inset px, while standalone transform stays visible.
+      contentWrap.style.transform = 'scaleX(2)'
+      contentWrap.style.transformOrigin = 'left top'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.pointerEvents = 'none'
+      contentWrap.style.clipPath = 'inset(0px 360px 0px 0px)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.clipPath = ''
+      contentWrap.style.pointerEvents = ''
+      contentWrap.style.transform = ''
+      contentWrap.style.transformOrigin = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      // R13 P1-02: off-box mask-position, zero-width opaque gradient stop, luminance black,
+      // exclude compositing, and unverified radial-gradient masks MUST fail closed while visible
+      // in-bounds linear-gradient masks stay visible, keeping merchant read-receipt at baseline.
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(black, black)')
+      contentWrap.style.setProperty('mask-repeat', 'no-repeat')
+      contentWrap.style.setProperty('mask-position', '1000px 0px')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.setProperty('mask-position', '0px 0px')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.removeProperty('mask-repeat')
+      contentWrap.style.removeProperty('mask-position')
+
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(to right, transparent 100%, black 100%)')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(to right, black 0%, transparent 0%)')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(black, black)')
+      contentWrap.style.setProperty('mask-mode', 'luminance')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(white, white)')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.removeProperty('mask-mode')
+
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(black, black), linear-gradient(black, black)')
+      contentWrap.style.setProperty('mask-composite', 'exclude')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      contentWrap.style.removeProperty('mask-composite')
+
+      contentWrap.style.setProperty('mask-image', 'radial-gradient(circle 0px, black, transparent)')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      contentWrap.style.removeProperty('mask-image')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
       noticeChild.style.color = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
       expect(getElement2DVisibilityState(banner)).toBe('visible')

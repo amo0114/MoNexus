@@ -796,6 +796,58 @@ describe('classifyProbeError', () => {
       httpStatus: 400,
     })
 
+    // R13 P2-01: valid 200-char model ID whose full upstream message exceeds the 240-char display cap
+    // (e.g. 251 chars) MUST classify using bounded pre-truncation scrubbed signal while keeping
+    // `upstreamSummary` strictly <= 240 chars.
+    const maxLenModelId = 'org/relay-name-v2.3:'.repeat(10)
+    expect(maxLenModelId).toHaveLength(200)
+    for (const status of [400, 422] as const) {
+      for (const message of [
+        `Model "${maxLenModelId}" is not available.`,
+        `The requested deployment model "${maxLenModelId}" is not available.`,
+      ]) {
+        const fromBody = extractUpstreamErrorFromBody(
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              param: 'model',
+              message,
+            },
+          }),
+        )
+        const bodyRes = classifyProbeError(new LlmError('bad_request', status, undefined, fromBody))
+        expect(bodyRes, `body len=${message.length}@${status}`).toMatchObject({
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: status,
+          upstreamCode: 'invalid_request_error',
+        })
+        expect(bodyRes.upstreamSummary).toBeTruthy()
+        expect(bodyRes.upstreamSummary!.length).toBeLessThanOrEqual(MAX_UPSTREAM_SUMMARY_CHARS)
+
+        const fromSdk = extractUpstreamErrorFromSdkError({
+          status,
+          type: 'invalid_request_error',
+          param: 'model',
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message,
+          },
+          message: `${status} ${message}`,
+        })
+        const sdkRes = classifyProbeError(new LlmError('bad_request', status, undefined, fromSdk))
+        expect(sdkRes, `sdk len=${message.length}@${status}`).toMatchObject({
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: status,
+          upstreamCode: 'invalid_request_error',
+        })
+        expect(sdkRes.upstreamSummary).toBeTruthy()
+        expect(sdkRes.upstreamSummary!.length).toBeLessThanOrEqual(MAX_UPSTREAM_SUMMARY_CHARS)
+      }
+    }
+
     // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403
     const explicitParamWithModelText = extractUpstreamErrorFromBody(
       JSON.stringify({

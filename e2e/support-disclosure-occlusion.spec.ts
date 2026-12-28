@@ -442,18 +442,107 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(35)
       expect(submittedVersions[34]).toBeNull()
 
-      // 14. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      // 14. R13 P1-01 & P1-02: transform-scaled `clip-path` + `pointer-events:none` AND off-box /
+      // zero-width-stop / luminance-black CSS masks MUST omit `aiDisclosureVersion` while positive
+      // controls (standalone `scaleX(2)` and in-box `mask-position: 0 0`) keep submitting `1.2`.
       await page.evaluate(() => {
         document.getElementById('e2e-disc-parent-after-style')?.remove()
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         bannerEl?.parentElement?.removeAttribute('data-e2e-parent-cover')
-        if (bannerEl) {
-          bannerEl.style.pointerEvents = ''
+        if (!bannerEl) return
+        bannerEl.style.pointerEvents = ''
+        const contentChild = bannerEl.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.transform = 'scaleX(2)'
+        contentChild.style.transformOrigin = 'left top'
+      })
+      await sendReply('单独缩放可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(36)
+      expect(submittedVersions[35]).toBe('1.2')
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.pointerEvents = 'none'
+        contentChild.style.clipPath = 'inset(0 360px 0 0)'
+      })
+      await sendReply('缩放叠加穿透裁剪隐藏回复')
+      await expect.poll(() => submittedVersions.length).toBe(37)
+      expect(submittedVersions[36]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.transform = ''
+        contentChild.style.transformOrigin = ''
+        contentChild.style.pointerEvents = ''
+      })
+      await sendReply('单独裁剪隐藏回复')
+      await expect.poll(() => submittedVersions.length).toBe(38)
+      expect(submittedVersions[37]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.clipPath = ''
+        contentChild.style.setProperty('mask-image', 'linear-gradient(black, black)')
+        contentChild.style.setProperty('mask-repeat', 'no-repeat')
+        contentChild.style.setProperty('mask-position', '1000px 0')
+      })
+      await sendReply('蒙版移出元素外部回复')
+      await expect.poll(() => submittedVersions.length).toBe(39)
+      expect(submittedVersions[38]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.setProperty('mask-position', '0 0')
+      })
+      await sendReply('蒙版归位可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(40)
+      expect(submittedVersions[39]).toBe('1.2')
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.removeProperty('mask-repeat')
+        contentChild.style.removeProperty('mask-position')
+        contentChild.style.setProperty('mask-image', 'linear-gradient(to right, transparent 100%, black 100%)')
+      })
+      await sendReply('蒙版零宽停靠点隐藏回复')
+      await expect.poll(() => submittedVersions.length).toBe(41)
+      expect(submittedVersions[40]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.setProperty('mask-image', 'linear-gradient(black, black)')
+        contentChild.style.setProperty('mask-mode', 'luminance')
+      })
+      await sendReply('亮度模式纯黑蒙版隐藏回复')
+      await expect.poll(() => submittedVersions.length).toBe(42)
+      expect(submittedVersions[41]).toBeNull()
+
+      // 15. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (contentChild) {
+          contentChild.style.removeProperty('mask-image')
+          contentChild.style.removeProperty('mask-mode')
+          contentChild.style.removeProperty('mask-repeat')
+          contentChild.style.removeProperty('mask-position')
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(36)
-      expect(submittedVersions[35]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(43)
+      expect(submittedVersions[42]).toBe('1.2')
     } finally {
       await context.close()
     }

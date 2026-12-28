@@ -10,6 +10,7 @@
 
 export const MAX_UPSTREAM_ERROR_BYTES = 16 * 1024
 export const MAX_UPSTREAM_SUMMARY_CHARS = 240
+export const MAX_UPSTREAM_SIGNAL_CHARS = 1024
 export const MAX_UPSTREAM_CODE_CHARS = 64
 
 export interface LlmUpstreamErrorSummary {
@@ -614,10 +615,24 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+function scrubSummaryAndSignal(
+  raw: string,
+  apiKey?: string | null,
+): { display: string; signal: string } | null {
+  const signal = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SIGNAL_CHARS)
+  if (!signal) return null
+  const display = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SUMMARY_CHARS)
+  if (!display) return null
+  return { display, signal }
+}
+
 function extractFastApiDetail(detail: unknown, apiKey?: string | null): LlmUpstreamErrorSummary | null {
   if (typeof detail === 'string') {
-    const summary = scrubProbeErrorText(detail, apiKey)
-    return summary ? { code: null, type: null, param: null, summary } : null
+    const pair = scrubSummaryAndSignal(detail, apiKey)
+    if (!pair) return null
+    return pair.signal !== pair.display
+      ? { code: null, type: null, param: null, summary: pair.display, extraSignals: pair.signal }
+      : { code: null, type: null, param: null, summary: pair.display }
   }
   if (!Array.isArray(detail) || detail.length === 0) return null
   const first = asRecord(detail[0])
@@ -629,9 +644,13 @@ function extractFastApiDetail(detail: unknown, apiKey?: string | null): LlmUpstr
   const type = sanitizeUpstreamIdentifier(first.type, apiKey)
   const param = sanitizeUpstreamIdentifier(loc, apiKey)
   const combined = loc && msg ? `${loc}: ${msg}` : msg ?? loc
-  const summary = combined ? scrubProbeErrorText(combined, apiKey) : null
-  if (!type && !param && !summary) return null
-  return { code: type, type, param, summary }
+  const pair = combined ? scrubSummaryAndSignal(combined, apiKey) : null
+  const summary = pair?.display ?? null
+  const extraSignals = pair && pair.signal !== pair.display ? pair.signal : undefined
+  if (!type && !param && !summary && !extraSignals) return null
+  return extraSignals
+    ? { code: type, type, param, summary, extraSignals }
+    : { code: type, type, param, summary }
 }
 
 function hasDiagnosticTextSignal(text: string): boolean {
@@ -674,30 +693,43 @@ function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): 
     ?? rootDetail?.param
     ?? null
 
-  const rawTextCandidates: Array<string | null> = [
-    errObj && typeof errObj.message === 'string' ? scrubProbeErrorText(errObj.message, apiKey) : null,
-    errObj && typeof errObj.msg === 'string' ? scrubProbeErrorText(errObj.msg, apiKey) : null,
-    errDetail?.summary ?? null,
-    typeof root.message === 'string' ? scrubProbeErrorText(root.message, apiKey) : null,
-    typeof root.msg === 'string' ? scrubProbeErrorText(root.msg, apiKey) : null,
-    rootDetail?.summary ?? null,
-    typeof root.error === 'string' ? scrubProbeErrorText(root.error, apiKey) : null,
+  const pairFromDetail = (d: LlmUpstreamErrorSummary | null): { display: string; signal: string } | null =>
+    d?.summary ? { display: d.summary, signal: d.extraSignals ?? d.summary } : null
+
+  const rawTextCandidates: Array<{ display: string; signal: string } | null> = [
+    errObj && typeof errObj.message === 'string' ? scrubSummaryAndSignal(errObj.message, apiKey) : null,
+    errObj && typeof errObj.msg === 'string' ? scrubSummaryAndSignal(errObj.msg, apiKey) : null,
+    pairFromDetail(errDetail),
+    typeof root.message === 'string' ? scrubSummaryAndSignal(root.message, apiKey) : null,
+    typeof root.msg === 'string' ? scrubSummaryAndSignal(root.msg, apiKey) : null,
+    pairFromDetail(rootDetail),
+    typeof root.error === 'string' ? scrubSummaryAndSignal(root.error, apiKey) : null,
   ]
 
-  const distinctTexts: string[] = []
-  for (const text of rawTextCandidates) {
-    if (text && !distinctTexts.includes(text)) {
-      distinctTexts.push(text)
+  const distinctPairs: Array<{ display: string; signal: string }> = []
+  for (const pair of rawTextCandidates) {
+    if (pair && !distinctPairs.some((existing) => existing.signal === pair.signal)) {
+      distinctPairs.push(pair)
     }
   }
 
-  // Prefer the first candidate carrying a recognized diagnostic signal (balance/auth/model/params)
-  // for display `summary`, while preserving all remaining sanitized texts in `extraSignals` for classification.
-  const preferredIdx = distinctTexts.findIndex((text) => hasDiagnosticTextSignal(text))
+  // Prefer the first candidate carrying a recognized diagnostic signal (evaluated on bounded
+  // scrubbed `signal` BEFORE 240-char display truncation, R13 P2-01) for display `summary`,
+  // while preserving untruncated sanitized signals + remaining sanitized texts in `extraSignals`.
+  const preferredIdx = distinctPairs.findIndex((pair) => hasDiagnosticTextSignal(pair.signal))
   const summaryIdx = preferredIdx >= 0 ? preferredIdx : 0
-  const summary = distinctTexts.length > 0 ? distinctTexts[summaryIdx] : null
-  const remainingSignals = distinctTexts.filter((_, idx) => idx !== summaryIdx)
-  const extraSignals = remainingSignals.length > 0 ? remainingSignals.join(' | ') : undefined
+  const primary = distinctPairs.length > 0 ? distinctPairs[summaryIdx] : null
+  const summary = primary?.display ?? null
+  const signalList: string[] = []
+  if (primary && primary.signal !== primary.display) {
+    signalList.push(primary.signal)
+  }
+  for (let idx = 0; idx < distinctPairs.length; idx += 1) {
+    if (idx !== summaryIdx) signalList.push(distinctPairs[idx].signal)
+  }
+  const extraSignals = signalList.length > 0
+    ? signalList.join(' | ').slice(0, MAX_UPSTREAM_SIGNAL_CHARS * 2)
+    : undefined
 
   if (!code && !type && !param && !summary && !extraSignals) return null
   return extraSignals
@@ -736,8 +768,11 @@ export function extractUpstreamErrorFromBody(
     if (typeof parsedJson === 'string') {
       const inner = parsedJson.trim()
       if (!inner || inner.startsWith('{') || inner.startsWith('[')) return undefined
-      const summary = scrubProbeErrorText(inner, apiKey)
-      return summary ? { code: null, type: null, param: null, summary } : undefined
+      const pair = scrubSummaryAndSignal(inner, apiKey)
+      if (!pair) return undefined
+      return pair.signal !== pair.display
+        ? { code: null, type: null, param: null, summary: pair.display, extraSignals: pair.signal }
+        : { code: null, type: null, param: null, summary: pair.display }
     }
     return extractSummaryFromParsedJson(parsedJson, apiKey) ?? undefined
   }
@@ -748,8 +783,11 @@ export function extractUpstreamErrorFromBody(
     return title ? { code: null, type: null, param: null, summary: title } : undefined
   }
 
-  const summary = scrubProbeErrorText(rawBody, apiKey)
-  return summary ? { code: null, type: null, param: null, summary } : undefined
+  const pair = scrubSummaryAndSignal(rawBody, apiKey)
+  if (!pair) return undefined
+  return pair.signal !== pair.display
+    ? { code: null, type: null, param: null, summary: pair.display, extraSignals: pair.signal }
+    : { code: null, type: null, param: null, summary: pair.display }
 }
 
 /**
@@ -773,9 +811,11 @@ export function extractUpstreamErrorFromSdkError(
   const param = sanitizeUpstreamIdentifier(err.param, apiKey) ?? fromPayload?.param ?? null
 
   let summary = fromPayload?.summary ?? null
-  const extraSignals = fromPayload?.extraSignals
+  let extraSignals = fromPayload?.extraSignals
   if (!summary && typeof err.error === 'string') {
-    summary = extractUpstreamErrorFromBody(err.error, apiKey)?.summary ?? null
+    const parsedErr = extractUpstreamErrorFromBody(err.error, apiKey)
+    summary = parsedErr?.summary ?? null
+    if (!extraSignals && parsedErr?.extraSignals) extraSignals = parsedErr.extraSignals
   }
   // If `err.error` was already a parsed JSON object lacking any allowlisted diagnostic fields,
   // do NOT fall back to scraping `err.message` (which is SDK's stringification of `err.error`, R6 P0-02).
@@ -783,7 +823,9 @@ export function extractUpstreamErrorFromSdkError(
     // OpenAI SDK formats message as `"400 <upstream text>"`; strip the redundant status prefix.
     const stripped = err.message.replace(/^\d{3}\s+/, '')
     if (stripped && stripped.toLowerCase() !== 'status code (no body)') {
-      summary = extractUpstreamErrorFromBody(stripped, apiKey)?.summary ?? null
+      const parsedMsg = extractUpstreamErrorFromBody(stripped, apiKey)
+      summary = parsedMsg?.summary ?? null
+      if (!extraSignals && parsedMsg?.extraSignals) extraSignals = parsedMsg.extraSignals
     }
   }
 
@@ -884,9 +926,20 @@ function sanitizeUpstreamSummaryObj(
   const code = sanitizeUpstreamIdentifier(raw.code, apiKey)
   const type = sanitizeUpstreamIdentifier(raw.type, apiKey)
   const param = sanitizeUpstreamIdentifier(raw.param, apiKey)
-  const summary = raw.summary ? scrubProbeErrorText(raw.summary, apiKey) : null
-  const extraSignals = raw.extraSignals
-    ? scrubProbeErrorText(raw.extraSignals, apiKey, MAX_UPSTREAM_SUMMARY_CHARS * 2) ?? undefined
+  const summaryPair = raw.summary ? scrubSummaryAndSignal(raw.summary, apiKey) : null
+  const summary = summaryPair?.display ?? null
+  const signalParts: string[] = []
+  if (summaryPair && summaryPair.signal !== summaryPair.display) {
+    signalParts.push(summaryPair.signal)
+  }
+  if (raw.extraSignals) {
+    const scrubbedExtra = scrubProbeErrorText(raw.extraSignals, apiKey, MAX_UPSTREAM_SIGNAL_CHARS * 2)
+    if (scrubbedExtra && !signalParts.includes(scrubbedExtra)) {
+      signalParts.push(scrubbedExtra)
+    }
+  }
+  const extraSignals = signalParts.length > 0
+    ? signalParts.join(' | ').slice(0, MAX_UPSTREAM_SIGNAL_CHARS * 2)
     : undefined
   if (!code && !type && !param && !summary && !extraSignals) return null
   return extraSignals

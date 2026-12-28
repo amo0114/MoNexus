@@ -205,23 +205,81 @@ function parseDisclosureColorAlpha(color: string | null | undefined): number {
   return 1
 }
 
-function parseDisclosureColorLuminance(color: string): number {
-  const alpha = parseDisclosureColorAlpha(color)
-  if (alpha <= 0.01) return 0
+function parseMaskStopVisibility(color: string, luminanceMode: boolean): number | null {
   const trimmed = color.trim().toLowerCase()
-  if (trimmed === 'black' || trimmed === '#000' || trimmed === '#000000') return 0
-  const rgbMatch = trimmed.match(/^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)/)
+  if (!trimmed) return null
+  if (trimmed === 'transparent') return 0
+  if (trimmed === 'black') return luminanceMode ? 0 : 1
+  if (trimmed === 'white') return 1
+
+  const hex3 = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/)
+  if (hex3) {
+    const r = Number.parseInt(hex3[1] + hex3[1], 16) / 255
+    const g = Number.parseInt(hex3[2] + hex3[2], 16) / 255
+    const b = Number.parseInt(hex3[3] + hex3[3], 16) / 255
+    return luminanceMode ? 0.2126 * r + 0.7152 * g + 0.0722 * b : 1
+  }
+  const hex4 = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])$/)
+  if (hex4) {
+    const r = Number.parseInt(hex4[1] + hex4[1], 16) / 255
+    const g = Number.parseInt(hex4[2] + hex4[2], 16) / 255
+    const b = Number.parseInt(hex4[3] + hex4[3], 16) / 255
+    const a = Number.parseInt(hex4[4] + hex4[4], 16) / 255
+    return luminanceMode ? (0.2126 * r + 0.7152 * g + 0.0722 * b) * a : a
+  }
+  const hex6 = trimmed.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/)
+  if (hex6) {
+    const r = Number.parseInt(hex6[1], 16) / 255
+    const g = Number.parseInt(hex6[2], 16) / 255
+    const b = Number.parseInt(hex6[3], 16) / 255
+    return luminanceMode ? 0.2126 * r + 0.7152 * g + 0.0722 * b : 1
+  }
+  const hex8 = trimmed.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/)
+  if (hex8) {
+    const r = Number.parseInt(hex8[1], 16) / 255
+    const g = Number.parseInt(hex8[2], 16) / 255
+    const b = Number.parseInt(hex8[3], 16) / 255
+    const a = Number.parseInt(hex8[4], 16) / 255
+    return luminanceMode ? (0.2126 * r + 0.7152 * g + 0.0722 * b) * a : a
+  }
+
+  const rgbMatch = trimmed.match(
+    /^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*(?:,|\/)\s*([0-9.]+%?))?\s*\)$/,
+  )
   if (rgbMatch) {
     const toUnit = (tok: string) =>
       tok.endsWith('%') ? Number.parseFloat(tok) / 100 : Number.parseFloat(tok) / 255
     const r = toUnit(rgbMatch[1])
     const g = toUnit(rgbMatch[2])
     const b = toUnit(rgbMatch[3])
-    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
-      return (0.2126 * r + 0.7152 * g + 0.0722 * b) * alpha
-    }
+    const a = rgbMatch[4] !== undefined
+      ? (rgbMatch[4].endsWith('%') ? Number.parseFloat(rgbMatch[4]) / 100 : Number.parseFloat(rgbMatch[4]))
+      : 1
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) || Number.isNaN(a)) return null
+    const clampedA = Math.max(0, Math.min(1, a))
+    if (!luminanceMode) return clampedA
+    const cr = Math.max(0, Math.min(1, r))
+    const cg = Math.max(0, Math.min(1, g))
+    const cb = Math.max(0, Math.min(1, b))
+    return (0.2126 * cr + 0.7152 * cg + 0.0722 * cb) * clampedA
   }
-  return alpha
+
+  const hslMatch = trimmed.match(
+    /^hsla?\(\s*([+-]?[0-9.]+(?:deg|rad|grad|turn)?)\s*[,\s]\s*([0-9.]+)%\s*[,\s]\s*([0-9.]+)%(?:\s*(?:,|\/)\s*([0-9.]+%?))?\s*\)$/,
+  )
+  if (hslMatch) {
+    const l = Number.parseFloat(hslMatch[3]) / 100
+    const a = hslMatch[4] !== undefined
+      ? (hslMatch[4].endsWith('%') ? Number.parseFloat(hslMatch[4]) / 100 : Number.parseFloat(hslMatch[4]))
+      : 1
+    if (Number.isNaN(l) || Number.isNaN(a)) return null
+    const clampedA = Math.max(0, Math.min(1, a))
+    if (!luminanceMode) return clampedA
+    return l <= 0.01 ? 0 : Math.max(0, Math.min(1, l)) * clampedA
+  }
+
+  // Unknown/exotic color syntax in a CSS mask cannot be proven visible -> fail closed (R13 P1-02).
+  return null
 }
 
 function splitTopLevelCsv(value: string): string[] {
@@ -255,104 +313,273 @@ function splitTopLevelCsv(value: string): string[] {
   return parts
 }
 
-function isGradientLayerFullyTransparent(layer: string, luminanceMode: boolean): boolean {
-  const openIdx = layer.indexOf('(')
-  const closeIdx = layer.lastIndexOf(')')
-  if (openIdx < 0 || closeIdx <= openIdx) return false
-  const inner = layer.slice(openIdx + 1, closeIdx)
-  const args = splitTopLevelCsv(inner)
-  let colorStopCount = 0
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i].trim()
-    if (!arg) continue
-    // Skip gradient direction/shape prelude (`to right`, `45deg`, `circle at center`, `from 0deg`, `in srgb`).
-    if (i === 0 && /^(?:to\s+|at\s+|from\s+|in\s+|circle\b|ellipse\b|closest-|farthest-|[+-]?[0-9.]+(?:deg|rad|grad|turn)\b)/i.test(arg)) {
-      continue
+function hasNonTranslationTransformInChain(node: HTMLElement): boolean {
+  let cur: HTMLElement | null = node
+  while (cur) {
+    const s = window.getComputedStyle(cur)
+    const rawZoom = ((s as unknown as { zoom?: string }).zoom || s.getPropertyValue?.('zoom') || '').trim().toLowerCase()
+    if (rawZoom && rawZoom !== 'normal' && rawZoom !== '1') {
+      const z = rawZoom.endsWith('%') ? Number.parseFloat(rawZoom) / 100 : Number.parseFloat(rawZoom)
+      if (!Number.isFinite(z) || Math.abs(z - 1) > 1e-3) return true
     }
-    // Extract the leading color token before optional stop positions (`0%`, `10px`).
-    const colorMatch = arg.match(
-      /^(?:(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\([^)]*\)|#[0-9a-f]{3,8}|[a-z]+)/i,
-    )
-    if (!colorMatch) continue
-    const token = colorMatch[0].toLowerCase()
-    if (/^(?:at|from|to|in|circle|ellipse|closest|farthest)$/.test(token)) continue
-    colorStopCount += 1
-    const vis = luminanceMode ? parseDisclosureColorLuminance(token) : parseDisclosureColorAlpha(token)
-    if (vis > 0.01) return false
+    const rawScale = ((s as unknown as { scale?: string }).scale || s.getPropertyValue?.('scale') || '').trim().toLowerCase()
+    if (rawScale && rawScale !== 'none') {
+      const nums = splitTopLevelWhitespace(rawScale).map((t) =>
+        t.endsWith('%') ? Number.parseFloat(t) / 100 : Number.parseFloat(t),
+      )
+      if (nums.length === 0 || nums.some((n) => !Number.isFinite(n) || Math.abs(n - 1) > 1e-3)) return true
+    }
+    const rawRotate = ((s as unknown as { rotate?: string }).rotate || s.getPropertyValue?.('rotate') || '').trim().toLowerCase()
+    if (rawRotate && rawRotate !== 'none') {
+      const angleMatch = rawRotate.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(deg|rad|grad|turn)$/)
+      if (!angleMatch || Math.abs(Number.parseFloat(angleMatch[1])) > 1e-3) return true
+    }
+    const rawTransform = (s.transform || '').trim().toLowerCase()
+    if (rawTransform && rawTransform !== 'none') {
+      const m2 = rawTransform.match(
+        /^matrix\(\s*([+-]?\d*\.?\d+(?:e[+-]?\d+)?)\s*,\s*([+-]?\d*\.?\d+(?:e[+-]?\d+)?)\s*,\s*([+-]?\d*\.?\d+(?:e[+-]?\d+)?)\s*,\s*([+-]?\d*\.?\d+(?:e[+-]?\d+)?)\s*,/,
+      )
+      if (m2) {
+        const a = Number.parseFloat(m2[1])
+        const b = Number.parseFloat(m2[2])
+        const c = Number.parseFloat(m2[3])
+        const d = Number.parseFloat(m2[4])
+        if (
+          Math.abs(a - 1) > 1e-3
+          || Math.abs(b) > 1e-3
+          || Math.abs(c) > 1e-3
+          || Math.abs(d - 1) > 1e-3
+        ) {
+          return true
+        }
+      } else if (!/^(?:translate[xy]?\([^)]*\)\s*)+$/.test(rawTransform)) {
+        return true
+      }
+    }
+    if (cur === document.documentElement) break
+    cur = cur.parentElement
   }
-  return colorStopCount > 0
+  return false
 }
 
-function isSvgMaskUrlFullyTransparent(layer: string): boolean {
-  const fragmentMatch = layer.match(/^url\(\s*["']?#([^"')]+)["']?\s*\)$/i)
-  if (fragmentMatch && typeof document !== 'undefined') {
-    const maskEl = document.getElementById(fragmentMatch[1])
-    if (maskEl && maskEl.tagName.toLowerCase() === 'mask') {
-      const shapes = maskEl.querySelectorAll('rect, circle, ellipse, polygon, path, line, polyline, text, image, use')
-      if (shapes.length === 0) return true
-      return Array.from(shapes).every((shape) => {
-        const s = window.getComputedStyle(shape)
-        if (s.display === 'none' || s.visibility === 'hidden') return true
-        const op = s.opacity !== '' ? Number.parseFloat(s.opacity) : 1
-        if (!Number.isNaN(op) && op <= 0.01) return true
-        const fill = (shape.getAttribute('fill') || s.fill || '').trim().toLowerCase()
-        return fill === 'none' || fill === 'transparent' || parseDisclosureColorAlpha(fill) <= 0.01
-      })
+function parseCssAngleDeg(raw: string): number | null {
+  const m = raw.trim().toLowerCase().match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(deg|rad|grad|turn)$/)
+  if (!m) return null
+  const val = Number.parseFloat(m[1])
+  if (!Number.isFinite(val)) return null
+  switch (m[2]) {
+    case 'deg':
+      return val
+    case 'rad':
+      return (val * 180) / Math.PI
+    case 'grad':
+      return val * 0.9
+    case 'turn':
+      return val * 360
+    default:
+      return null
+  }
+}
+
+type MaskLinearDirection =
+  | { kind: 'x'; dir: 1 | -1; gradLen: number }
+  | { kind: 'y'; dir: 1 | -1; gradLen: number }
+  | { kind: 'diagonal'; gradLen: number }
+
+function parseLinearGradientDirection(
+  prelude: string,
+  tileW: number,
+  tileH: number,
+): { consumed: boolean; direction: MaskLinearDirection } | null {
+  const lower = prelude.trim().toLowerCase()
+  // Reject non-srgb interpolation syntax we cannot prove equivalent in alpha/luminance space.
+  if (/\bin\s+[a-z0-9-]+/i.test(lower)) return null
+
+  if (lower === 'to bottom') return { consumed: true, direction: { kind: 'y', dir: 1, gradLen: tileH } }
+  if (lower === 'to top') return { consumed: true, direction: { kind: 'y', dir: -1, gradLen: tileH } }
+  if (lower === 'to right') return { consumed: true, direction: { kind: 'x', dir: 1, gradLen: tileW } }
+  if (lower === 'to left') return { consumed: true, direction: { kind: 'x', dir: -1, gradLen: tileW } }
+  if (/^to\s+(?:(?:top|bottom)\s+(?:left|right)|(?:left|right)\s+(?:top|bottom))$/.test(lower)) {
+    return { consumed: true, direction: { kind: 'diagonal', gradLen: Math.hypot(tileW, tileH) } }
+  }
+  if (lower.startsWith('to ')) return null
+
+  const deg = parseCssAngleDeg(lower)
+  if (deg !== null) {
+    const norm = ((deg % 360) + 360) % 360
+    if (Math.abs(norm - 0) < 1e-2 || Math.abs(norm - 360) < 1e-2) {
+      return { consumed: true, direction: { kind: 'y', dir: -1, gradLen: tileH } }
     }
-    return false
+    if (Math.abs(norm - 180) < 1e-2) {
+      return { consumed: true, direction: { kind: 'y', dir: 1, gradLen: tileH } }
+    }
+    if (Math.abs(norm - 90) < 1e-2) {
+      return { consumed: true, direction: { kind: 'x', dir: 1, gradLen: tileW } }
+    }
+    if (Math.abs(norm - 270) < 1e-2) {
+      return { consumed: true, direction: { kind: 'x', dir: -1, gradLen: tileW } }
+    }
+    const rad = (norm * Math.PI) / 180
+    const gradLen = Math.abs(tileW * Math.sin(rad)) + Math.abs(tileH * Math.cos(rad))
+    return { consumed: true, direction: { kind: 'diagonal', gradLen } }
   }
-  const match = layer.match(/^url\(\s*["']?(data:image\/svg\+xml[^"')]+)["']?\s*\)$/i)
-  if (!match) return false
-  const dataUri = match[1]
-  const commaIdx = dataUri.indexOf(',')
-  if (commaIdx < 0) return false
-  const meta = dataUri.slice(0, commaIdx).toLowerCase()
-  const payload = dataUri.slice(commaIdx + 1)
-  let svg = ''
-  try {
-    svg = meta.includes(';base64')
-      ? (typeof atob === 'function' ? atob(payload) : '')
-      : decodeURIComponent(payload)
-  } catch {
-    return false
+
+  return { consumed: false, direction: { kind: 'y', dir: 1, gradLen: tileH } }
+}
+
+function resolveMaskPositionCoord(
+  rawToken: string,
+  axis: 'x' | 'y',
+  boxLen: number,
+  tileLen: number,
+  style: CSSStyleDeclaration,
+): number {
+  const tok = rawToken.trim().toLowerCase()
+  const freeSpace = boxLen - tileLen
+  if (tok === 'center') return freeSpace * 0.5
+  if (axis === 'x' && tok === 'left') return 0
+  if (axis === 'x' && tok === 'right') return freeSpace
+  if (axis === 'y' && tok === 'top') return 0
+  if (axis === 'y' && tok === 'bottom') return freeSpace
+  const res = evalClipMathValue(tok, freeSpace, style, 12, true)
+  if (!res || !res.isLength || !Number.isFinite(res.value)) return Number.NaN
+  return res.value
+}
+
+function resolveMaskPositionPair(
+  rawPos: string,
+  boxW: number,
+  boxH: number,
+  tileW: number,
+  tileH: number,
+  style: CSSStyleDeclaration,
+): { x: number; y: number } | null {
+  const tokens = splitTopLevelWhitespace(rawPos.trim().toLowerCase())
+  if (tokens.length === 0) return { x: 0, y: 0 }
+  if (tokens.length === 1) {
+    const t0 = tokens[0]
+    if (t0 === 'top' || t0 === 'bottom') {
+      const y = resolveMaskPositionCoord(t0, 'y', boxH, tileH, style)
+      return Number.isNaN(y) ? null : { x: (boxW - tileW) * 0.5, y }
+    }
+    const x = resolveMaskPositionCoord(t0, 'x', boxW, tileW, style)
+    return Number.isNaN(x) ? null : { x, y: (boxH - tileH) * 0.5 }
   }
-  if (!svg) return false
-  const shapeTags = svg.match(/<(?:rect|circle|ellipse|polygon|path|line|polyline|text|image|use)\b[^>]*>/gi)
-  if (!shapeTags || shapeTags.length === 0) return true
-  return shapeTags.every(
-    (tag) =>
-      /\b(?:opacity|fill-opacity)\s*=\s*["']?0(?:\.0+)?["']?/i.test(tag)
-      || /\bfill\s*=\s*["']?(?:none|transparent)["']?/i.test(tag),
+  if (tokens.length === 2) {
+    let tx = tokens[0]
+    let ty = tokens[1]
+    if ((tx === 'top' || tx === 'bottom') && (ty === 'left' || ty === 'right' || ty === 'center')) {
+      const tmp = tx
+      tx = ty
+      ty = tmp
+    }
+    const x = resolveMaskPositionCoord(tx, 'x', boxW, tileW, style)
+    const y = resolveMaskPositionCoord(ty, 'y', boxH, tileH, style)
+    if (Number.isNaN(x) || Number.isNaN(y)) return null
+    return { x, y }
+  }
+  // 3/4-value edge-offset syntax not provably simple -> fail closed (Chromium serializes 2 tokens).
+  return null
+}
+
+function projectGradientAxisIntervals(
+  intervals: Array<[number, number]>,
+  dir: 1 | -1,
+  tileLen: number,
+  boxLen: number,
+  pos: number,
+  rep: string,
+): { min: number; max: number } | null {
+  let visMin = Infinity
+  let visMax = -Infinity
+  const mappedLocal: Array<[number, number]> = intervals.map(([a, b]) =>
+    dir === 1 ? [a * tileLen, b * tileLen] : [(1 - b) * tileLen, (1 - a) * tileLen],
   )
+  const addClipped = (start: number, end: number) => {
+    const l = Math.max(0, start)
+    const r = Math.min(boxLen, end)
+    if (r > l + 0.5) {
+      if (l < visMin) visMin = l
+      if (r > visMax) visMax = r
+    }
+  }
+  if (rep === 'no-repeat') {
+    for (const [a, b] of mappedLocal) {
+      addClipped(pos + a, pos + b)
+    }
+  } else {
+    const kStart = Math.floor(-pos / tileLen) - 1
+    const kEnd = Math.ceil((boxLen - pos) / tileLen) + 1
+    if (kEnd - kStart > 256) {
+      if (mappedLocal.some(([a, b]) => b - a > 0.01)) {
+        visMin = 0
+        visMax = boxLen
+      }
+    } else {
+      for (let k = kStart; k <= kEnd; k += 1) {
+        const offset = pos + k * tileLen
+        for (const [a, b] of mappedLocal) {
+          addClipped(offset + a, offset + b)
+        }
+      }
+    }
+  }
+  if (visMax <= visMin + 0.5) return null
+  return { min: visMin, max: visMax }
 }
 
-function isDisclosureMaskFullyTransparent(style: CSSStyleDeclaration): boolean {
-  const rawMask =
+type DisclosureMaskResult = VisibleRect2D | 'unmasked' | 'invisible'
+
+/**
+ * Conservative, allowlist-based CSS mask geometry & color-stop verifier for disclosure gates (R13 P1-02).
+ * Returns `'unmasked'` when no mask is active, a provably visible `VisibleRect2D` when a positive visible
+ * region of the mask is mathematically proven to overlap `node`, or `'invisible'` (fail-closed) whenever
+ * the mask hides content or cannot be proven visible (e.g. off-box `mask-position` with `no-repeat`,
+ * zero-width opaque stop `transparent 100%, black 100%`, luminance-mode black, `exclude`/`subtract`/`intersect`
+ * compositing, `radial-gradient`/`conic-gradient`/`url(...)`, or active non-translation transforms).
+ */
+function getDisclosureMaskVisibleRect(
+  node: HTMLElement,
+  style: CSSStyleDeclaration,
+): DisclosureMaskResult {
+  if (style.display === 'contents') return 'unmasked'
+  const rawMask = (
     style.maskImage
     || (style as unknown as { webkitMaskImage?: string }).webkitMaskImage
     || style.getPropertyValue?.('mask-image')
     || style.getPropertyValue?.('-webkit-mask-image')
     || ''
-  const maskImage = rawMask.trim()
-  if (!maskImage || maskImage === 'none') return false
-
-  const rawMaskSize = (
-    style.maskSize
-    || (style as unknown as { webkitMaskSize?: string }).webkitMaskSize
-    || style.getPropertyValue?.('mask-size')
-    || style.getPropertyValue?.('-webkit-mask-size')
-    || ''
   ).trim()
-  if (rawMaskSize) {
-    const sizeLayers = splitTopLevelCsv(rawMaskSize)
-    if (
-      sizeLayers.length > 0
-      && sizeLayers.every((s) =>
-        s.split(/\s+/).some((dim) => /^0(?:\.0+)?(?:px|%|em|rem|vw|vh)?$/i.test(dim)),
-      )
-    ) {
-      return true
+  if (!rawMask || rawMask.toLowerCase() === 'none') return 'unmasked'
+
+  if (hasNonTranslationTransformInChain(node)) return 'invisible'
+
+  const rawMaskClip = (
+    style.maskClip
+    || (style as unknown as { webkitMaskClip?: string }).webkitMaskClip
+    || style.getPropertyValue?.('mask-clip')
+    || ''
+  ).trim().toLowerCase()
+  if (rawMaskClip) {
+    const clips = splitTopLevelCsv(rawMaskClip)
+    if (clips.some((c) => !/^(?:border-box|padding-box|content-box|no-clip)$/.test(c))) {
+      return 'invisible'
     }
+  }
+
+  const layers = splitTopLevelCsv(rawMask)
+  if (layers.length === 0) return 'invisible'
+
+  const rawComposite = (
+    style.maskComposite
+    || (style as unknown as { webkitMaskComposite?: string }).webkitMaskComposite
+    || style.getPropertyValue?.('mask-composite')
+    || style.getPropertyValue?.('-webkit-mask-composite')
+    || ''
+  ).trim().toLowerCase()
+  if (layers.length > 1 && rawComposite) {
+    const comps = splitTopLevelCsv(rawComposite)
+    if (comps.some((c) => c !== 'add' && c !== 'source-over')) return 'invisible'
   }
 
   const rawMaskMode = (
@@ -362,20 +589,276 @@ function isDisclosureMaskFullyTransparent(style: CSSStyleDeclaration): boolean {
   ).trim().toLowerCase()
   const maskModes = rawMaskMode ? splitTopLevelCsv(rawMaskMode) : []
 
-  const layers = splitTopLevelCsv(maskImage)
-  if (layers.length === 0) return false
-  return layers.every((layer, idx) => {
+  const rawMaskSize = (
+    style.maskSize
+    || (style as unknown as { webkitMaskSize?: string }).webkitMaskSize
+    || style.getPropertyValue?.('mask-size')
+    || style.getPropertyValue?.('-webkit-mask-size')
+    || ''
+  ).trim()
+  const maskSizes = rawMaskSize ? splitTopLevelCsv(rawMaskSize) : []
+
+  const posXProp = (
+    style.getPropertyValue?.('mask-position-x')
+    || style.getPropertyValue?.('-webkit-mask-position-x')
+    || ''
+  ).trim()
+  const posYProp = (
+    style.getPropertyValue?.('mask-position-y')
+    || style.getPropertyValue?.('-webkit-mask-position-y')
+    || ''
+  ).trim()
+  const rawMaskPosition = (
+    style.maskPosition
+    || (style as unknown as { webkitMaskPosition?: string }).webkitMaskPosition
+    || style.getPropertyValue?.('mask-position')
+    || style.getPropertyValue?.('-webkit-mask-position')
+    || (posXProp || posYProp ? `${posXProp || '0%'} ${posYProp || '0%'}` : '')
+  ).trim()
+  const maskPositions = rawMaskPosition ? splitTopLevelCsv(rawMaskPosition) : []
+
+  const rawMaskRepeat = (
+    style.maskRepeat
+    || (style as unknown as { webkitMaskRepeat?: string }).webkitMaskRepeat
+    || style.getPropertyValue?.('mask-repeat')
+    || style.getPropertyValue?.('-webkit-mask-repeat')
+    || ''
+  ).trim().toLowerCase()
+  const maskRepeats = rawMaskRepeat ? splitTopLevelCsv(rawMaskRepeat) : []
+
+  const rect = node.getBoundingClientRect()
+  const hasBox = rect.width > 0 && rect.height > 0
+  const boxW = hasBox ? rect.width : 100
+  const boxH = hasBox ? rect.height : 100
+  const originLeft = hasBox ? rect.left : 0
+  const originTop = hasBox ? rect.top : 0
+
+  let unionLeft = Infinity
+  let unionTop = Infinity
+  let unionRight = -Infinity
+  let unionBottom = -Infinity
+  let foundVisibleLayer = false
+
+  for (let idx = 0; idx < layers.length; idx += 1) {
+    const layer = layers[idx]
     const lower = layer.toLowerCase()
-    if (lower === 'none') return true
-    const mode = maskModes[idx] ?? maskModes[0] ?? 'match-source'
-    if (/^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(lower)) {
-      return isGradientLayerFullyTransparent(layer, mode === 'luminance')
+    if (!lower.startsWith('linear-gradient(') || !lower.endsWith(')')) continue
+    const gradInner = extractCssFunctionArgs(layer, 'linear-gradient')
+    if (!gradInner) continue
+
+    const mode = (maskModes[idx] ?? maskModes[0] ?? 'match-source').toLowerCase()
+    if (mode !== 'alpha' && mode !== 'match-source' && mode !== 'luminance') continue
+    const luminanceMode = mode === 'luminance'
+
+    // Parse mask-size for this layer.
+    const sizeRaw = (maskSizes[idx] ?? maskSizes[0] ?? 'auto').trim().toLowerCase()
+    const sizeTokens = splitTopLevelWhitespace(sizeRaw)
+    if (sizeTokens.length === 0 || sizeTokens.length > 2) continue
+    let tileW: number
+    let tileH: number
+    if (sizeTokens.length === 1) {
+      const t0 = sizeTokens[0]
+      if (t0 === 'auto' || t0 === 'cover' || t0 === 'contain') {
+        tileW = boxW
+        tileH = boxH
+      } else {
+        tileW = resolveClipLengthPx(t0, boxW, style)
+        tileH = boxH
+      }
+    } else {
+      tileW = sizeTokens[0] === 'auto' ? boxW : resolveClipLengthPx(sizeTokens[0], boxW, style)
+      tileH = sizeTokens[1] === 'auto' ? boxH : resolveClipLengthPx(sizeTokens[1], boxH, style)
     }
-    if (lower.startsWith('url(')) {
-      return isSvgMaskUrlFullyTransparent(layer)
+    if (Number.isNaN(tileW) || Number.isNaN(tileH) || tileW <= 0.5 || tileH <= 0.5) continue
+
+    // Parse mask-position for this layer.
+    const posRaw = maskPositions[idx] ?? maskPositions[0] ?? '0% 0%'
+    const posPair = resolveMaskPositionPair(posRaw, boxW, boxH, tileW, tileH, style)
+    if (!posPair) continue
+
+    // Parse mask-repeat for this layer.
+    const repRaw = (maskRepeats[idx] ?? maskRepeats[0] ?? 'repeat').trim().toLowerCase()
+    const repTokens = splitTopLevelWhitespace(repRaw)
+    let repX: string
+    let repY: string
+    if (repTokens.length === 1) {
+      if (repTokens[0] === 'repeat-x') {
+        repX = 'repeat'
+        repY = 'no-repeat'
+      } else if (repTokens[0] === 'repeat-y') {
+        repX = 'no-repeat'
+        repY = 'repeat'
+      } else {
+        repX = repTokens[0]
+        repY = repTokens[0]
+      }
+    } else if (repTokens.length === 2) {
+      repX = repTokens[0]
+      repY = repTokens[1]
+    } else {
+      continue
     }
-    return false
-  })
+    const validRepeat = (r: string) => r === 'repeat' || r === 'no-repeat' || r === 'space' || r === 'round'
+    if (!validRepeat(repX) || !validRepeat(repY)) continue
+
+    // Check tile bounds on both axes when non-repeating.
+    const tileVisMinX = repX === 'no-repeat' ? Math.max(0, posPair.x) : 0
+    const tileVisMaxX = repX === 'no-repeat' ? Math.min(boxW, posPair.x + tileW) : boxW
+    const tileVisMinY = repY === 'no-repeat' ? Math.max(0, posPair.y) : 0
+    const tileVisMaxY = repY === 'no-repeat' ? Math.min(boxH, posPair.y + tileH) : boxH
+    if (tileVisMaxX <= tileVisMinX + 0.5 || tileVisMaxY <= tileVisMinY + 0.5) continue
+
+    // Parse linear-gradient direction and exact color stops (CSS Images 3 §3.4.3).
+    const args = splitTopLevelCsv(gradInner)
+    if (args.length < 2) continue
+    const dirParsed = parseLinearGradientDirection(args[0], tileW, tileH)
+    if (!dirParsed) continue
+    const stopArgs = dirParsed.consumed ? args.slice(1) : args
+    if (stopArgs.length < 2) continue
+    const gradLen = dirParsed.direction.gradLen
+    if (!(gradLen > 0.5)) continue
+
+    const stops: Array<{ vis: number; pos: number | null }> = []
+    let stopsValid = true
+    for (const stopArg of stopArgs) {
+      const tokens = splitTopLevelWhitespace(stopArg.trim())
+      if (tokens.length === 0 || tokens.length > 3) {
+        stopsValid = false
+        break
+      }
+      const vis = parseMaskStopVisibility(tokens[0], luminanceMode)
+      if (vis === null) {
+        stopsValid = false
+        break
+      }
+      if (tokens.length === 1) {
+        stops.push({ vis, pos: null })
+      } else {
+        for (let k = 1; k < tokens.length; k += 1) {
+          const px = resolveClipLengthPx(tokens[k], gradLen, style)
+          if (Number.isNaN(px)) {
+            stopsValid = false
+            break
+          }
+          stops.push({ vis, pos: px / gradLen })
+        }
+        if (!stopsValid) break
+      }
+    }
+    if (!stopsValid || stops.length < 2) continue
+
+    // CSS Color Stop Fixup:
+    if (stops[0].pos === null) stops[0].pos = 0
+    if (stops[stops.length - 1].pos === null) stops[stops.length - 1].pos = 1
+    let maxSoFar = -Infinity
+    for (const s of stops) {
+      if (s.pos !== null) {
+        if (s.pos < maxSoFar) s.pos = maxSoFar
+        else maxSoFar = s.pos
+      }
+    }
+    let i = 0
+    while (i < stops.length) {
+      if (stops[i].pos === null) {
+        const prevIdx = i - 1
+        let nextIdx = i + 1
+        while (nextIdx < stops.length && stops[nextIdx].pos === null) nextIdx += 1
+        const startPos = stops[prevIdx].pos as number
+        const endPos = stops[nextIdx].pos as number
+        const span = nextIdx - prevIdx
+        for (let j = i; j < nextIdx; j += 1) {
+          stops[j].pos = startPos + ((endPos - startPos) * (j - prevIdx)) / span
+        }
+        i = nextIdx
+      } else {
+        i += 1
+      }
+    }
+
+    // Collect intervals in [0, 1] along the gradient line where visibility > 0.01.
+    const visIntervals: Array<[number, number]> = []
+    const firstPos = stops[0].pos as number
+    if (stops[0].vis > 0.01 && firstPos > 0) {
+      visIntervals.push([0, Math.min(1, firstPos)])
+    }
+    for (let sIdx = 0; sIdx < stops.length - 1; sIdx += 1) {
+      const s0 = stops[sIdx]
+      const s1 = stops[sIdx + 1]
+      const p0 = s0.pos as number
+      const p1 = s1.pos as number
+      if (p1 <= p0) continue
+      const segA = Math.max(0, p0)
+      const segB = Math.min(1, p1)
+      if (segB <= segA) continue
+      const vA = s0.vis + ((segA - p0) / (p1 - p0)) * (s1.vis - s0.vis)
+      const vB = s0.vis + ((segB - p0) / (p1 - p0)) * (s1.vis - s0.vis)
+      if (vA > 0.01 && vB > 0.01) {
+        visIntervals.push([segA, segB])
+      } else if (vA > 0.01 && vB <= 0.01) {
+        const tCross = (vA - 0.01) / (vA - vB)
+        visIntervals.push([segA, segA + tCross * (segB - segA)])
+      } else if (vA <= 0.01 && vB > 0.01) {
+        const tCross = (0.01 - vA) / (vB - vA)
+        visIntervals.push([segA + tCross * (segB - segA), segB])
+      }
+    }
+    const lastStop = stops[stops.length - 1]
+    const lastPos = lastStop.pos as number
+    if (lastStop.vis > 0.01 && lastPos < 1) {
+      visIntervals.push([Math.max(0, lastPos), 1])
+    }
+
+    const minSpanPx = hasBox ? 1 : 0.01 * gradLen
+    const meaningfulIntervals = visIntervals.filter(([a, b]) => (b - a) * gradLen >= minSpanPx)
+    if (meaningfulIntervals.length === 0) continue
+
+    let layerMinX = tileVisMinX
+    let layerMaxX = tileVisMaxX
+    let layerMinY = tileVisMinY
+    let layerMaxY = tileVisMaxY
+
+    if (dirParsed.direction.kind === 'diagonal') {
+      // Only accept diagonal gradient masks when EVERY stop is visibly opaque (entire tile opaque).
+      if (!stops.every((s) => s.vis > 0.01)) continue
+    } else if (dirParsed.direction.kind === 'x') {
+      const projected = projectGradientAxisIntervals(
+        meaningfulIntervals,
+        dirParsed.direction.dir,
+        tileW,
+        boxW,
+        posPair.x,
+        repX,
+      )
+      if (!projected) continue
+      layerMinX = Math.max(layerMinX, projected.min)
+      layerMaxX = Math.min(layerMaxX, projected.max)
+      if (layerMaxX <= layerMinX + 0.5) continue
+    } else {
+      const projected = projectGradientAxisIntervals(
+        meaningfulIntervals,
+        dirParsed.direction.dir,
+        tileH,
+        boxH,
+        posPair.y,
+        repY,
+      )
+      if (!projected) continue
+      layerMinY = Math.max(layerMinY, projected.min)
+      layerMaxY = Math.min(layerMaxY, projected.max)
+      if (layerMaxY <= layerMinY + 0.5) continue
+    }
+
+    foundVisibleLayer = true
+    if (originLeft + layerMinX < unionLeft) unionLeft = originLeft + layerMinX
+    if (originTop + layerMinY < unionTop) unionTop = originTop + layerMinY
+    if (originLeft + layerMaxX > unionRight) unionRight = originLeft + layerMaxX
+    if (originTop + layerMaxY > unionBottom) unionBottom = originTop + layerMaxY
+  }
+
+  if (!foundVisibleLayer || unionRight <= unionLeft + 0.5 || unionBottom <= unionTop + 0.5) {
+    return 'invisible'
+  }
+  return { left: unionLeft, top: unionTop, right: unionRight, bottom: unionBottom }
 }
 
 function extractCssFunctionArgs(raw: string, fnName: string): string | null {
@@ -540,13 +1023,14 @@ function evalClipMathValue(
   axisPx: number,
   style: CSSStyleDeclaration,
   depthLimit = 12,
+  allowAnyPercentAxis = false,
 ): ClipMathValue | null {
   if (!rawExpr || depthLimit <= 0) return null
   const token = stripBalancedOuterParens(rawExpr.trim().toLowerCase())
   if (!token) return null
 
   if (token.startsWith('calc(') && token.endsWith(')') && extractCssFunctionArgs(token, 'calc') === token.slice(5, -1).trim()) {
-    return evalClipMathValue(token.slice(5, -1), axisPx, style, depthLimit - 1)
+    return evalClipMathValue(token.slice(5, -1), axisPx, style, depthLimit - 1, allowAnyPercentAxis)
   }
   if (token.startsWith('min(') && token.endsWith(')') && extractCssFunctionArgs(token, 'min') === token.slice(4, -1).trim()) {
     const args = splitTopLevelCsv(token.slice(4, -1))
@@ -554,7 +1038,7 @@ function evalClipMathValue(
     let best = Infinity
     let isLength: boolean | null = null
     for (const arg of args) {
-      const res = evalClipMathValue(arg, axisPx, style, depthLimit - 1)
+      const res = evalClipMathValue(arg, axisPx, style, depthLimit - 1, allowAnyPercentAxis)
       if (!res || Number.isNaN(res.value)) return null
       if (isLength === null) isLength = res.isLength
       else if (isLength !== res.isLength && res.value !== 0) return null
@@ -568,7 +1052,7 @@ function evalClipMathValue(
     let best = -Infinity
     let isLength: boolean | null = null
     for (const arg of args) {
-      const res = evalClipMathValue(arg, axisPx, style, depthLimit - 1)
+      const res = evalClipMathValue(arg, axisPx, style, depthLimit - 1, allowAnyPercentAxis)
       if (!res || Number.isNaN(res.value)) return null
       if (isLength === null) isLength = res.isLength
       else if (isLength !== res.isLength && res.value !== 0) return null
@@ -579,9 +1063,9 @@ function evalClipMathValue(
   if (token.startsWith('clamp(') && token.endsWith(')') && extractCssFunctionArgs(token, 'clamp') === token.slice(6, -1).trim()) {
     const args = splitTopLevelCsv(token.slice(6, -1))
     if (args.length !== 3) return null
-    const lo = evalClipMathValue(args[0], axisPx, style, depthLimit - 1)
-    const mid = evalClipMathValue(args[1], axisPx, style, depthLimit - 1)
-    const hi = evalClipMathValue(args[2], axisPx, style, depthLimit - 1)
+    const lo = evalClipMathValue(args[0], axisPx, style, depthLimit - 1, allowAnyPercentAxis)
+    const mid = evalClipMathValue(args[1], axisPx, style, depthLimit - 1, allowAnyPercentAxis)
+    const hi = evalClipMathValue(args[2], axisPx, style, depthLimit - 1, allowAnyPercentAxis)
     if (!lo || !mid || !hi) return null
     return { value: Math.max(lo.value, Math.min(mid.value, hi.value)), isLength: lo.isLength || mid.isLength || hi.isLength }
   }
@@ -592,7 +1076,7 @@ function evalClipMathValue(
     let total = 0
     let isLength: boolean | null = null
     for (const term of additiveTerms) {
-      const res = evalClipMathValue(term.expr, axisPx, style, depthLimit - 1)
+      const res = evalClipMathValue(term.expr, axisPx, style, depthLimit - 1, allowAnyPercentAxis)
       if (!res || Number.isNaN(res.value)) return null
       if (isLength === null) isLength = res.isLength
       else if (isLength !== res.isLength && res.value !== 0) return null
@@ -606,7 +1090,7 @@ function evalClipMathValue(
   if (multFactors) {
     let acc: ClipMathValue | null = null
     for (const factor of multFactors) {
-      const res = evalClipMathValue(factor.expr, axisPx, style, depthLimit - 1)
+      const res = evalClipMathValue(factor.expr, axisPx, style, depthLimit - 1, allowAnyPercentAxis)
       if (!res || Number.isNaN(res.value)) return null
       if (acc === null) {
         acc = res
@@ -633,7 +1117,9 @@ function evalClipMathValue(
     return { value: num, isLength: num === 0 }
   }
   if (num === 0) return { value: 0, isLength: true }
-  if (unit === '%') return axisPx > 0 ? { value: (num / 100) * axisPx, isLength: true } : null
+  if (unit === '%') {
+    return allowAnyPercentAxis || axisPx > 0 ? { value: (num / 100) * axisPx, isLength: true } : null
+  }
   if (unit === 'px') return { value: num, isLength: true }
   if (unit === 'vw') {
     return typeof window !== 'undefined' && window.innerWidth > 0
@@ -733,6 +1219,56 @@ function getDisclosureClipPathRect(
   const hasBox = rect.width > 0 && rect.height > 0
 
   if (rawClipPath && rawClipPath !== 'none') {
+    const transformedChain = hasNonTranslationTransformInChain(node)
+    const hasCustomRefBox = /\b(?:content-box|padding-box|margin-box|fill-box|stroke-box|view-box)\b/.test(rawClipPath)
+    // R13 P1-01: `clip-path` is evaluated in the element's pre-transform local coordinate space (`offsetWidth`/`offsetHeight`),
+    // NOT post-transform `getBoundingClientRect()`. Under any non-translation transform (e.g. `scaleX(2)`, `rotate`, `skew`,
+    // `matrix3d`, `zoom` on self or ancestor), detect local collapse when possible and NEVER mark a viewport box `exact: true`.
+    if (transformedChain) {
+      const localW = node.offsetWidth
+      const localH = node.offsetHeight
+      const hasLocalBox = localW > 0 && localH > 0
+      const insetArgsTransformed = extractCssFunctionArgs(rawClipPath, 'inset')
+      if (insetArgsTransformed !== null) {
+        const beforeRound = insetArgsTransformed.split(/\s+round\b/)[0].trim()
+        const vals = splitTopLevelWhitespace(beforeRound)
+        if (vals.length > 0) {
+          const vTop = vals[0]
+          const vRight = vals[1] ?? vTop
+          const vBottom = vals[2] ?? vTop
+          const vLeft = vals[3] ?? vRight
+          if (hasLocalBox) {
+            const topPx = resolveClipLengthPx(vTop, localH, style)
+            const rightPx = resolveClipLengthPx(vRight, localW, style)
+            const bottomPx = resolveClipLengthPx(vBottom, localH, style)
+            const leftPx = resolveClipLengthPx(vLeft, localW, style)
+            if (
+              (!Number.isNaN(topPx) && !Number.isNaN(bottomPx) && Math.max(0, topPx) + Math.max(0, bottomPx) >= localH - 0.01)
+              || (!Number.isNaN(leftPx) && !Number.isNaN(rightPx) && Math.max(0, leftPx) + Math.max(0, rightPx) >= localW - 0.01)
+            ) {
+              return 'collapsed'
+            }
+          }
+          const topPct = resolveClipPercentOrZero(vTop)
+          const rightPct = resolveClipPercentOrZero(vRight)
+          const bottomPct = resolveClipPercentOrZero(vBottom)
+          const leftPct = resolveClipPercentOrZero(vLeft)
+          if (
+            (!Number.isNaN(topPct) && topPct >= 99.9)
+            || (!Number.isNaN(bottomPct) && bottomPct >= 99.9)
+            || (!Number.isNaN(leftPct) && leftPct >= 99.9)
+            || (!Number.isNaN(rightPct) && rightPct >= 99.9)
+            || (!Number.isNaN(topPct) && !Number.isNaN(bottomPct) && topPct + bottomPct >= 99.9)
+            || (!Number.isNaN(leftPct) && !Number.isNaN(rightPct) && leftPct + rightPct >= 99.9)
+          ) {
+            return 'collapsed'
+          }
+        }
+      }
+      if (/path\(\s*["']\s*["']\s*\)/.test(rawClipPath)) return 'collapsed'
+      return 'unverified'
+    }
+
     // 1. `inset(top right bottom left [round ...])` — balanced-paren args support nested math functions and mixed units (R7/R8/R10/R11 P1-01).
     const insetArgs = extractCssFunctionArgs(rawClipPath, 'inset')
     if (insetArgs !== null) {
@@ -767,7 +1303,7 @@ function getDisclosureClipPathRect(
         }
         return {
           rect: { left: clippedLeft, top: clippedTop, right: clippedRight, bottom: clippedBottom },
-          exact: !hasRound,
+          exact: !hasRound && !hasCustomRefBox,
         }
       }
       const topPct = resolveClipPercentOrZero(vTop)
@@ -975,6 +1511,14 @@ function getDisclosureClipPathRect(
     const bottom = Number.parseFloat(legacyRectMatch[3])
     const left = Number.parseFloat(legacyRectMatch[4])
     if (top >= bottom || left >= right) return 'collapsed'
+    if (hasNonTranslationTransformInChain(node)) {
+      const localW = node.offsetWidth
+      const localH = node.offsetHeight
+      if (localW > 0 && localH > 0 && (top >= localH || left >= localW || bottom <= 0 || right <= 0)) {
+        return 'collapsed'
+      }
+      return 'unverified'
+    }
     if (hasBox) {
       return {
         rect: {
@@ -1037,7 +1581,7 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
     }
     effectiveFilter *= getFilterVisibilityFactor(style)
     if (effectiveFilter <= 0.01) return false
-    if (isDisclosureMaskFullyTransparent(style)) return false
+    if (getDisclosureMaskVisibleRect(cur, style) === 'invisible') return false
     const clipRes = getDisclosureClipPathRect(cur, style)
     if (clipRes === 'collapsed') return false
     const pointerNone = nodePointerNone || style.pointerEvents === 'none'
@@ -1149,6 +1693,15 @@ function getDisclosureEffectiveVisibleRect(
   let cur: HTMLElement | null = node
   while (cur) {
     const style = window.getComputedStyle(cur)
+    const maskRes = getDisclosureMaskVisibleRect(cur, style)
+    if (maskRes === 'invisible') return null
+    if (maskRes !== 'unmasked') {
+      left = Math.max(left, maskRes.left)
+      top = Math.max(top, maskRes.top)
+      right = Math.min(right, maskRes.right)
+      bottom = Math.min(bottom, maskRes.bottom)
+      if (right <= left || bottom <= top) return null
+    }
     const clipRes = getDisclosureClipPathRect(cur, style)
     if (clipRes === 'collapsed') return null
     if (clipRes === 'unverified') {

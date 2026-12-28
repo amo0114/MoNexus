@@ -2618,6 +2618,40 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'Model "claude-3-5-sonnet@20241022" does not exist.',
         },
       },
+      {
+        name: '400 valid 200-char model ID with 251-char diagnostic message classifies as model_unavailable before 240-char display truncation (R13 P2-01)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: `The requested deployment model "${'org/relay-name-v2.3:'.repeat(10)}" is not available.`,
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+        },
+      },
+      {
+        name: '422 valid 200-char model ID with 251-char diagnostic message classifies as model_unavailable before 240-char display truncation (R13 P2-01)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: `The requested deployment model "${'org/relay-name-v2.3:'.repeat(10)}" is not available.`,
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2651,6 +2685,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       const decodedSummary = typeof res.body.probeError?.upstreamSummary === 'string'
         ? decodeURIComponent(res.body.probeError.upstreamSummary)
         : ''
+      if (typeof res.body.probeError?.upstreamSummary === 'string') {
+        expect(res.body.probeError.upstreamSummary.length, tc.name).toBeLessThanOrEqual(240)
+      }
       expect(serialized).not.toContain(TEST_AI_KEY)
       expect(decodedSummary).not.toContain(TEST_AI_KEY)
       expect(serialized).not.toContain('MODEL_REGISTRY_SECRET')
@@ -2700,6 +2737,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['model_unavailable', 'model', 422, 'invalid_request_error'],
       ['invalid_parameters', 'parameters', 400, 'invalid_request_error'],
       ['invalid_parameters', 'parameters', 422, 'invalid_request_error'],
+      ['model_unavailable', 'model', 400, 'invalid_request_error'],
+      ['model_unavailable', 'model', 422, 'invalid_request_error'],
       ['model_unavailable', 'model', 400, 'invalid_request_error'],
       ['model_unavailable', 'model', 422, 'invalid_request_error'],
       ['model_unavailable', 'model', 400, 'invalid_request_error'],
