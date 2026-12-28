@@ -482,63 +482,123 @@ function resolveMaskPositionPair(
   return null
 }
 
-function projectGradientAxisIntervals(
-  intervals: Array<[number, number]>,
-  dir: 1 | -1,
+const MAX_MASK_VISIBLE_RECTS = 32
+
+function normalizeDisjointIntervals(raw: Array<[number, number]>, boxLen: number): Array<[number, number]> | null {
+  const clipped: Array<[number, number]> = []
+  for (const [start, end] of raw) {
+    const l = Math.max(0, start)
+    const r = Math.min(boxLen, end)
+    if (r > l + 0.5) clipped.push([l, r])
+  }
+  if (clipped.length === 0) return null
+  clipped.sort((a, b) => a[0] - b[0])
+  const merged: Array<[number, number]> = [clipped[0]]
+  for (let i = 1; i < clipped.length; i += 1) {
+    const prev = merged[merged.length - 1]
+    const cur = clipped[i]
+    // Merge ONLY overlapping or touching intervals — NEVER bridge transparent gaps (R14 P1-02).
+    if (cur[0] <= prev[1] + 0.5) {
+      if (cur[1] > prev[1]) prev[1] = cur[1]
+    } else {
+      merged.push([cur[0], cur[1]])
+      if (merged.length > MAX_MASK_VISIBLE_RECTS) return null
+    }
+  }
+  return merged
+}
+
+function coversFullTile(localIntervals: Array<[number, number]>, tileLen: number): boolean {
+  const normalized = normalizeDisjointIntervals(localIntervals, tileLen)
+  return Boolean(normalized && normalized.length === 1 && normalized[0][0] <= 0.5 && normalized[0][1] >= tileLen - 0.5)
+}
+
+/**
+ * Projects a mask tile's exact visible local intervals along one axis into `[0, boxLen]`
+ * under CSS `mask-repeat` (`no-repeat`, `repeat`, `space`, `round`) WITHOUT merging disjoint
+ * visible strips across transparent gaps (R14 P1-01 & P1-02).
+ *
+ * Per CSS Masking / Backgrounds Level 3, `mask-repeat: space` degenerates to a single tile placed
+ * at `mask-position` whenever fewer than 2 tiles fit in `boxLen` (`tileLen * 2 > boxLen`).
+ * Returns `null` (fail-closed) when no visible interval intersects `[0, boxLen]` or when exact
+ * disjoint interval tracking would exceed `MAX_MASK_VISIBLE_RECTS`.
+ */
+function projectAxisTileIntervals(
+  localIntervals: Array<[number, number]>,
   tileLen: number,
   boxLen: number,
   pos: number,
   rep: string,
-): { min: number; max: number } | null {
-  let visMin = Infinity
-  let visMax = -Infinity
-  const mappedLocal: Array<[number, number]> = intervals.map(([a, b]) =>
-    dir === 1 ? [a * tileLen, b * tileLen] : [(1 - b) * tileLen, (1 - a) * tileLen],
-  )
-  const addClipped = (start: number, end: number) => {
-    const l = Math.max(0, start)
-    const r = Math.min(boxLen, end)
-    if (r > l + 0.5) {
-      if (l < visMin) visMin = l
-      if (r > visMax) visMax = r
-    }
+): Array<[number, number]> | null {
+  if (!(tileLen > 0.5) || !(boxLen > 0.5) || localIntervals.length === 0) return null
+  const out: Array<[number, number]> = []
+
+  // CSS spec: `space` with fewer than 2 fitting tiles places a single tile at `mask-position` (same as `no-repeat`).
+  const effectiveRep = rep === 'space' && tileLen * 2 > boxLen + 0.01 ? 'no-repeat' : rep
+
+  if (effectiveRep === 'no-repeat') {
+    for (const [a, b] of localIntervals) out.push([pos + a, pos + b])
+    return normalizeDisjointIntervals(out, boxLen)
   }
-  if (rep === 'no-repeat') {
-    for (const [a, b] of mappedLocal) {
-      addClipped(pos + a, pos + b)
+
+  if (effectiveRep === 'space') {
+    const count = Math.floor(boxLen / tileLen)
+    if (count < 2) {
+      for (const [a, b] of localIntervals) out.push([pos + a, pos + b])
+      return normalizeDisjointIntervals(out, boxLen)
     }
-  } else {
+    const gap = (boxLen - count * tileLen) / (count - 1)
+    if (count > MAX_MASK_VISIBLE_RECTS) {
+      return coversFullTile(localIntervals, tileLen) && gap <= 0.5 ? [[0, boxLen]] : null
+    }
+    for (let k = 0; k < count; k += 1) {
+      const offset = k * (tileLen + gap)
+      for (const [a, b] of localIntervals) out.push([offset + a, offset + b])
+    }
+    return normalizeDisjointIntervals(out, boxLen)
+  }
+
+  if (effectiveRep === 'round') {
+    const count = Math.max(1, Math.round(boxLen / tileLen))
+    const scaledTile = boxLen / count
+    const scale = scaledTile / tileLen
+    if (count > MAX_MASK_VISIBLE_RECTS) {
+      return coversFullTile(localIntervals, tileLen) ? [[0, boxLen]] : null
+    }
+    for (let k = 0; k < count; k += 1) {
+      const offset = k * scaledTile
+      for (const [a, b] of localIntervals) out.push([offset + a * scale, offset + b * scale])
+    }
+    return normalizeDisjointIntervals(out, boxLen)
+  }
+
+  if (effectiveRep === 'repeat') {
     const kStart = Math.floor(-pos / tileLen) - 1
     const kEnd = Math.ceil((boxLen - pos) / tileLen) + 1
-    if (kEnd - kStart > 256) {
-      if (mappedLocal.some(([a, b]) => b - a > 0.01)) {
-        visMin = 0
-        visMax = boxLen
-      }
-    } else {
-      for (let k = kStart; k <= kEnd; k += 1) {
-        const offset = pos + k * tileLen
-        for (const [a, b] of mappedLocal) {
-          addClipped(offset + a, offset + b)
-        }
-      }
+    if (kEnd - kStart > MAX_MASK_VISIBLE_RECTS) {
+      return coversFullTile(localIntervals, tileLen) ? [[0, boxLen]] : null
     }
+    for (let k = kStart; k <= kEnd; k += 1) {
+      const offset = pos + k * tileLen
+      for (const [a, b] of localIntervals) out.push([offset + a, offset + b])
+    }
+    return normalizeDisjointIntervals(out, boxLen)
   }
-  if (visMax <= visMin + 0.5) return null
-  return { min: visMin, max: visMax }
+
+  return null
 }
 
-type DisclosureMaskResult = VisibleRect2D | 'unmasked' | 'invisible'
+type DisclosureMaskResult = VisibleRect2D[] | 'unmasked' | 'invisible'
 
 /**
- * Conservative, allowlist-based CSS mask geometry & color-stop verifier for disclosure gates (R13 P1-02).
- * Returns `'unmasked'` when no mask is active, a provably visible `VisibleRect2D` when a positive visible
- * region of the mask is mathematically proven to overlap `node`, or `'invisible'` (fail-closed) whenever
- * the mask hides content or cannot be proven visible (e.g. off-box `mask-position` with `no-repeat`,
- * zero-width opaque stop `transparent 100%, black 100%`, luminance-mode black, `exclude`/`subtract`/`intersect`
- * compositing, `radial-gradient`/`conic-gradient`/`url(...)`, or active non-translation transforms).
+ * Conservative, allowlist-based CSS mask geometry & color-stop verifier for disclosure gates (R13/R14 P1-01/02).
+ * Returns `'unmasked'` when no mask is active, the EXACT list of provably visible `VisibleRect2D[]` strips
+ * (NEVER merging disjoint strips across transparent gaps!), or `'invisible'` (fail-closed) whenever the mask
+ * hides content or cannot be proven visible (e.g. off-box `mask-position` with `no-repeat` or single-tile
+ * `mask-repeat: space`, zero-width opaque stop `transparent 100%, black 100%`, luminance-mode black,
+ * `exclude`/`subtract`/`intersect` compositing, `radial-gradient`/`conic-gradient`/`url(...)`, or transforms).
  */
-function getDisclosureMaskVisibleRect(
+function getDisclosureMaskVisibleRects(
   node: HTMLElement,
   style: CSSStyleDeclaration,
 ): DisclosureMaskResult {
@@ -633,11 +693,7 @@ function getDisclosureMaskVisibleRect(
   const originLeft = hasBox ? rect.left : 0
   const originTop = hasBox ? rect.top : 0
 
-  let unionLeft = Infinity
-  let unionTop = Infinity
-  let unionRight = -Infinity
-  let unionBottom = -Infinity
-  let foundVisibleLayer = false
+  const visibleRects: VisibleRect2D[] = []
 
   for (let idx = 0; idx < layers.length; idx += 1) {
     const layer = layers[idx]
@@ -700,13 +756,6 @@ function getDisclosureMaskVisibleRect(
     }
     const validRepeat = (r: string) => r === 'repeat' || r === 'no-repeat' || r === 'space' || r === 'round'
     if (!validRepeat(repX) || !validRepeat(repY)) continue
-
-    // Check tile bounds on both axes when non-repeating.
-    const tileVisMinX = repX === 'no-repeat' ? Math.max(0, posPair.x) : 0
-    const tileVisMaxX = repX === 'no-repeat' ? Math.min(boxW, posPair.x + tileW) : boxW
-    const tileVisMinY = repY === 'no-repeat' ? Math.max(0, posPair.y) : 0
-    const tileVisMaxY = repY === 'no-repeat' ? Math.min(boxH, posPair.y + tileH) : boxH
-    if (tileVisMaxX <= tileVisMinX + 0.5 || tileVisMaxY <= tileVisMinY + 0.5) continue
 
     // Parse linear-gradient direction and exact color stops (CSS Images 3 §3.4.3).
     const args = splitTopLevelCsv(gradInner)
@@ -812,53 +861,78 @@ function getDisclosureMaskVisibleRect(
     const meaningfulIntervals = visIntervals.filter(([a, b]) => (b - a) * gradLen >= minSpanPx)
     if (meaningfulIntervals.length === 0) continue
 
-    let layerMinX = tileVisMinX
-    let layerMaxX = tileVisMaxX
-    let layerMinY = tileVisMinY
-    let layerMaxY = tileVisMaxY
+    let xIntervals: Array<[number, number]> | null
+    let yIntervals: Array<[number, number]> | null
 
     if (dirParsed.direction.kind === 'diagonal') {
       // Only accept diagonal gradient masks when EVERY stop is visibly opaque (entire tile opaque).
       if (!stops.every((s) => s.vis > 0.01)) continue
+      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, boxW, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, boxH, posPair.y, repY)
     } else if (dirParsed.direction.kind === 'x') {
-      const projected = projectGradientAxisIntervals(
-        meaningfulIntervals,
-        dirParsed.direction.dir,
-        tileW,
-        boxW,
-        posPair.x,
-        repX,
+      const localX: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
+        dirParsed.direction.kind === 'x' && dirParsed.direction.dir === 1
+          ? [a * tileW, b * tileW]
+          : [(1 - b) * tileW, (1 - a) * tileW],
       )
-      if (!projected) continue
-      layerMinX = Math.max(layerMinX, projected.min)
-      layerMaxX = Math.min(layerMaxX, projected.max)
-      if (layerMaxX <= layerMinX + 0.5) continue
+      xIntervals = projectAxisTileIntervals(localX, tileW, boxW, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals([[0, tileH]], tileH, boxH, posPair.y, repY)
     } else {
-      const projected = projectGradientAxisIntervals(
-        meaningfulIntervals,
-        dirParsed.direction.dir,
-        tileH,
-        boxH,
-        posPair.y,
-        repY,
+      const localY: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
+        dirParsed.direction.kind === 'y' && dirParsed.direction.dir === 1
+          ? [a * tileH, b * tileH]
+          : [(1 - b) * tileH, (1 - a) * tileH],
       )
-      if (!projected) continue
-      layerMinY = Math.max(layerMinY, projected.min)
-      layerMaxY = Math.min(layerMaxY, projected.max)
-      if (layerMaxY <= layerMinY + 0.5) continue
+      xIntervals = projectAxisTileIntervals([[0, tileW]], tileW, boxW, posPair.x, repX)
+      yIntervals = projectAxisTileIntervals(localY, tileH, boxH, posPair.y, repY)
     }
 
-    foundVisibleLayer = true
-    if (originLeft + layerMinX < unionLeft) unionLeft = originLeft + layerMinX
-    if (originTop + layerMinY < unionTop) unionTop = originTop + layerMinY
-    if (originLeft + layerMaxX > unionRight) unionRight = originLeft + layerMaxX
-    if (originTop + layerMaxY > unionBottom) unionBottom = originTop + layerMaxY
+    if (!xIntervals || !yIntervals) continue
+    for (const [x0, x1] of xIntervals) {
+      for (const [y0, y1] of yIntervals) {
+        if (visibleRects.length >= MAX_MASK_VISIBLE_RECTS) return 'invisible'
+        visibleRects.push({
+          left: originLeft + x0,
+          top: originTop + y0,
+          right: originLeft + x1,
+          bottom: originTop + y1,
+        })
+      }
+    }
   }
 
-  if (!foundVisibleLayer || unionRight <= unionLeft + 0.5 || unionBottom <= unionTop + 0.5) {
-    return 'invisible'
+  return visibleRects.length > 0 ? visibleRects : 'invisible'
+}
+
+function intersectRectListWithRect(rects: VisibleRect2D[], clip: VisibleRect2D): VisibleRect2D[] {
+  const out: VisibleRect2D[] = []
+  for (const r of rects) {
+    const l = Math.max(r.left, clip.left)
+    const t = Math.max(r.top, clip.top)
+    const ri = Math.min(r.right, clip.right)
+    const b = Math.min(r.bottom, clip.bottom)
+    if (ri > l + 0.01 && b > t + 0.01) {
+      out.push({ left: l, top: t, right: ri, bottom: b })
+    }
   }
-  return { left: unionLeft, top: unionTop, right: unionRight, bottom: unionBottom }
+  return out
+}
+
+function intersectRectLists(a: VisibleRect2D[], b: VisibleRect2D[]): VisibleRect2D[] {
+  const out: VisibleRect2D[] = []
+  for (const r1 of a) {
+    for (const r2 of b) {
+      const l = Math.max(r1.left, r2.left)
+      const t = Math.max(r1.top, r2.top)
+      const ri = Math.min(r1.right, r2.right)
+      const bo = Math.min(r1.bottom, r2.bottom)
+      if (ri > l + 0.01 && bo > t + 0.01) {
+        if (out.length >= MAX_MASK_VISIBLE_RECTS) return []
+        out.push({ left: l, top: t, right: ri, bottom: bo })
+      }
+    }
+  }
+  return out
 }
 
 function extractCssFunctionArgs(raw: string, fnName: string): string | null {
@@ -1581,12 +1655,18 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
     }
     effectiveFilter *= getFilterVisibilityFactor(style)
     if (effectiveFilter <= 0.01) return false
-    if (getDisclosureMaskVisibleRect(cur, style) === 'invisible') return false
+    const maskRes = getDisclosureMaskVisibleRects(cur, style)
+    if (maskRes === 'invisible') return false
     const clipRes = getDisclosureClipPathRect(cur, style)
     if (clipRes === 'collapsed') return false
     const pointerNone = nodePointerNone || style.pointerEvents === 'none'
     if (pointerNone && (clipRes === 'unverified' || (clipRes !== null && !clipRes.exact))) {
       return false
+    }
+    // R14 P1-02: if both a mask and a clip-path apply on the same element (even in jsdom/non-browser
+    // layout when mocked rects exist), verify exact pairwise intersection without bridging transparent gaps.
+    if (maskRes !== 'unmasked' && clipRes !== null && clipRes !== 'unverified') {
+      if (intersectRectListWithRect(maskRes, clipRes.rect).length === 0) return false
     }
     if (cur === document.documentElement) break
     cur = cur.parentElement
@@ -1667,58 +1747,55 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
 }
 
 /**
- * Computes the true effective 2D visible rectangle of a disclosure node in real browser layout
+ * Computes the EXACT list of disjoint 2D visible rectangles of a disclosure node in real browser layout
  * by intersecting its own layout rect with:
  * - `viewportBounds` (full 2D visualViewport + outer overflow/paint-clipping ancestors),
- * - `getClipped2DVisibleBounds(node)` (every internal & external overflow/paint-clipping ancestor), AND
+ * - `getClipped2DVisibleBounds(node)` (every internal & external overflow/paint-clipping ancestor),
+ * - every CSS `mask-image` provably visible strip list (preserving transparent gaps, R14 P1-02), AND
  * - every CSS `clip-path` (`inset`/`xywh`/`rect`/`polygon`) or legacy `clip` box along `node`'s ancestor chain (R7 P1-01).
  */
-function getDisclosureEffectiveVisibleRect(
+function getDisclosureEffectiveVisibleRects(
   node: HTMLElement,
   viewportBounds: VisibleRect2D,
   failClosedOnUnverifiedClip = false,
-): VisibleRect2D | null {
+): VisibleRect2D[] {
   const rect = node.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return null
+  if (rect.width <= 0 || rect.height <= 0) return []
 
   const nodeClippedBounds = getClipped2DVisibleBounds(node)
-  if (!nodeClippedBounds) return null
+  if (!nodeClippedBounds) return []
 
-  let left = Math.max(rect.left, viewportBounds.left, nodeClippedBounds.left)
-  let top = Math.max(rect.top, viewportBounds.top, nodeClippedBounds.top)
-  let right = Math.min(rect.right, viewportBounds.right, nodeClippedBounds.right)
-  let bottom = Math.min(rect.bottom, viewportBounds.bottom, nodeClippedBounds.bottom)
-  if (right <= left || bottom <= top) return null
+  const initLeft = Math.max(rect.left, viewportBounds.left, nodeClippedBounds.left)
+  const initTop = Math.max(rect.top, viewportBounds.top, nodeClippedBounds.top)
+  const initRight = Math.min(rect.right, viewportBounds.right, nodeClippedBounds.right)
+  const initBottom = Math.min(rect.bottom, viewportBounds.bottom, nodeClippedBounds.bottom)
+  if (initRight <= initLeft || initBottom <= initTop) return []
+
+  let rects: VisibleRect2D[] = [{ left: initLeft, top: initTop, right: initRight, bottom: initBottom }]
 
   let cur: HTMLElement | null = node
   while (cur) {
     const style = window.getComputedStyle(cur)
-    const maskRes = getDisclosureMaskVisibleRect(cur, style)
-    if (maskRes === 'invisible') return null
+    const maskRes = getDisclosureMaskVisibleRects(cur, style)
+    if (maskRes === 'invisible') return []
     if (maskRes !== 'unmasked') {
-      left = Math.max(left, maskRes.left)
-      top = Math.max(top, maskRes.top)
-      right = Math.min(right, maskRes.right)
-      bottom = Math.min(bottom, maskRes.bottom)
-      if (right <= left || bottom <= top) return null
+      rects = intersectRectLists(rects, maskRes)
+      if (rects.length === 0) return []
     }
     const clipRes = getDisclosureClipPathRect(cur, style)
-    if (clipRes === 'collapsed') return null
+    if (clipRes === 'collapsed') return []
     if (clipRes === 'unverified') {
-      if (failClosedOnUnverifiedClip) return null
+      if (failClosedOnUnverifiedClip) return []
     } else if (clipRes !== null) {
-      if (failClosedOnUnverifiedClip && !clipRes.exact) return null
-      left = Math.max(left, clipRes.rect.left)
-      top = Math.max(top, clipRes.rect.top)
-      right = Math.min(right, clipRes.rect.right)
-      bottom = Math.min(bottom, clipRes.rect.bottom)
-      if (right <= left || bottom <= top) return null
+      if (failClosedOnUnverifiedClip && !clipRes.exact) return []
+      rects = intersectRectListWithRect(rects, clipRes.rect)
+      if (rects.length === 0) return []
     }
     if (cur === document.documentElement) break
     cur = cur.parentElement
   }
 
-  return { left, top, right, bottom }
+  return rects
 }
 
 function getDisclosureMandatoryNodes(el: HTMLElement): HTMLElement[] {
@@ -1840,21 +1917,21 @@ export function isDisclosureBannerActuallyVisible(
   let ixBottom = Math.min(rect.bottom, bounds.bottom)
   if (ixRight <= ixLeft || ixBottom <= ixTop) return false
 
-  // Intersect banner rect with any ancestor/self `clip-path` box in real browser layout.
+  // Intersect banner rect with any ancestor/self `clip-path` & `mask-image` regions in real browser layout.
   if (isRealBrowserLayout) {
-    const bannerEff = getDisclosureEffectiveVisibleRect(el, bounds)
-    if (!bannerEff) return false
-    ixLeft = bannerEff.left
-    ixRight = bannerEff.right
-    ixTop = bannerEff.top
-    ixBottom = bannerEff.bottom
+    const bannerEffRects = getDisclosureEffectiveVisibleRects(el, bounds)
+    if (bannerEffRects.length === 0) return false
+    ixLeft = Math.min(...bannerEffRects.map((r) => r.left))
+    ixRight = Math.max(...bannerEffRects.map((r) => r.right))
+    ixTop = Math.min(...bannerEffRects.map((r) => r.top))
+    ixBottom = Math.max(...bannerEffRects.map((r) => r.bottom))
   }
 
-  // R7/R8 P1-01: in real browser layout with mandatory disclosure nodes, intersect EVERY mandatory
-  // text-bearing node (and its actual client line boxes) with the full effective clip region AND bind
-  // hit-test sampling directly to that mandatory target (`top === target || target.contains(top)`) so
+  // R7/R8/R14 P1-01/02: in real browser layout with mandatory disclosure nodes, intersect EVERY mandatory
+  // text-bearing node (and its actual client line boxes) with the exact disjoint effective clip/mask regions
+  // AND bind hit-test sampling directly to that mandatory target (`top === target || target.contains(top)`) so
   // Blink's native hit-tester rejects ANY CSS clip-path (`circle`, `ellipse`, `inset(calc(...))`, `path`,
-  // SVG `<clipPath>`) that clips away disclosure text while leaving banner host background exposed.
+  // SVG `<clipPath>`) or disjoint mask gap that hides disclosure text while leaving host background exposed.
   let sampleEntries: Array<{ x: number; y: number; target: HTMLElement | null }>
   let occluderRegion: VisibleRect2D = { left: ixLeft, top: ixTop, right: ixRight, bottom: ixBottom }
   if (isRealBrowserLayout && mandatoryNodes.length > 0) {
@@ -1872,23 +1949,23 @@ export function isDisclosureBannerActuallyVisible(
     const visibleTargetBoxes: Array<{ target: HTMLElement; rect: VisibleRect2D }> = []
     for (const target of contentTargets) {
       const targetPointerNone = window.getComputedStyle(target).pointerEvents === 'none'
-      const eff = getDisclosureEffectiveVisibleRect(target, bounds, targetPointerNone)
-      if (!eff) continue
+      const effRects = getDisclosureEffectiveVisibleRects(target, bounds, targetPointerNone)
+      if (effRects.length === 0) continue
       const clientRects = typeof target.getClientRects === 'function' ? Array.from(target.getClientRects()) : []
-      let addedLine = false
+      let hasPositiveClientRect = false
       for (const cr of clientRects) {
         if (cr.width <= 0 || cr.height <= 0) continue
-        const l = Math.max(cr.left, eff.left)
-        const t = Math.max(cr.top, eff.top)
-        const r = Math.min(cr.right, eff.right)
-        const b = Math.min(cr.bottom, eff.bottom)
-        if (r > l && b > t) {
-          visibleTargetBoxes.push({ target, rect: { left: l, top: t, right: r, bottom: b } })
-          addedLine = true
+        hasPositiveClientRect = true
+        const lineRect: VisibleRect2D = { left: cr.left, top: cr.top, right: cr.right, bottom: cr.bottom }
+        const clippedLines = intersectRectListWithRect(effRects, lineRect)
+        for (const cl of clippedLines) {
+          visibleTargetBoxes.push({ target, rect: cl })
         }
       }
-      if (!addedLine) {
-        visibleTargetBoxes.push({ target, rect: eff })
+      if (!hasPositiveClientRect) {
+        for (const eff of effRects) {
+          visibleTargetBoxes.push({ target, rect: eff })
+        }
       }
     }
     if (visibleTargetBoxes.length === 0) return false

@@ -434,6 +434,41 @@ describe('OpenAI connection probe', () => {
     const unrecogClassified = classifyProbeError(unrecogErr, { apiKey: 'sk-test-R6_SDK_1234567890' })
     expect(unrecogClassified.upstreamSummary).toBeNull()
     expect(JSON.stringify(unrecogClassified)).not.toContain('synth-sdk-secret-999')
+
+    // R14 P0-01: oversized (>16 KiB) JSON truncated at the streaming cap MUST NOT fall back to plain-text
+    // or leak nested header arrays (`debug.headers["X-Api-Key"]`) via either generation or connection probes.
+    const oversizedDebugJson = JSON.stringify({
+      debug: { headers: { 'X-Api-Key': ['synth-sdk-trunc-secret-777'] } },
+      padding: 'p'.repeat(17_000),
+    })
+    const truncGenErr = await createOpenAiProvider(
+      undefined,
+      'sk-test-R14_SDK_1234567890',
+      'https://gateway.example/v1',
+      { outputMode: 'json_schema', reasoningMode: 'default' },
+      {
+        captureUpstreamError: true,
+        fetcher: vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(oversizedDebugJson, { status: 400, headers: { 'content-type': 'application/json' } }),
+        ),
+      },
+    ).generateStructured(request()).catch(e => e)
+    const truncGenClassified = classifyProbeError(truncGenErr, { apiKey: 'sk-test-R14_SDK_1234567890' })
+    expect(truncGenClassified.upstreamSummary).toBeNull()
+    expect(JSON.stringify(truncGenClassified)).not.toContain('synth-sdk-trunc-secret-777')
+    expect(JSON.stringify(truncGenClassified)).not.toContain('debug')
+
+    const truncConnErr = await probeOpenAiConnection(
+      'sk-test-R14_SDK_1234567890',
+      'gpt-6-luna',
+      'https://gateway.example/v1',
+      undefined,
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(oversizedDebugJson, { status: 400, headers: { 'content-type': 'application/json' } }),
+      ),
+    ).catch(e => e)
+    expect(truncConnErr).toBeInstanceOf(LlmError)
+    expect(JSON.stringify(truncConnErr)).not.toContain('synth-sdk-trunc-secret-777')
   })
 
   it('isolates pre-SDK captured errors across concurrent probe calls on the same OpenAI provider instance (R5 P2-02)', async () => {

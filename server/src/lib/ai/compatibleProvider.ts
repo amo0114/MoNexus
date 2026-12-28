@@ -2,7 +2,7 @@ import { createAiFetch, normalizeAiBaseUrl } from './endpoint.js'
 import {
   classifyProbeError,
   extractUpstreamErrorFromBody,
-  readBoundedErrorBodyText,
+  readBoundedErrorBody,
   type LlmUpstreamErrorSummary,
 } from './probeError.js'
 import { LlmError, parseStructuredText, type LlmProvider, type LlmStructuredRequest } from './provider.js'
@@ -37,9 +37,12 @@ async function fetchJson(
       const code = response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'unavailable' : 'bad_request'
       let upstreamError: LlmUpstreamErrorSummary | undefined
       if (options?.captureUpstreamError) {
-        const rawErrorText = await readBoundedErrorBodyText(response, init.signal ?? undefined)
+        const { text: rawErrorText, truncated } = await readBoundedErrorBody(response, init.signal ?? undefined)
         if (init.signal?.aborted) throw new LlmError('timeout')
-        upstreamError = extractUpstreamErrorFromBody(rawErrorText, options.apiKey)
+        upstreamError = extractUpstreamErrorFromBody(rawErrorText, options.apiKey, {
+          contentType: response.headers.get('content-type'),
+          truncated,
+        })
       } else {
         await response.body?.cancel()
       }

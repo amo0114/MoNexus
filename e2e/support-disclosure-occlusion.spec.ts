@@ -529,11 +529,75 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       await expect.poll(() => submittedVersions.length).toBe(42)
       expect(submittedVersions[41]).toBeNull()
 
-      // 15. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
+      // 15. R14 P1-01 & P1-02: `mask-repeat: space` single-tile off-box degeneration AND disjoint mask
+      // intervals intersected with `clip-path: inset(0 20%)` MUST omit `aiDisclosureVersion`, while
+      // `mask-repeat: space` at `0 0`, disjoint mask alone, and `inset(0 20%)` alone keep submitting `1.2`.
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.removeProperty('mask-mode')
+        contentChild.style.setProperty('mask-image', 'linear-gradient(black, black)')
+        contentChild.style.setProperty('mask-repeat', 'space')
+        contentChild.style.setProperty('mask-position', '1000px 0')
+      })
+      await sendReply('space单块蒙版移出元素回复')
+      await expect.poll(() => submittedVersions.length).toBe(43)
+      expect(submittedVersions[42]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.setProperty('mask-position', '0 0')
+      })
+      await sendReply('space单块蒙版归位可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(44)
+      expect(submittedVersions[43]).toBe('1.2')
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.removeProperty('mask-repeat')
+        contentChild.style.removeProperty('mask-position')
+        contentChild.style.setProperty(
+          'mask-image',
+          'linear-gradient(to right, black 10%, transparent 10% 90%, black 90%)',
+        )
+        contentChild.style.clipPath = 'inset(0 20%)'
+      })
+      await sendReply('不连续蒙版叠加裁剪落入透明中段回复')
+      await expect.poll(() => submittedVersions.length).toBe(45)
+      expect(submittedVersions[44]).toBeNull()
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.clipPath = ''
+      })
+      await sendReply('仅不连续蒙版可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(46)
+      expect(submittedVersions[45]).toBe('1.2')
+
+      await page.evaluate(() => {
+        const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
+        const contentChild = bannerEl?.firstElementChild as HTMLElement | null
+        if (!contentChild) return
+        contentChild.style.removeProperty('mask-image')
+        contentChild.style.clipPath = 'inset(0 20%)'
+      })
+      await sendReply('仅裁剪20%可见对照回复')
+      await expect.poll(() => submittedVersions.length).toBe(47)
+      expect(submittedVersions[46]).toBe('1.2')
+
+      // 16. Remove all overlays/filters/masks/clips -> recovers and submits aiDisclosureVersion = "1.2"
       await page.evaluate(() => {
         const bannerEl = document.querySelector('[data-testid="cs-ai-disclosure-banner"]') as HTMLElement | null
         const contentChild = bannerEl?.firstElementChild as HTMLElement | null
         if (contentChild) {
+          contentChild.style.clipPath = ''
           contentChild.style.removeProperty('mask-image')
           contentChild.style.removeProperty('mask-mode')
           contentChild.style.removeProperty('mask-repeat')
@@ -541,8 +605,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         }
       })
       await sendReply('移除遮挡恢复可见回复')
-      await expect.poll(() => submittedVersions.length).toBe(43)
-      expect(submittedVersions[42]).toBe('1.2')
+      await expect.poll(() => submittedVersions.length).toBe(48)
+      expect(submittedVersions[47]).toBe('1.2')
     } finally {
       await context.close()
     }

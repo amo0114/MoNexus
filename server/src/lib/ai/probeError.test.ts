@@ -99,14 +99,32 @@ describe('probeError scrubbing & upstream parsing', () => {
       }
     }
 
-    // R6 P0-02: unrecognized valid JSON MUST NOT fall back to plain text (prevents leaking nested credentials),
-    // and quoted credential fields in plain/truncated text MUST still be redacted.
+    // R6 P0-02 & R14 P0-01: unrecognized valid JSON AND truncated (>16 KiB) / malformed JSON MUST NOT
+    // fall back to plain text (prevents leaking nested header arrays like `debug.headers["X-Api-Key"]`),
+    // and array-valued credential fields in plain text MUST also be redacted as defense-in-depth.
     expect(
       extractUpstreamErrorFromBody(
         JSON.stringify({ debug: { 'x-api-key': 'synth-gateway-secret-999', traceId: 't-1' } }),
         customKey,
       ),
     ).toBeUndefined()
+    const oversizedJson = JSON.stringify({
+      debug: { headers: { 'X-Api-Key': ['synth-array-gateway-token-888'] } },
+      padding: 'x'.repeat(17_000),
+    })
+    const truncatedJson = oversizedJson.slice(0, MAX_UPSTREAM_ERROR_BYTES)
+    expect(
+      extractUpstreamErrorFromBody(truncatedJson, customKey, {
+        contentType: 'application/json',
+        truncated: true,
+      }),
+    ).toBeUndefined()
+    expect(extractUpstreamErrorFromBody(truncatedJson, customKey)).toBeUndefined()
+    const scrubbedArrayHeader = scrubProbeErrorText(
+      'header echo "X-Api-Key": ["synth-array-gateway-token-888"] failed',
+      customKey,
+    )
+    expect(scrubbedArrayHeader).not.toContain('synth-array-gateway-token-888')
     expect(
       extractUpstreamErrorFromSdkError(
         {
@@ -847,6 +865,42 @@ describe('classifyProbeError', () => {
         expect(sdkRes.upstreamSummary!.length).toBeLessThanOrEqual(MAX_UPSTREAM_SUMMARY_CHARS)
       }
     }
+
+    // R14 P2-01: FastAPI `loc: ["body", "model"]` normalizes to model param so explicit model-unavailability
+    // classifies as `model_unavailable`, while `["body", "max_tokens"]` and genuine type errors on `body.model`
+    // remain `invalid_parameters`.
+    for (const loc of [['body', 'model'], ['model']] as const) {
+      const parsed = extractUpstreamErrorFromBody(
+        JSON.stringify({
+          detail: [{ loc, msg: 'Model is not available', type: 'value_error.model_unavailable' }],
+        }),
+      )
+      expect(classifyProbeError(new LlmError('bad_request', 422, undefined, parsed)), loc.join('.')).toMatchObject({
+        code: 'model_unavailable',
+        category: 'model',
+        httpStatus: 422,
+      })
+    }
+    const fastApiNonModelParam = extractUpstreamErrorFromBody(
+      JSON.stringify({
+        detail: [{ loc: ['body', 'max_tokens'], msg: 'For this model max_tokens is not supported', type: 'value_error' }],
+      }),
+    )
+    expect(classifyProbeError(new LlmError('bad_request', 422, undefined, fastApiNonModelParam))).toMatchObject({
+      code: 'invalid_parameters',
+      category: 'parameters',
+      httpStatus: 422,
+    })
+    const fastApiModelTypeError = extractUpstreamErrorFromBody(
+      JSON.stringify({
+        detail: [{ loc: ['body', 'model'], msg: 'Input should be a valid string', type: 'string_type' }],
+      }),
+    )
+    expect(classifyProbeError(new LlmError('bad_request', 422, undefined, fastApiModelTypeError))).toMatchObject({
+      code: 'invalid_parameters',
+      category: 'parameters',
+      httpStatus: 422,
+    })
 
     // R5 P2-01: explicit `invalid_parameters` code MUST beat fuzzy `Invalid model parameters` text on HTTP 403
     const explicitParamWithModelText = extractUpstreamErrorFromBody(

@@ -5,7 +5,7 @@ import { Agent } from 'undici'
 import { config } from '../../config/index.js'
 import { badRequest } from '../httpError.js'
 import { isPubliclyRoutableIp } from '../outboundWebhook.js'
-import { MAX_UPSTREAM_ERROR_BYTES, readBoundedErrorBodyText } from './probeError.js'
+import { MAX_UPSTREAM_ERROR_BYTES, readBoundedErrorBody } from './probeError.js'
 
 export const DEFAULT_AI_BASE_URL = 'https://api.openai.com/v1'
 export const DEFAULT_AI_MODEL = 'gpt-6-luna'
@@ -67,14 +67,20 @@ export function createBoundedErrorAiFetch(
   baseUrl: string,
   maxErrorBytes = MAX_UPSTREAM_ERROR_BYTES,
   baseFetcher?: typeof globalThis.fetch,
-  onErrorBody?: (info: { status: number; bodyText: string; signal?: AbortSignal | null }) => void,
+  onErrorBody?: (info: {
+    status: number
+    bodyText: string
+    contentType: string | null
+    truncated: boolean
+    signal?: AbortSignal | null
+  }) => void,
 ): typeof globalThis.fetch {
   const guardedFetch = baseFetcher ?? createAiFetch(baseUrl)
   return async (input, init) => {
     const response = await guardedFetch(input, init)
     if (response.ok) return response
 
-    const boundedText = await readBoundedErrorBodyText(
+    const { text: boundedText, truncated } = await readBoundedErrorBody(
       response,
       init?.signal ?? undefined,
       maxErrorBytes,
@@ -84,15 +90,23 @@ export function createBoundedErrorAiFetch(
       abortErr.name = 'AbortError'
       throw abortErr
     }
+    const contentType = response.headers.get('content-type')
     if (onErrorBody) {
-      onErrorBody({ status: response.status, bodyText: boundedText, signal: init?.signal ?? null })
+      onErrorBody({
+        status: response.status,
+        bodyText: boundedText,
+        contentType,
+        truncated,
+        signal: init?.signal ?? null,
+      })
     }
     const headers = new Headers()
-    const contentType = response.headers.get('content-type')
     if (contentType) headers.set('content-type', contentType)
     const requestId = response.headers.get('x-request-id') ?? response.headers.get('request-id')
     if (requestId) headers.set('x-request-id', requestId)
-    return new Response(boundedText, {
+    // R14 P0-01: when a body was truncated at the 16 KiB cap, never pass truncated JSON or raw
+    // oversized text into the OpenAI SDK where `err.message` could echo unparsed debug payloads.
+    return new Response(truncated ? '' : boundedText, {
       status: response.status,
       statusText: response.statusText,
       headers,

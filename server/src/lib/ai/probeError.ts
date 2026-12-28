@@ -563,14 +563,14 @@ export function scrubProbeErrorText(
     '$1[REDACTED]',
   )
   // Redact explicit header / key-value credential assignments (both unquoted and JSON/quoted keys,
-  // e.g. `Authorization: ...`, `x-api-key: ...`, `"x-api-key": "..."`, `"client_secret": "..."`).
+  // scalar values AND structured JSON array values like `"X-Api-Key": ["..."]`, R14 P0-01).
   out = out.replace(
-    /(["']?)\b(authorization|proxy-authorization|x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie)\b\1\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;'"`}\]]+)/gi,
+    /(["']?)\b(authorization|proxy-authorization|x[-_]?(?:api|auth|access)[-_]?(?:key|token)|api[\s_-]?(?:key|secret|token)|apikey|(?:access|refresh|id|auth|session|bearer)[-_]?token|(?:secret|private|signing|master)[-_]?key|client[-_]?secret|password|passwd|set-cookie|cookie)\b\1\s*([:=])\s*(?:bearer\s+|basic\s+|token\s+)?(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;'"`}\]]+)/gi,
     '$1$2$1$3 [REDACTED]',
   )
-  // Redact quoted JSON/debug generic credential fields (`"secret": "..."`, `"token": "..."`, `"credentials": "..."`).
+  // Redact quoted JSON/debug generic credential fields (`"secret": "..."` / `"token": [...]` / `"credentials": "..."`).
   out = out.replace(
-    /(["'])(secret|token|credentials?|auth)\1\s*:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+    /(["'])(secret|token|credentials?|auth)\1\s*:\s*(?:\[[^\]]*\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
     '$1$2$1: [REDACTED]',
   )
   // Redact Bearer tokens (`Bearer ...`).
@@ -742,6 +742,18 @@ function isLikelyHtml(text: string): boolean {
   return /^<!doctype\s+html\b/i.test(trimmed) || /^<html\b/i.test(trimmed) || /<(?:head|body)\b/i.test(trimmed)
 }
 
+export interface ExtractUpstreamErrorOptions {
+  contentType?: string | null
+  truncated?: boolean
+}
+
+function isLikelyJsonPayload(rawBody: string, contentType?: string | null): boolean {
+  const trimmed = rawBody.trimStart()
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return true
+  if (contentType && /\bjson\b/i.test(contentType)) return true
+  return false
+}
+
 /**
  * Parse a bounded upstream HTTP error response body (JSON, HTML, or plain text) into a
  * strictly sanitized `LlmUpstreamErrorSummary`. Returns `undefined` when nothing safe/useful exists.
@@ -749,6 +761,7 @@ function isLikelyHtml(text: string): boolean {
 export function extractUpstreamErrorFromBody(
   rawBody: string,
   apiKey?: string | null,
+  options?: ExtractUpstreamErrorOptions,
 ): LlmUpstreamErrorSummary | undefined {
   if (!rawBody || !rawBody.trim()) return undefined
 
@@ -758,7 +771,7 @@ export function extractUpstreamErrorFromBody(
     parsedJson = JSON.parse(rawBody)
     isValidJson = true
   } catch {
-    // Non-JSON upstream error body; fall through to HTML / plain-text extraction.
+    // Non-JSON or truncated JSON upstream error body.
   }
 
   if (isValidJson) {
@@ -777,10 +790,21 @@ export function extractUpstreamErrorFromBody(
     return extractSummaryFromParsedJson(parsedJson, apiKey) ?? undefined
   }
 
+  // R14 P0-01: NEVER fall back to plain-text display when a JSON-like or >16 KiB truncated body
+  // fails JSON.parse (prevents truncated `{ "debug": { "headers": { "X-Api-Key": [...] } } }`
+  // payloads from bypassing the strict JSON allowlist).
+  if (isLikelyJsonPayload(rawBody, options?.contentType)) {
+    return undefined
+  }
+
   if (isLikelyHtml(rawBody)) {
     const titleMatch = rawBody.match(/<title[^>]*>([\s\S]{1,200}?)<\/title>/i)
     const title = titleMatch ? scrubProbeErrorText(titleMatch[1], apiKey) : null
     return title ? { code: null, type: null, param: null, summary: title } : undefined
+  }
+
+  if (options?.truncated) {
+    return undefined
   }
 
   const pair = scrubSummaryAndSignal(rawBody, apiKey)
@@ -835,25 +859,32 @@ export function extractUpstreamErrorFromSdkError(
     : { code, type, param, summary }
 }
 
+export interface BoundedErrorBodyResult {
+  text: string
+  truncated: boolean
+}
+
 /**
  * Read at most `MAX_UPSTREAM_ERROR_BYTES` from a fetch `Response` error body,
  * canceling the stream immediately once the limit is reached or when `signal` aborts
  * even if an in-flight `reader.read()` does not settle on its own.
+ * Returns both the bounded text and whether reading hit the byte cap (`truncated`).
  */
-export async function readBoundedErrorBodyText(
+export async function readBoundedErrorBody(
   response: Response,
   signal?: AbortSignal,
   maxBytes = MAX_UPSTREAM_ERROR_BYTES,
-): Promise<string> {
+): Promise<BoundedErrorBodyResult> {
   if (signal?.aborted) {
     // Non-blocking cancel: an adversarial/stalled underlying cancel() MUST NOT stall an already-aborted probe.
     void response.body?.cancel().catch(() => {})
-    return ''
+    return { text: '', truncated: false }
   }
   const reader = response.body?.getReader()
-  if (!reader) return ''
+  if (!reader) return { text: '', truncated: false }
 
   let aborted = false
+  let truncated = false
   let resolveAbort!: () => void
   const abortPromise = new Promise<{ aborted: true }>((resolve) => {
     resolveAbort = () => resolve({ aborted: true })
@@ -897,6 +928,7 @@ export async function readBoundedErrorBodyText(
       if (value.byteLength >= remaining) {
         chunks.push(value.subarray(0, remaining))
         size = maxBytes
+        truncated = true
         // Trigger stream teardown immediately without awaiting an unbounded cancel() promise (R2 P2-01).
         triggerCancel()
         await Promise.resolve()
@@ -915,7 +947,19 @@ export async function readBoundedErrorBodyText(
       // Lock may still be settling if an adversarial stream ignores cancel(); never throw from cleanup.
     }
   }
-  return !aborted && size > 0 ? Buffer.concat(chunks).toString('utf8') : ''
+  return {
+    text: !aborted && size > 0 ? Buffer.concat(chunks).toString('utf8') : '',
+    truncated: !aborted && truncated,
+  }
+}
+
+export async function readBoundedErrorBodyText(
+  response: Response,
+  signal?: AbortSignal,
+  maxBytes = MAX_UPSTREAM_ERROR_BYTES,
+): Promise<string> {
+  const result = await readBoundedErrorBody(response, signal, maxBytes)
+  return result.text
 }
 
 function sanitizeUpstreamSummaryObj(
@@ -1070,9 +1114,17 @@ export function classifyProbeError(
     if (httpStatus === 429 || (signalText && RATE_LIMIT_SIGNAL_RE.test(signalText))) {
       return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
     }
-    // R8 P1-02: a structured non-model `upstream.param` (e.g. `max_tokens`, `temperature`, `response_format`)
-    // identifies a parameter incompatibility and MUST beat fuzzy model-unavailability phrasing.
-    const hasNonModelParam = Boolean(upstream?.param && upstream.param.trim().toLowerCase() !== 'model')
+    // R8 P1-02 & R14 P2-01: a structured non-model `upstream.param` (e.g. `max_tokens`, `body.max_tokens`,
+    // `temperature`, `response_format`) identifies a parameter incompatibility and MUST beat fuzzy
+    // model-unavailability phrasing; normalize FastAPI / JSONPath envelope prefixes (`body.model`,
+    // `query.model`, `payload.model`, `$.model`) so `loc: ["body", "model"]` is recognized as the model param.
+    const isModelParam = Boolean(
+      upstream?.param
+      && /^(?:(?:body|query|path|payload|request|input|params)\.)?model$/.test(
+        upstream.param.trim().toLowerCase().replace(/^\$\./, ''),
+      ),
+    )
+    const hasNonModelParam = Boolean(upstream?.param && !isModelParam)
     if (hasNonModelParam) {
       return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
     }

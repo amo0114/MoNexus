@@ -52,6 +52,7 @@ function mapSdkError(
   options?: {
     captureUpstreamError?: boolean
     apiKey?: string
+    preSdkCaptured?: boolean
     preSdkUpstreamError?: LlmUpstreamErrorSummary
   },
 ): LlmError {
@@ -62,11 +63,16 @@ function mapSdkError(
   if (err instanceof OpenAI.APIConnectionError) return new LlmError('unavailable')
   if (err instanceof OpenAI.APIError) {
     const status = typeof err.status === 'number' ? err.status : undefined
+    // R14 P0-01: when the bounded pre-SDK fetch already inspected the raw HTTP error body
+    // (`preSdkCaptured === true`) and intentionally rejected it as unsafe/truncated/unrecognized JSON
+    // (`preSdkUpstreamError === undefined`), NEVER fall back to scraping `err.message`.
     const upstreamError = options?.captureUpstreamError
-      ? mergeUpstreamErrors(
-          options.preSdkUpstreamError,
-          extractUpstreamErrorFromSdkError(err, options.apiKey),
-        )
+      ? (options.preSdkCaptured && !options.preSdkUpstreamError
+          ? undefined
+          : mergeUpstreamErrors(
+              options.preSdkUpstreamError,
+              extractUpstreamErrorFromSdkError(err, options.apiKey),
+            ))
       : undefined
     if (status === 429) return new LlmError('rate_limited', status, undefined, upstreamError)
     if (status != null && status >= 500) return new LlmError('unavailable', status, undefined, upstreamError)
@@ -94,7 +100,13 @@ function createClient(
   options?: {
     boundedErrorBody?: boolean
     fetcher?: typeof globalThis.fetch
-    onErrorBody?: (info: { status: number; bodyText: string; signal?: AbortSignal | null }) => void
+    onErrorBody?: (info: {
+      status: number
+      bodyText: string
+      contentType: string | null
+      truncated: boolean
+      signal?: AbortSignal | null
+    }) => void
   },
 ) {
   return new OpenAI({
@@ -126,12 +138,14 @@ export function createOpenAiProvider(
   return {
     name: `openai_responses:${settings.outputMode}:${settings.reasoningMode}`,
     async generateStructured(req: LlmStructuredRequest): Promise<LlmStructuredResult> {
+      let preSdkCaptured = false
       let preSdkUpstreamError: LlmUpstreamErrorSummary | undefined
       const sdk: OpenAiClient = sharedSdk ?? createClient(apiKey, baseUrl, {
         boundedErrorBody: true,
         fetcher: options?.fetcher,
-        onErrorBody: ({ bodyText }) => {
-          preSdkUpstreamError = extractUpstreamErrorFromBody(bodyText, apiKey)
+        onErrorBody: ({ bodyText, contentType, truncated }) => {
+          preSdkCaptured = true
+          preSdkUpstreamError = extractUpstreamErrorFromBody(bodyText, apiKey, { contentType, truncated })
         },
       })
       let response: OpenAI.Responses.Response
@@ -143,7 +157,9 @@ export function createOpenAiProvider(
       } catch (err) {
         throw mapSdkError(
           err,
-          captureEnabled ? { captureUpstreamError: true, apiKey, preSdkUpstreamError } : undefined,
+          captureEnabled
+            ? { captureUpstreamError: true, apiKey, preSdkCaptured, preSdkUpstreamError }
+            : undefined,
         )
       }
 
@@ -174,20 +190,22 @@ export async function probeOpenAiConnection(
 ): Promise<void> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 10_000)
+  let preSdkCaptured = false
   let preSdkUpstreamError: LlmUpstreamErrorSummary | undefined
   try {
     const sdk = client ?? createClient(apiKey, baseUrl, {
       boundedErrorBody: true,
       fetcher,
-      onErrorBody: ({ bodyText }) => {
-        preSdkUpstreamError = extractUpstreamErrorFromBody(bodyText, apiKey)
+      onErrorBody: ({ bodyText, contentType, truncated }) => {
+        preSdkCaptured = true
+        preSdkUpstreamError = extractUpstreamErrorFromBody(bodyText, apiKey, { contentType, truncated })
       },
     })
     const models = await sdk.models.list({ signal: controller.signal })
     if (!models.data.some(item => item.id === model)) throw new LlmError('bad_request', undefined, undefined, undefined, 'model_unavailable')
   } catch (err) {
     if (controller.signal.aborted) throw new LlmError('timeout')
-    const mapped = mapSdkError(err, { captureUpstreamError: true, apiKey, preSdkUpstreamError })
+    const mapped = mapSdkError(err, { captureUpstreamError: true, apiKey, preSdkCaptured, preSdkUpstreamError })
     // Classify internally using bounded upstream error details, then discard free-text before
     // throwing so SPEC-AI-001 connection probes never retain raw upstream error bodies on LlmError.
     const classified = classifyProbeError(mapped, { apiKey })

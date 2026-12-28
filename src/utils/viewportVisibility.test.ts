@@ -425,6 +425,32 @@ describe('isDisclosureBannerActuallyVisible', () => {
       contentWrap.style.removeProperty('mask-image')
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
+      // R14 P1-01: `mask-repeat: space` degenerates to a single tile at `mask-position` when tile*2 > box.
+      contentWrap.style.setProperty('mask-image', 'linear-gradient(black, black)')
+      contentWrap.style.setProperty('mask-repeat', 'space')
+      contentWrap.style.setProperty('mask-position', '1000px 0px')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.setProperty('mask-position', '0px 0px')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.removeProperty('mask-repeat')
+      contentWrap.style.removeProperty('mask-position')
+
+      // R14 P1-02: disjoint mask strips `[0..10%]` & `[90..100%]` combined with `clip-path: inset(0 20%)`
+      // leaves ONLY the transparent middle `[20..80%]` -> MUST fail closed while mask-alone and clip-alone stay visible.
+      contentWrap.style.setProperty(
+        'mask-image',
+        'linear-gradient(to right, black 10%, transparent 10% 90%, black 90%)',
+      )
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.clipPath = 'inset(0px 20%)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      expect(getElement2DVisibilityState(banner)).toBe('visible')
+      contentWrap.style.removeProperty('mask-image')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      contentWrap.style.clipPath = ''
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
       noticeChild.style.color = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
       expect(getElement2DVisibilityState(banner)).toBe('visible')

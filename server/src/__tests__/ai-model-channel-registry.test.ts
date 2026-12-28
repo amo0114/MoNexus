@@ -2652,6 +2652,21 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamCode: 'invalid_request_error',
         },
       },
+      {
+        name: '400 oversized (>16 KiB) JSON truncated at read cap MUST NOT fall back to plain text or leak nested X-Api-Key array (R14 P0-01)',
+        status: 400,
+        body: {
+          debug: { headers: { 'X-Api-Key': ['synth-trunc-gateway-token-999'] } },
+          padding: 'x'.repeat(17_000),
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2692,6 +2707,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(decodedSummary).not.toContain(TEST_AI_KEY)
       expect(serialized).not.toContain('MODEL_REGISTRY_SECRET')
       expect(serialized).not.toContain('synth-gateway-secret-999')
+      expect(serialized).not.toContain('synth-trunc-gateway-token-999')
       expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2709,6 +2725,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY)
     expect(JSON.stringify(failureLogs)).not.toContain('MODEL_REGISTRY_SECRET')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-gateway-secret-999')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-trunc-gateway-token-999')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2743,6 +2760,87 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['model_unavailable', 'model', 422, 'invalid_request_error'],
       ['model_unavailable', 'model', 400, 'invalid_request_error'],
       ['model_unavailable', 'model', 422, 'invalid_request_error'],
+      ['bad_request', 'parameters', 400, null],
+    ])
+
+    // R14 P2-01: verify FastAPI `loc: ["body", "model"]` vs `["model"]` vs `["body", "max_tokens"]`
+    // through real PG16 `/verify` + `AdminLog` using a synthetic non-word API key (so `body.model` is
+    // preserved as `upstream.param` rather than redacted against a key containing the word `MODEL`).
+    const synthNonWordKey = 'sk-proj-Z9xQ4kLmN2pR8vW7yT5bH3cJ6fD1gA0s'
+    await saveAiConfig(adminToken, {
+      apiKey: synthNonWordKey,
+      protocol: 'openai_chat',
+      customerServiceAiEnabled: false,
+    })
+    const rtFastApi = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    const fastApiCases = [
+      {
+        name: 'FastAPI loc=["body","model"] model_unavailable',
+        body: { detail: [{ loc: ['body', 'model'], msg: 'Model is not available', type: 'value_error.model_unavailable' }] },
+        expectedCode: 'model_unavailable',
+        expectedCategory: 'model',
+        expectedUpstreamCode: null,
+        expectedSummary: 'body.model: Model is not available',
+      },
+      {
+        name: 'FastAPI loc=["model"] model_unavailable',
+        body: { detail: [{ loc: ['model'], msg: 'Model is not available', type: 'value_error.model_unavailable' }] },
+        expectedCode: 'model_unavailable',
+        expectedCategory: 'model',
+        expectedUpstreamCode: null,
+        expectedSummary: 'model: Model is not available',
+      },
+      {
+        name: 'FastAPI loc=["body","max_tokens"] stays invalid_parameters',
+        body: { detail: [{ loc: ['body', 'max_tokens'], msg: 'For this model max_tokens is not supported', type: 'value_error' }] },
+        expectedCode: 'invalid_parameters',
+        expectedCategory: 'parameters',
+        expectedUpstreamCode: 'value_error',
+        expectedSummary: 'body.max_tokens: For this model max_tokens is not supported',
+      },
+    ] as const
+    for (const tc of fastApiCases) {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify(tc.body), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      const res = await api
+        .post(`/api/admin/ai/model-registry/${created.id}/verify`)
+        .set(authHeader(adminToken))
+        .send({ expectedVersion: currentVersion, expectedRuntimeVersion: rtFastApi.body.version })
+        .expect(200)
+      expectStrictOpenApiResponse(res, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+      expect(res.body, tc.name).toMatchObject({
+        ok: false,
+        promoted: false,
+        probeErrorCode: tc.expectedCode,
+        probeError: {
+          code: tc.expectedCode,
+          category: tc.expectedCategory,
+          httpStatus: 422,
+          upstreamCode: tc.expectedUpstreamCode,
+          upstreamSummary: tc.expectedSummary,
+        },
+      })
+      expect(JSON.stringify(res.body)).not.toContain(synthNonWordKey)
+      currentVersion = res.body.item.version
+    }
+    const fastApiLogs = await prisma.adminLog.findMany({
+      where: { targetType: 'aiModelChannelRegistry', targetId: created.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'desc' },
+      take: fastApiCases.length,
+    })
+    expect(
+      fastApiLogs
+        .reverse()
+        .map((l) => JSON.parse(l.detail ?? '{}'))
+        .map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus, d.probeUpstreamCode]),
+    ).toEqual([
+      ['model_unavailable', 'model', 422, null],
+      ['model_unavailable', 'model', 422, null],
+      ['invalid_parameters', 'parameters', 422, 'value_error'],
     ])
   })
 })
