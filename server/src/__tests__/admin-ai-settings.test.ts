@@ -173,7 +173,11 @@ describe('admin AI settings', () => {
     expect((await test().expect(200)).body).toMatchObject({ ok: true, testedVersion: 1 })
     expect(probe).toHaveBeenCalledWith(KEY, 'gpt-6-luna', 'https://api.openai.com/v1')
     probe.mockRejectedValueOnce(new LlmError('bad_request', 401))
-    expect((await test()).body.code).toBe('unauthorized')
+    expect((await test()).body).toMatchObject({ ok: false, code: 'unauthorized', httpStatus: 401, category: 'auth' })
+    probe.mockRejectedValueOnce(new LlmError('bad_request', 402))
+    expect((await test()).body).toMatchObject({ ok: false, code: 'insufficient_balance', httpStatus: 402, category: 'balance' })
+    probe.mockRejectedValueOnce(new LlmError('bad_request', 422))
+    expect((await test()).body).toMatchObject({ ok: false, code: 'invalid_parameters', httpStatus: 422, category: 'parameters' })
     probe.mockRejectedValueOnce(new Error(KEY + ' upstream failure with sensitive body'))
     const failure = await test().expect(200)
     expect(failure.body).toMatchObject({ ok: false, code: 'unavailable' })
@@ -181,7 +185,7 @@ describe('admin AI settings', () => {
     expect(await prisma.aiGeneration.count()).toBe(0)
     expect(JSON.stringify(await prisma.adminLog.findMany())).not.toContain(KEY)
     await api.post('/api/admin/ai/test').set(authHeader(token)).send({ expectedVersion: 0 }).expect(409)
-    expect(probe).toHaveBeenCalledTimes(3)
+    expect(probe).toHaveBeenCalledTimes(5)
   })
 
   it('authenticates ciphertext and uses random nonces', () => {

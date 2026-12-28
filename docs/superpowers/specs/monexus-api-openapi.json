@@ -14447,6 +14447,61 @@
           }
         }
       },
+      "AdminAiModelProbeError": {
+        "type": "object",
+        "nullable": true,
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "category",
+          "httpStatus",
+          "upstreamCode",
+          "upstreamSummary"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "unauthorized",
+              "insufficient_balance",
+              "model_unavailable",
+              "invalid_parameters",
+              "rate_limited",
+              "timeout",
+              "output_unparseable",
+              "refused",
+              "bad_request",
+              "unavailable",
+              "hard_disabled"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "auth",
+              "balance",
+              "parameters",
+              "model",
+              "rate_limit",
+              "output",
+              "network",
+              "policy"
+            ]
+          },
+          "httpStatus": {
+            "type": "integer",
+            "nullable": true
+          },
+          "upstreamCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "upstreamSummary": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
       "AdminAiDiscoveryFieldEvidence": {
         "type": "object",
         "additionalProperties": false,
@@ -33568,6 +33623,7 @@
                     "ok",
                     "promoted",
                     "probeErrorCode",
+                    "probeError",
                     "latencyMs",
                     "item",
                     "currentResolution",
@@ -33584,6 +33640,9 @@
                     "probeErrorCode": {
                       "type": "string",
                       "nullable": true
+                    },
+                    "probeError": {
+                      "$ref": "#/components/schemas/AdminAiModelProbeError"
                     },
                     "latencyMs": {
                       "type": "integer",

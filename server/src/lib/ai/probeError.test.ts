@@ -1,0 +1,339 @@
+import { describe, expect, it } from 'vitest'
+import {
+  classifyProbeError,
+  extractUpstreamErrorFromBody,
+  extractUpstreamErrorFromSdkError,
+  MAX_UPSTREAM_ERROR_BYTES,
+  MAX_UPSTREAM_SUMMARY_CHARS,
+  readBoundedErrorBodyText,
+  scrubProbeErrorText,
+} from './probeError.js'
+import { LlmError } from './provider.js'
+
+const TEST_KEY = 'sk-probe-SECRET_KEY_VALUE_9876543210'
+
+describe('probeError scrubbing & upstream parsing', () => {
+  it('redacts exact, URL-encoded, partial/masked key echoes, headers, JWTs, URLs, and opaque tokens', () => {
+    const raw = [
+      `Incorrect API key provided: ${TEST_KEY}`,
+      `masked=${TEST_KEY.slice(0, 10)}****3210`,
+      `mid=prefix_SECRET_KEY_VALUE_suffix`,
+      `encoded=${encodeURIComponent('sk-other+secret/value=123456')}`,
+      `Authorization: Bearer my-bearer-secret-999999`,
+      `x-api-key: raw-anthropic-secret-8888`,
+      `https://admin:superpass@relay.example/v1/chat?api_key=leak12345&model=ok`,
+      `jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c`,
+      `opaque=abc123def456ghi789jkl012mno345pqr678`,
+    ].join(' | ')
+
+    const scrubbed = scrubProbeErrorText(raw, TEST_KEY, 2000)!
+    expect(scrubbed).not.toContain(TEST_KEY)
+    expect(scrubbed).not.toContain('SECRET_KEY')
+    expect(scrubbed).not.toContain('sk-probe-')
+    expect(scrubbed).not.toContain('my-bearer-secret')
+    expect(scrubbed).not.toContain('raw-anthropic-secret')
+    expect(scrubbed).not.toContain('superpass')
+    expect(scrubbed).not.toContain('leak12345')
+    expect(scrubbed).not.toContain('eyJhbGci')
+    expect(scrubbed).not.toContain('abc123def456')
+    expect(scrubbed).toContain('[REDACTED]')
+
+    // Non-sk custom key partially masked with short 6-char prefix + **** + 4-char suffix
+    const customKey = 'relay_custom_998877665544'
+    const customScrubbed = scrubProbeErrorText(
+      `Key rejected: ${customKey.slice(0, 6)}****${customKey.slice(-4)}`,
+      customKey,
+    )!
+    expect(customScrubbed).toBe('Key rejected: [REDACTED]')
+  })
+
+  it('keeps human-readable error phrasing without false-scrubbing header names without values', () => {
+    expect(scrubProbeErrorText('invalid x-api-key', TEST_KEY)).toBe('invalid x-api-key')
+    expect(scrubProbeErrorText("Unsupported parameter: 'reasoning_effort' is not supported", TEST_KEY)).toBe(
+      "Unsupported parameter: 'reasoning_effort' is not supported",
+    )
+  })
+
+  it('caps summary length, strips control chars, and extracts only clean title from HTML error pages', () => {
+    const longText = `Parameter invalid:\n\t${'x'.repeat(500)} ${TEST_KEY}`
+    const scrubbed = scrubProbeErrorText(longText, TEST_KEY)!
+    expect(scrubbed.length).toBeLessThanOrEqual(MAX_UPSTREAM_SUMMARY_CHARS)
+    expect(scrubbed).not.toMatch(/[\r\n\t]/)
+    expect(scrubbed).not.toContain('SECRET_KEY')
+
+    const html = '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502</h1></body></html>'
+    expect(extractUpstreamErrorFromBody(html, TEST_KEY)).toEqual({
+      code: null,
+      type: null,
+      param: null,
+      summary: '502 Bad Gateway',
+    })
+  })
+
+  it('parses OpenAI, Anthropic, and FastAPI 422 JSON error bodies cleanly', () => {
+    expect(
+      extractUpstreamErrorFromBody(
+        JSON.stringify({
+          error: {
+            message: `Incorrect API key provided: ${TEST_KEY}.`,
+            type: 'invalid_request_error',
+            param: null,
+            code: 'invalid_api_key',
+          },
+        }),
+        TEST_KEY,
+      ),
+    ).toEqual({
+      code: 'invalid_api_key',
+      type: 'invalid_request_error',
+      param: null,
+      summary: 'Incorrect API key provided: [REDACTED].',
+    })
+
+    expect(
+      extractUpstreamErrorFromBody(
+        JSON.stringify({
+          detail: [
+            {
+              loc: ['body', 'response_format'],
+              msg: 'Extra inputs are not permitted',
+              type: 'extra_forbidden',
+            },
+          ],
+        }),
+        TEST_KEY,
+      ),
+    ).toEqual({
+      code: 'extra_forbidden',
+      type: 'extra_forbidden',
+      param: 'body.response_format',
+      summary: 'body.response_format: Extra inputs are not permitted',
+    })
+
+    expect(
+      extractUpstreamErrorFromSdkError(
+        {
+          status: 400,
+          code: 'unsupported_parameter',
+          type: 'invalid_request_error',
+          param: 'reasoning',
+          message: '400 Unsupported parameter: reasoning',
+        },
+        TEST_KEY,
+      ),
+    ).toEqual({
+      code: 'unsupported_parameter',
+      type: 'invalid_request_error',
+      param: 'reasoning',
+      summary: 'Unsupported parameter: reasoning',
+    })
+  })
+
+  it('bounds fetch error body reads to 16 KiB and cancels the stream immediately', async () => {
+    let canceled = false
+    let pulls = 0
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1
+        controller.enqueue(new Uint8Array(8192).fill(65))
+      },
+      cancel() {
+        canceled = true
+      },
+    })
+    const text = await readBoundedErrorBodyText(new Response(stream, { status: 400 }))
+    expect(Buffer.byteLength(text, 'utf8')).toBe(MAX_UPSTREAM_ERROR_BYTES)
+    expect(canceled).toBe(true)
+    expect(pulls).toBeLessThanOrEqual(3)
+  })
+})
+
+describe('classifyProbeError', () => {
+  it('distinguishes 401 auth, 402 balance, 422/400 parameters, 403/404 model, 429 quota vs rate limit, and 5xx', () => {
+    // 401 -> auth
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 401, undefined, {
+          code: 'invalid_api_key',
+          type: 'authentication_error',
+          param: null,
+          summary: `Invalid key ${TEST_KEY}`,
+        }),
+        { apiKey: TEST_KEY },
+      ),
+    ).toEqual({
+      code: 'unauthorized',
+      category: 'auth',
+      httpStatus: 401,
+      upstreamCode: 'invalid_api_key',
+      upstreamSummary: 'Invalid key [REDACTED]',
+    })
+
+    // 402 -> balance (no longer folded into bad_request!)
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 402, undefined, {
+          code: 'insufficient_balance',
+          type: null,
+          param: null,
+          summary: 'Insufficient account balance',
+        }),
+      ),
+    ).toEqual({
+      code: 'insufficient_balance',
+      category: 'balance',
+      httpStatus: 402,
+      upstreamCode: 'insufficient_balance',
+      upstreamSummary: 'Insufficient account balance',
+    })
+
+    // 400 Anthropic credit low -> balance (beats invalid_request_error!)
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 400, undefined, {
+          code: null,
+          type: 'invalid_request_error',
+          param: null,
+          summary: 'Your credit balance is too low to access the Anthropic API.',
+        }),
+      ),
+    ).toEqual({
+      code: 'insufficient_balance',
+      category: 'balance',
+      httpStatus: 400,
+      upstreamCode: 'invalid_request_error',
+      upstreamSummary: 'Your credit balance is too low to access the Anthropic API.',
+    })
+
+    // 429 OpenAI insufficient_quota -> balance (not generic rate_limited!)
+    expect(
+      classifyProbeError(
+        new LlmError('rate_limited', 429, undefined, {
+          code: 'insufficient_quota',
+          type: 'insufficient_quota',
+          param: null,
+          summary: 'You exceeded your current quota, please check your plan and billing details.',
+        }),
+      ),
+    ).toEqual({
+      code: 'insufficient_balance',
+      category: 'balance',
+      httpStatus: 429,
+      upstreamCode: 'insufficient_quota',
+      upstreamSummary: 'You exceeded your current quota, please check your plan and billing details.',
+    })
+
+    // 429 ordinary rate limit -> rate_limited
+    expect(
+      classifyProbeError(
+        new LlmError('rate_limited', 429, undefined, {
+          code: 'rate_limit_exceeded',
+          type: 'requests',
+          param: null,
+          summary: 'Rate limit reached for requests',
+        }),
+      ),
+    ).toEqual({
+      code: 'rate_limited',
+      category: 'rate_limit',
+      httpStatus: 429,
+      upstreamCode: 'rate_limit_exceeded',
+      upstreamSummary: 'Rate limit reached for requests',
+    })
+
+    // 422 FastAPI validation -> invalid_parameters (no longer folded into generic bad_request!)
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 422, undefined, {
+          code: 'extra_forbidden',
+          type: 'extra_forbidden',
+          param: 'body.response_format',
+          summary: 'body.response_format: Extra inputs are not permitted',
+        }),
+      ),
+    ).toEqual({
+      code: 'invalid_parameters',
+      category: 'parameters',
+      httpStatus: 422,
+      upstreamCode: 'extra_forbidden',
+      upstreamSummary: 'body.response_format: Extra inputs are not permitted',
+    })
+
+    // 400 unsupported param -> invalid_parameters
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 400, undefined, {
+          code: 'unsupported_parameter',
+          type: 'invalid_request_error',
+          param: 'reasoning_effort',
+          summary: 'Unsupported parameter: reasoning_effort',
+        }),
+      ),
+    ).toEqual({
+      code: 'invalid_parameters',
+      category: 'parameters',
+      httpStatus: 400,
+      upstreamCode: 'unsupported_parameter',
+      upstreamSummary: 'Unsupported parameter: reasoning_effort',
+    })
+
+    // 400 generic -> bad_request (parameters category, preserving status 400)
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 400, undefined, {
+          code: null,
+          type: null,
+          param: null,
+          summary: 'Malformed payload',
+        }),
+      ),
+    ).toEqual({
+      code: 'bad_request',
+      category: 'parameters',
+      httpStatus: 400,
+      upstreamCode: null,
+      upstreamSummary: 'Malformed payload',
+    })
+
+    // 403 invalid_api_key -> auth; 403 generic -> model_unavailable
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 403, undefined, {
+          code: 'invalid_api_key',
+          type: null,
+          param: null,
+          summary: 'API key revoked',
+        }),
+      ),
+    ).toMatchObject({ code: 'unauthorized', category: 'auth', httpStatus: 403 })
+
+    expect(
+      classifyProbeError(
+        new LlmError('bad_request', 403, undefined, {
+          code: 'permission_denied',
+          type: null,
+          param: null,
+          summary: 'API key does not have access to model gpt-x',
+        }),
+      ),
+    ).toMatchObject({ code: 'model_unavailable', category: 'model', httpStatus: 403 })
+
+    // 502 -> unavailable preserving HTTP 502 and sanitized summary
+    expect(
+      classifyProbeError(
+        new LlmError('unavailable', 502, undefined, {
+          code: null,
+          type: null,
+          param: null,
+          summary: '502 Bad Gateway',
+        }),
+      ),
+    ).toEqual({
+      code: 'unavailable',
+      category: 'network',
+      httpStatus: 502,
+      upstreamCode: null,
+      upstreamSummary: '502 Bad Gateway',
+    })
+  })
+})

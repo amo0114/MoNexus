@@ -1,0 +1,101 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isDisclosureBannerActuallyVisible } from './viewportVisibility'
+
+const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+  ({
+    x: left,
+    y: top,
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+    toJSON: () => ({}),
+  }) as DOMRect
+
+describe('isDisclosureBannerActuallyVisible', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  it('returns false for null, detached, CSS-hidden, or background-tab elements', () => {
+    expect(isDisclosureBannerActuallyVisible(null)).toBe(false)
+
+    const detached = document.createElement('div')
+    expect(isDisclosureBannerActuallyVisible(detached)).toBe(false)
+
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    expect(isDisclosureBannerActuallyVisible(el)).toBe(true)
+
+    el.style.display = 'none'
+    expect(isDisclosureBannerActuallyVisible(el)).toBe(false)
+
+    el.style.display = ''
+    el.style.visibility = 'hidden'
+    expect(isDisclosureBannerActuallyVisible(el)).toBe(false)
+
+    el.style.visibility = ''
+    el.style.opacity = '0'
+    expect(isDisclosureBannerActuallyVisible(el)).toBe(false)
+
+    el.style.opacity = '1'
+    el.setAttribute('hidden', '')
+    expect(isDisclosureBannerActuallyVisible(el)).toBe(false)
+
+    el.removeAttribute('hidden')
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    expect(isDisclosureBannerActuallyVisible(el)).toBe(false)
+  })
+
+  it('enforces 2D visualViewport and ancestor clipping when layout geometry exists', () => {
+    const origInnerWidth = window.innerWidth
+    const origInnerHeight = window.innerHeight
+    const vvDesc = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+
+    const clipParent = document.createElement('div')
+    clipParent.style.overflow = 'hidden'
+    const banner = document.createElement('div')
+    clipParent.appendChild(banner)
+    document.body.appendChild(clipParent)
+
+    let bannerRect = makeRect(10, 80, 370, 50)
+    let parentRect = makeRect(0, 60, 390, 500)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === document.documentElement) return makeRect(0, 0, 390, 844)
+      if (this === clipParent) return parentRect
+      if (this === banner) return bannerRect
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      // Zero height under real layout
+      bannerRect = makeRect(10, 80, 370, 0)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+
+      // Clipped outside parent container
+      bannerRect = makeRect(10, 0, 370, 50)
+      parentRect = makeRect(0, 60, 390, 500)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+
+      // Inside parent container, but panned outside visualViewport horizontally
+      bannerRect = makeRect(10, 80, 370, 50)
+      Object.defineProperty(window, 'visualViewport', {
+        configurable: true,
+        value: { offsetLeft: 390, offsetTop: 0, width: 200, height: 400 },
+      })
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (vvDesc) Object.defineProperty(window, 'visualViewport', vvDesc)
+      else delete (window as { visualViewport?: VisualViewport }).visualViewport
+    }
+  })
+})

@@ -2166,4 +2166,148 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       })
       .expect(400)
   })
+
+  it('returns structured, key-scrubbed probe errors distinguishing auth (401), balance (402/400), and parameters (422/400) with strict OpenAPI conformance', async () => {
+    const { adminToken } = await setupActors()
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-v4.1-flash',
+      customerServiceAiEnabled: false,
+    })
+    const rt = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+
+    const created = (
+      await api
+        .post('/api/admin/ai/model-registry')
+        .set(authHeader(adminToken))
+        .send({
+          expectedRuntimeVersion: rt.body.version,
+          protocol: 'openai_chat',
+          baseUrl: 'https://api.oai-o.com/v1',
+          modelId: 'deepseek-v4.1-flash',
+          contextWindowTokens: 65_536,
+          maxOutputTokens: 4_096,
+          sourceKind: 'manual',
+          evidenceNote: '结构化探针错误分类回归测试',
+          manualConfirmed: true,
+        })
+        .expect(201)
+    ).body.item
+
+    let currentVersion = created.version
+
+    const cases = [
+      {
+        name: '401 auth with echoed API key',
+        status: 401,
+        body: { error: { code: 'invalid_api_key', type: 'authentication_error', message: `Incorrect API key provided: ${TEST_AI_KEY}` } },
+        expected: {
+          code: 'unauthorized',
+          category: 'auth',
+          httpStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamSummary: 'Incorrect API key provided: [REDACTED]',
+        },
+      },
+      {
+        name: '402 payment required balance issue',
+        status: 402,
+        body: { error: { code: 'insufficient_balance', message: 'Account balance is insufficient, please top up.' } },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 402,
+          upstreamCode: 'insufficient_balance',
+          upstreamSummary: 'Account balance is insufficient, please top up.',
+        },
+      },
+      {
+        name: '422 unprocessable entity parameter error',
+        status: 422,
+        body: { detail: [{ loc: ['body', 'response_format'], msg: 'json_schema is not supported', type: 'extra_forbidden' }] },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 422,
+          upstreamCode: 'extra_forbidden',
+          upstreamSummary: 'body.response_format: json_schema is not supported',
+        },
+      },
+      {
+        name: '400 unsupported reasoning parameter',
+        status: 400,
+        body: { error: { code: 'unsupported_parameter', type: 'invalid_request_error', param: 'reasoning_effort', message: 'Unsupported parameter: reasoning_effort' } },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: 'unsupported_parameter',
+          upstreamSummary: 'Unsupported parameter: reasoning_effort',
+        },
+      },
+      {
+        name: '400 credit balance too low (Anthropic-style)',
+        status: 400,
+        body: { error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the API.' } },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Your credit balance is too low to access the API.',
+        },
+      },
+    ] as const
+
+    // Use real `compatibleProvider` path (clear provider override, mock global fetch).
+    setLlmProviderForTests(null)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+
+    for (const tc of cases) {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify(tc.body), {
+          status: tc.status,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      const res = await api
+        .post(`/api/admin/ai/model-registry/${created.id}/verify`)
+        .set(authHeader(adminToken))
+        .send({ expectedVersion: currentVersion, expectedRuntimeVersion: rt.body.version })
+        .expect(200)
+
+      expectStrictOpenApiResponse(res, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+      expect(res.body, tc.name).toMatchObject({
+        ok: false,
+        promoted: false,
+        probeErrorCode: tc.expected.code,
+        probeError: tc.expected,
+      })
+      expect(res.body.item.status).toBe('pending')
+      expect(res.body.item.probeStatus).toBe('failed')
+      expect(res.body.item.probeErrorCode).toBe(tc.expected.code)
+      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY)
+      expect(JSON.stringify(res.body)).not.toContain('MODEL_REGISTRY_SECRET')
+      currentVersion = res.body.item.version
+    }
+
+    // AdminLog MUST record structured code/category/httpStatus/upstreamCode without leaking keys or raw upstreamSummary free-text!
+    const failureLogs = await prisma.adminLog.findMany({
+      where: { targetType: 'aiModelChannelRegistry', targetId: created.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'asc' },
+    })
+    expect(failureLogs).toHaveLength(cases.length)
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY)
+    expect(JSON.stringify(failureLogs)).not.toContain('MODEL_REGISTRY_SECRET')
+    expect(JSON.stringify(failureLogs)).not.toContain('please top up')
+    const loggedDetails = failureLogs.map((l) => JSON.parse(l.detail ?? '{}'))
+    expect(loggedDetails.map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus])).toEqual([
+      ['unauthorized', 'auth', 401],
+      ['insufficient_balance', 'balance', 402],
+      ['invalid_parameters', 'parameters', 422],
+      ['invalid_parameters', 'parameters', 400],
+      ['insufficient_balance', 'balance', 400],
+    ])
+  })
 })

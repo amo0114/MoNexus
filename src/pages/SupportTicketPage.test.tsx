@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import SupportTicketPage from './SupportTicketPage'
+import { SupportWorkspaceContext, type SupportWorkspaceContextValue } from '../components/support/SupportWorkspaceContext'
 import { pickImages } from '../components/support/ReplyComposer'
 import { getInvalidationScheduler } from '../realtime/runtime'
 import type { RequesterTicket } from '../types/support'
@@ -640,5 +641,265 @@ describe('pickImages', () => {
     expect(pickImages([], list(new File(['x'], 'a.gif', { type: 'image/gif' }))).error).toMatch(/仅支持/)
     expect(pickImages([], list(png('big.png', 5 * 1024 * 1024 + 1))).error).toMatch(/5MB/)
     expect(pickImages([png('1'), png('2'), png('3')], list(png('4'))).error).toMatch(/最多 3 张/)
+  })
+})
+
+describe('SupportTicketPage AI disclosure 2D viewport gate', () => {
+  const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+    ({
+      x: left,
+      y: top,
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      toJSON: () => ({}),
+    }) as DOMRect
+
+  function aiMerchantTicket(overrides: Partial<RequesterTicket> = {}): RequesterTicket {
+    return ticket({
+      channel: 'merchant',
+      merchantName: '星河小店',
+      status: 'open',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      serviceHoursText: '每日 09:00-21:00',
+      ...overrides,
+    })
+  }
+
+  function makeDesktopWorkspaceValue(): SupportWorkspaceContextValue {
+    let seq = 0
+    return {
+      inDesktopWorkspace: true,
+      isWideDesktop: true,
+      activeRoutePath: '/support/MNTK20261130-ABCDEFGHJKMN',
+      workspaceRevocation: null,
+      inboxRecoverySeq: 0,
+      activeRowWatermark: null,
+      previewOverlays: {},
+      allocateSyncSeq: () => ++seq,
+      notifyActiveRowObserved: () => {},
+      publishThreadProjection: () => {},
+      clearThreadProjection: () => {},
+      isWorkspaceRevokedForSession: () => false,
+      notifyThreadMutated: () => {},
+      notifyThreadAccessRevoked: () => {},
+      notifyThreadAuthorized: () => {},
+      isRoutePathRevoked: () => false,
+      notifyInboxAccessRevoked: () => {},
+      notifyInboxRecovered: () => {},
+      retryWorkspaceInbox: () => {},
+    }
+  }
+
+  it('submits aiDisclosureVersion="1.2" when the disclosure banner visibly intersects visualViewport', async () => {
+    const t = aiMerchantTicket()
+    api.getMyTicket.mockResolvedValue(t)
+    api.replyToTicket.mockResolvedValue(t)
+
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return makeRect(12, 76, 366, 56)
+      }
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      renderPage()
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      await userEvent.type(screen.getByLabelText('回复内容'), '告知条可见时发送')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+      expect(api.replyToTicket).toHaveBeenCalledWith(
+        t.ticketNo,
+        '告知条可见时发送',
+        [],
+        expect.any(String),
+        { aiDisclosureVersion: '1.2' },
+      )
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('omits aiDisclosureVersion when the disclosure banner is scrolled vertically offscreen or horizontally outside visualViewport', async () => {
+    const t = aiMerchantTicket()
+    api.getMyTicket.mockResolvedValue(t)
+    api.replyToTicket.mockResolvedValue(t)
+
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    const vvDesc = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    let bannerRect = makeRect(12, -100, 366, 60)
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return bannerRect
+      }
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      renderPage()
+      await screen.findByTestId('cs-ai-disclosure-banner')
+
+      // 1. Vertically offscreen above viewport -> omit aiDisclosureVersion
+      await userEvent.type(screen.getByLabelText('回复内容'), '垂直离屏发送')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+      expect(api.replyToTicket.mock.calls[0]).toHaveLength(4)
+
+      // 2. Vertically inside [76, 136], but visualViewport panned horizontally past banner right edge -> omit aiDisclosureVersion
+      bannerRect = makeRect(12, 76, 366, 60)
+      const fakeVv = new EventTarget() as EventTarget & {
+        offsetLeft: number
+        offsetTop: number
+        width: number
+        height: number
+        scale: number
+      }
+      fakeVv.offsetLeft = 400
+      fakeVv.offsetTop = 0
+      fakeVv.width = 200
+      fakeVv.height = 400
+      fakeVv.scale = 2
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+      await userEvent.type(screen.getByLabelText('回复内容'), '水平平移离屏发送')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(2))
+      expect(api.replyToTicket.mock.calls[1]).toHaveLength(4)
+
+      // 3. Zero-dimension banner under real layout -> omit aiDisclosureVersion
+      if (vvDesc) Object.defineProperty(window, 'visualViewport', vvDesc)
+      else delete (window as { visualViewport?: VisualViewport }).visualViewport
+      bannerRect = makeRect(12, 76, 366, 0)
+
+      await userEvent.type(screen.getByLabelText('回复内容'), '零高度裁剪发送')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(3))
+      expect(api.replyToTicket.mock.calls[2]).toHaveLength(4)
+
+      // 4. Banner becomes visible again -> live send-time check re-enables aiDisclosureVersion="1.2"
+      bannerRect = makeRect(12, 76, 366, 60)
+      await userEvent.type(screen.getByLabelText('回复内容'), '恢复可见后发送')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(4))
+      expect(api.replyToTicket.mock.calls[3][4]).toEqual({ aiDisclosureVersion: '1.2' })
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+      if (vvDesc) Object.defineProperty(window, 'visualViewport', vvDesc)
+      else delete (window as { visualViewport?: VisualViewport }).visualViewport
+    }
+  })
+
+  it('enforces ancestor clipping and CSS-visibility gates inside desktop workspace mode (inDesktopWorkspace=true)', async () => {
+    const t = aiMerchantTicket()
+    api.getMyTicket.mockResolvedValue(t)
+    api.replyToTicket.mockResolvedValue(t)
+
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+
+    let clipBannerOutsideColumn = true
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === document.documentElement) {
+        return makeRect(0, 0, 1280, 800)
+      }
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        // Banner lies above the clipped center-column top when clipBannerOutsideColumn=true
+        return clipBannerOutsideColumn ? makeRect(320, 40, 640, 48) : makeRect(320, 160, 640, 48)
+      }
+      if (this.className && typeof this.className === 'string' && this.className.includes('overflow-y-auto')) {
+        return makeRect(300, 120, 680, 640)
+      }
+      return makeRect(0, 0, 1280, 800)
+    })
+
+    const origGetComputedStyle = window.getComputedStyle
+    const styleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+      const base = origGetComputedStyle.call(window, el, pseudo)
+      if (el instanceof HTMLElement && el.className.includes('overflow-y-auto')) {
+        return new Proxy(base, {
+          get(target, prop, receiver) {
+            if (prop === 'overflowY') return 'auto'
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+      }
+      return base
+    })
+
+    try {
+      render(
+        <SupportWorkspaceContext.Provider value={makeDesktopWorkspaceValue()}>
+          <MemoryRouter initialEntries={['/support/MNTK20261130-ABCDEFGHJKMN']}>
+            <Routes><Route path="/support/:ticketNo" element={<SupportTicketPage />} /></Routes>
+          </MemoryRouter>
+        </SupportWorkspaceContext.Provider>,
+      )
+
+      const banner = await screen.findByTestId('cs-ai-disclosure-banner')
+
+      // 1. Clipped outside the scrollable desktop workspace center column -> omit aiDisclosureVersion
+      await userEvent.type(screen.getByLabelText('回复内容'), '桌面工作区裁剪离屏')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+      expect(api.replyToTicket.mock.calls[0]).toHaveLength(4)
+
+      // 2. Inside column bounds but CSS-hidden (`display: none`) -> omit aiDisclosureVersion
+      clipBannerOutsideColumn = false
+      banner.style.display = 'none'
+      await userEvent.type(screen.getByLabelText('回复内容'), '桌面工作区CSS隐藏')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(2))
+      expect(api.replyToTicket.mock.calls[1]).toHaveLength(4)
+
+      // 3. Restored visible inside column bounds -> submits aiDisclosureVersion="1.2"
+      banner.style.display = ''
+      await userEvent.type(screen.getByLabelText('回复内容'), '桌面工作区真实可见')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(3))
+      expect(api.replyToTicket.mock.calls[2][4]).toEqual({ aiDisclosureVersion: '1.2' })
+    } finally {
+      styleSpy.mockRestore()
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('omits aiDisclosureVersion when the tab visibilityState is hidden', async () => {
+    const t = aiMerchantTicket()
+    api.getMyTicket.mockResolvedValue(t)
+    api.replyToTicket.mockResolvedValue(t)
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+
+    try {
+      renderPage()
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      await userEvent.type(screen.getByLabelText('回复内容'), '后台标签页发送')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+      expect(api.replyToTicket.mock.calls[0]).toHaveLength(4)
+    } finally {
+      visSpy.mockRestore()
+    }
   })
 })

@@ -120,4 +120,20 @@ describe('refreshTokenMaxAgeDays runtime wiring', () => {
     expectExpiresAround(rotatedToken.expiresAt, before, after, oneDayMs)
     expectCookieMaxAge(refreshCookieFrom(refresh), 86_400)
   })
+
+  it('parses refreshToken alongside unrelated cookies without global cookie-parser middleware', async () => {
+    await clearRefreshTokenMaxAgeConfig()
+    const { user, password } = await createTestUser('refresh-multi-cookie@test.local', 'pass123')
+
+    const login = await api.post('/api/auth/login').send({ email: user.email, password }).expect(200)
+    const rawPair = refreshCookieFrom(login).split(';')[0]
+    const [, rawValue] = rawPair.split('=')
+
+    const refresh = await api
+      .post('/api/auth/refresh')
+      .set('Cookie', `theme=dark; malformed_segment; ${refreshTokenCookieName}="${rawValue}"; extra=1`)
+      .expect(200)
+    expect(typeof refresh.body.accessToken).toBe('string')
+    expect(refreshCookieFrom(refresh)).toContain(`${refreshTokenCookieName}=`)
+  })
 })

@@ -5,11 +5,17 @@
 import OpenAI from 'openai'
 import { LlmError, parseStructuredText, type LlmProvider, type LlmStructuredRequest, type LlmStructuredResult } from './provider.js'
 import { createAiFetch, DEFAULT_AI_BASE_URL, normalizeAiBaseUrl } from './endpoint.js'
+import { extractUpstreamErrorFromSdkError } from './probeError.js'
 import { buildOpenAiResponsesWireBody, DEFAULT_AI_WIRE_SETTINGS, type AiWireSettings } from './protocol.js'
 
 type OpenAiClient = Pick<OpenAI, 'responses'>
 
-function mapSdkError(err: unknown): LlmError {
+interface OpenAiProviderOptions {
+  /** Opt-in ONLY for zero-business-data admin probes to preserve sanitized upstream error summaries. */
+  captureUpstreamError?: boolean
+}
+
+function mapSdkError(err: unknown, options?: { captureUpstreamError?: boolean; apiKey?: string }): LlmError {
   if (err instanceof LlmError) return err
   if (err instanceof OpenAI.APIUserAbortError || err instanceof OpenAI.APIConnectionTimeoutError) {
     return new LlmError('timeout')
@@ -17,9 +23,12 @@ function mapSdkError(err: unknown): LlmError {
   if (err instanceof OpenAI.APIConnectionError) return new LlmError('unavailable')
   if (err instanceof OpenAI.APIError) {
     const status = typeof err.status === 'number' ? err.status : undefined
-    if (status === 429) return new LlmError('rate_limited', status)
-    if (status != null && status >= 500) return new LlmError('unavailable', status)
-    return new LlmError('bad_request', status)
+    const upstreamError = options?.captureUpstreamError
+      ? extractUpstreamErrorFromSdkError(err, options.apiKey)
+      : undefined
+    if (status === 429) return new LlmError('rate_limited', status, undefined, upstreamError)
+    if (status != null && status >= 500) return new LlmError('unavailable', status, undefined, upstreamError)
+    return new LlmError('bad_request', status, undefined, upstreamError)
   }
   return new LlmError('unavailable')
 }
@@ -47,8 +56,15 @@ function createClient(apiKey: string, baseUrl: string) {
   })
 }
 
-export function createOpenAiProvider(client?: OpenAiClient, apiKey = '', baseUrl = DEFAULT_AI_BASE_URL, settings: AiWireSettings = DEFAULT_AI_WIRE_SETTINGS): LlmProvider {
+export function createOpenAiProvider(
+  client?: OpenAiClient,
+  apiKey = '',
+  baseUrl = DEFAULT_AI_BASE_URL,
+  settings: AiWireSettings = DEFAULT_AI_WIRE_SETTINGS,
+  options?: OpenAiProviderOptions,
+): LlmProvider {
   const sdk: OpenAiClient = client ?? createClient(apiKey, baseUrl)
+  const errorMapOpts = options?.captureUpstreamError ? { captureUpstreamError: true, apiKey } : undefined
 
   return {
     name: `openai_responses:${settings.outputMode}:${settings.reasoningMode}`,
@@ -60,7 +76,7 @@ export function createOpenAiProvider(client?: OpenAiClient, apiKey = '', baseUrl
           { signal: req.signal },
         )
       } catch (err) {
-        throw mapSdkError(err)
+        throw mapSdkError(err, errorMapOpts)
       }
 
       const text = readStructuredText(response)

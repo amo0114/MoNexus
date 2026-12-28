@@ -1,6 +1,7 @@
 /**
  * Shared 2D real-visibility & occlusion-aware geometry helpers used by:
- * - Buyer pre-sales disclosure / bottom-sentinel read gates (`PreSalesChatPanel`)
+ * - Buyer pre-sales & after-sales AI disclosure gates (`PreSalesChatPanel`, `SupportTicketPage`, `SupportNewPage`)
+ * - Buyer bottom-sentinel read gates (`PreSalesChatPanel`)
  * - Merchant read-receipt ~800ms dwell gates (`useMerchantReadReceiptDwell`)
  */
 
@@ -171,6 +172,28 @@ export function hasPositive2DViewportIntersection(
   const intersectW = Math.min(targetRect.right, bounds.right) - Math.max(targetRect.left, bounds.left)
   const intersectH = Math.min(targetRect.bottom, bounds.bottom) - Math.max(targetRect.top, bounds.top)
   return intersectW > 0 && intersectH > 0
+}
+
+/**
+ * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
+ * in a visible tab, not CSS-hidden, and visibly intersects `visualViewport` as
+ * well as every clipping/scrollable ancestor in 2D before submitting `aiDisclosureVersion` (`R3` / P1-01).
+ *
+ * In non-layout test environments (e.g. jsdom with zero-sized `documentElement`
+ * and target rects), falls back to CSS-visibility once mounted so unit tests
+ * that do not mock layout geometry continue to work while any mocked or real
+ * layout box enforces strict positive 2D intersection.
+ */
+export function isDisclosureBannerActuallyVisible(el: HTMLElement | null): boolean {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
+  if (!isElementCssVisible(el)) return false
+  if (typeof window === 'undefined' || !el) return true
+  const rootRect = document.documentElement.getBoundingClientRect()
+  const rect = el.getBoundingClientRect()
+  const hasRealLayout =
+    rootRect.width > 0 || rootRect.height > 0 || rect.width > 0 || rect.height > 0
+  if (!hasRealLayout) return true
+  return hasPositive2DViewportIntersection(el, rect)
 }
 
 export type Element2DVisibilityState = 'visible' | 'occluded' | 'outside'

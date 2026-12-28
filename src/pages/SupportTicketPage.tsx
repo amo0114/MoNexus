@@ -25,6 +25,7 @@ import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
+import { isDisclosureBannerActuallyVisible } from '../utils/viewportVisibility'
 import {
   DEFAULT_TICKET_RETURN,
   buildForwardedSupportReturnState,
@@ -342,6 +343,7 @@ export default function SupportTicketPage() {
   const visitGenRef = useRef(0)
   const lastReadSentRef = useRef(0)
   const ticketRef = useRef<RequesterTicket | null>(null)
+  const disclosureBannerRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
   const handledRevocationIdRef = useRef(0)
   const workspaceRevocationRef = useRef(workspaceRevocation)
@@ -928,17 +930,25 @@ export default function SupportTicketPage() {
         : null,
     [isMerchantChannel, ticket],
   )
-  const submittedAiDisclosureVersion = isMerchantChannel
-    ? resolveSubmittedAiDisclosureVersion(ticket?.aiEnabled, ticket?.aiDisclosureVersion)
-    : undefined
-
   async function reply(body: string, files: File[]) {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
     const seq = ++fetchSeqRef.current
     const workspaceSyncStartSeq = allocateSyncSeq()
-    const priorMaxMessageId = maxMessageIdOf(ticketRef.current?.messages)
+    const liveTicket = ticketRef.current
+    const priorMaxMessageId = maxMessageIdOf(liveTicket?.messages)
+    const candidateAiDisclosureVersion =
+      liveTicket?.channel === 'merchant'
+        ? resolveSubmittedAiDisclosureVersion(liveTicket.aiEnabled, liveTicket.aiDisclosureVersion)
+        : undefined
+    // Parity with PreSalesChatPanel (R3 / P1-01): submit aiDisclosureVersion ONLY when the
+    // mandatory disclosure banner node is mounted, CSS-visible, and has a positive 2D
+    // intersection with visualViewport and all clipping/scrollable ancestors at send time.
+    const submittedAiDisclosureVersion =
+      candidateAiDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
+        ? candidateAiDisclosureVersion
+        : undefined
     const ownsTicket = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
@@ -1382,6 +1392,7 @@ export default function SupportTicketPage() {
               copyVariant="full"
               ultraCompact={mobileTicketUltraCompact}
               expandable={!mobileTicketKeyboardOpen}
+              bannerRef={disclosureBannerRef}
             />
           </div>
         )}
@@ -1396,6 +1407,7 @@ export default function SupportTicketPage() {
               hideServiceHours={isWideDesktop}
               compact
               expandable
+              bannerRef={disclosureBannerRef}
             />
           </div>
         )}

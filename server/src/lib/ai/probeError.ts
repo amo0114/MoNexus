@@ -1,0 +1,514 @@
+// Pure infrastructure helper for admin AI model probe structured error extraction,
+// defense-in-depth secret scrubbing, and triage classification (auth / balance / parameters / ...).
+//
+// Red lines:
+// - ZERO imports from `server/src/modules/*`, ZERO DB calls, ZERO network calls.
+// - Business AI generations keep `captureUpstreamError = false` (SPEC-AI-001 §6.2);
+//   upstream error body extraction is strictly opt-in for zero-business-data admin probes.
+// - NEVER leak API keys (exact, URL-encoded, truncated prefix/middle echoes, Bearer/x-api-key,
+//   provider key prefixes, JWTs, URL credentials, query tokens, PEM blocks, or long high-entropy tokens).
+
+export const MAX_UPSTREAM_ERROR_BYTES = 16 * 1024
+export const MAX_UPSTREAM_SUMMARY_CHARS = 240
+export const MAX_UPSTREAM_CODE_CHARS = 64
+
+export interface LlmUpstreamErrorSummary {
+  /** Sanitized upstream error code (identifier-safe, <= 64 chars) when present. */
+  code: string | null
+  /** Sanitized upstream error type (identifier-safe, <= 64 chars) when present. */
+  type: string | null
+  /** Sanitized offending parameter name (identifier-safe, <= 64 chars) when present. */
+  param: string | null
+  /** Sanitized, bounded single-line upstream error summary (<= 240 chars). */
+  summary: string | null
+}
+
+export type ModelProbeErrorCode =
+  | 'unauthorized'
+  | 'insufficient_balance'
+  | 'model_unavailable'
+  | 'invalid_parameters'
+  | 'rate_limited'
+  | 'timeout'
+  | 'output_unparseable'
+  | 'refused'
+  | 'bad_request'
+  | 'unavailable'
+  | 'hard_disabled'
+
+export type ModelProbeErrorCategory =
+  | 'auth'
+  | 'balance'
+  | 'parameters'
+  | 'model'
+  | 'rate_limit'
+  | 'output'
+  | 'network'
+  | 'policy'
+
+export interface StructuredProbeError {
+  code: ModelProbeErrorCode
+  category: ModelProbeErrorCategory
+  httpStatus: number | null
+  upstreamCode: string | null
+  upstreamSummary: string | null
+}
+
+export interface ProbeErrorLike {
+  code?: string
+  providerStatus?: number
+  detail?: string
+  upstreamError?: LlmUpstreamErrorSummary
+}
+
+const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9._:/-]{1,64}$/
+
+const BALANCE_SIGNAL_RE =
+  /(?:insufficient[_\s-]?(?:quota|balance|credit|credits|funds|user[_\s-]?quota)|quota[_\s-]?exceeded|billing[_\s-]?hard[_\s-]?limit|payment[_\s-]?required|credit[_\s-]?balance[_\s-]?(?:is[_\s-]?)?too[_\s-]?low|balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|exhausted|zero)|out[_\s-]?of[_\s-]?credit|exceeded\s+your\s+current\s+quota|not\s+enough\s+(?:credit|credits|balance)|account\s+balance\s+(?:is\s+)?(?:insufficient|low|empty|zero)|余额不足|额度不足|额度已用尽|欠费|请充值)/i
+
+const AUTH_SIGNAL_RE =
+  /(?:invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|token|credentials?)|incorrect[_\s-]?api[_\s-]?key|authentication[_\s-]?(?:error|failed)|unauthorized|expired[_\s-]?(?:api[_\s-]?key|token)|api[_\s-]?key[_\s-]?(?:is[_\s-]?)?(?:invalid|missing|expired|revoked|disabled)|invalid\s+x-api-key|missing\s+bearer|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|鉴权失败|身份验证失败|未授权)/i
+
+const MODEL_UNAVAILABLE_SIGNAL_RE =
+  /(?:model[_\s-]?not[_\s-]?found|not[_\s-]?found[_\s-]?error|no[_\s-]?such[_\s-]?model|model\b[^.]{0,60}\bdoes\s+not\s+exist|model[_\s-]?(?:is[_\s-]?)?(?:not\s+available|unavailable|disabled|not\s+supported\s+for\s+this\s+key)|channel\s+not\s+found|无可用渠道|模型不存在|未找到模型)/i
+
+const PARAMETER_SIGNAL_RE =
+  /(?:unprocessable|invalid[_\s-]?(?:param|parameter|argument|request|schema|json[_\s-]?schema|response[_\s-]?format)|unsupported[_\s-]?(?:param|parameter|value|field)|unknown[_\s-]?(?:param|parameter|field)|extra[_\s-]?forbidden|missing[_\s-]?required|validation[_\s-]?error|response_format|json_schema|output_config|reasoning_effort|max_completion_tokens|max_output_tokens|max_tokens|\bthinking\b|structured[_\s-]?output|参数错误|不支持该参数|不支持.*结构化)/i
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function sharesKeyFragment(tokenLower: string, keyLower: string): boolean {
+  if (keyLower.length < 12 || tokenLower.length < 8) return false
+  const prefixLen = Math.min(8, keyLower.length)
+  if (tokenLower.startsWith(keyLower.slice(0, prefixLen))) return true
+  if (/(?:\*{3,}|\.{3}|…)/.test(tokenLower)) {
+    if (tokenLower.startsWith(keyLower.slice(0, 6)) || tokenLower.endsWith(keyLower.slice(-4))) {
+      return true
+    }
+  }
+  if (keyLower.length >= 16 && tokenLower.length >= 10) {
+    // Check 10-char sliding windows across keyLower to catch partial middle/suffix echoes.
+    for (let i = 0; i <= keyLower.length - 10; i += 2) {
+      if (tokenLower.includes(keyLower.slice(i, i + 10))) return true
+    }
+    if (tokenLower.includes(keyLower.slice(-10))) return true
+  }
+  return false
+}
+
+function scrubKnownApiKey(text: string, apiKey: string | null | undefined): string {
+  const key = typeof apiKey === 'string' ? apiKey.trim() : ''
+  if (!key) return text
+
+  let out = text
+  out = out.replace(new RegExp(escapeRegExp(key), 'gi'), '[REDACTED]')
+
+  const encoded = encodeURIComponent(key)
+  if (encoded !== key) {
+    out = out.replace(new RegExp(escapeRegExp(encoded), 'gi'), '[REDACTED]')
+  }
+
+  if (key.length >= 12) {
+    const keyLower = key.toLowerCase()
+    out = out.replace(/[A-Za-z0-9._~+/*…=-]{8,}/g, (token) =>
+      sharesKeyFragment(token.toLowerCase(), keyLower) ? '[REDACTED]' : token,
+    )
+  }
+
+  return out
+}
+
+/**
+ * Scrub secrets, credentials, control characters, and excessive length from an upstream
+ * probe error string. Safe to call repeatedly (idempotent).
+ */
+export function scrubProbeErrorText(
+  raw: string,
+  apiKey?: string | null,
+  maxChars = MAX_UPSTREAM_SUMMARY_CHARS,
+): string | null {
+  if (typeof raw !== 'string') return null
+  // Scrub full/known key BEFORE any length slicing so a key near the cutoff cannot leak half-sliced.
+  let out = scrubKnownApiKey(raw, apiKey)
+  // Keep working text bounded before pattern passes.
+  if (out.length > 4096) out = out.slice(0, 4096)
+
+  // Replace PEM blocks before collapsing newlines so multi-line blocks are fully removed.
+  out = out.replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi, '[REDACTED]')
+  // Strip control characters and normalize whitespace to a single line.
+  out = out.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!out) return null
+
+  // Redact URL userinfo credentials (`https://user:pass@host`).
+  out = out.replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
+  // Redact sensitive URL query parameters (`?api_key=...`, `&token=...`).
+  out = out.replace(
+    /([?&](?:api[-_]?key|apikey|key|token|access[-_]?token|auth|secret|sig|signature|password)=)[^&\s'"<>]+/gi,
+    '$1[REDACTED]',
+  )
+  // Redact explicit header / key-value credential assignments (`Authorization: ...`, `x-api-key: ...`).
+  out = out.replace(
+    /\b(authorization|x-api-key|api[\s_-]?key|access[-_]?token|secret[-_]?key|client[-_]?secret|password)\s*([:=])\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;'"`}\]]+)/gi,
+    '$1$2 [REDACTED]',
+  )
+  // Redact Bearer tokens (`Bearer ...`).
+  out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/*…=-]{6,}/gi, '$1 [REDACTED]')
+  // Redact well-known provider key prefixes (including partially masked echoes with `*` or `…`).
+  out = out.replace(
+    /\b(?:sk|pk|rk|ak|gsk|xai|hf|pplx|r8|pat|ghp|gho|ghs|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9*…]{6,}/gi,
+    '[REDACTED]',
+  )
+  // Redact JWTs.
+  out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED]')
+  // Redact opaque long mixed alphanumeric tokens (>= 32 chars) to catch unknown relay key formats.
+  out = out.replace(/\b[A-Za-z0-9_-]{32,}\b/g, (token) =>
+    /[A-Za-z]/.test(token) && /\d/.test(token) ? '[REDACTED]' : token,
+  )
+
+  out = out.replace(/\s+/g, ' ').trim()
+  if (!out) return null
+  if (out.length > maxChars) {
+    return `${out.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+  }
+  return out
+}
+
+export function sanitizeUpstreamIdentifier(raw: unknown, apiKey?: string | null): string | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const asText = String(raw)
+    return SAFE_IDENTIFIER_RE.test(asText) ? asText : null
+  }
+  if (typeof raw !== 'string') return null
+  const scrubbed = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_CODE_CHARS)
+  if (!scrubbed || scrubbed.includes('[REDACTED]')) return null
+  return SAFE_IDENTIFIER_RE.test(scrubbed) ? scrubbed : null
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function extractFastApiDetail(detail: unknown, apiKey?: string | null): LlmUpstreamErrorSummary | null {
+  if (typeof detail === 'string') {
+    const summary = scrubProbeErrorText(detail, apiKey)
+    return summary ? { code: null, type: null, param: null, summary } : null
+  }
+  if (!Array.isArray(detail) || detail.length === 0) return null
+  const first = asRecord(detail[0])
+  if (!first) return null
+  const loc = Array.isArray(first.loc)
+    ? first.loc.filter((part): part is string | number => typeof part === 'string' || typeof part === 'number').join('.')
+    : null
+  const msg = typeof first.msg === 'string' ? first.msg : null
+  const type = sanitizeUpstreamIdentifier(first.type, apiKey)
+  const param = sanitizeUpstreamIdentifier(loc, apiKey)
+  const combined = loc && msg ? `${loc}: ${msg}` : msg ?? loc
+  const summary = combined ? scrubProbeErrorText(combined, apiKey) : null
+  if (!type && !param && !summary) return null
+  return { code: type, type, param, summary }
+}
+
+function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): LlmUpstreamErrorSummary | null {
+  const root = asRecord(parsed)
+  if (!root) return null
+
+  // 1. OpenAI / Anthropic / OpenRouter / NewAPI nested `{ error: { message, type, code, param } }`
+  const errObj = asRecord(root.error)
+  if (errObj) {
+    const code = sanitizeUpstreamIdentifier(errObj.code, apiKey)
+    const type = sanitizeUpstreamIdentifier(errObj.type, apiKey)
+    const param = sanitizeUpstreamIdentifier(errObj.param, apiKey)
+    const rawMsg =
+      typeof errObj.message === 'string'
+        ? errObj.message
+        : typeof errObj.msg === 'string'
+          ? errObj.msg
+          : typeof errObj.detail === 'string'
+            ? errObj.detail
+            : null
+    const summary = rawMsg ? scrubProbeErrorText(rawMsg, apiKey) : null
+    if (code || type || param || summary) {
+      return { code, type, param, summary }
+    }
+  }
+
+  // 2. FastAPI / vLLM / SGLang 422 `{ detail: [...] | "..." }`
+  if (root.detail !== undefined) {
+    const fastApi = extractFastApiDetail(root.detail, apiKey)
+    if (fastApi) return fastApi
+  }
+
+  // 3. Flat `{ error: "string", message, msg, code, type, param }`
+  const code = sanitizeUpstreamIdentifier(root.code, apiKey)
+  const type = sanitizeUpstreamIdentifier(root.type, apiKey)
+  const param = sanitizeUpstreamIdentifier(root.param, apiKey)
+  const rawMsg =
+    typeof root.message === 'string'
+      ? root.message
+      : typeof root.msg === 'string'
+        ? root.msg
+        : typeof root.error === 'string'
+          ? root.error
+          : null
+  const summary = rawMsg ? scrubProbeErrorText(rawMsg, apiKey) : null
+  if (code || type || param || summary) {
+    return { code, type, param, summary }
+  }
+  return null
+}
+
+function isLikelyHtml(text: string): boolean {
+  const trimmed = text.trimStart()
+  return /^<!doctype\s+html\b/i.test(trimmed) || /^<html\b/i.test(trimmed) || /<(?:head|body)\b/i.test(trimmed)
+}
+
+/**
+ * Parse a bounded upstream HTTP error response body (JSON, HTML, or plain text) into a
+ * strictly sanitized `LlmUpstreamErrorSummary`. Returns `undefined` when nothing safe/useful exists.
+ */
+export function extractUpstreamErrorFromBody(
+  rawBody: string,
+  apiKey?: string | null,
+): LlmUpstreamErrorSummary | undefined {
+  if (!rawBody || !rawBody.trim()) return undefined
+
+  try {
+    const parsed: unknown = JSON.parse(rawBody)
+    const fromJson = extractSummaryFromParsedJson(parsed, apiKey)
+    if (fromJson) return fromJson
+  } catch {
+    // Non-JSON upstream error body; fall through to HTML / plain-text extraction.
+  }
+
+  if (isLikelyHtml(rawBody)) {
+    const titleMatch = rawBody.match(/<title[^>]*>([\s\S]{1,200}?)<\/title>/i)
+    const title = titleMatch ? scrubProbeErrorText(titleMatch[1], apiKey) : null
+    return title ? { code: null, type: null, param: null, summary: title } : undefined
+  }
+
+  const summary = scrubProbeErrorText(rawBody, apiKey)
+  return summary ? { code: null, type: null, param: null, summary } : undefined
+}
+
+/**
+ * Extract a strictly sanitized `LlmUpstreamErrorSummary` from an OpenAI SDK `APIError`-like object.
+ */
+export function extractUpstreamErrorFromSdkError(
+  err: {
+    status?: unknown
+    code?: unknown
+    type?: unknown
+    param?: unknown
+    error?: unknown
+    message?: unknown
+  },
+  apiKey?: string | null,
+): LlmUpstreamErrorSummary | undefined {
+  const fromPayload = extractSummaryFromParsedJson(err.error, apiKey)
+  const code = sanitizeUpstreamIdentifier(err.code, apiKey) ?? fromPayload?.code ?? null
+  const type = sanitizeUpstreamIdentifier(err.type, apiKey) ?? fromPayload?.type ?? null
+  const param = sanitizeUpstreamIdentifier(err.param, apiKey) ?? fromPayload?.param ?? null
+
+  let summary = fromPayload?.summary ?? null
+  if (!summary && typeof err.error === 'string') {
+    summary = extractUpstreamErrorFromBody(err.error, apiKey)?.summary ?? null
+  }
+  if (!summary && typeof err.message === 'string') {
+    // OpenAI SDK formats message as `"400 <upstream text>"`; strip the redundant status prefix.
+    const stripped = err.message.replace(/^\d{3}\s+/, '')
+    if (stripped && stripped.toLowerCase() !== 'status code (no body)') {
+      summary = extractUpstreamErrorFromBody(stripped, apiKey)?.summary ?? null
+    }
+  }
+
+  if (!code && !type && !param && !summary) return undefined
+  return { code, type, param, summary }
+}
+
+/**
+ * Read at most `MAX_UPSTREAM_ERROR_BYTES` from a fetch `Response` error body,
+ * canceling the stream immediately once the limit is reached.
+ */
+export async function readBoundedErrorBodyText(
+  response: Response,
+  signal?: AbortSignal,
+  maxBytes = MAX_UPSTREAM_ERROR_BYTES,
+): Promise<string> {
+  const reader = response.body?.getReader()
+  if (!reader) return ''
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {})
+        return ''
+      }
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      const remaining = maxBytes - size
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining))
+        size = maxBytes
+        await reader.cancel().catch(() => {})
+        break
+      }
+      chunks.push(value)
+      size += value.byteLength
+    }
+  } catch {
+    await reader.cancel().catch(() => {})
+  } finally {
+    reader.releaseLock()
+  }
+  return size > 0 ? Buffer.concat(chunks).toString('utf8') : ''
+}
+
+function sanitizeUpstreamSummaryObj(
+  raw: LlmUpstreamErrorSummary | undefined,
+  apiKey?: string | null,
+): LlmUpstreamErrorSummary | null {
+  if (!raw) return null
+  const code = sanitizeUpstreamIdentifier(raw.code, apiKey)
+  const type = sanitizeUpstreamIdentifier(raw.type, apiKey)
+  const param = sanitizeUpstreamIdentifier(raw.param, apiKey)
+  const summary = raw.summary ? scrubProbeErrorText(raw.summary, apiKey) : null
+  if (!code && !type && !param && !summary) return null
+  return { code, type, param, summary }
+}
+
+function combinedSignalText(u: LlmUpstreamErrorSummary | null): string {
+  if (!u) return ''
+  return [u.code, u.type, u.summary].filter(Boolean).join(' ')
+}
+
+export function probeErrorCategoryOf(code: ModelProbeErrorCode): ModelProbeErrorCategory {
+  switch (code) {
+    case 'unauthorized':
+      return 'auth'
+    case 'insufficient_balance':
+      return 'balance'
+    case 'invalid_parameters':
+    case 'bad_request':
+      return 'parameters'
+    case 'model_unavailable':
+      return 'model'
+    case 'rate_limited':
+      return 'rate_limit'
+    case 'refused':
+    case 'output_unparseable':
+      return 'output'
+    case 'hard_disabled':
+      return 'policy'
+    case 'timeout':
+    case 'unavailable':
+      return 'network'
+  }
+}
+
+export function makeStructuredProbeError(
+  code: ModelProbeErrorCode,
+  httpStatus: number | null = null,
+  upstreamCode: string | null = null,
+  upstreamSummary: string | null = null,
+): StructuredProbeError {
+  return {
+    code,
+    category: probeErrorCategoryOf(code),
+    httpStatus,
+    upstreamCode,
+    upstreamSummary,
+  }
+}
+
+/**
+ * Classify a probe failure (`LlmError` or unknown error) into a structured diagnostic object
+ * that preserves HTTP status and sanitized upstream error details while distinguishing
+ * authentication, balance/quota, parameter/schema, model availability, rate-limit, and output issues.
+ */
+export function classifyProbeError(
+  err: unknown,
+  options?: { apiKey?: string | null },
+): StructuredProbeError {
+  const probeErr = err && typeof err === 'object' ? (err as ProbeErrorLike) : null
+  const errCode = typeof probeErr?.code === 'string' ? probeErr.code : null
+  const httpStatus =
+    typeof probeErr?.providerStatus === 'number' && Number.isInteger(probeErr.providerStatus)
+      ? probeErr.providerStatus
+      : null
+  const upstream = sanitizeUpstreamSummaryObj(probeErr?.upstreamError, options?.apiKey)
+  const upstreamCode = upstream?.code ?? upstream?.type ?? null
+  const upstreamSummary = upstream?.summary ?? null
+  const signalText = combinedSignalText(upstream)
+
+  if (errCode === 'timeout') {
+    return makeStructuredProbeError('timeout', null, null, null)
+  }
+  if (errCode === 'refused') {
+    return makeStructuredProbeError('refused', httpStatus, upstreamCode, upstreamSummary)
+  }
+  if (errCode === 'output_unparseable') {
+    return makeStructuredProbeError('output_unparseable', httpStatus, null, null)
+  }
+
+  // Exact HTTP status & upstream-signal classification (never collapses 400 / 402 / 422 blindly).
+  if (httpStatus === 401) {
+    return makeStructuredProbeError('unauthorized', 401, upstreamCode, upstreamSummary)
+  }
+  if (httpStatus === 402) {
+    return makeStructuredProbeError('insufficient_balance', 402, upstreamCode, upstreamSummary)
+  }
+  if (httpStatus === 404) {
+    return makeStructuredProbeError('model_unavailable', 404, upstreamCode, upstreamSummary)
+  }
+
+  if (httpStatus === 400 || httpStatus === 403 || httpStatus === 422 || httpStatus === 429) {
+    // 1. Balance/quota/billing signals win across 400 (Anthropic), 403 (relays), 422, and 429 (OpenAI insufficient_quota).
+    if (signalText && BALANCE_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
+    }
+    // 2. Explicit auth/API-key errors returned on 400/403 by relays.
+    if (httpStatus !== 429 && signalText && AUTH_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
+    }
+    // 3. Remaining 429 is rate limiting.
+    if (httpStatus === 429) {
+      return makeStructuredProbeError('rate_limited', 429, upstreamCode, upstreamSummary)
+    }
+    // 4. Model missing / disabled on 400/403/422, or remaining generic 403 permission denial.
+    if ((signalText && MODEL_UNAVAILABLE_SIGNAL_RE.test(signalText)) || httpStatus === 403) {
+      return makeStructuredProbeError('model_unavailable', httpStatus, upstreamCode, upstreamSummary)
+    }
+    // 5. 422 Unprocessable Entity or 400 with explicit parameter/schema/format rejection.
+    if (httpStatus === 422 || Boolean(upstream?.param) || (signalText && PARAMETER_SIGNAL_RE.test(signalText))) {
+      return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
+    }
+    return makeStructuredProbeError('bad_request', httpStatus, upstreamCode, upstreamSummary)
+  }
+
+  if (httpStatus !== null && httpStatus >= 500) {
+    return makeStructuredProbeError('unavailable', httpStatus, upstreamCode, upstreamSummary)
+  }
+  if (httpStatus !== null && httpStatus >= 400) {
+    if (signalText && BALANCE_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
+    }
+    if (signalText && AUTH_SIGNAL_RE.test(signalText)) {
+      return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
+    }
+    return makeStructuredProbeError('bad_request', httpStatus, upstreamCode, upstreamSummary)
+  }
+
+  if (errCode === 'rate_limited') {
+    return makeStructuredProbeError('rate_limited', httpStatus, upstreamCode, upstreamSummary)
+  }
+  if (errCode === 'bad_request') {
+    return makeStructuredProbeError('bad_request', httpStatus, upstreamCode, upstreamSummary)
+  }
+  return makeStructuredProbeError('unavailable', httpStatus, upstreamCode, upstreamSummary)
+}

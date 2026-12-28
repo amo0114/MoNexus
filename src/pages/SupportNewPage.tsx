@@ -9,6 +9,7 @@ import { hasMerchantCapability } from '../auth/merchantAccess'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { resolveSubmittedAiDisclosureVersion } from '../hooks/useCsConversationSync'
 import { IntentKey } from '../utils/governance'
+import { isDisclosureBannerActuallyVisible } from '../utils/viewportVisibility'
 import {
   DEFAULT_TICKET_RETURN,
   buildForwardedSupportReturnState,
@@ -63,6 +64,7 @@ export default function SupportNewPage() {
     ctx: OpenOrderConversationContext
   } | null>(null)
   const intent = useRef(new IntentKey())
+  const disclosureBannerRef = useRef<HTMLDivElement>(null)
   const ctxReqRef = useRef(0)
   const visitGenRef = useRef(0)
   const mountedRef = useRef(true)
@@ -123,7 +125,7 @@ export default function SupportNewPage() {
     orderContext && orderContext.orderId === orderId && orderContext.sessionKey === currentSessionKey
       ? orderContext.ctx
       : null
-  const submittedAiDisclosureVersion = toMerchant
+  const candidateAiDisclosureVersion = toMerchant
     ? resolveSubmittedAiDisclosureVersion(activeOrderCtx?.aiEnabled, activeOrderCtx?.aiDisclosureVersion)
     : undefined
 
@@ -136,6 +138,10 @@ export default function SupportNewPage() {
     const reqOrderId = orderId
     const reqToMerchant = toMerchant
     const reqVisitGen = visitGenRef.current
+    const submittedAiDisclosureVersion =
+      candidateAiDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
+        ? candidateAiDisclosureVersion
+        : undefined
     const ownsSubmit = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
@@ -208,6 +214,7 @@ export default function SupportNewPage() {
           aiEnabled={activeOrderCtx.aiEnabled}
           aiDisclosureVersion={activeOrderCtx.aiDisclosureVersion}
           serviceHoursText={activeOrderCtx.serviceHoursText}
+          bannerRef={disclosureBannerRef}
         />
       )}
       {isMerchant && (

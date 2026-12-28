@@ -108,6 +108,62 @@ describe('third-party protocol adapters', () => {
     expect(fetcher).toHaveBeenCalledOnce()
   })
 
+  it('captures bounded, key-scrubbed upstream error details ONLY when captureUpstreamError is enabled for probes', async () => {
+    const fetcher = mockFetch(
+      {
+        error: {
+          code: 'insufficient_balance',
+          type: 'billing_error',
+          message: `Insufficient credit for key ${key} (Bearer token-1234567890)`,
+        },
+      },
+      402,
+    )
+    const failure = await createCompatibleProvider(
+      'openai_chat',
+      key,
+      base,
+      settings,
+      fetcher,
+      { captureUpstreamError: true },
+    ).generateStructured(req).catch(err => err)
+
+    expect(failure).toBeInstanceOf(LlmError)
+    expect(failure.code).toBe('bad_request')
+    expect(failure.message).toBe('bad_request')
+    expect(failure.providerStatus).toBe(402)
+    expect(failure.upstreamError).toEqual({
+      code: 'insufficient_balance',
+      type: 'billing_error',
+      param: null,
+      summary: 'Insufficient credit for key [REDACTED] (Bearer [REDACTED])',
+    })
+    expect(JSON.stringify(failure)).not.toContain('SECRET_SENTINEL')
+    expect(JSON.stringify(failure)).not.toContain('token-1234567890')
+
+    const v422Fetcher = mockFetch(
+      { detail: [{ loc: ['body', 'response_format'], msg: 'json_schema unsupported', type: 'value_error' }] },
+      422,
+    )
+    const v422Err = await createCompatibleProvider(
+      'anthropic_messages',
+      key,
+      base,
+      settings,
+      v422Fetcher,
+      { captureUpstreamError: true },
+    ).generateStructured(req).catch(err => err)
+
+    expect(v422Err).toBeInstanceOf(LlmError)
+    expect(v422Err.providerStatus).toBe(422)
+    expect(v422Err.upstreamError).toEqual({
+      code: 'value_error',
+      type: 'value_error',
+      param: 'body.response_format',
+      summary: 'body.response_format: json_schema unsupported',
+    })
+  })
+
   it('aborts in-flight requests and maps a network failure without echoing secrets', async () => {
     const controller = new AbortController()
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => new Promise((_resolve, reject) => {

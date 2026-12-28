@@ -107,6 +107,37 @@ describe('OpenAI adapter (SPEC-AI-001 §6.3 / §17-7)', () => {
     expect(failure).toBeInstanceOf(LlmError)
     expect(failure.code).toBe(code)
     expect(failure.message).toBe(code)
+    expect(failure.upstreamError).toBeUndefined()
+  })
+
+  it('captures sanitized upstream error details ONLY when captureUpstreamError is enabled for probes', async () => {
+    const secretKey = 'sk-probe-OPENAI_SECRET_999888777'
+    const apiErr = OpenAI.APIError.generate(
+      402,
+      { error: { code: 'insufficient_balance', type: 'billing_error', message: `Balance empty for ${secretKey}` } },
+      `Balance empty for ${secretKey}`,
+      new Headers(),
+    )
+    const { client } = clientReturning(async () => { throw apiErr })
+    const failure = await createOpenAiProvider(
+      client,
+      secretKey,
+      'https://gateway.example/v1',
+      { outputMode: 'json_schema', reasoningMode: 'default' },
+      { captureUpstreamError: true },
+    ).generateStructured(request()).catch(err => err)
+
+    expect(failure).toBeInstanceOf(LlmError)
+    expect(failure.code).toBe('bad_request')
+    expect(failure.message).toBe('bad_request')
+    expect(failure.providerStatus).toBe(402)
+    expect(failure.upstreamError).toEqual({
+      code: 'insufficient_balance',
+      type: 'billing_error',
+      param: null,
+      summary: 'Balance empty for [REDACTED]',
+    })
+    expect(JSON.stringify(failure)).not.toContain('OPENAI_SECRET')
   })
 })
 

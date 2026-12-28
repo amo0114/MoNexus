@@ -1,9 +1,19 @@
 import { createAiFetch, normalizeAiBaseUrl } from './endpoint.js'
+import {
+  extractUpstreamErrorFromBody,
+  readBoundedErrorBodyText,
+  type LlmUpstreamErrorSummary,
+} from './probeError.js'
 import { LlmError, parseStructuredText, type LlmProvider, type LlmStructuredRequest } from './provider.js'
 import { buildCompatibleWireBody, type AiWireSettings } from './protocol.js'
 
 type Protocol = 'openai_chat' | 'anthropic_messages'
 type JsonObject = Record<string, unknown>
+
+interface CompatibleProviderOptions {
+  /** Opt-in ONLY for zero-business-data admin probes to preserve sanitized upstream error summaries. */
+  captureUpstreamError?: boolean
+}
 const object = (value: unknown): JsonObject => value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {}
 const tokens = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : null
 
@@ -14,13 +24,25 @@ function headers(protocol: Protocol, apiKey: string): Record<string, string> {
 }
 
 /** Shared guarded fetch. No retries, redirects, raw error bodies or logging. */
-async function fetchJson(fetcher: typeof fetch, url: string, init: RequestInit): Promise<JsonObject> {
+async function fetchJson(
+  fetcher: typeof fetch,
+  url: string,
+  init: RequestInit,
+  options?: { captureUpstreamError?: boolean; apiKey?: string },
+): Promise<JsonObject> {
   try {
     const response = await fetcher(url, init)
     if (!response.ok) {
-      await response.body?.cancel()
       const code = response.status === 429 ? 'rate_limited' : response.status >= 500 ? 'unavailable' : 'bad_request'
-      throw new LlmError(code, response.status)
+      let upstreamError: LlmUpstreamErrorSummary | undefined
+      if (options?.captureUpstreamError) {
+        const rawErrorText = await readBoundedErrorBodyText(response, init.signal ?? undefined)
+        if (init.signal?.aborted) throw new LlmError('timeout')
+        upstreamError = extractUpstreamErrorFromBody(rawErrorText, options.apiKey)
+      } else {
+        await response.body?.cancel()
+      }
+      throw new LlmError(code, response.status, undefined, upstreamError)
     }
     // Bound even an uncooperative gateway's response before parsing it.
     const reader = response.body?.getReader()
@@ -47,16 +69,24 @@ async function fetchJson(fetcher: typeof fetch, url: string, init: RequestInit):
   }
 }
 
-export function createCompatibleProvider(protocol: Protocol, apiKey: string, baseUrl: string, settings: AiWireSettings, fetcher = createAiFetch(baseUrl)): LlmProvider {
+export function createCompatibleProvider(
+  protocol: Protocol,
+  apiKey: string,
+  baseUrl: string,
+  settings: AiWireSettings,
+  fetcher = createAiFetch(baseUrl),
+  options?: CompatibleProviderOptions,
+): LlmProvider {
   const base = normalizeAiBaseUrl(baseUrl)
   const anthropic = protocol === 'anthropic_messages'
+  const fetchOpts = options?.captureUpstreamError ? { captureUpstreamError: true, apiKey } : undefined
   return {
     name: `${protocol}:${settings.outputMode}:${settings.reasoningMode}${anthropic ? '' : ':' + (settings.chatTokenParameter ?? 'max_tokens')}`,
     async generateStructured(req: LlmStructuredRequest) {
       const body = buildCompatibleWireBody(protocol, settings, req)
       const response = await fetchJson(fetcher, `${base}/${anthropic ? 'messages' : 'chat/completions'}`, {
         method: 'POST', headers: headers(protocol, apiKey), body: JSON.stringify(body), signal: req.signal,
-      })
+      }, fetchOpts)
       let text: string
       if (anthropic) {
         if (response.stop_reason === 'refusal') throw new LlmError('refused')
