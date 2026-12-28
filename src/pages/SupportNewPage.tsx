@@ -24,6 +24,22 @@ import type { OpenOrderConversationContext, RequesterRole } from '../types/suppo
 
 const SUBJECT_MAX = 80
 
+interface PendingUnknownOrderCreate {
+  visitGen: number
+  orderId: number
+  category: string
+  body: string
+  filesSig: string
+  aiDisclosureVersion: string | undefined
+  idempotencyKey: string
+  requiresReconcileBeforeReplay?: boolean
+}
+
+function isUnknownSubmissionOutcome(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } } | undefined)?.response?.status
+  return status === undefined || status === 408 || status >= 500
+}
+
 export default function SupportNewPage() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -64,6 +80,7 @@ export default function SupportNewPage() {
     ctx: OpenOrderConversationContext
   } | null>(null)
   const intent = useRef(new IntentKey())
+  const pendingUnknownCreateRef = useRef<PendingUnknownOrderCreate | null>(null)
   const disclosureBannerRef = useRef<HTMLDivElement>(null)
   const ctxReqRef = useRef(0)
   const visitGenRef = useRef(0)
@@ -87,6 +104,7 @@ export default function SupportNewPage() {
     ctxReqRef.current += 1
     visitGenRef.current += 1
     intent.current.reset()
+    pendingUnknownCreateRef.current = null
     setSubmitting(false)
     setSubject('')
     setBody('')
@@ -125,9 +143,6 @@ export default function SupportNewPage() {
     orderContext && orderContext.orderId === orderId && orderContext.sessionKey === currentSessionKey
       ? orderContext.ctx
       : null
-  const candidateAiDisclosureVersion = toMerchant
-    ? resolveSubmittedAiDisclosureVersion(activeOrderCtx?.aiEnabled, activeOrderCtx?.aiDisclosureVersion)
-    : undefined
 
   const valid = (toMerchant ? orderId : subject.trim()) && body.trim() && categories.includes(category)
 
@@ -138,10 +153,6 @@ export default function SupportNewPage() {
     const reqOrderId = orderId
     const reqToMerchant = toMerchant
     const reqVisitGen = visitGenRef.current
-    const submittedAiDisclosureVersion =
-      candidateAiDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
-        ? candidateAiDisclosureVersion
-        : undefined
     const ownsSubmit = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
@@ -149,15 +160,119 @@ export default function SupportNewPage() {
       && activeToMerchantRef.current === reqToMerchant
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
 
-    setSubmitting(true)
+    const readVisibleDisclosure = (ctx: OpenOrderConversationContext | null) => {
+      const candidate = reqToMerchant
+        ? resolveSubmittedAiDisclosureVersion(ctx?.aiEnabled, ctx?.aiDisclosureVersion)
+        : undefined
+      return candidate
+        && isDisclosureBannerActuallyVisible(disclosureBannerRef.current, {
+          occludedByModal: useAppStore.getState().modalDepth > 0,
+        })
+        ? candidate
+        : undefined
+    }
+
     const input = { requesterRole: role, category, subject: subject.trim(), body: body.trim(), orderId: reqOrderId }
+    const filesKey = files.map((f) => [f.name, f.size, f.lastModified] as const)
+    const filesSig = JSON.stringify(filesKey)
+    const currentVisibleDisclosure = readVisibleDisclosure(activeOrderCtx)
+    const pending = pendingUnknownCreateRef.current
+    const matchingPending =
+      reqToMerchant
+      && reqOrderId != null
+      && pending
+      && pending.visitGen === reqVisitGen
+      && pending.orderId === reqOrderId
+      && pending.category === category
+      && pending.body === input.body
+      && pending.filesSig === filesSig
+        ? pending
+        : null
+
+    let submittedAiDisclosureVersion = currentVisibleDisclosure
+    let key: string
+
+    setSubmitting(true)
     try {
-      const key = intent.current.for({
-        toMerchant: reqToMerchant,
-        ...input,
-        aiDisclosureVersion: submittedAiDisclosureVersion,
-        files: files.map((f) => [f.name, f.size, f.lastModified]),
-      })
+      if (matchingPending && reqToMerchant && reqOrderId != null) {
+        if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === currentVisibleDisclosure) {
+          submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+          key = matchingPending.idempotencyKey
+        } else if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === undefined) {
+          submittedAiDisclosureVersion = undefined
+          key = matchingPending.idempotencyKey
+        } else if (typeof getOpenConversationContext === 'function') {
+          let ctx: OpenOrderConversationContext
+          try {
+            ctx = await getOpenConversationContext(reqOrderId)
+          } catch {
+            if (!ownsSubmit()) return
+            matchingPending.requiresReconcileBeforeReplay = true
+            showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
+            return
+          }
+          if (!ownsSubmit()) return
+          if (ctx.ticketNo) {
+            pendingUnknownCreateRef.current = null
+            intent.current.reset()
+            showToast('上一条消息已发送', 'info')
+            navigate(`/support/${ctx.ticketNo}`, {
+              replace: true,
+              state: forwardedReturnStateRef.current,
+            })
+            return
+          }
+          setOrderContext({ sessionKey: reqSessionKey, orderId: reqOrderId, ctx })
+          const latestDisclosure = resolveSubmittedAiDisclosureVersion(ctx.aiEnabled, ctx.aiDisclosureVersion)
+          if (latestDisclosure) {
+            const visibleAfterReconcile = readVisibleDisclosure(ctx)
+            if (
+              matchingPending.requiresReconcileBeforeReplay
+              && matchingPending.aiDisclosureVersion !== undefined
+              && currentVisibleDisclosure === matchingPending.aiDisclosureVersion
+              && visibleAfterReconcile === matchingPending.aiDisclosureVersion
+            ) {
+              submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+              key = matchingPending.idempotencyKey
+            } else if (
+              matchingPending.requiresReconcileBeforeReplay
+              && matchingPending.aiDisclosureVersion === undefined
+            ) {
+              submittedAiDisclosureVersion = undefined
+              key = matchingPending.idempotencyKey
+            } else {
+              disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+              showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+              return
+            }
+          } else if (matchingPending.aiDisclosureVersion === undefined) {
+            submittedAiDisclosureVersion = undefined
+            key = matchingPending.idempotencyKey
+          } else {
+            pendingUnknownCreateRef.current = null
+            submittedAiDisclosureVersion = undefined
+            key = intent.current.for({
+              toMerchant: reqToMerchant,
+              ...input,
+              aiDisclosureVersion: undefined,
+              files: filesKey,
+            })
+          }
+        } else {
+          disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+          showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+          return
+        }
+      } else {
+        pendingUnknownCreateRef.current = null
+        key = intent.current.for({
+          toMerchant: reqToMerchant,
+          ...input,
+          aiDisclosureVersion: submittedAiDisclosureVersion,
+          files: filesKey,
+        })
+      }
+
       const ticket = reqToMerchant && reqOrderId
         ? await createConversation(
             {
@@ -171,6 +286,7 @@ export default function SupportNewPage() {
           )
         : await createTicket(input, files, key)
       if (!ownsSubmit()) return
+      pendingUnknownCreateRef.current = null
       intent.current.reset()
       showToast(reqToMerchant ? '已发送给店铺，店铺会尽快回复' : '工单已提交，平台客服会尽快处理', 'success')
       navigate(`/support/${ticket.ticketNo}`, {
@@ -181,11 +297,27 @@ export default function SupportNewPage() {
       if (!ownsSubmit()) return
       const existing = existingConversation(err)
       if (existing) {
+        pendingUnknownCreateRef.current = null
+        intent.current.reset()
         navigate(`/support/${existing}`, {
           replace: true,
           state: forwardedReturnStateRef.current,
         })
         return
+      }
+      if (reqToMerchant && reqOrderId != null && isUnknownSubmissionOutcome(err)) {
+        pendingUnknownCreateRef.current = {
+          visitGen: reqVisitGen,
+          orderId: reqOrderId,
+          category,
+          body: input.body,
+          filesSig,
+          aiDisclosureVersion: submittedAiDisclosureVersion,
+          idempotencyKey: key!,
+          requiresReconcileBeforeReplay: false,
+        }
+      } else {
+        pendingUnknownCreateRef.current = null
       }
       showToast(getApiErrorMessage(err, '提交失败，请稍后重试'), 'error')
     } finally {

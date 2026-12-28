@@ -139,6 +139,42 @@ describe('OpenAI adapter (SPEC-AI-001 §6.3 / §17-7)', () => {
     })
     expect(JSON.stringify(failure)).not.toContain('OPENAI_SECRET')
   })
+
+  it('enforces 16 KiB streaming error cap through the real OpenAI SDK probe fetch path (R1 P1)', async () => {
+    let bytesEnqueued = 0
+    let canceled = false
+    const largeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (bytesEnqueued >= 64 * 1024) {
+          controller.close()
+          return
+        }
+        const chunk = new Uint8Array(8 * 1024).fill(65)
+        bytesEnqueued += chunk.byteLength
+        controller.enqueue(chunk)
+      },
+      cancel() {
+        canceled = true
+      },
+    })
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(largeStream, { status: 400, headers: { 'content-type': 'text/plain' } }),
+    )
+    const failure = await createOpenAiProvider(
+      undefined,
+      'sk-test-SDK_BOUND_1234567890',
+      'https://gateway.example/v1',
+      { outputMode: 'json_schema', reasoningMode: 'default' },
+      { captureUpstreamError: true, fetcher },
+    ).generateStructured(request()).catch(err => err)
+
+    expect(failure).toBeInstanceOf(LlmError)
+    expect(failure.providerStatus).toBe(400)
+    expect(canceled).toBe(true)
+    // At most 2 × 8 KiB chunks (16 KiB) read before stream cancellation (never all 64 KiB).
+    expect(bytesEnqueued).toBeLessThanOrEqual(24 * 1024)
+    expect(bytesEnqueued).toBeLessThan(64 * 1024)
+  })
 })
 
 describe('AI input hash (SPEC-AI-001 AI-R21)', () => {
@@ -198,6 +234,34 @@ describe('OpenAI connection probe', () => {
     const err = await probeOpenAiConnection('test-key', 'gpt-6-luna', undefined, { models: { list } } as unknown as Pick<OpenAI, 'models'>).catch(e => e)
     expect(err).toBeInstanceOf(LlmError)
     expect(err.providerStatus).toBe(401)
+    expect(JSON.stringify(err)).not.toContain('SECRET-SENTINEL')
+  })
+
+  it('classifies OpenAI 429 insufficient_quota as insufficient_balance without leaking upstream body text (R1 P1)', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'insufficient_quota',
+            type: 'insufficient_quota',
+            message: 'You exceeded your current quota SECRET-SENTINEL',
+          },
+        }),
+        { status: 429, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const err = await probeOpenAiConnection(
+      'sk-test-CONN_PROBE_1234567890',
+      'gpt-6-luna',
+      'https://gateway.example/v1',
+      undefined,
+      fetcher,
+    ).catch(e => e)
+
+    expect(err).toBeInstanceOf(LlmError)
+    expect(err.providerStatus).toBe(429)
+    expect(err.probeCode).toBe('insufficient_balance')
+    expect(err.upstreamError).toBeUndefined()
     expect(JSON.stringify(err)).not.toContain('SECRET-SENTINEL')
   })
 })

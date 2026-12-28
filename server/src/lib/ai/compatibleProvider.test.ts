@@ -190,6 +190,19 @@ describe('third-party protocol adapters', () => {
     await probeAnthropicConnection(key, req.model, base, fetcher)
     expect(fetcher).toHaveBeenCalledWith(base + '/models/gateway%2Fmodel-alias', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(fetcher.mock.calls[0][1]).not.toHaveProperty('body')
+
+    // R1 P1: Anthropic 400 credit-balance-too-low connection probe classifies as insufficient_balance without leaking body
+    const lowBalanceFetcher = mockFetch(
+      { type: 'error', error: { type: 'invalid_request_error', message: `Your credit balance is too low (${key})` } },
+      400,
+    )
+    const lowBalanceErr = await probeAnthropicConnection(key, req.model, base, lowBalanceFetcher).catch(err => err)
+    expect(lowBalanceErr).toBeInstanceOf(LlmError)
+    expect(lowBalanceErr.providerStatus).toBe(400)
+    expect(lowBalanceErr.probeCode).toBe('insufficient_balance')
+    expect(lowBalanceErr.upstreamError).toBeUndefined()
+    expect(JSON.stringify(lowBalanceErr)).not.toContain('SECRET_SENTINEL')
+    expect(JSON.stringify(lowBalanceErr)).not.toContain('credit balance')
   })
 })
 

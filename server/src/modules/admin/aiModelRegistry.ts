@@ -43,6 +43,7 @@ import { AI_PROTOCOLS, type AiProtocol } from '../../lib/ai/protocol.js'
 import {
   classifyProbeError,
   makeStructuredProbeError,
+  sanitizeAuditUpstreamCode,
   type ModelProbeErrorCode,
   type StructuredProbeError,
 } from '../../lib/ai/probeError.js'
@@ -1244,7 +1245,7 @@ export async function verifyAiModelRegistryEntry(
             probeErrorCode,
             probeErrorCategory: probeError?.category ?? null,
             probeHttpStatus: probeError?.httpStatus ?? null,
-            probeUpstreamCode: probeError?.upstreamCode ?? null,
+            probeUpstreamCode: sanitizeAuditUpstreamCode(probeError?.upstreamCode),
             actorValid,
             runtimeUnchanged,
             rowUnchanged,
@@ -1291,7 +1292,7 @@ export async function verifyAiModelRegistryEntry(
             probeErrorCode: failedRow.probeErrorCode,
             probeErrorCategory: effectiveProbeError.category,
             probeHttpStatus: effectiveProbeError.httpStatus,
-            probeUpstreamCode: effectiveProbeError.upstreamCode,
+            probeUpstreamCode: sanitizeAuditUpstreamCode(effectiveProbeError.upstreamCode),
             probeInputTokens,
             probeOutputTokens,
             latencyMs,

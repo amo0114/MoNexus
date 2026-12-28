@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import cookieParser from 'cookie-parser'
+import type { Request, Response } from 'express'
 import { readRefreshTokenCookie, refreshTokenCookieName } from './cookies.js'
+
+function parseWithLegacyCookieParser(cookieHeader: string | undefined): string | undefined {
+  const req = { headers: cookieHeader === undefined ? {} : { cookie: cookieHeader } } as unknown as Request
+  cookieParser()(req, {} as Response, () => {})
+  const val = req.cookies?.[refreshTokenCookieName]
+  return typeof val === 'string' && val.length > 0 ? val : undefined
+}
 
 describe('readRefreshTokenCookie', () => {
   it('returns undefined when Cookie header is missing, empty, or lacks refreshToken', () => {
@@ -10,63 +19,44 @@ describe('readRefreshTokenCookie', () => {
     expect(readRefreshTokenCookie({ headers: { cookie: `${refreshTokenCookieName}=""` } })).toBeUndefined()
   })
 
-  it('extracts refreshToken matching RFC 6265 / cookie.parse semantics (trimming, quotes, percent decoding, first-match)', () => {
-    expect(
-      readRefreshTokenCookie({ headers: { cookie: `${refreshTokenCookieName}=abc123` } }),
-    ).toBe('abc123')
+  it('matches legacy cookie-parser string semantics across ordinary, quoted, encoded, duplicate, and j: JSON cookies', () => {
+    const cases: Array<[string | undefined, string | undefined]> = [
+      [undefined, undefined],
+      ['', undefined],
+      [`${refreshTokenCookieName}=abc123`, 'abc123'],
+      [`foo=bar; \t ${refreshTokenCookieName} = "tok-quoted" ; baz=1`, 'tok-quoted'],
+      [`a=1; ${refreshTokenCookieName}=tok%2B1%2F2`, 'tok+1/2'],
+      [`${refreshTokenCookieName}=bad%E0%A4%A`, 'bad%E0%A4%A'],
+      [`${refreshTokenCookieName}=first; ${refreshTokenCookieName}=second`, 'first'],
+      [`${refreshTokenCookieName}=; ${refreshTokenCookieName}=second`, undefined],
+      [`novalue; flag; ${refreshTokenCookieName}=valid-after-flag`, 'valid-after-flag'],
+      [`a=1; ${refreshTokenCookieName}=foo=bar`, 'foo=bar'],
+      [`my${refreshTokenCookieName}=wrong; ${refreshTokenCookieName}2=wrong`, undefined],
+      // R1 P2 parity: exact cookie-parser JSONCookies behavior on j: prefix
+      [`${refreshTokenCookieName}=j:"unwrapped-token"`, 'unwrapped-token'],
+      [`${refreshTokenCookieName}=j:%22encoded-json-token%22`, 'encoded-json-token'],
+      [`${refreshTokenCookieName}=j:""`, 'j:""'],
+      [`${refreshTokenCookieName}=j:0`, 'j:0'],
+      [`${refreshTokenCookieName}=j:false`, 'j:false'],
+      [`${refreshTokenCookieName}=j:null`, 'j:null'],
+      [`${refreshTokenCookieName}=j:true`, undefined],
+      [`${refreshTokenCookieName}=j:[]`, undefined],
+      [`${refreshTokenCookieName}=j:{"a":1}`, undefined],
+      [`${refreshTokenCookieName}=j:123`, undefined],
+      [`${refreshTokenCookieName}=j:not-json`, 'j:not-json'],
+    ]
 
-    expect(
-      readRefreshTokenCookie({ headers: { cookie: `foo=bar; \t ${refreshTokenCookieName} = "tok-quoted" ; baz=1` } }),
-    ).toBe('tok-quoted')
-
-    expect(
-      readRefreshTokenCookie({ headers: { cookie: `a=1; ${refreshTokenCookieName}=tok%2B1%2F2` } }),
-    ).toBe('tok+1/2')
-
-    // Malformed percent encoding falls back to raw value without throwing
-    expect(
-      readRefreshTokenCookie({ headers: { cookie: `${refreshTokenCookieName}=bad%E0%A4%A` } }),
-    ).toBe('bad%E0%A4%A')
-
-    // First occurrence wins even if a second duplicate exists
-    expect(
-      readRefreshTokenCookie({
-        headers: { cookie: `${refreshTokenCookieName}=first; ${refreshTokenCookieName}=second` },
-      }),
-    ).toBe('first')
-
-    // Empty first occurrence returns undefined (does NOT fall through to second duplicate)
-    expect(
-      readRefreshTokenCookie({
-        headers: { cookie: `${refreshTokenCookieName}=; ${refreshTokenCookieName}=second` },
-      }),
-    ).toBeUndefined()
-
-    // Handles malformed semicolon segments without '=' and array Cookie headers
-    expect(
-      readRefreshTokenCookie({
-        headers: { cookie: `novalue; flag; ${refreshTokenCookieName}=valid-after-flag` },
-      }),
-    ).toBe('valid-after-flag')
+    for (const [header, expected] of cases) {
+      const actual = readRefreshTokenCookie({ headers: header === undefined ? {} : { cookie: header } })
+      const legacy = parseWithLegacyCookieParser(header)
+      expect(actual, `header=${String(header)}`).toBe(expected)
+      expect(actual, `parity with cookie-parser for header=${String(header)}`).toBe(legacy)
+    }
 
     expect(
       readRefreshTokenCookie({
         headers: { cookie: ['a=1', `${refreshTokenCookieName}=from-array`] },
       }),
     ).toBe('from-array')
-  })
-
-  it('does not confuse prefix/suffix cookie names or interpret JSON cookies as objects', () => {
-    expect(
-      readRefreshTokenCookie({
-        headers: { cookie: `my${refreshTokenCookieName}=wrong; ${refreshTokenCookieName}2=wrong` },
-      }),
-    ).toBeUndefined()
-
-    expect(
-      readRefreshTokenCookie({
-        headers: { cookie: `${refreshTokenCookieName}=j:{"a":1}` },
-      }),
-    ).toBe('j:{"a":1}')
   })
 })

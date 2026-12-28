@@ -23,6 +23,7 @@ import {
 import { getApiErrorMessage } from '../../api/error'
 import { useAppStore } from '../../stores/appStore'
 import { formatDateTime as formatBusinessDateTime } from '../../utils/datetime'
+import { inferProbeErrorCategoryFromCode, PROBE_ERROR_CATEGORY_LABELS } from './aiProbeErrorLabels'
 
 type Props = {
   runtimeSettings: AdminAiSettings
@@ -116,17 +117,6 @@ const PROBE_ERROR_LABELS: Record<string, string> = {
   unavailable: '上游服务暂不可达或返回服务端错误，无法完成结构化生成。',
 }
 
-const PROBE_ERROR_CATEGORY_LABELS: Record<AiModelProbeErrorCategory, string> = {
-  auth: '鉴权问题',
-  balance: '余额/额度问题',
-  parameters: '参数/协议问题',
-  model: '模型不可用',
-  rate_limit: '上游限流',
-  output: '输出格式异常',
-  network: '网络/服务异常',
-  policy: '硬熔断阻断',
-}
-
 const PROBE_ERROR_SHORT_LABELS: Record<string, string> = {
   unauthorized: '鉴权失败',
   insufficient_balance: '余额/额度不足',
@@ -145,30 +135,7 @@ function inferProbeErrorCategory(
   probeError: AdminAiModelProbeError | null | undefined,
   code: string | null | undefined,
 ): AiModelProbeErrorCategory | null {
-  if (probeError?.category) return probeError.category
-  switch (code) {
-    case 'unauthorized':
-      return 'auth'
-    case 'insufficient_balance':
-      return 'balance'
-    case 'invalid_parameters':
-    case 'bad_request':
-      return 'parameters'
-    case 'model_unavailable':
-      return 'model'
-    case 'rate_limited':
-      return 'rate_limit'
-    case 'refused':
-    case 'output_unparseable':
-      return 'output'
-    case 'hard_disabled':
-      return 'policy'
-    case 'timeout':
-    case 'unavailable':
-      return 'network'
-    default:
-      return null
-  }
+  return probeError?.category ?? inferProbeErrorCategoryFromCode(code)
 }
 
 function formatTokens(value: number | null | undefined): string {

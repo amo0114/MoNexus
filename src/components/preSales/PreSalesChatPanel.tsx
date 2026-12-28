@@ -2096,7 +2096,10 @@ export default function PreSalesChatPanel({
     // guard unknown-outcome retries against silent Idempotency-Key rotation, false delivery
     // attribution, or AI-disabled deadlocks.
     const currentVisibleDisclosure =
-      candidateDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
+      candidateDisclosureVersion
+      && isDisclosureBannerActuallyVisible(disclosureBannerRef.current, {
+        occludedByModal: useAppStore.getState().modalDepth > 0,
+      })
         ? candidateDisclosureVersion
         : undefined
 
@@ -2461,7 +2464,10 @@ export default function PreSalesChatPanel({
           // If the banner was NOT visible on click (offscreen or AI just re-enabled mid-flight),
           // NEVER auto-submit — prompt the buyer to view the disclosure and retry (`P1-R5-02`).
           const visibleAfterReconcile =
-            candidateDisclosureRef.current && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
+            candidateDisclosureRef.current
+            && isDisclosureBannerActuallyVisible(disclosureBannerRef.current, {
+              occludedByModal: useAppStore.getState().modalDepth > 0,
+            })
               ? candidateDisclosureRef.current
               : undefined
           if (targetNo) {

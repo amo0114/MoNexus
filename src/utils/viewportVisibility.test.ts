@@ -98,4 +98,60 @@ describe('isDisclosureBannerActuallyVisible', () => {
       else delete (window as { visualViewport?: VisualViewport }).visualViewport
     }
   })
+
+  it('returns false when banner is occluded by a top-layer fixed header, modal, or opaque pointer-events:none overlay (R1 P1)', () => {
+    const origInnerWidth = window.innerWidth
+    const origInnerHeight = window.innerHeight
+    const origElementsFromPoint = (document as { elementsFromPoint?: unknown }).elementsFromPoint
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+
+    const banner = document.createElement('div')
+    const fixedHeader = document.createElement('header')
+    document.body.appendChild(banner)
+    document.body.appendChild(fixedHeader)
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === document.documentElement) return makeRect(0, 0, 390, 844)
+      if (this === banner) return makeRect(10, 12, 370, 48)
+      if (this === fixedHeader) return makeRect(0, 0, 390, 64)
+      return makeRect(0, 0, 390, 844)
+    })
+
+    try {
+      // 1. Modal/drawer open -> occludedByModal=true returns false even without hit-test API
+      expect(isDisclosureBannerActuallyVisible(banner, { occludedByModal: true })).toBe(false)
+
+      // 2. Hit-test returns fixed header covering every sample point of banner -> returns false
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: vi.fn(() => [fixedHeader, banner]),
+      })
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+
+      // 3. Hit-test returns banner itself -> returns true
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: vi.fn(() => [banner]),
+      })
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      // 4. Visually opaque pointer-events:none overlay painted above banner -> returns false
+      const overlay = document.createElement('div')
+      overlay.style.position = 'fixed'
+      overlay.style.zIndex = '50'
+      overlay.style.pointerEvents = 'none'
+      overlay.style.backgroundColor = 'rgb(0, 0, 0)'
+      document.body.appendChild(overlay)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (origElementsFromPoint !== undefined) {
+        Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: origElementsFromPoint })
+      } else {
+        delete (document as { elementsFromPoint?: unknown }).elementsFromPoint
+      }
+    }
+  })
 })

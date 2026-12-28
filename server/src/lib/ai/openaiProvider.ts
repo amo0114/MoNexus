@@ -4,8 +4,8 @@
 
 import OpenAI from 'openai'
 import { LlmError, parseStructuredText, type LlmProvider, type LlmStructuredRequest, type LlmStructuredResult } from './provider.js'
-import { createAiFetch, DEFAULT_AI_BASE_URL, normalizeAiBaseUrl } from './endpoint.js'
-import { extractUpstreamErrorFromSdkError } from './probeError.js'
+import { createAiFetch, createBoundedErrorAiFetch, DEFAULT_AI_BASE_URL, normalizeAiBaseUrl } from './endpoint.js'
+import { classifyProbeError, extractUpstreamErrorFromSdkError, MAX_UPSTREAM_ERROR_BYTES } from './probeError.js'
 import { buildOpenAiResponsesWireBody, DEFAULT_AI_WIRE_SETTINGS, type AiWireSettings } from './protocol.js'
 
 type OpenAiClient = Pick<OpenAI, 'responses'>
@@ -13,6 +13,8 @@ type OpenAiClient = Pick<OpenAI, 'responses'>
 interface OpenAiProviderOptions {
   /** Opt-in ONLY for zero-business-data admin probes to preserve sanitized upstream error summaries. */
   captureUpstreamError?: boolean
+  /** Test-only underlying fetch hook wrapped by `createBoundedErrorAiFetch` when probing. */
+  fetcher?: typeof globalThis.fetch
 }
 
 function mapSdkError(err: unknown, options?: { captureUpstreamError?: boolean; apiKey?: string }): LlmError {
@@ -46,11 +48,17 @@ function readStructuredText(response: OpenAI.Responses.Response): string {
   return response.output_text
 }
 
-function createClient(apiKey: string, baseUrl: string) {
+function createClient(
+  apiKey: string,
+  baseUrl: string,
+  options?: { boundedErrorBody?: boolean; fetcher?: typeof globalThis.fetch },
+) {
   return new OpenAI({
     apiKey,
     baseURL: normalizeAiBaseUrl(baseUrl),
-    fetch: createAiFetch(baseUrl),
+    fetch: options?.boundedErrorBody
+      ? createBoundedErrorAiFetch(baseUrl, MAX_UPSTREAM_ERROR_BYTES, options.fetcher)
+      : (options?.fetcher ?? createAiFetch(baseUrl)),
     maxRetries: 0,
     logLevel: 'off',
   })
@@ -63,7 +71,10 @@ export function createOpenAiProvider(
   settings: AiWireSettings = DEFAULT_AI_WIRE_SETTINGS,
   options?: OpenAiProviderOptions,
 ): LlmProvider {
-  const sdk: OpenAiClient = client ?? createClient(apiKey, baseUrl)
+  const sdk: OpenAiClient = client ?? createClient(apiKey, baseUrl, {
+    boundedErrorBody: Boolean(options?.captureUpstreamError),
+    fetcher: options?.fetcher,
+  })
   const errorMapOpts = options?.captureUpstreamError ? { captureUpstreamError: true, apiKey } : undefined
 
   return {
@@ -97,14 +108,26 @@ export function createOpenAiProvider(
 }
 
 /** Model lists are widely supported by OpenAI-compatible gateways. No product data is sent. */
-export async function probeOpenAiConnection(apiKey: string, model: string, baseUrl = DEFAULT_AI_BASE_URL, client?: Pick<OpenAI, 'models'>): Promise<void> {
+export async function probeOpenAiConnection(
+  apiKey: string,
+  model: string,
+  baseUrl = DEFAULT_AI_BASE_URL,
+  client?: Pick<OpenAI, 'models'>,
+  fetcher?: typeof globalThis.fetch,
+): Promise<void> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 10_000)
   try {
-    const models = await (client ?? createClient(apiKey, baseUrl)).models.list({ signal: controller.signal })
-    if (!models.data.some(item => item.id === model)) throw new LlmError('bad_request', 404)
+    const sdk = client ?? createClient(apiKey, baseUrl, { boundedErrorBody: true, fetcher })
+    const models = await sdk.models.list({ signal: controller.signal })
+    if (!models.data.some(item => item.id === model)) throw new LlmError('bad_request', 404, undefined, undefined, 'model_unavailable')
   } catch (err) {
-    throw controller.signal.aborted ? new LlmError('timeout') : mapSdkError(err)
+    if (controller.signal.aborted) throw new LlmError('timeout')
+    const mapped = mapSdkError(err, { captureUpstreamError: true, apiKey })
+    // Classify internally using bounded upstream error details, then discard free-text before
+    // throwing so SPEC-AI-001 connection probes never retain raw upstream error bodies on LlmError.
+    const classified = classifyProbeError(mapped, { apiKey })
+    throw new LlmError(mapped.code, mapped.providerStatus, mapped.detail, undefined, classified.code)
   } finally {
     clearTimeout(timer)
   }

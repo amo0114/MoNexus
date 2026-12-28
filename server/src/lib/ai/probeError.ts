@@ -59,9 +59,61 @@ export interface ProbeErrorLike {
   providerStatus?: number
   detail?: string
   upstreamError?: LlmUpstreamErrorSummary
+  probeCode?: ModelProbeErrorCode
 }
 
 const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9._:/-]{1,64}$/
+
+/**
+ * Closed allowlist of standard, non-secret provider error codes/types permitted in persistent `AdminLog`.
+ * Any unrecognized or custom upstream code is persisted as `null` so no custom key fragment can ever land in DB logs.
+ */
+const SAFE_AUDIT_UPSTREAM_CODES: ReadonlySet<string> = new Set([
+  'invalid_api_key',
+  'incorrect_api_key',
+  'authentication_error',
+  'unauthorized',
+  'permission_error',
+  'permission_denied',
+  'forbidden',
+  'insufficient_quota',
+  'insufficient_balance',
+  'insufficient_user_quota',
+  'billing_hard_limit_reached',
+  'credit_balance_too_low',
+  'payment_required',
+  'quota_exceeded',
+  'rate_limit_exceeded',
+  'rate_limit_error',
+  'requests',
+  'tokens',
+  'model_not_found',
+  'not_found_error',
+  'invalid_request_error',
+  'unsupported_parameter',
+  'unknown_parameter',
+  'invalid_value',
+  'missing_required_parameter',
+  'extra_forbidden',
+  'value_error',
+  'validation_error',
+  'unprocessable_entity',
+  'bad_request',
+  'context_length_exceeded',
+  'overloaded_error',
+  'api_error',
+  'server_error',
+  'service_unavailable',
+  'internal_error',
+  'timeout',
+  'billing_error',
+])
+
+export function sanitizeAuditUpstreamCode(code: string | null | undefined): string | null {
+  if (typeof code !== 'string') return null
+  const normalized = code.trim().toLowerCase()
+  return SAFE_AUDIT_UPSTREAM_CODES.has(normalized) ? normalized : null
+}
 
 const BALANCE_SIGNAL_RE =
   /(?:insufficient[_\s-]?(?:quota|balance|credit|credits|funds|user[_\s-]?quota)|quota[_\s-]?exceeded|billing[_\s-]?hard[_\s-]?limit|payment[_\s-]?required|credit[_\s-]?balance[_\s-]?(?:is[_\s-]?)?too[_\s-]?low|balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|exhausted|zero)|out[_\s-]?of[_\s-]?credit|exceeded\s+your\s+current\s+quota|not\s+enough\s+(?:credit|credits|balance)|account\s+balance\s+(?:is\s+)?(?:insufficient|low|empty|zero)|余额不足|额度不足|额度已用尽|欠费|请充值)/i
@@ -79,21 +131,34 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function sharesKeyFragment(tokenLower: string, keyLower: string): boolean {
-  if (keyLower.length < 12 || tokenLower.length < 8) return false
+function buildKeyFragmentSet(keyLower: string, fragmentLen: number): Set<string> {
+  const fragments = new Set<string>()
+  for (let i = 0; i <= keyLower.length - fragmentLen; i += 1) {
+    fragments.add(keyLower.slice(i, i + fragmentLen))
+  }
+  return fragments
+}
+
+function sharesKeyFragment(
+  tokenLower: string,
+  keyLower: string,
+  fragmentLen: number,
+  keyFragments: ReadonlySet<string>,
+): boolean {
+  if (keyLower.length < 8 || tokenLower.length < 6) return false
   const prefixLen = Math.min(8, keyLower.length)
-  if (tokenLower.startsWith(keyLower.slice(0, prefixLen))) return true
-  if (/(?:\*{3,}|\.{3}|…)/.test(tokenLower)) {
+  if (tokenLower.length >= prefixLen && tokenLower.startsWith(keyLower.slice(0, prefixLen))) {
+    return true
+  }
+  if (keyLower.length >= 10 && /(?:\*{3,}|\.{3}|…)/.test(tokenLower)) {
     if (tokenLower.startsWith(keyLower.slice(0, 6)) || tokenLower.endsWith(keyLower.slice(-4))) {
       return true
     }
   }
-  if (keyLower.length >= 16 && tokenLower.length >= 10) {
-    // Check 10-char sliding windows across keyLower to catch partial middle/suffix echoes.
-    for (let i = 0; i <= keyLower.length - 10; i += 2) {
-      if (tokenLower.includes(keyLower.slice(i, i + 10))) return true
+  if (tokenLower.length >= fragmentLen && keyFragments.size > 0) {
+    for (let i = 0; i <= tokenLower.length - fragmentLen; i += 1) {
+      if (keyFragments.has(tokenLower.slice(i, i + fragmentLen))) return true
     }
-    if (tokenLower.includes(keyLower.slice(-10))) return true
   }
   return false
 }
@@ -110,10 +175,12 @@ function scrubKnownApiKey(text: string, apiKey: string | null | undefined): stri
     out = out.replace(new RegExp(escapeRegExp(encoded), 'gi'), '[REDACTED]')
   }
 
-  if (key.length >= 12) {
+  if (key.length >= 8) {
     const keyLower = key.toLowerCase()
-    out = out.replace(/[A-Za-z0-9._~+/*…=-]{8,}/g, (token) =>
-      sharesKeyFragment(token.toLowerCase(), keyLower) ? '[REDACTED]' : token,
+    const fragmentLen = Math.min(8, Math.max(6, Math.floor(keyLower.length / 2)))
+    const keyFragments = buildKeyFragmentSet(keyLower, fragmentLen)
+    out = out.replace(/[A-Za-z0-9._~+/*…=-]{6,}/g, (token) =>
+      sharesKeyFragment(token.toLowerCase(), keyLower, fragmentLen, keyFragments) ? '[REDACTED]' : token,
     )
   }
 
@@ -331,24 +398,52 @@ export function extractUpstreamErrorFromSdkError(
 
 /**
  * Read at most `MAX_UPSTREAM_ERROR_BYTES` from a fetch `Response` error body,
- * canceling the stream immediately once the limit is reached.
+ * canceling the stream immediately once the limit is reached or when `signal` aborts
+ * even if an in-flight `reader.read()` does not settle on its own.
  */
 export async function readBoundedErrorBodyText(
   response: Response,
   signal?: AbortSignal,
   maxBytes = MAX_UPSTREAM_ERROR_BYTES,
 ): Promise<string> {
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => {})
+    return ''
+  }
   const reader = response.body?.getReader()
   if (!reader) return ''
+
+  let aborted = false
+  let resolveAbort!: () => void
+  const abortPromise = new Promise<{ aborted: true }>((resolve) => {
+    resolveAbort = () => resolve({ aborted: true })
+  })
+  const onAbort = () => {
+    aborted = true
+    resolveAbort()
+    void reader.cancel().catch(() => {})
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+
   const chunks: Uint8Array[] = []
   let size = 0
   try {
-    while (true) {
+    while (!aborted) {
       if (signal?.aborted) {
-        await reader.cancel().catch(() => {})
-        return ''
+        aborted = true
+        void reader.cancel().catch(() => {})
+        break
       }
-      const { done, value } = await reader.read()
+      const next = await Promise.race([
+        reader.read().then((res) => ({ aborted: false as const, res })),
+        abortPromise,
+      ])
+      if (next.aborted || aborted || signal?.aborted) {
+        aborted = true
+        void reader.cancel().catch(() => {})
+        break
+      }
+      const { done, value } = next.res
       if (done) break
       if (!value || value.byteLength === 0) continue
       const remaining = maxBytes - size
@@ -364,9 +459,14 @@ export async function readBoundedErrorBodyText(
   } catch {
     await reader.cancel().catch(() => {})
   } finally {
-    reader.releaseLock()
+    signal?.removeEventListener('abort', onAbort)
+    try {
+      reader.releaseLock()
+    } catch {
+      // Lock may still be settling if an adversarial stream ignores cancel(); never throw from cleanup.
+    }
   }
-  return size > 0 ? Buffer.concat(chunks).toString('utf8') : ''
+  return !aborted && size > 0 ? Buffer.concat(chunks).toString('utf8') : ''
 }
 
 function sanitizeUpstreamSummaryObj(
@@ -445,6 +545,12 @@ export function classifyProbeError(
   const upstreamCode = upstream?.code ?? upstream?.type ?? null
   const upstreamSummary = upstream?.summary ?? null
   const signalText = combinedSignalText(upstream)
+
+  // Connection probes classify internally from bounded error bodies and attach ONLY a closed
+  // `probeCode` (never retaining upstream free-text on `LlmError`); honor it directly.
+  if (!upstream && probeErr?.probeCode) {
+    return makeStructuredProbeError(probeErr.probeCode, httpStatus, null, null)
+  }
 
   if (errCode === 'timeout') {
     return makeStructuredProbeError('timeout', null, null, null)

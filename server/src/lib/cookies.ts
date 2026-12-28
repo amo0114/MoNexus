@@ -34,6 +34,27 @@ function tryDecodeCookieValue(value: string): string {
 }
 
 /**
+ * Matches `cookie-parser`'s `JSONCookies` + non-empty string check semantics:
+ * truthy `j:` JSON payloads replace the raw cookie value (so `j:"tok"` unwraps to `"tok"`,
+ * while `j:{"a":1}` / `j:123` / `j:true` become non-strings -> `undefined`), whereas
+ * falsy (`j:""`, `j:0`, `j:false`, `j:null`) or invalid JSON keeps the raw string.
+ */
+function normalizeCookieParserStringValue(decoded: string): string | undefined {
+  let value: unknown = decoded
+  if (decoded.startsWith('j:')) {
+    try {
+      const parsed: unknown = JSON.parse(decoded.slice(2))
+      if (parsed) {
+        value = parsed
+      }
+    } catch {
+      // keep raw decoded string, matching cookie-parser's JSONCookie/JSONCookies
+    }
+  }
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+/**
  * Parse ONLY the unsigned `refreshToken` cookie directly from the raw `Cookie` header
  * with RFC 6265 / `cookie.parse` first-match semantics (optional double-quote unwrap,
  * safe percent-decoding fallback, zero regexes, zero object map allocation).
@@ -74,7 +95,7 @@ export function readRefreshTokenCookie(req: { headers: { cookie?: string | strin
         valEnd -= 1
       }
       const decoded = tryDecodeCookieValue(header.slice(valStart, valEnd))
-      return decoded.length > 0 ? decoded : undefined
+      return normalizeCookieParserStringValue(decoded)
     }
 
     index = endIdx + 1

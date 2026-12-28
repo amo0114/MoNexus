@@ -5,6 +5,7 @@ import { Agent } from 'undici'
 import { config } from '../../config/index.js'
 import { badRequest } from '../httpError.js'
 import { isPubliclyRoutableIp } from '../outboundWebhook.js'
+import { MAX_UPSTREAM_ERROR_BYTES, readBoundedErrorBodyText } from './probeError.js'
 
 export const DEFAULT_AI_BASE_URL = 'https://api.openai.com/v1'
 export const DEFAULT_AI_MODEL = 'gpt-6-luna'
@@ -54,5 +55,43 @@ export function createAiFetch(baseUrl: string): typeof globalThis.fetch {
     }
     const options = { ...init, dispatcher, redirect: 'error' as const }
     return globalThis.fetch(input, options)
+  }
+}
+
+/**
+ * Probe-only fetch wrapper around `createAiFetch` that enforces a strict streaming byte cap
+ * (`MAX_UPSTREAM_ERROR_BYTES`, default 16 KiB) on non-OK responses BEFORE the OpenAI SDK
+ * calls `response.text()`, canceling the upstream stream immediately at the limit.
+ */
+export function createBoundedErrorAiFetch(
+  baseUrl: string,
+  maxErrorBytes = MAX_UPSTREAM_ERROR_BYTES,
+  baseFetcher?: typeof globalThis.fetch,
+): typeof globalThis.fetch {
+  const guardedFetch = baseFetcher ?? createAiFetch(baseUrl)
+  return async (input, init) => {
+    const response = await guardedFetch(input, init)
+    if (response.ok) return response
+
+    const boundedText = await readBoundedErrorBodyText(
+      response,
+      init?.signal ?? undefined,
+      maxErrorBytes,
+    )
+    if (init?.signal?.aborted) {
+      const abortErr = new Error('The operation was aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
+    const headers = new Headers()
+    const contentType = response.headers.get('content-type')
+    if (contentType) headers.set('content-type', contentType)
+    const requestId = response.headers.get('x-request-id') ?? response.headers.get('request-id')
+    if (requestId) headers.set('x-request-id', requestId)
+    return new Response(boundedText, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
   }
 }

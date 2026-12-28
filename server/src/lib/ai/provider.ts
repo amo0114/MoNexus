@@ -3,7 +3,7 @@
 
 import type { AiSafe } from './safe.js'
 import type { AiWireSettings, AiProtocol } from './protocol.js'
-import type { LlmUpstreamErrorSummary } from './probeError.js'
+import type { LlmUpstreamErrorSummary, ModelProbeErrorCode } from './probeError.js'
 import { getAiRuntimeConfig, isAiOutboundHardDisabled } from './runtimeConfig.js'
 
 export interface LlmStructuredRequest {
@@ -58,11 +58,14 @@ export class LlmError extends Error {
   // `upstreamError` is populated ONLY when `captureUpstreamError: true` is
   // explicitly opted into for zero-business-data admin probes, and is always
   // sanitized before leaving the provider adapter.
+  // `probeCode` is a closed enum classification derived internally by connection
+  // probes without retaining raw upstream text on the thrown error.
   constructor(
     readonly code: LlmErrorCode,
     readonly providerStatus?: number,
     readonly detail?: LlmErrorDetail,
     readonly upstreamError?: LlmUpstreamErrorSummary,
+    readonly probeCode?: ModelProbeErrorCode,
   ) {
     super(code)
     this.name = 'LlmError'

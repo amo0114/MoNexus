@@ -1,5 +1,6 @@
 import { createAiFetch, normalizeAiBaseUrl } from './endpoint.js'
 import {
+  classifyProbeError,
   extractUpstreamErrorFromBody,
   readBoundedErrorBodyText,
   type LlmUpstreamErrorSummary,
@@ -122,8 +123,24 @@ export function createCompatibleProvider(
 
 /** Retrieval avoids treating a partial model-list page as proof of absence. */
 export async function probeAnthropicConnection(apiKey: string, model: string, baseUrl: string, fetcher = createAiFetch(baseUrl)): Promise<void> {
-  const response = await fetchJson(fetcher, `${normalizeAiBaseUrl(baseUrl)}/models/${encodeURIComponent(model)}`, {
-    headers: headers('anthropic_messages', apiKey), signal: AbortSignal.timeout(10_000),
-  })
-  if (typeof response.id !== 'string' || !response.id) throw new LlmError('bad_request', 404)
+  let response: JsonObject
+  try {
+    response = await fetchJson(
+      fetcher,
+      `${normalizeAiBaseUrl(baseUrl)}/models/${encodeURIComponent(model)}`,
+      {
+        headers: headers('anthropic_messages', apiKey),
+        signal: AbortSignal.timeout(10_000),
+      },
+      { captureUpstreamError: true, apiKey },
+    )
+  } catch (err) {
+    if (err instanceof LlmError) {
+      // Classify internally from bounded error body, then strip upstream free-text before throwing.
+      const classified = classifyProbeError(err, { apiKey })
+      throw new LlmError(err.code, err.providerStatus, err.detail, undefined, classified.code)
+    }
+    throw err
+  }
+  if (typeof response.id !== 'string' || !response.id) throw new LlmError('bad_request', 404, undefined, undefined, 'model_unavailable')
 }

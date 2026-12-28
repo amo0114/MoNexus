@@ -176,15 +176,21 @@ export function hasPositive2DViewportIntersection(
 
 /**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
- * in a visible tab, not CSS-hidden, and visibly intersects `visualViewport` as
- * well as every clipping/scrollable ancestor in 2D before submitting `aiDisclosureVersion` (`R3` / P1-01).
+ * not blocked by an active modal/drawer, in a visible tab, not CSS-hidden, visibly
+ * intersects `visualViewport` as well as every clipping/scrollable ancestor in 2D,
+ * AND has at least one unoccluded point (not completely covered by a fixed header,
+ * drawer, modal, or visually opaque `pointer-events: none` layer painted above it).
  *
  * In non-layout test environments (e.g. jsdom with zero-sized `documentElement`
- * and target rects), falls back to CSS-visibility once mounted so unit tests
- * that do not mock layout geometry continue to work while any mocked or real
- * layout box enforces strict positive 2D intersection.
+ * and target rects), falls back to CSS-visibility & modal/tab checks once mounted so
+ * unit tests that do not mock layout geometry continue to work while any mocked or
+ * real layout box enforces strict positive 2D intersection and occlusion checks.
  */
-export function isDisclosureBannerActuallyVisible(el: HTMLElement | null): boolean {
+export function isDisclosureBannerActuallyVisible(
+  el: HTMLElement | null,
+  options?: { occludedByModal?: boolean },
+): boolean {
+  if (options?.occludedByModal) return false
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
   if (!isElementCssVisible(el)) return false
   if (typeof window === 'undefined' || !el) return true
@@ -193,7 +199,54 @@ export function isDisclosureBannerActuallyVisible(el: HTMLElement | null): boole
   const hasRealLayout =
     rootRect.width > 0 || rootRect.height > 0 || rect.width > 0 || rect.height > 0
   if (!hasRealLayout) return true
-  return hasPositive2DViewportIntersection(el, rect)
+  if (rect.width <= 0 || rect.height <= 0) return false
+
+  const bounds = getClipped2DVisibleBounds(el)
+  if (!bounds) return false
+
+  const ixLeft = Math.max(rect.left, bounds.left)
+  const ixRight = Math.min(rect.right, bounds.right)
+  const ixTop = Math.max(rect.top, bounds.top)
+  const ixBottom = Math.min(rect.bottom, bounds.bottom)
+  const ixW = ixRight - ixLeft
+  const ixH = ixBottom - ixTop
+  if (ixW <= 0 || ixH <= 0) return false
+
+  const hasElementsFromPoint =
+    typeof document !== 'undefined' && typeof document.elementsFromPoint === 'function'
+  const hasElementFromPoint =
+    typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
+  const samplePoints: Array<[number, number]> = [
+    [ixLeft + ixW * 0.5, ixTop + ixH * 0.5],
+    [ixLeft + ixW * 0.25, ixTop + ixH * 0.5],
+    [ixLeft + ixW * 0.75, ixTop + ixH * 0.5],
+    [ixLeft + ixW * 0.5, ixTop + ixH * 0.25],
+    [ixLeft + ixW * 0.5, ixTop + ixH * 0.75],
+    [ixLeft + ixW * 0.25, ixTop + ixH * 0.25],
+    [ixLeft + ixW * 0.75, ixTop + ixH * 0.25],
+    [ixLeft + ixW * 0.25, ixTop + ixH * 0.75],
+    [ixLeft + ixW * 0.75, ixTop + ixH * 0.75],
+  ]
+
+  let pointerNoneOccluders: Array<{ left: number; top: number; right: number; bottom: number }> | null = null
+
+  const pointIsUnoccluded = (x: number, y: number): boolean => {
+    if (hasElementsFromPoint) {
+      const top = document.elementsFromPoint(x, y)[0]
+      if (!top || (top !== el && !el.contains(top))) return false
+    } else if (hasElementFromPoint) {
+      const top = document.elementFromPoint(x, y)
+      if (!top || (top !== el && !el.contains(top))) return false
+    }
+    if (pointerNoneOccluders === null) {
+      pointerNoneOccluders = getPointerNoneVisualOccluders(el, ixLeft, ixTop, ixRight, ixBottom)
+    }
+    return !pointerNoneOccluders.some(
+      (occ) => x >= occ.left && x <= occ.right && y >= occ.top && y <= occ.bottom,
+    )
+  }
+
+  return samplePoints.some(([x, y]) => pointIsUnoccluded(x, y))
 }
 
 export type Element2DVisibilityState = 'visible' | 'occluded' | 'outside'

@@ -6,6 +6,7 @@ import {
   MAX_UPSTREAM_ERROR_BYTES,
   MAX_UPSTREAM_SUMMARY_CHARS,
   readBoundedErrorBodyText,
+  sanitizeAuditUpstreamCode,
   scrubProbeErrorText,
 } from './probeError.js'
 import { LlmError } from './provider.js'
@@ -45,6 +46,44 @@ describe('probeError scrubbing & upstream parsing', () => {
       customKey,
     )!
     expect(customScrubbed).toBe('Key rejected: [REDACTED]')
+
+    // R1 P0 regression: odd-offset AND even-offset middle fragments of a custom key in BOTH error.code & error.message
+    const synthKey = 'alphaBetaGammaDeltaEpsilon99'
+    const oddMidFrag = synthKey.slice(7, 15) // odd starting index, 8 chars: 'taGammaD'
+    const evenMidFrag = synthKey.slice(6, 14) // even starting index, 8 chars: 'etaGamma'
+    for (const frag of [oddMidFrag, evenMidFrag]) {
+      const parsed = extractUpstreamErrorFromBody(
+        JSON.stringify({
+          error: {
+            code: `err_${frag}`,
+            message: `upstream rejected fragment ${frag} at gateway`,
+          },
+        }),
+        synthKey,
+      )
+      expect(parsed?.code).toBeNull()
+      expect(parsed?.summary).toBe('upstream rejected fragment [REDACTED] at gateway')
+      expect(JSON.stringify(parsed)).not.toContain(frag)
+
+      const classified = classifyProbeError(
+        new LlmError('bad_request', 400, undefined, {
+          code: `err_${frag}`,
+          type: null,
+          param: null,
+          summary: `echo ${frag}`,
+        }),
+        { apiKey: synthKey },
+      )
+      expect(classified.upstreamCode).toBeNull()
+      expect(classified.upstreamSummary).toBe('echo [REDACTED]')
+      expect(JSON.stringify(classified)).not.toContain(frag)
+    }
+
+    // AdminLog upstreamCode closed allowlist rejects arbitrary custom codes
+    expect(sanitizeAuditUpstreamCode('insufficient_quota')).toBe('insufficient_quota')
+    expect(sanitizeAuditUpstreamCode('INVALID_API_KEY')).toBe('invalid_api_key')
+    expect(sanitizeAuditUpstreamCode('custom_tenant_code_123')).toBeNull()
+    expect(sanitizeAuditUpstreamCode(oddMidFrag)).toBeNull()
   })
 
   it('keeps human-readable error phrasing without false-scrubbing header names without values', () => {
@@ -145,6 +184,27 @@ describe('probeError scrubbing & upstream parsing', () => {
     expect(Buffer.byteLength(text, 'utf8')).toBe(MAX_UPSTREAM_ERROR_BYTES)
     expect(canceled).toBe(true)
     expect(pulls).toBeLessThanOrEqual(3)
+  })
+
+  it('exits immediately and cancels a hanging error stream when AbortSignal fires mid-read (R1 P2)', async () => {
+    let canceled = false
+    const hangingStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise<void>(() => {})
+      },
+      cancel() {
+        canceled = true
+      },
+    })
+    const controller = new AbortController()
+    const started = Date.now()
+    const reading = readBoundedErrorBodyText(new Response(hangingStream, { status: 502 }), controller.signal)
+    setTimeout(() => controller.abort(), 15)
+    const text = await reading
+    const elapsedMs = Date.now() - started
+    expect(text).toBe('')
+    expect(canceled).toBe(true)
+    expect(elapsedMs).toBeLessThan(250)
   })
 })
 

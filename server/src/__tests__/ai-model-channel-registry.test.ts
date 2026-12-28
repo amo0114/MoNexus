@@ -2258,6 +2258,23 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           upstreamSummary: 'Your credit balance is too low to access the API.',
         },
       },
+      {
+        name: '400 odd-offset key middle fragment echoed in both code and message (R1 P0)',
+        status: 400,
+        body: {
+          error: {
+            code: `err_${TEST_AI_KEY.slice(9, 17)}`,
+            message: `rejected fragment ${TEST_AI_KEY.slice(9, 17)} and custom_gateway_err`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'rejected fragment [REDACTED] and custom_gateway_err',
+        },
+      },
     ] as const
 
     // Use real `compatibleProvider` path (clear provider override, mock global fetch).
@@ -2289,10 +2306,11 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(res.body.item.probeErrorCode).toBe(tc.expected.code)
       expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY)
       expect(JSON.stringify(res.body)).not.toContain('MODEL_REGISTRY_SECRET')
+      expect(JSON.stringify(res.body)).not.toContain(TEST_AI_KEY.slice(9, 17))
       currentVersion = res.body.item.version
     }
 
-    // AdminLog MUST record structured code/category/httpStatus/upstreamCode without leaking keys or raw upstreamSummary free-text!
+    // AdminLog MUST record allowlisted code/category/httpStatus/upstreamCode without leaking keys or raw upstreamSummary free-text!
     const failureLogs = await prisma.adminLog.findMany({
       where: { targetType: 'aiModelChannelRegistry', targetId: created.id, action: '验证 AI 模型渠道失败' },
       orderBy: { id: 'asc' },
@@ -2300,14 +2318,16 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(failureLogs).toHaveLength(cases.length)
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY)
     expect(JSON.stringify(failureLogs)).not.toContain('MODEL_REGISTRY_SECRET')
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain('please top up')
     const loggedDetails = failureLogs.map((l) => JSON.parse(l.detail ?? '{}'))
-    expect(loggedDetails.map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus])).toEqual([
-      ['unauthorized', 'auth', 401],
-      ['insufficient_balance', 'balance', 402],
-      ['invalid_parameters', 'parameters', 422],
-      ['invalid_parameters', 'parameters', 400],
-      ['insufficient_balance', 'balance', 400],
+    expect(loggedDetails.map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus, d.probeUpstreamCode])).toEqual([
+      ['unauthorized', 'auth', 401, 'invalid_api_key'],
+      ['insufficient_balance', 'balance', 402, 'insufficient_balance'],
+      ['invalid_parameters', 'parameters', 422, 'extra_forbidden'],
+      ['invalid_parameters', 'parameters', 400, 'unsupported_parameter'],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['bad_request', 'parameters', 400, null],
     ])
   })
 })

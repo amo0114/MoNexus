@@ -67,6 +67,23 @@ import {
 } from '../components/support/supportLabels'
 import type { PeerReadReceipt, RequesterTicket, SupportLastMessagePreview } from '../types/support'
 
+interface PendingUnknownTicketReply {
+  visitGen: number
+  ticketNo: string
+  body: string
+  filesSig: string
+  attachmentCount: number
+  aiDisclosureVersion: string | undefined
+  idempotencyKey: string
+  priorMaxMessageId: number
+  requiresReconcileBeforeReplay?: boolean
+}
+
+function isUnknownSubmissionOutcome(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } } | undefined)?.response?.status
+  return status === undefined || status === 408 || status >= 500
+}
+
 function buildTicketLastMessagePreview(ticket: RequesterTicket): SupportLastMessagePreview | null {
   if (!ticket.messages || ticket.messages.length === 0) return null
   const latest = ticket.messages[ticket.messages.length - 1]
@@ -326,6 +343,7 @@ export default function SupportTicketPage() {
     items: OptimisticOutgoingMessage[]
   }>({ ticketNo, sessionKey: currentSessionKey, items: [] })
   const intent = useRef(new IntentKey())
+  const pendingUnknownReplyRef = useRef<PendingUnknownTicketReply | null>(null)
   const fgLoadGenRef = useRef(0)
   const bgInFlightRef = useRef<{
     reqId: number
@@ -543,6 +561,7 @@ export default function SupportTicketPage() {
     lastHandledRowSignatureRef.current = null
     latestSnapshotRef.current = null
     ticketRef.current = null
+    pendingUnknownReplyRef.current = null
     intent.current.reset()
     setBusy(false)
     setWithdrawOpen(false)
@@ -875,6 +894,7 @@ export default function SupportTicketPage() {
     lastHandledRowSignatureRef.current = null
     latestSnapshotRef.current = null
     intent.current.reset()
+    pendingUnknownReplyRef.current = null
     setWithdrawOpen(false)
     setBusy(false)
     setOptimisticState({ ticketNo, sessionKey: currentSessionKey, items: [] })
@@ -938,30 +958,163 @@ export default function SupportTicketPage() {
     const workspaceSyncStartSeq = allocateSyncSeq()
     const liveTicket = ticketRef.current
     const priorMaxMessageId = maxMessageIdOf(liveTicket?.messages)
-    const candidateAiDisclosureVersion =
-      liveTicket?.channel === 'merchant'
-        ? resolveSubmittedAiDisclosureVersion(liveTicket.aiEnabled, liveTicket.aiDisclosureVersion)
-        : undefined
-    // Parity with PreSalesChatPanel (R3 / P1-01): submit aiDisclosureVersion ONLY when the
-    // mandatory disclosure banner node is mounted, CSS-visible, and has a positive 2D
-    // intersection with visualViewport and all clipping/scrollable ancestors at send time.
-    const submittedAiDisclosureVersion =
-      candidateAiDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
-        ? candidateAiDisclosureVersion
-        : undefined
     const ownsTicket = () =>
       mountedRef.current
       && visitGenRef.current === reqVisitGen
       && currentTicketNoRef.current === reqTicketNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
       && !isWorkspaceRevoked(reqSessionKey)
-    const key = intent.current.for({
-      visitGen: reqVisitGen,
-      ticketNo: reqTicketNo,
-      body,
-      aiDisclosureVersion: submittedAiDisclosureVersion,
-      files: files.map((f) => [f.name, f.size, f.lastModified]),
-    })
+    const filesKey = files.map((f) => [f.name, f.size, f.lastModified] as const)
+    const filesSig = JSON.stringify(filesKey)
+    const readVisibleDisclosure = (targetTicket: RequesterTicket | null | undefined) => {
+      const candidate =
+        targetTicket?.channel === 'merchant'
+          ? resolveSubmittedAiDisclosureVersion(targetTicket.aiEnabled, targetTicket.aiDisclosureVersion)
+          : undefined
+      // Parity with PreSalesChatPanel (R3 / P1-01): submit aiDisclosureVersion ONLY when the
+      // mandatory disclosure banner node is mounted, CSS-visible, unoccluded, and has a positive 2D
+      // intersection with visualViewport and all clipping/scrollable ancestors at send time.
+      return candidate
+        && isDisclosureBannerActuallyVisible(disclosureBannerRef.current, {
+          occludedByModal: useAppStore.getState().modalDepth > 0,
+        })
+        ? candidate
+        : undefined
+    }
+    const currentVisibleDisclosure = readVisibleDisclosure(liveTicket)
+    const pending = pendingUnknownReplyRef.current
+    const matchingPending =
+      pending
+      && pending.visitGen === reqVisitGen
+      && pending.ticketNo === reqTicketNo
+      && pending.body === body
+      && pending.filesSig === filesSig
+        ? pending
+        : null
+
+    let submittedAiDisclosureVersion = currentVisibleDisclosure
+    let key: string
+
+    if (matchingPending) {
+      if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === currentVisibleDisclosure) {
+        submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+        key = matchingPending.idempotencyKey
+      } else if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === undefined) {
+        // Original unknown-outcome send omitted aiDisclosureVersion (human-only path); replaying the
+        // exact same key + omitted version prevents duplicates while keeping R3 intact.
+        submittedAiDisclosureVersion = undefined
+        key = matchingPending.idempotencyKey
+      } else {
+        // Disclosure visibility/eligibility changed after an unknown outcome (or prior reconcile failed):
+        // reconcile against authoritative server state BEFORE issuing any POST so we never rotate
+        // Idempotency-Key blindly (duplicate risk) or submit a mismatched body under K1 (409).
+        try {
+          const reconcileSeq = ++fetchSeqRef.current
+          const reconcileSyncStartSeq = allocateSyncSeq()
+          const latest = await getMyTicket(reqTicketNo)
+          if (!ownsTicket()) return false
+          const authoritative = commitTicketSnapshot(reqTicketNo, reqSessionKey, latest, {
+            seq: reconcileSeq,
+            workspaceSyncStartSeq: reconcileSyncStartSeq,
+          })
+          const alreadyCommitted = authoritative.messages.some(
+            (m) =>
+              m.id > matchingPending.priorMaxMessageId
+              && m.kind === 'message'
+              && m.author === 'requester'
+              && m.senderType !== 'ai'
+              && m.senderType !== 'system'
+              && m.body.trim() === matchingPending.body.trim()
+              && m.attachments.length === matchingPending.attachmentCount
+              && (m.aiDisclosureVersion ?? undefined) === matchingPending.aiDisclosureVersion,
+          )
+          if (alreadyCommitted) {
+            pendingUnknownReplyRef.current = null
+            intent.current.reset()
+            scrollThreadToBottom()
+            advanceReadCursor(reqTicketNo, authoritative, reqSessionKey, reqVisitGen)
+            notifyThreadMutated()
+            showToast('上一条回复已发送', 'info')
+            return true
+          }
+          if (authoritative.status === 'closed') {
+            pendingUnknownReplyRef.current = null
+            intent.current.reset()
+            showToast('该工单已关闭，无法继续回复', 'error')
+            return false
+          }
+          const authoritativeDisclosure =
+            authoritative.channel === 'merchant'
+              ? resolveSubmittedAiDisclosureVersion(authoritative.aiEnabled, authoritative.aiDisclosureVersion)
+              : undefined
+          if (authoritativeDisclosure) {
+            const visibleAfterReconcile = readVisibleDisclosure(authoritative)
+            if (
+              matchingPending.requiresReconcileBeforeReplay
+              && matchingPending.aiDisclosureVersion !== undefined
+              && currentVisibleDisclosure === matchingPending.aiDisclosureVersion
+              && visibleAfterReconcile === matchingPending.aiDisclosureVersion
+            ) {
+              submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+              key = matchingPending.idempotencyKey
+            } else if (
+              matchingPending.requiresReconcileBeforeReplay
+              && matchingPending.aiDisclosureVersion === undefined
+            ) {
+              submittedAiDisclosureVersion = undefined
+              key = matchingPending.idempotencyKey
+            } else {
+              disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+              showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+              return false
+            }
+          } else if (matchingPending.aiDisclosureVersion === undefined) {
+            submittedAiDisclosureVersion = undefined
+            key = matchingPending.idempotencyKey
+          } else {
+            // Confirmed absent on server AND AI disclosure is now off: allocate a fresh human-only key.
+            pendingUnknownReplyRef.current = null
+            submittedAiDisclosureVersion = undefined
+            key = intent.current.for({
+              visitGen: reqVisitGen,
+              ticketNo: reqTicketNo,
+              body,
+              aiDisclosureVersion: undefined,
+              files: filesKey,
+            })
+          }
+        } catch (err) {
+          if (!ownsTicket()) {
+            notifyLateThreadRevocation(reqTicketNo, reqSessionKey, err, { allowEmailVerification: true })
+            return false
+          }
+          const status = (err as { response?: { status?: number } })?.response?.status
+          const code = getApiErrorCode(err)
+          if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+            pendingUnknownReplyRef.current = null
+            evictTicketOnAccessError(
+              reqTicketNo,
+              reqSessionKey,
+              status,
+              getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+            )
+            return false
+          }
+          matchingPending.requiresReconcileBeforeReplay = true
+          showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
+          return false
+        }
+      }
+    } else {
+      pendingUnknownReplyRef.current = null
+      key = intent.current.for({
+        visitGen: reqVisitGen,
+        ticketNo: reqTicketNo,
+        body,
+        aiDisclosureVersion: submittedAiDisclosureVersion,
+        files: filesKey,
+      })
+    }
     const nowIso = new Date().toISOString()
     const clientId = `ticket-opt-${seq}-${Date.now()}`
     const optimisticItem: OptimisticOutgoingMessage = {
@@ -1051,6 +1204,7 @@ export default function SupportTicketPage() {
         workspaceSyncStartSeq,
         isMutationCommit: true,
       })
+      pendingUnknownReplyRef.current = null
       intent.current.reset()
       scrollThreadToBottom()
       advanceReadCursor(reqTicketNo, mergedForRead, reqSessionKey, reqVisitGen)
@@ -1077,6 +1231,7 @@ export default function SupportTicketPage() {
         // P2-R3-01: EMAIL_VERIFICATION_REQUIRED is a write-only business guard; GET remains readable,
         // so keep ticket details & composer draft intact and show guidance instead of evicting.
         if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
+          pendingUnknownReplyRef.current = null
           evictTicketOnAccessError(
             reqTicketNo,
             reqSessionKey,
@@ -1084,6 +1239,21 @@ export default function SupportTicketPage() {
             getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
           )
           return false
+        }
+        if (isUnknownSubmissionOutcome(err)) {
+          pendingUnknownReplyRef.current = {
+            visitGen: reqVisitGen,
+            ticketNo: reqTicketNo,
+            body,
+            filesSig,
+            attachmentCount: files.length,
+            aiDisclosureVersion: submittedAiDisclosureVersion,
+            idempotencyKey: key,
+            priorMaxMessageId: matchingPending ? matchingPending.priorMaxMessageId : priorMaxMessageId,
+            requiresReconcileBeforeReplay: false,
+          }
+        } else {
+          pendingUnknownReplyRef.current = null
         }
         showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
       } else if (stillSameSession) {

@@ -148,6 +148,37 @@ describe('Admin AI settings', () => {
     await screen.findByText(/API Key 无效或已失效/)
   })
 
+  it('displays structured category and HTTP status badges on connection test failures (R1 P2)', async () => {
+    vi.mocked(api.testAdminAiConnection)
+      .mockResolvedValueOnce({
+        ok: false,
+        code: 'rate_limited',
+        category: 'rate_limit',
+        httpStatus: 429,
+        message: 'AI 服务暂时限制请求，请稍后重试。',
+        testedVersion: 4,
+        latencyMs: 95,
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        code: 'insufficient_balance',
+        category: 'balance',
+        httpStatus: 402,
+        message: '上游账户余额或额度不足（HTTP 402），请检查服务商账单与配额。',
+        testedVersion: 4,
+        latencyMs: 110,
+      })
+
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: '测试已保存的连接' }))
+    expect(await screen.findByTestId('admin-ai-test-category')).toHaveTextContent('上游限流')
+    expect(screen.getByTestId('admin-ai-test-http-status')).toHaveTextContent('HTTP 429')
+
+    fireEvent.click(screen.getByRole('button', { name: '测试已保存的连接' }))
+    await waitFor(() => expect(screen.getByTestId('admin-ai-test-category')).toHaveTextContent('余额/额度问题'))
+    expect(screen.getByTestId('admin-ai-test-http-status')).toHaveTextContent('HTTP 402')
+  })
+
   it('keeps a conflict visible, clears submitted credentials and permits a reload', async () => {
     vi.mocked(api.updateAdminAiSettings).mockRejectedValue({ response: { data: { error: { code: 'CONFLICT', message: 'AI 配置已更新，请重新加载' } } } })
     await mount()
