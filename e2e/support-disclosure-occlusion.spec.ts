@@ -935,6 +935,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         [0.5, 40, false], [0.8, 40, false], [0.8, 60, true], [0.8, 80, true],
         [1, 40, false], [1, 60, true], [1.25, 60, false], [1.5, 60, false],
         [1.8, 40, false], [1.8, 80, true],
+        [1.8, 74, false], [1.8, 75, true], [1.8, 76, true], [1.5, 75, false],
+        [0.65, 50, true], [0.75, 50, false],
       ] as const) {
         const band = `linear-gradient(white ${stop}%,transparent ${stop}%) repeat 0 0 / 100% ${size}px`
         pixelCases.push([`背景 ${size}px ${stop}%`, 'background:' + band, covered])
@@ -946,6 +948,10 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['translate:0px', true], ['will-change:transform', true], ['filter:blur(0px)', false, true],
         ['contain:paint', false, true], ['perspective:500px', false, true],
         ['will-change:filter', false], ['backdrop-filter:blur(0px)', false],
+        ['will-change:perspective', true, true], ['offset-path:path("M0 0 L0 0");offset-anchor:0 0', true, true],
+        ['will-change:offset-path', true, true], ['will-change:offset-position', true, true],
+        ['will-change:transform-style', true, true], ['offset-position:0 0', true, true],
+        ['will-change:offset-distance', false], ['will-change:offset-rotate', false],
       ] as const) {
         for (const offset of [0, 99]) {
           const covered = local ? offset === 0 : offset === 99
@@ -1041,7 +1047,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], kind).toBe(version)
       }
-      expect(submittedVersions).toHaveLength(213)
+      expect(submittedVersions).toHaveLength(253)
     } finally {
       await context.close()
     }

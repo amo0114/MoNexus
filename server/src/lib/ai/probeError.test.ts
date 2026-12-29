@@ -395,6 +395,46 @@ describe('probeError scrubbing & upstream parsing', () => {
     ]) expect(scrubProbeErrorText(message), message).toBe(message)
   })
 
+  it('keeps complete credential diagnostics and recovers only closed signals when the display is unsafe', () => {
+    const marker = 'synth-r25-independent'
+    const classify = (message: string, expected: string, summary?: string | null) => {
+      for (const raw of [
+        message, JSON.stringify(message), JSON.stringify({ error: { type: 'invalid_request_error', message } }),
+        JSON.stringify({ detail: message }),
+      ]) {
+        const parsed = extractUpstreamErrorFromBody(raw)
+        expect(JSON.stringify(parsed ?? {}), raw).not.toContain(marker)
+        const result = classifyProbeError(new LlmError('bad_request', 400, undefined, parsed))
+        expect(result.code, raw).toBe(expected)
+        expect(JSON.stringify(result), raw).not.toContain(marker)
+        if (summary !== undefined) expect(result.upstreamSummary, raw).toBe(summary)
+      }
+    }
+    for (const [message, code] of [
+      ['API key is invalid or expired', 'unauthorized'],
+      ['API key is not valid for this project', 'unauthorized'],
+      ['Your API key has insufficient quota', 'insufficient_balance'],
+      ['Your API key has insufficient credits.', 'insufficient_balance'],
+      ['API key is expired or revoked for your account', 'unauthorized'],
+    ]) {
+      classify(message, code, message)
+      classify(message.replace(/[.]$/, '') + ' ' + marker, code)
+    }
+    for (const [diagnosis, code] of [
+      ['Authentication failed', 'unauthorized'], ['Insufficient quota', 'insufficient_balance'],
+      ['Model not found', 'model_unavailable'], ['Unsupported parameter: max_tokens', 'invalid_parameters'],
+      ['Rate limit exceeded', 'rate_limited'],
+    ]) {
+      classify('API key: ' + marker + '. ' + diagnosis, code, 'API key: [REDACTED]')
+      classify('access%54oken%3D' + marker + '. ' + diagnosis, code, null)
+    }
+    for (const token of ['opaqueenglishword', 'opaque-123', 'opaque_4.5', 'invalid-99', 'quota123']) {
+      for (const prefix of ['API key is ', 'API key is invalid or ', 'API key is not valid for this ', 'Your API key has insufficient ']) {
+        expect(scrubProbeErrorText(prefix + token) ?? '').not.toContain(token)
+      }
+    }
+  })
+
   it('separates token quantities from authentication failures in HTTP 400 diagnostics', () => {
     const classify = (message: string, param?: string, code?: string, status = 400) => {
       const upstream = extractUpstreamErrorFromBody(JSON.stringify({

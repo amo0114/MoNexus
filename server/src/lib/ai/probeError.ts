@@ -693,6 +693,11 @@ function credentialAssignmentPattern(): RegExp {
 const CREDENTIAL_LABEL_RE =
   /^(header|headers|value|values|token|key|string|field|param|parameter|provided|supplied|passed|sent|received|given|was|is|are|were|equals|as|of)(?=\s|[:=]|$)/i
 
+// Only whole diagnostic phrases can follow a credential without being a
+// value. No free-form project names, identifiers, or arbitrary English words.
+const AUTH_STATUS_PROSE_RE =
+  /^(?:(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|not valid|not authorized|not authenticated)(?: (?:or|and) (?:invalid|incorrect|expired|revoked|disabled|missing|malformed))?(?: (?:for|in) (?:this|the|your) (?:project|account|organization|region|workspace|request))?|(?:has |have )?(?:insufficient|no|not enough) (?:remaining |available )?(?:quota|balance|credits?|funds)|(?:has |have )?(?:exceeded|exhausted) (?:its |the |your )?(?:quota|credits?|balance))[.!?]?$/i
+
 // Return the last safe prefix position. Both redaction and the residual
 // checks of nested percent/escape encodings must walk the entire label chain.
 function spaceCredentialEnd(text: string): number | null {
@@ -721,6 +726,7 @@ function spaceCredentialEnd(text: string): number | null {
     }
     if (!rest || isRedactedEndValue(rest) || /^\[REDACTED\]\)[.,;]?$/.test(rest)) continue
     if (separator || CREDENTIAL_LABEL_RE.test(rest)) return end
+    if (AUTH_STATUS_PROSE_RE.test(rest)) continue
     const word = rest.match(/^\S+/)?.[0].toLowerCase() ?? ''
     const tail = rest.slice(word.length).trim()
     if (header && AUTHORIZATION_KNOWN_SCHEMES_RE.test(word) && isRedactedEndValue(tail)) continue
@@ -981,11 +987,36 @@ function startsLikeStructuredJson(text: string): boolean {
   return /^\[(?:\s*["'\[{\]]|\s+(?=\S)|\s*(?:null|true|false|-?\d+(?:\.\d+)?)\s*(?:,|\s*\]\s*$))/i.test(trimmed)
 }
 
+interface DiagnosticPair {
+  display: string | null
+  signal: string
+}
+
+// A credential may precede the only useful diagnostic on a line. Recover
+// lost evidence from bounded, allowlisted message fields as fixed literals
+// only. Never copy a match, credential value or raw suffix into extraSignals.
+function lostDiagnosticSignals(raw: string, safe: string): string[] {
+  if (raw === safe) return []
+  const signals: string[] = []
+  if (BALANCE_SIGNAL_RE.test(raw) && !BALANCE_SIGNAL_RE.test(safe)) signals.push('insufficient balance')
+  if (RATE_LIMIT_SIGNAL_RE.test(raw) && !RATE_LIMIT_SIGNAL_RE.test(safe)) signals.push('rate limited')
+  if (MODEL_UNAVAILABLE_SIGNAL_RE.test(raw) && !MODEL_UNAVAILABLE_SIGNAL_RE.test(safe)) signals.push('model not found')
+  if (PARAMETER_SIGNAL_RE.test(raw) && !PARAMETER_SIGNAL_RE.test(safe)) signals.push('unsupported parameter')
+  // Remove neutral header assignments before checking prose. Otherwise a
+  // gateway's "rejected Cookie: ..." debug echo becomes an auth diagnosis.
+  const prose = raw.replace(/\b[a-z][\w-]*\s*[:=]\s*\S+/gi, (assignment) => {
+    const field = assignment.split(/[:=]/, 1)[0]
+    return isSensitiveCredentialName(field) ? field + ': [REDACTED]' : assignment
+  })
+  if (!hasCredentialRejection(safe) && hasCredentialRejection(prose)) signals.push('authentication failed')
+  return signals
+}
+
 function scrubSummaryAndSignal(
   raw: string,
   apiKey?: string | null,
   allowNestedJsonExtract = true,
-): { display: string; signal: string } | null {
+): DiagnosticPair | null {
   const trimmed = raw.trim()
   // R15 P0-01 & R16/R17 P2-01: if an upstream stuffs a raw JSON object/array dump inside an allowlisted
   // message field (e.g. `{"headers":[["X-Api-Key","..."]]}` or `[["X-Api-Key","..."]]`), NEVER treat
@@ -1014,10 +1045,12 @@ function scrubSummaryAndSignal(
     }
     return null
   }
-  const signal = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SIGNAL_CHARS)
-  if (!signal) return null
-  const display = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SUMMARY_CHARS)
-  if (!display) return null
+  const safe = scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SIGNAL_CHARS)
+  const bounded = scrubKnownApiKey(raw.slice(0, MAX_UPSTREAM_SIGNAL_CHARS), apiKey)
+  const closed = lostDiagnosticSignals(bounded, safe ?? '')
+  if (!safe && !closed.length) return null
+  const display = safe ? scrubProbeErrorText(raw, apiKey, MAX_UPSTREAM_SUMMARY_CHARS) : null
+  const signal = [...closed, safe].filter(Boolean).join(' | ').slice(0, MAX_UPSTREAM_SIGNAL_CHARS)
   return { display, signal }
 }
 
@@ -1090,10 +1123,12 @@ function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): 
     ?? rootDetail?.param
     ?? null
 
-  const pairFromDetail = (d: LlmUpstreamErrorSummary | null): { display: string; signal: string } | null =>
-    d?.summary ? { display: d.summary, signal: d.extraSignals ?? d.summary } : null
+  const pairFromDetail = (d: LlmUpstreamErrorSummary | null): DiagnosticPair | null => {
+    const signal = d?.extraSignals ?? d?.summary
+    return signal ? { display: d?.summary ?? null, signal } : null
+  }
 
-  const rawTextCandidates: Array<{ display: string; signal: string } | null> = [
+  const rawTextCandidates: Array<DiagnosticPair | null> = [
     errObj && typeof errObj.message === 'string' ? scrubSummaryAndSignal(errObj.message, apiKey) : null,
     errObj && typeof errObj.msg === 'string' ? scrubSummaryAndSignal(errObj.msg, apiKey) : null,
     pairFromDetail(errDetail),
@@ -1103,7 +1138,7 @@ function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): 
     typeof root.error === 'string' ? scrubSummaryAndSignal(root.error, apiKey) : null,
   ]
 
-  const distinctPairs: Array<{ display: string; signal: string }> = []
+  const distinctPairs: DiagnosticPair[] = []
   for (const pair of rawTextCandidates) {
     if (pair && !distinctPairs.some((existing) => existing.signal === pair.signal)) {
       distinctPairs.push(pair)
@@ -1113,9 +1148,9 @@ function extractSummaryFromParsedJson(parsed: unknown, apiKey?: string | null): 
   // Prefer the first candidate carrying a recognized diagnostic signal (evaluated on bounded
   // scrubbed `signal` BEFORE 240-char display truncation, R13 P2-01) for display `summary`,
   // while preserving untruncated sanitized signals + remaining sanitized texts in `extraSignals`.
-  const preferredIdx = distinctPairs.findIndex((pair) => hasDiagnosticTextSignal(pair.signal))
-  const summaryIdx = preferredIdx >= 0 ? preferredIdx : 0
-  const primary = distinctPairs.length > 0 ? distinctPairs[summaryIdx] : null
+  const preferredIdx = distinctPairs.findIndex((pair) => pair.display && hasDiagnosticTextSignal(pair.signal))
+  const summaryIdx = preferredIdx >= 0 ? preferredIdx : distinctPairs.findIndex((pair) => pair.display)
+  const primary = distinctPairs[summaryIdx]
   const summary = primary?.display ?? null
   const signalList: string[] = []
   if (primary && primary.signal !== primary.display) {

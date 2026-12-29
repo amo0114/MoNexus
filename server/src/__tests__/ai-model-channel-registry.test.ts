@@ -2864,6 +2864,17 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         },
       },
       ...[
+        ['API key is invalid or expired', 'unauthorized', 'auth', 'omit'],
+        ['API key is not valid for this project', 'unauthorized', 'auth', 'omit'],
+        ['Your API key has insufficient quota', 'insufficient_balance', 'balance', 'omit'],
+        ...[
+          ['Authentication failed', 'unauthorized', 'auth'],
+          ['Insufficient quota', 'insufficient_balance', 'balance'],
+          ['Model not found', 'model_unavailable', 'model'],
+          ['Unsupported parameter: max_tokens', 'invalid_parameters', 'parameters'],
+        ].map(([diagnosis, code, category]) =>
+          ['API key: synth-r25-independent. ' + diagnosis, code, category, 'omit', 'API key: [REDACTED]']),
+        ['access%54oken%3Dsynth-r25-independent. Insufficient quota', 'insufficient_balance', 'balance', 'omit', null],
         ['Authentication succeeded, but max_tokens is not valid', 'invalid_parameters', 'parameters'],
         ['API key is valid, but max_tokens is not valid', 'invalid_parameters', 'parameters'],
         ['Authentication succeeded, but max_tokens is invalid', 'invalid_parameters', 'parameters'],
@@ -2897,11 +2908,11 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         ['Invalid x-api-key: synth-r23-independent', 'unauthorized', 'auth', 'max_tokens', 'Invalid x-api-key: [REDACTED]'],
         ['Invalid request: Bearer%20synth-r23-independent', 'unauthorized', 'auth', 'omit', 'Invalid request: Bearer [REDACTED]'],
         ['Invalid request: Bearer synth-r23-independent', 'unauthorized', 'auth', 'omit', 'Invalid request: Bearer [REDACTED]'],
-      ].map(([message, code, category, paramMode, summary]) => ({
+      ].map(([message, code, category, paramMode, summary = message]) => ({
         name: 'Token classification: ' + message,
         status: 400,
         body: { error: { type: 'invalid_request_error', param: paramMode === 'omit' ? undefined : 'max_tokens', message } },
-        expected: { code, category, httpStatus: 400, upstreamCode: 'invalid_request_error', upstreamSummary: summary ?? message },
+        expected: { code, category, httpStatus: 400, upstreamCode: 'invalid_request_error', upstreamSummary: summary },
       })),
     ] as const
 
@@ -2965,6 +2976,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(decodedSummary).not.toContain('synth-r23-independent')
       expect(serialized).not.toContain('synth-r24-independent')
       expect(decodedSummary).not.toContain('synth-r24-independent')
+      expect(serialized).not.toContain('synth-r25-independent')
+      expect(decodedSummary).not.toContain('synth-r25-independent')
       expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2996,6 +3009,10 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r18-value')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r23-independent')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r24-independent')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r25-independent')
+    expect(JSON.stringify(failureLogs)).not.toContain('API key is invalid or expired')
+    expect(JSON.stringify(failureLogs)).not.toContain('API key is not valid for this project')
+    expect(JSON.stringify(failureLogs)).not.toContain('Your API key has insufficient quota')
     expect(JSON.stringify(failureLogs)).not.toContain('maxTokens=8192')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))

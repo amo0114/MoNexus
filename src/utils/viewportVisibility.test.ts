@@ -307,6 +307,9 @@ describe('isDisclosureBannerActuallyVisible', () => {
             [0.5, 40, true], [0.8, 40, true], [0.8, 60, false], [0.8, 80, false],
             [1, 60, false], [1, 40, true], [1.25, 60, true], [1.5, 60, true], [1.5, 90, false],
             [1.8, 40, true], [1.8, 80, false], [2, 80, false],
+            [1.8, 74, true], [1.8, 75, false], [1.8, 76, false], [1.5, 75, true],
+            [0.65, 50, false], [0.75, 50, true], [1.3, 75, false], [1.65, 75, false],
+            [1.9, 75, false], [2, 75, true],
           ] as const) {
             const dir = horizontal ? 'to right,' : ''
             const size = horizontal ? period + 'px 100%' : '100% ' + period + 'px'
@@ -317,6 +320,16 @@ describe('isDisclosureBannerActuallyVisible', () => {
             expect(getElement2DVisibilityState(banner)).toBe('occluded')
           }
         }
+      }
+      vi.stubGlobal('devicePixelRatio', 2)
+      try {
+        for (const [size, visible] of [[0.65, false], [0.9, true], [0.95, true]] as const) {
+          cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;background-repeat:repeat;'
+            + 'background-image:linear-gradient(white 75%,transparent 75%);background-size:100% ' + size + 'px'
+          expect(isDisclosureBannerActuallyVisible(banner), cover.style.cssText).toBe(visible)
+        }
+      } finally {
+        vi.unstubAllGlobals()
       }
       cover.remove()
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
@@ -341,10 +354,15 @@ describe('isDisclosureBannerActuallyVisible', () => {
       'transform:translateZ(0)', 'transform:translateX(0)', 'transform:translateY(0)',
       'transform:matrix(1,0,0,1,0,0)', 'scale:1', 'rotate:0deg', 'translate:0px',
       'will-change:transform', 'will-change:scale', 'will-change:opacity, translate',
+      'will-change:perspective', 'will-change:offset-path', 'will-change:offset-position',
+      'will-change:offset', 'will-change:transform-style', 'will-change:opacity, perspective',
+      'offset-path:path("M0 0 L0 0");offset-anchor:0 0', 'offset-position:0 0',
     ]
     const viewport = [
       '', 'filter:blur(0px)', 'perspective:500px', 'contain:paint', 'contain:layout',
-      'will-change:filter', 'backdrop-filter:blur(0px)',
+      'will-change:filter', 'backdrop-filter:blur(0px)', 'offset-path:none', 'offset-position:normal',
+      'offset-position:auto', 'will-change:offset-distance', 'will-change:offset-anchor',
+      'will-change:offset-rotate', 'will-change:transform-origin', 'will-change:perspective-origin',
     ]
     try {
       for (const ancestor of [false, true]) {

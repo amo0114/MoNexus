@@ -3590,14 +3590,27 @@ function projectPaintBand(
     return { lo: Math.max(min, base + start), hi: Math.min(max, base + end) }
   }
   const ratio = window.devicePixelRatio || 1
-  const pixels = Math.max(1, Math.round(tile * ratio))
+  // Blink quantizes layout in CSS pixels before applying device scale.
+  const extent = Math.max(1, Math.floor(tile * 64)) / 64 * ratio
+  const pixels = Math.max(1, Math.round(extent))
   const period = spaced ? (length - tile) / (count - 1) : pixels / ratio
   // Quantize the strip by the centers of the generated gradient's pixels
   // before repeating it. Blink can filter a larger source into a fractional
   // destination (e.g. a 1.25px gradient still has two source samples).
-  const sourcePixels = Math.max(pixels, Math.ceil(Math.floor(tile * ratio * 64) / 64))
-  const edge = (value: number) => Math.ceil(value / tile * sourcePixels - 0.5)
-    * (spaced ? tile : period) / sourcePixels
+  const sourcePixels = Math.max(pixels, Math.ceil(extent))
+  // A hard stop belongs to the next color at equality. At a pixel center
+  // the float32 gradient and inverse tile scales can put it just *before*
+  // the stop. Bound both direct and reciprocal scaling, without a blanket
+  // epsilon that would also paint exact ties (e.g. 1.5px at 75%).
+  const f = Math.fround
+  const scale = f(f(1 / extent) * Math.min(f(extent / sourcePixels), f(1 / f(sourcePixels / extent))))
+  const edge = (value: number) => {
+    const stop = f(value / tile)
+    const nearest = Math.floor(stop * sourcePixels)
+    const beforeStop = f((nearest + 0.5) * scale) < stop
+    const count = Math.min(sourcePixels, nearest + (beforeStop ? 1 : 0))
+    return count * (spaced ? tile : period) / sourcePixels
+  }
   start = edge(start)
   end = edge(end)
   if (end <= start) return { lo: min, hi: min }
@@ -3637,8 +3650,17 @@ function projectTileStrip(
 // is transformed. Other fixed-position containing blocks (filters, containment,
 // perspective) affect descendants' layout but leave the image viewport-fixed.
 function transformsFixedBackground(style: CSSStyleDeclaration): boolean {
-  return style.display !== 'contents' && (hasAnyCssTransform(style)
-    || /(?:^|,)\s*(?:transform|translate|rotate|scale)\s*(?:,|$)/i.test(style.willChange || ''))
+  if (style.display === 'contents') return false
+  if (hasAnyCssTransform(style)) return true
+  const path = style.offsetPath || style.getPropertyValue?.('offset-path')
+  const position = style.offsetPosition || style.getPropertyValue?.('offset-position')
+  if (path && path !== 'none') return true
+  if (position && position !== 'normal' && position !== 'auto') return true
+  // Blink treats these hints as transform-related even before a transform
+  // is applied. Perspective itself only affects the layout of descendants.
+  return (style.willChange || '').split(',').some((hint) =>
+    /^(?:(?:-webkit-)?(?:transform|transform-style|perspective)|translate|rotate|scale|offset(?:-path|-position)?)$/i.test(hint.trim()),
+  )
 }
 
 function fixedBackgroundArea(
