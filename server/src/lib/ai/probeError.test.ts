@@ -351,6 +351,21 @@ describe('probeError scrubbing & upstream parsing', () => {
       'Invalid API key for max_tokens: expected a positive integer']) {
       expect(classify(message, 'max_tokens'), message).toMatchObject({ code: 'unauthorized', category: 'auth' })
     }
+    for (const message of [
+      'Invalid token value in Authorization header', 'Missing token value in Authorization header',
+      'Invalid token signature', 'Token signature verification failed', 'Malformed X-Api-Key header',
+      'Expired token value in Authorization header', 'Revoked token value in Authorization header',
+      'Malformed token value in Authorization header', 'Rejected Bearer token', 'Cookie header is invalid',
+      'Authentication failed', 'Authorization header missing', 'Missing credentials',
+      'Authentication error', 'Bearer header is invalid', 'Failed to verify token signature',
+      '无效的密钥', '身份验证失败',
+    ]) {
+      for (const param of [undefined, 'max_tokens']) {
+        expect(classify(message, param), message).toMatchObject({ code: 'unauthorized', category: 'auth' })
+      }
+      expect(classify(message, 'max_tokens', 'invalid_parameters').code).toBe('invalid_parameters')
+    }
+    expect(classify('Invalid token count for max_tokens with this API key', 'max_tokens').code).toBe('invalid_parameters')
     for (const code of ['invalid_api_key', 'authentication_error', 'unauthorized']) {
       expect(classify('Invalid token count', 'max_tokens', code).code).toBe('unauthorized')
     }

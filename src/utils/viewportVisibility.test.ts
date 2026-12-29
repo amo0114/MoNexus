@@ -273,6 +273,30 @@ describe('isDisclosureBannerActuallyVisible', () => {
         ['background:white;clip-path:circle(1000px at 0 0)', false],
         [tile + 'background-size:2px 2px', true],
         [tile + 'background-size:0 0', true],
+        [tile + 'background-size:0 0;background-repeat:repeat', true],
+        [tile + 'background-size:0.5px 0.5px', true],
+        [tile + 'background-size:0.5px 0.5px;background-repeat:repeat', false],
+        [tile + 'background-size:0.5px 4px;background-repeat:repeat', false],
+        [tile + 'background-size:4px 0.5px;background-repeat:repeat', false],
+        [tile + 'background-size:0.25px 0.25px;background-repeat:round', false],
+        [tile + 'background-size:0.5px 0.5px;background-repeat:space', false],
+        ['background-image:linear-gradient(white 0%, transparent 0%)', true],
+        ['background-image:linear-gradient(transparent 100%, white 100%)', true],
+        ['background-image:linear-gradient(white 1px, transparent 1px)', true],
+        ['background-image:linear-gradient(white 1px, transparent 1px);background-size:cover', true],
+        ['background-image:linear-gradient(white 0%, transparent 0%);background-size:contain', true],
+        ['background-image:linear-gradient(to right, white 1px, transparent 1px)', true],
+        ['background-image:linear-gradient(to left, white 1px, transparent 1px)', true],
+        ['background-image:linear-gradient(to top, white 1px, transparent 1px)', true],
+        ['background-image:linear-gradient(white 50%, transparent 50%)', false],
+        ['background-image:linear-gradient(white 100%, transparent 100%)', false],
+        ['background-image:linear-gradient(white 1px, transparent 1px);background-size:100% 1px', false],
+        ['background-image:linear-gradient(white 1px, transparent 1px);background-size:100% 80px', true],
+        ['background-image:linear-gradient(white 45px, transparent 45px);background-size:100% 80px;background-position:0 20px', false],
+        ['background-image:linear-gradient(white 45px, transparent 45px);background-size:100% 80px;background-position:0 20px;background-repeat:no-repeat', true],
+        ['background-image:linear-gradient(rgba(255,255,255,0.3), rgba(255,255,255,0.3));opacity:0.5', true],
+        ['background-image:linear-gradient(rgba(255,255,255,0.4), rgba(255,255,255,0.4));opacity:0.5', false],
+        ['background-image:linear-gradient(45deg, white 1px, transparent 1px)', false],
         [tile + 'background-size:100% 100%', false],
         [tile + 'background-size:100% 40px;background-position:0 100px', false],
         [tile + 'background-size:2px 2px;background-repeat:repeat-x', true],
@@ -328,6 +352,9 @@ describe('isDisclosureBannerActuallyVisible', () => {
       [`border-image: ${gradient} fill 0;mask-image:linear-gradient(transparent,transparent)`, full, true],
       [`border-image: ${gradient} fill 0`, full, false],
       ['border-image: linear-gradient(transparent, transparent) fill 0', full, true],
+      ['border-image: linear-gradient(white 0%, transparent 0%) fill 0', full, true],
+      ['border-image: linear-gradient(white 1px, transparent 1px) fill 0', full, true],
+      ['border-image: linear-gradient(white 50%, transparent 50%) fill 0', full, false],
       ['border-image: linear-gradient(to right, #fff0, rgba(255, 255, 255, 0)) 0 fill', full, true],
       [`border-image: ${gradient} 10 / 5px`, full, true],
       [`border-image: ${gradient} 10 / 150px 0 0`, full, false],
@@ -422,6 +449,7 @@ describe('isDisclosureBannerActuallyVisible', () => {
       let pseudoZIndex = 'auto'
       let pseudoBg = 'rgb(255, 255, 255)'
       let pseudoContent = '""'
+      let pseudoTileSize = ''
       vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
         if (el === pseudoHost && pseudo === '::before') {
           return {
@@ -431,7 +459,9 @@ describe('isDisclosureBannerActuallyVisible', () => {
             opacity: '1',
             pointerEvents: 'none',
             backgroundColor: pseudoBg,
-            backgroundImage: 'none',
+            backgroundImage: pseudoTileSize ? 'linear-gradient(white, white)' : 'none',
+            backgroundRepeat: 'repeat',
+            backgroundSize: pseudoTileSize,
             backdropFilter: 'none',
             position: 'fixed',
             top: '0px',
@@ -470,8 +500,18 @@ describe('isDisclosureBannerActuallyVisible', () => {
       pseudoBg = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
 
+      for (const [size, visible] of [['0.5px 0.5px', false], ['0 0', true]] as const) {
+        pseudoTileSize = size
+        expect(isDisclosureBannerActuallyVisible(banner), size).toBe(visible)
+        expect(getElement2DVisibilityState(banner)).toBe('visible')
+      }
+      pseudoTileSize = ''
       for (const [content, visible] of [
         ['linear-gradient(white, white)', false],
+        ['linear-gradient(white 0%, transparent 0%)', true],
+        ['linear-gradient(white 1px, transparent 1px)', true],
+        ['linear-gradient(white 0%, transparent 0%) / "decorative"', true],
+        ['linear-gradient(white 100%, transparent 100%)', false],
         ['linear-gradient(transparent, transparent)', true],
         ['radial-gradient(white, white)', false],
         ['repeating-conic-gradient(transparent, transparent)', true],

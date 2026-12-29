@@ -862,6 +862,24 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['小圆裁掉外扩边框', 'div', `bottom:auto;height:1px;border-image:${white} fill 0 / 0 / 0 0 100vh;clip-path:circle(2px at 0 0)`, '1.2'],
         ['大圆保留外扩边框', 'div', `bottom:auto;height:1px;border-image:${white} fill 0 / 0 / 0 0 100vh;clip-path:circle(2000px at 0 0)`, null],
         ['移除背景', '', '', '1.2'],
+        ['半像素双轴平铺', 'div', `background:${white} repeat 0 0 / 0.5px 0.5px`, null],
+        ['半像素宽平铺', 'div', `background:${white} repeat 0 0 / 0.5px 4px`, null],
+        ['半像素高平铺', 'div', `background:${white} repeat 0 0 / 4px 0.5px`, null],
+        ['伪元素半像素平铺', 'body::after', `background:${white} repeat 0 0 / 0.5px 0.5px`, null],
+        ['零尺寸平铺', 'div', `background:${white} repeat 0 0 / 0 0`, '1.2'],
+        ['半像素不重复', 'div', `background:${white} no-repeat 0 0 / 0.5px 0.5px`, '1.2'],
+        ['移除半像素遮挡', '', '', '1.2'],
+        ['零面积白色色标', 'div', 'background:linear-gradient(white 0%,transparent 0%)', '1.2'],
+        ['末尾零面积白色色标', 'div', 'background:linear-gradient(transparent 100%,white 100%)', '1.2'],
+        ['顶部一像素白色', 'div', 'background:linear-gradient(white 1px,transparent 1px)', '1.2'],
+        ['左侧一像素白色', 'div', 'background:linear-gradient(to right,white 1px,transparent 1px)', '1.2'],
+        ['伪元素零面积内容', 'body::after', 'content:linear-gradient(white 0%,transparent 0%)', '1.2'],
+        ['伪元素顶部一像素内容', 'body::after', 'content:linear-gradient(white 1px,transparent 1px)', '1.2'],
+        ['边框图像零面积色标', 'div', 'border-image:linear-gradient(white 0%,transparent 0%) fill 0', '1.2'],
+        ['全屏实色区间', 'div', 'background:linear-gradient(white 100%,transparent 100%)', null],
+        ['伪元素全屏实色区间', 'body::after', 'content:linear-gradient(white 100%,transparent 100%)', null],
+        ['单像素实色条平铺', 'div', 'background:linear-gradient(white 1px,transparent 1px) repeat 0 0 / 100% 1px', null],
+        ['移除色标遮挡', '', '', '1.2'],
       ] as const
       for (const [label, selector, paint, version] of imageCases) {
         await page.evaluate(({ selector, paint }) => {
@@ -929,7 +947,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], kind).toBe(version)
       }
-      expect(submittedVersions).toHaveLength(117)
+      expect(submittedVersions).toHaveLength(135)
     } finally {
       await context.close()
     }

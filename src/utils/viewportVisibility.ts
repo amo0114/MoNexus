@@ -710,6 +710,107 @@ function computeElementCssBox(
   return r > l + 0.5 && b > t + 0.5 ? { left: l, top: t, right: r, bottom: b } : null
 }
 
+function linearGradientIntervals(
+  gradInner: string,
+  effTileW: number,
+  effTileH: number,
+  style: CSSStyleDeclaration,
+  mode: 'paint' | 'alpha' | 'luminance',
+  opacity = 1,
+) {
+  // Parse linear-gradient direction and exact color stops against the FINAL concrete tile size
+  // `(effTileW, effTileH)` so `mask-repeat: round` never rescales absolute `px` stops (R16 P1-01).
+  const args = splitTopLevelCsv(gradInner)
+  if (args.length < 2) return null
+  const dirParsed = parseLinearGradientDirection(args[0], effTileW, effTileH)
+  if (!dirParsed) return null
+  const stopArgs = dirParsed.consumed ? args.slice(1) : args
+  if (stopArgs.length < 2) return null
+  const gradLen = dirParsed.direction.gradLen
+  if (!(gradLen > (mode === 'paint' ? 0 : 0.5))) return null
+
+  const stops: Array<{ vis: number; pos: number | null }> = []
+  for (const stopArg of stopArgs) {
+    const tokens = splitTopLevelWhitespace(stopArg)
+    if (!tokens.length || tokens.length > 3) return null
+    const color = mode === 'paint' && tokens[0].toLowerCase() === 'currentcolor' ? style.color : tokens[0]
+    const vis = parseMaskStopVisibility(color, mode === 'luminance')
+    if (vis === null) return null
+    if (tokens.length === 1) stops.push({ vis, pos: null })
+    for (const token of tokens.slice(1)) {
+      const px = resolveClipLengthPx(token, gradLen, style)
+      if (!Number.isFinite(px)) return null
+      stops.push({ vis, pos: px / gradLen })
+    }
+  }
+
+  // CSS Color Stop Fixup:
+  if (stops[0].pos === null) stops[0].pos = 0
+  if (stops[stops.length - 1].pos === null) stops[stops.length - 1].pos = 1
+  let maxSoFar = -Infinity
+  for (const s of stops) {
+    if (s.pos !== null) {
+      if (s.pos < maxSoFar) s.pos = maxSoFar
+      else maxSoFar = s.pos
+    }
+  }
+  let i = 0
+  while (i < stops.length) {
+    if (stops[i].pos === null) {
+      const prevIdx = i - 1
+      let nextIdx = i + 1
+      while (nextIdx < stops.length && stops[nextIdx].pos === null) nextIdx += 1
+      const startPos = stops[prevIdx].pos as number
+      const endPos = stops[nextIdx].pos as number
+      const span = nextIdx - prevIdx
+      for (let j = i; j < nextIdx; j += 1) {
+        stops[j].pos = startPos + ((endPos - startPos) * (j - prevIdx)) / span
+      }
+      i = nextIdx
+    } else {
+      i += 1
+    }
+  }
+
+  // Masks must prove visible content. Paint occludes at the same effective
+  // alpha threshold as a solid background, including exactly 0.2.
+  const threshold = mode === 'paint' ? 0.2 / opacity : 0.01
+  const visible = (value: number) => mode === 'paint' ? value >= threshold : value > threshold
+  const visIntervals: Array<[number, number]> = []
+  const firstPos = stops[0].pos as number
+  if (visible(stops[0].vis) && firstPos > 0) {
+    visIntervals.push([0, Math.min(1, firstPos)])
+  }
+  for (let sIdx = 0; sIdx < stops.length - 1; sIdx += 1) {
+    const s0 = stops[sIdx]
+    const s1 = stops[sIdx + 1]
+    const p0 = s0.pos as number
+    const p1 = s1.pos as number
+    if (p1 <= p0) continue
+    const segA = Math.max(0, p0)
+    const segB = Math.min(1, p1)
+    if (segB <= segA) continue
+    const vA = s0.vis + ((segA - p0) / (p1 - p0)) * (s1.vis - s0.vis)
+    const vB = s0.vis + ((segB - p0) / (p1 - p0)) * (s1.vis - s0.vis)
+    if (visible(vA) && visible(vB)) {
+      visIntervals.push([segA, segB])
+    } else if (visible(vA) && !visible(vB)) {
+      const tCross = (vA - threshold) / (vA - vB)
+      visIntervals.push([segA, segA + tCross * (segB - segA)])
+    } else if (!visible(vA) && visible(vB)) {
+      const tCross = (threshold - vA) / (vB - vA)
+      visIntervals.push([segA + tCross * (segB - segA), segB])
+    }
+  }
+  const lastStop = stops[stops.length - 1]
+  const lastPos = lastStop.pos as number
+  if (visible(lastStop.vis) && lastPos < 1) {
+    visIntervals.push([Math.max(0, lastPos), 1])
+  }
+
+  return { direction: dirParsed.direction, visIntervals, allVisible: stops.every((stop) => visible(stop.vis)) }
+}
+
 type DisclosureMaskResult = VisibleRect2D[] | 'unmasked' | 'invisible'
 
 /**
@@ -917,107 +1018,10 @@ function getDisclosureMaskVisibleRects(
     const posPair = resolveMaskPositionPair(posRaw, originW, originH, effTileW, effTileH, style)
     if (!posPair) continue
 
-    // Parse linear-gradient direction and exact color stops against the FINAL concrete tile size
-    // `(effTileW, effTileH)` so `mask-repeat: round` never rescales absolute `px` stops (R16 P1-01).
-    const args = splitTopLevelCsv(gradInner)
-    if (args.length < 2) continue
-    const dirParsed = parseLinearGradientDirection(args[0], effTileW, effTileH)
-    if (!dirParsed) continue
-    const stopArgs = dirParsed.consumed ? args.slice(1) : args
-    if (stopArgs.length < 2) continue
-    const gradLen = dirParsed.direction.gradLen
-    if (!(gradLen > 0.5)) continue
-
-    const stops: Array<{ vis: number; pos: number | null }> = []
-    let stopsValid = true
-    for (const stopArg of stopArgs) {
-      const tokens = splitTopLevelWhitespace(stopArg.trim())
-      if (tokens.length === 0 || tokens.length > 3) {
-        stopsValid = false
-        break
-      }
-      const vis = parseMaskStopVisibility(tokens[0], luminanceMode)
-      if (vis === null) {
-        stopsValid = false
-        break
-      }
-      if (tokens.length === 1) {
-        stops.push({ vis, pos: null })
-      } else {
-        for (let k = 1; k < tokens.length; k += 1) {
-          const px = resolveClipLengthPx(tokens[k], gradLen, style)
-          if (Number.isNaN(px)) {
-            stopsValid = false
-            break
-          }
-          stops.push({ vis, pos: px / gradLen })
-        }
-        if (!stopsValid) break
-      }
-    }
-    if (!stopsValid || stops.length < 2) continue
-
-    // CSS Color Stop Fixup:
-    if (stops[0].pos === null) stops[0].pos = 0
-    if (stops[stops.length - 1].pos === null) stops[stops.length - 1].pos = 1
-    let maxSoFar = -Infinity
-    for (const s of stops) {
-      if (s.pos !== null) {
-        if (s.pos < maxSoFar) s.pos = maxSoFar
-        else maxSoFar = s.pos
-      }
-    }
-    let i = 0
-    while (i < stops.length) {
-      if (stops[i].pos === null) {
-        const prevIdx = i - 1
-        let nextIdx = i + 1
-        while (nextIdx < stops.length && stops[nextIdx].pos === null) nextIdx += 1
-        const startPos = stops[prevIdx].pos as number
-        const endPos = stops[nextIdx].pos as number
-        const span = nextIdx - prevIdx
-        for (let j = i; j < nextIdx; j += 1) {
-          stops[j].pos = startPos + ((endPos - startPos) * (j - prevIdx)) / span
-        }
-        i = nextIdx
-      } else {
-        i += 1
-      }
-    }
-
-    // Collect intervals in [0, 1] along the gradient line where visibility > 0.01.
-    const visIntervals: Array<[number, number]> = []
-    const firstPos = stops[0].pos as number
-    if (stops[0].vis > 0.01 && firstPos > 0) {
-      visIntervals.push([0, Math.min(1, firstPos)])
-    }
-    for (let sIdx = 0; sIdx < stops.length - 1; sIdx += 1) {
-      const s0 = stops[sIdx]
-      const s1 = stops[sIdx + 1]
-      const p0 = s0.pos as number
-      const p1 = s1.pos as number
-      if (p1 <= p0) continue
-      const segA = Math.max(0, p0)
-      const segB = Math.min(1, p1)
-      if (segB <= segA) continue
-      const vA = s0.vis + ((segA - p0) / (p1 - p0)) * (s1.vis - s0.vis)
-      const vB = s0.vis + ((segB - p0) / (p1 - p0)) * (s1.vis - s0.vis)
-      if (vA > 0.01 && vB > 0.01) {
-        visIntervals.push([segA, segB])
-      } else if (vA > 0.01 && vB <= 0.01) {
-        const tCross = (vA - 0.01) / (vA - vB)
-        visIntervals.push([segA, segA + tCross * (segB - segA)])
-      } else if (vA <= 0.01 && vB > 0.01) {
-        const tCross = (0.01 - vA) / (vB - vA)
-        visIntervals.push([segA + tCross * (segB - segA), segB])
-      }
-    }
-    const lastStop = stops[stops.length - 1]
-    const lastPos = lastStop.pos as number
-    if (lastStop.vis > 0.01 && lastPos < 1) {
-      visIntervals.push([Math.max(0, lastPos), 1])
-    }
-
+    const parsed = linearGradientIntervals(gradInner, effTileW, effTileH, style, luminanceMode ? 'luminance' : 'alpha')
+    if (!parsed) continue
+    const { direction, visIntervals, allVisible } = parsed
+    const { gradLen } = direction
     const minSpanPx = hasBox ? 1 : 0.01 * gradLen
     const meaningfulIntervals = visIntervals.filter(([a, b]) => (b - a) * gradLen >= minSpanPx)
     if (meaningfulIntervals.length === 0) {
@@ -1028,14 +1032,14 @@ function getDisclosureMaskVisibleRects(
     let xIntervals: Array<[number, number]> | null
     let yIntervals: Array<[number, number]> | null
 
-    if (dirParsed.direction.kind === 'diagonal') {
+    if (direction.kind === 'diagonal') {
       // Only accept diagonal gradient masks when EVERY stop is visibly opaque (entire tile opaque).
-      if (!stops.every((s) => s.vis > 0.01)) continue
+      if (!allVisible) continue
       xIntervals = projectAxisTileIntervals([[0, effTileW]], effTileW, originW, clipMinX, clipMaxX, posPair.x, repX)
       yIntervals = projectAxisTileIntervals([[0, effTileH]], effTileH, originH, clipMinY, clipMaxY, posPair.y, repY)
-    } else if (dirParsed.direction.kind === 'x') {
+    } else if (direction.kind === 'x') {
       const localX: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
-        dirParsed.direction.kind === 'x' && dirParsed.direction.dir === 1
+        direction.dir === 1
           ? [a * effTileW, b * effTileW]
           : [(1 - b) * effTileW, (1 - a) * effTileW],
       )
@@ -1043,7 +1047,7 @@ function getDisclosureMaskVisibleRects(
       yIntervals = projectAxisTileIntervals([[0, effTileH]], effTileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     } else {
       const localY: Array<[number, number]> = meaningfulIntervals.map(([a, b]) =>
-        dirParsed.direction.kind === 'y' && dirParsed.direction.dir === 1
+        direction.dir === 1
           ? [a * effTileH, b * effTileH]
           : [(1 - b) * effTileH, (1 - a) * effTileH],
       )
@@ -2462,6 +2466,30 @@ function hasDisclosureImagePaint(image: string, color: string): boolean {
   })
 }
 
+// Known axis-aligned gradients produce disjoint strips in image coordinates.
+// Preserve possible paint for unsupported images, angles, hints and color syntax.
+function disclosureImageStrips(
+  image: string, w: number, h: number, style: CSSStyleDeclaration, opacity: number,
+): VisibleRect2D[] {
+  if (!hasDisclosureImagePaint(image, style.color)) return []
+  const whole = [{ left: 0, top: 0, right: w, bottom: h }]
+  const inner = image.match(/^linear-gradient\((.*)\)$/i)?.[1]
+  if (!inner) return whole
+  const parsed = linearGradientIntervals(inner, w, h, style, 'paint', opacity)
+  if (!parsed || parsed.direction.kind === 'diagonal' || parsed.allVisible) return whole
+  const { direction, visIntervals } = parsed
+  const strips: VisibleRect2D[] = []
+  for (const [a, b] of visIntervals) {
+    if (b <= a) continue
+    const start = (direction.dir === 1 ? a : 1 - b) * direction.gradLen
+    const end = (direction.dir === 1 ? b : 1 - a) * direction.gradLen
+    strips.push(direction.kind === 'x'
+      ? { left: start, right: end, top: 0, bottom: h }
+      : { left: 0, right: w, top: start, bottom: end })
+  }
+  return strips
+}
+
 function disclosurePaintOpacity(host: Element, pseudoStyle?: CSSStyleDeclaration, backdrop = false): number {
   // brightness(0) and contrast(0) can still paint solid pixels. Only opacity removes alpha.
   const alpha = (style: CSSStyleDeclaration) => {
@@ -2491,7 +2519,11 @@ function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo
   const clip = style.backgroundClip || style.getPropertyValue?.('-webkit-background-clip') || 'border-box'
   if (clip === 'border-box' && parseDisclosureOccluderAlpha(style.backgroundColor, style.color) * opacity >= 0.2) return true
   if (!pseudo) return OPAQUE_MEDIA_TAGS.has(host.tagName.toUpperCase())
-  return splitTopLevelWhitespace(style.content || '').some((item) =>
+  // A single generated linear gradient is projected strip by strip with the
+  // other local paint below. Mixed generated content has no queryable layout.
+  const items = splitTopLevelWhitespace(splitCssList(style.content || '', '/')[0] || '')
+  if (items.length === 1 && /^linear-gradient\(/i.test(items[0])) return false
+  return items.some((item) =>
     /^(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|(?:-webkit-)?image-set)\(/i.test(item)
     && hasDisclosureImagePaint(item, style.color))
 }
@@ -2830,10 +2862,10 @@ function borderImageSides(value: string): string[] {
 }
 
 function getDisclosureBorderImageRects(
-  style: CSSStyleDeclaration, localW: number, localH: number, borders: number[],
+  style: CSSStyleDeclaration, localW: number, localH: number, borders: number[], opacity: number,
 ): VisibleRect2D[] {
   const image = disclosureBorderImage(style)
-  if (!image || !hasDisclosureImagePaint(image.source, style.color)) return []
+  if (!image) return []
   const resolve = (token: string, side: number, axis: number) => {
     const result = evalClipMathValue(token, axis, style, 12, true)
     if (!result || !Number.isFinite(result.value)) return borders[side]
@@ -2844,6 +2876,8 @@ function getDisclosureBorderImageRects(
   const w = area.right - area.left
   const h = area.bottom - area.top
   if (w <= 0 || h <= 0) return []
+  const strips = disclosureImageStrips(image.source, w, h, style, opacity)
+  if (!strips.length) return []
   // Resolve source and destination grids separately. A zero-sized source slice
   // cannot paint, but its destination width still reserves space in the grid.
   const fill = /\bfill\b/i.test(image.slice)
@@ -2869,12 +2903,30 @@ function getDisclosureBorderImageRects(
   const sourceW = [sl, middle(w, 3, 1), sr]
   const sourceH = [st, middle(h, 0, 2), sb]
   const painted: VisibleRect2D[] = []
+  const stretch = !/\b(?:repeat|round|space)\b/i.test(style.borderImageRepeat || style.borderImage || '')
+  const sourceLeft = [0, sl, w - sr]
+  const sourceTop = [0, st, h - sb]
   for (let row = 0; row < 3; row++) {
     if (sourceH[row] <= 0 || ys[row + 1] - ys[row] <= 0.5) continue
     for (let col = 0; col < 3; col++) {
       if (sourceW[col] <= 0 || xs[col + 1] - xs[col] <= 0.5) continue
       if (row === 1 && col === 1 && (!fill || sourceW[col] <= 0.5 || sourceH[row] <= 0.5)) continue
-      painted.push({ left: xs[col], top: ys[row], right: xs[col + 1], bottom: ys[row + 1] })
+      const x = sourceLeft[col]
+      const y = sourceTop[row]
+      const dx = (xs[col + 1] - xs[col]) / sourceW[col]
+      const dy = (ys[row + 1] - ys[row]) / sourceH[row]
+      for (const strip of strips) {
+        const l = Math.max(0, strip.left - x)
+        const r = Math.min(sourceW[col], strip.right - x)
+        const t = Math.max(0, strip.top - y)
+        const b = Math.min(sourceH[row], strip.bottom - y)
+        if (l >= r || t >= b) continue
+        if (!stretch) {
+          painted.push({ left: xs[col], top: ys[row], right: xs[col + 1], bottom: ys[row + 1] })
+          break
+        }
+        painted.push({ left: xs[col] + l * dx, top: ys[row] + t * dy, right: xs[col] + r * dx, bottom: ys[row] + b * dy })
+      }
     }
   }
   return painted
@@ -3409,14 +3461,14 @@ function extractAllCssFunctionArgs(raw: string, fnName: string): string[] {
 }
 
 function projectLocalRectToDisclosureOccluder(
-  localRect: VisibleRect2D,
+  localRect: DisclosureVisualOccluder,
   localW: number,
   localH: number,
   box: VisibleRect2D,
   linear: { a: number; b: number; c: number; d: number },
   clipBounds: VisibleRect2D,
 ): DisclosureVisualOccluder | null {
-  if (localRect.right <= localRect.left + 0.01 || localRect.bottom <= localRect.top + 0.01) {
+  if (localRect.right <= localRect.left || localRect.bottom <= localRect.top) {
     return null
   }
   const { a, b, c, d } = linear
@@ -3451,7 +3503,7 @@ function projectLocalRectToDisclosureOccluder(
   const isAxisAligned =
     (Math.abs(b) < 1e-4 && Math.abs(c) < 1e-4)
     || (Math.abs(a) < 1e-4 && Math.abs(d) < 1e-4)
-  if (isAxisAligned) {
+  if (isAxisAligned && !localRect.containsPoint) {
     return { left: ol, top: ot, right: or, bottom: ob }
   }
   const det = a * d - b * c
@@ -3473,6 +3525,7 @@ function projectLocalRectToDisclosureOccluder(
       const lx = (d * rx - c * ry) / det + halfW
       const ly = (-b * rx + a * ry) / det + halfH
       return lx >= lx1 - 0.01 && lx <= lx2 + 0.01 && ly >= ly1 - 0.01 && ly <= ly2 + 0.01
+        && (!localRect.containsPoint || localRect.containsPoint(lx, ly))
     },
   }
 }
@@ -3499,11 +3552,39 @@ function disclosureTextRects(node: Element, pseudo?: CSSStyleDeclaration): Visib
   return rects
 }
 
+// Project a single painted interval of a background tile. Keep the periodic
+// test in local coordinates so subpixel tiles never require enumerating copies.
+function backgroundBand(
+  rep: string, tile: number, origin: number, length: number, offset: number,
+  start: number, end: number, min: number, max: number,
+) {
+  const count = Math.floor(length / tile)
+  const spaced = rep === 'space' && count >= 2
+  const base = origin + (spaced ? 0 : offset)
+  if (rep === 'no-repeat' || (rep === 'space' && !spaced)) {
+    return { lo: Math.max(min, base + start), hi: Math.min(max, base + end) }
+  }
+  const period = spaced ? (length - tile) / (count - 1) : tile
+  if (start === 0 && end >= period) return { lo: min, hi: max }
+  const first = Math.floor((min - base - end) / period) + 1
+  const last = Math.ceil((max - base - start) / period) - 1
+  const lo = Math.max(min, base + first * period + start)
+  const hi = Math.min(max, base + last * period + end)
+  if (first >= last) return { lo, hi }
+  return {
+    lo, hi,
+    contains: (point: number) => {
+      const local = ((point - base) % period + period) % period
+      return local >= start && local <= end
+    },
+  }
+}
+
 function disclosureBackgroundRects(
   style: CSSStyleDeclaration,
   borderBox: VisibleRect2D,
   opacity: number,
-): { rect: VisibleRect2D; text: boolean }[] {
+): { rect: DisclosureVisualOccluder; text: boolean }[] {
   const images = splitTopLevelCsv(style.backgroundImage || 'none')
   const solid = parseDisclosureOccluderAlpha(style.backgroundColor, style.color) * opacity >= 0.2
   if (!solid && images.every((image) => image === 'none')) return []
@@ -3519,7 +3600,7 @@ function disclosureBackgroundRects(
   const attachment = layers(style.backgroundAttachment, 'scroll')
   const cssBox = (kind: string) => computeElementCssBox(borderBox, style,
     kind === 'padding-box' || kind === 'content-box' ? kind : 'border-box')
-  const paint: { rect: VisibleRect2D; text: boolean }[] = []
+  const paint: { rect: DisclosureVisualOccluder; text: boolean }[] = []
   for (const [i, image] of images.entries()) {
     const text = clip(i) === 'text'
     const bounds = cssBox(clip(i))
@@ -3529,9 +3610,11 @@ function disclosureBackgroundRects(
       paint.push({ rect: bounds, text })
       continue
     }
-    if (!hasDisclosureImagePaint(image, style.color)) continue
+    if (image === 'none') continue
     const area = cssBox(origin(i))
-    const fallback = () => paint.push({ rect: bounds, text })
+    const fallback = () => {
+      if (hasDisclosureImagePaint(image, style.color)) paint.push({ rect: bounds, text })
+    }
     if (!area || attachment(i) !== 'scroll') {
       fallback()
       continue
@@ -3539,36 +3622,41 @@ function disclosureBackgroundRects(
     const w = area.right - area.left
     const h = area.bottom - area.top
     const [sx, sy = 'auto'] = splitTopLevelWhitespace(size(i))
-    const tw = sx === 'auto' ? w : resolveClipLengthPx(sx, w, style)
-    const th = sy === 'auto' ? h : resolveClipLengthPx(sy, h, style)
-    if (tw <= 0.5 || th <= 0.5) continue
+    // Gradients have no intrinsic aspect ratio, so cover and contain both
+    // resolve to the positioning area.
+    const gradient = /^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(image)
+    const fit = gradient && (sx === 'cover' || sx === 'contain')
+    let tw = sx === 'auto' || fit ? w : resolveClipLengthPx(sx, w, style)
+    let th = sy === 'auto' ? h : resolveClipLengthPx(sy, h, style)
+    if (tw <= 0 || th <= 0) continue
     // An external image may have intrinsic dimensions/aspect ratio. Unknown
     // sizing or positioning must not move potentially opaque paint off-screen.
     if (!Number.isFinite(tw) || !Number.isFinite(th)
-      || ((sx === 'auto' || sy === 'auto') && !/gradient\(/i.test(image))) {
-      fallback()
-      continue
-    }
-    const pos = resolveMaskPositionPair(position(i), w, h, tw, th, style)
-    if (!pos) {
+      || ((sx === 'auto' || sy === 'auto') && !gradient)) {
       fallback()
       continue
     }
     const mode = repeat(i)
     const [rx, ry = rx] = mode === 'repeat-x' ? ['repeat', 'no-repeat']
       : mode === 'repeat-y' ? ['no-repeat', 'repeat'] : splitTopLevelWhitespace(mode)
-    const intervals = (rep: string, tile: number, length: number, min: number, max: number, offset: number): Array<[number, number]> => {
-      // A full tile repeated or rounded along this axis covers the entire clip.
-      if (rep !== 'no-repeat' && rep !== 'space') return [[min, max]]
-      if (rep === 'space' && (length / tile > MAX_MASK_VISIBLE_RECTS || min < 0 || max > length)) return [[min, max]]
-      return projectAxisTileIntervals([[0, tile]], tile, length, min, max, offset, rep) ?? []
+    if (rx === 'round') tw = w / Math.max(1, Math.round(w / tw))
+    if (ry === 'round') th = h / Math.max(1, Math.round(h / th))
+    const strips = disclosureImageStrips(image, tw, th, style, opacity)
+    if (!strips.length) continue
+    const pos = resolveMaskPositionPair(position(i), w, h, tw, th, style)
+    if (!pos) {
+      fallback()
+      continue
     }
-    const xs = intervals(rx, tw, w, bounds.left - area.left, bounds.right - area.left, pos.x)
-    const ys = intervals(ry, th, h, bounds.top - area.top, bounds.bottom - area.top, pos.y)
-    for (const [left, right] of xs) {
-      for (const [top, bottom] of ys) {
-        paint.push({ rect: { left: area.left + left, right: area.left + right, top: area.top + top, bottom: area.top + bottom }, text })
+    for (const strip of strips) {
+      const x = backgroundBand(rx, tw, area.left, w, pos.x, strip.left, strip.right, bounds.left, bounds.right)
+      const y = backgroundBand(ry, th, area.top, h, pos.y, strip.top, strip.bottom, bounds.top, bounds.bottom)
+      if (x.hi <= x.lo || y.hi <= y.lo) continue
+      const rect: DisclosureVisualOccluder = { left: x.lo, right: x.hi, top: y.lo, bottom: y.hi }
+      if (x.contains || y.contains) {
+        rect.containsPoint = (px, py) => (!x.contains || x.contains(px)) && (!y.contains || y.contains(py))
       }
+      paint.push({ rect, text })
     }
   }
   return paint
@@ -3621,7 +3709,7 @@ function getDisclosureBorderAndShadowOccluders(
     const s = (bs || '').trim().toLowerCase()
     return s === 'solid' || s === 'double' || s === 'groove' || s === 'ridge' || s === 'inset' || s === 'outset'
   }
-  const localInteriorRects: VisibleRect2D[] = []
+  const localInteriorRects: DisclosureVisualOccluder[] = []
   const localExteriorRects: VisibleRect2D[] = []
 
   const bTop = pxOrZero(style.borderTopWidth)
@@ -3634,6 +3722,10 @@ function getDisclosureBorderAndShadowOccluders(
   const textClips = new Map<VisibleRect2D, VisibleRect2D[]>()
   if (!options.inwardOutlineOnly && effectiveOpacity >= 0.2) {
     if (!options.fullOpaque) {
+      const content = options.pseudoStyle && splitCssList(options.pseudoStyle.content || '', '/')[0]
+      if (content && /^linear-gradient\(/i.test(content)) {
+        localInteriorRects.push(...disclosureImageStrips(content, localW, localH, style, effectiveOpacity))
+      }
       let glyphs: VisibleRect2D[] | null | undefined
       for (const { rect, text } of disclosureBackgroundRects(style, borderBox, effectiveOpacity)) {
         if (text) {
@@ -3644,7 +3736,7 @@ function getDisclosureBorderAndShadowOccluders(
         localInteriorRects.push(rect)
       }
     }
-    const imageRects = getDisclosureBorderImageRects(style, localW, localH, [bTop, bRight, bBottom, bLeft])
+    const imageRects = getDisclosureBorderImageRects(style, localW, localH, [bTop, bRight, bBottom, bLeft], effectiveOpacity)
     localInteriorRects.push(...intersectRectListWithRect(imageRects, borderBox))
     if (options.includeExterior) {
       for (const rect of imageRects) localExteriorRects.push(...subtractRectStrips(rect, borderBox, 0))
@@ -3831,7 +3923,7 @@ function getDisclosureBorderAndShadowOccluders(
     }
   }
 
-  const targetLocalRects: VisibleRect2D[] = []
+  const targetLocalRects: DisclosureVisualOccluder[] = []
   if (options.includeInterior) {
     for (const r of localInteriorRects) targetLocalRects.push(r)
   }

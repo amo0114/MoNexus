@@ -233,18 +233,27 @@ const AUTH_SIGNAL_RE =
 const TOKEN_QUANTITY_SIGNAL_RE =
   /\btokens?[_\s-]+(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?|ranges?|values?|quotas?|thresholds?|allocations?|bounds?)(?![a-z0-9])|\b(?:invalid|incorrect|missing)\s+tokens\b/i
 
-// A bare rejection is still an auth error, even if a gateway attaches max_tokens
-// to every failure. A qualified numeric diagnostic needs the parameter context.
-const CREDENTIAL_CONTEXT_RE =
-  /(?:api[_\s-]?key|bearer|authorization|unauthorized|unauthenticated|authentication|credentials?|\b(?:access|refresh|auth|id|session)[_\s-]?token|secret[_\s-]?key|鉴权|认证|密钥|未授权|令牌)/i
+// A header dump or a reference to an API key's model permissions is not itself
+// an authentication failure. Require rejection language tied to the credential.
+const CREDENTIAL_SUBJECT = String.raw`\b(?:(?:proxy )?authorization|bearer(?: token)?|(?:x )?api ?key|(?:set )?cookie|authentication|credentials?|(?:access|refresh|auth|id|session) ?token|(?:jwt|token) signature|secret key)\b(?!\s*[:=]\s*\[REDACTED\])`
+const CREDENTIAL_FAILURE = String.raw`\b(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|rejected|failed|required|unrecognized|mismatch|failure)\b`
+const CREDENTIAL_REJECTION_RE = new RegExp(
+  CREDENTIAL_FAILURE + String.raw`\s+(?:(?:the|a|an|token|value|signature|in|from|for|of|on|header|validation|verification|verify|validate|to)\s+){0,7}` + CREDENTIAL_SUBJECT
+  + '|' + CREDENTIAL_SUBJECT + String.raw`\s+(?:(?:header|token|value|signature|validation|verification|is|was|has|been|are|\[REDACTED\])\s+){0,6}` + CREDENTIAL_FAILURE,
+  'i',
+)
 const TOKEN_REJECTION_RE =
-  /(?:^(?:invalid|incorrect|missing|malformed)[_\s-]+token[.!]?$|\b(?:expired|revoked|disabled)[_\s-]+token\b|\btoken[_\s-]+(?:is[_\s-]+)?(?:expired|invalid|revoked|disabled|missing|unrecognized)\b)/i
+  /(?:^(?:invalid|incorrect|missing|malformed|rejected)[_\s-]+token[.!]?$|\b(?:expired|revoked|disabled)[_\s-]+token\b|\btoken[_\s-]+(?:is[_\s-]+)?(?:expired|invalid|revoked|disabled|missing|unrecognized|rejected)\b)/i
+
+function hasCredentialRejection(text: string): boolean {
+  return /\b(?:unauthorized|unauthenticated|authentication[_\s-]+error)\b|鉴权失败|认证失败|身份验证失败|未授权|无效的?\s*(?:api\s*key|密钥|令牌)|密钥(?:无效|错误|已过期)/i.test(text)
+    || CREDENTIAL_REJECTION_RE.test(text.replace(/[_-]+/g, ' '))
+}
+
 const NUMERIC_CONSTRAINT_RE =
   /\b(?:expect(?:ed)?|requires?|must be|should be|between|at least|at most|greater than|less than|minimum|maximum)\s+(?:(?:a|an|positive|negative|non-negative|unsigned|signed|from|between)\s+)*(?:[+-]?\d|integer\b|number\b|float\b)|[<>]=?\s*\d/i
 
 function isTokenQuantityError(upstream: LlmUpstreamErrorSummary | null, signal: string): boolean {
-  const summary = upstream?.summary ?? ''
-  if (CREDENTIAL_CONTEXT_RE.test(signal) || TOKEN_REJECTION_RE.test(summary)) return false
   const param = upstream?.param?.split('.').pop()?.replace(/[-_]/g, '')
   if (param && LLM_TOKEN_COUNT_PARAM_RE.test(param)) return true
   if (TOKEN_QUANTITY_SIGNAL_RE.test(signal)) return true
@@ -1018,6 +1027,7 @@ function extractFastApiDetail(detail: unknown, apiKey?: string | null): LlmUpstr
 function hasDiagnosticTextSignal(text: string): boolean {
   return (
     BALANCE_SIGNAL_RE.test(text)
+    || hasCredentialRejection(text)
     || AUTH_SIGNAL_RE.test(text)
     || RATE_LIMIT_SIGNAL_RE.test(text)
     || MODEL_UNAVAILABLE_SIGNAL_RE.test(text)
@@ -1470,6 +1480,11 @@ export function classifyProbeError(
     // Phase B: Natural-language text signals & HTTP status fallbacks when no explicit protocol code matched.
     if (signalText && BALANCE_SIGNAL_RE.test(signalText)) {
       return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
+    }
+    // Gateways sometimes attach max_tokens to every failure. Explicit credential
+    // rejections (including a bare "Invalid token") precede numeric diagnostics.
+    if (httpStatus !== 429 && (hasCredentialRejection(signalText) || TOKEN_REJECTION_RE.test(upstreamSummary ?? ''))) {
+      return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
     }
     if (httpStatus !== 429 && !RATE_LIMIT_SIGNAL_RE.test(signalText) && isTokenQuantityError(upstream, signalText)) {
       return makeStructuredProbeError('invalid_parameters', httpStatus, upstreamCode, upstreamSummary)
