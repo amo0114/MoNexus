@@ -823,6 +823,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       // R18 P1-01. Explicit image widths paint even with no ordinary CSS border. Check the
       // actual multipart field after each change, including paint outside the hit-test box.
       const white = 'linear-gradient(white, white)'
+      const band = (stop: number) => `linear-gradient(white ${stop}%,transparent ${stop}%) repeat 0 0 / 100% 1px`
+      const fixedBand = (offset: number) => `top:99px;height:62px;background:${white} fixed no-repeat 0 ${offset}px / 100% 62px`
       const imageCases = [
         ['无边框中心填充', 'div', `border-image:${white} fill 0`, null],
         ['全透明边框图像', 'div', 'border-image:linear-gradient(transparent, transparent) fill 0', '1.2'],
@@ -890,6 +892,18 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['零宽蒙版', 'div', `background:white;mask:${white} repeat 0 0 / 0 100%`, '1.2'],
         ['零高蒙版', 'div', `background:white;mask:${white} repeat 0 0 / 100% 0`, '1.2'],
         ['移除亚像素蒙版', '', '', '1.2'],
+        ['一像素六成蒙版', 'div', `background:white;mask:${band(60)}`, null],
+        ['一像素四成蒙版', 'div', `background:white;mask:${band(40)}`, '1.2'],
+        ['一像素六成背景', 'div', `background:${band(60)}`, null],
+        ['一像素四成背景', 'div', `background:${band(40)}`, '1.2'],
+        ['移除一像素渐变', '', '', '1.2'],
+        ['自身 Z 变换固定背景', 'div', `transform:translateZ(0);${fixedBand(0)}`, null],
+        ['自身 X 变换固定背景', 'div', `transform:translateX(0);${fixedBand(0)}`, null],
+        ['自身 Y 变换偏移背景', 'div', `transform:translateY(0);${fixedBand(99)}`, '1.2'],
+        ['无变换视口固定背景', 'div', fixedBand(0), '1.2'],
+        ['伪元素自身变换背景', 'body::after', `transform:translateX(0);${fixedBand(0)}`, null],
+        ['伪元素自身变换偏移', 'body::after', `transform:translateY(0);${fixedBand(99)}`, '1.2'],
+        ['移除变换固定背景', '', '', '1.2'],
         ['固定背景零面积', 'div', 'background:linear-gradient(white 0%,transparent 0%) fixed', '1.2'],
         ['固定背景顶部一像素', 'div', 'background:linear-gradient(white 1px,transparent 1px) fixed', '1.2'],
         ['局部背景零面积', 'div', 'background:linear-gradient(white 0%,transparent 0%) local', '1.2'],
@@ -968,7 +982,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], kind).toBe(version)
       }
-      expect(submittedVersions).toHaveLength(156)
+      expect(submittedVersions).toHaveLength(168)
     } finally {
       await context.close()
     }

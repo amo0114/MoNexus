@@ -322,6 +322,42 @@ describe('probeError scrubbing & upstream parsing', () => {
     }
   })
 
+  it('scrubs colonless credentials and encoded scheme separators and rejects residual canonical values', () => {
+    const marker = 'synth-r23-independent'
+    for (const name of [
+      'x-api-key', 'X-Auth', 'X-Auth-Token', 'XAuthCustom', 'api-key', 'api_key', 'apikey', 'API key',
+      'access_token', 'refresh_token', 'auth_token', 'session_token', 'id_token', 'secret_key',
+      'client_secret', 'api_secret', 'subscription_key', 'accessToken', 'clientSecret',
+      'Bearer', 'Basic', 'Digest', 'ApiKey', 'OAuth', 'AWS4-HMAC-SHA256',
+    ]) {
+      for (const sep of [' ', '%20', '+', '\\u0020', '\\x20', '%09', '\n']) {
+        const raw = 'Invalid ' + name + sep + marker
+        const expected = 'Invalid ' + name + ' [REDACTED]'
+        expect(scrubProbeErrorText(raw), raw).toBe(expected)
+        expect(scrubProbeErrorText(expected), raw).toBe(expected)
+      }
+    }
+    for (const raw of [
+      'Invalid x-api-key: ' + marker, 'Invalid request: Bearer ' + marker,
+      'Invalid x-api-key provided: ' + marker, 'Invalid x-api-key header: ' + marker,
+      'Invalid x-api-key value: ' + marker, 'Invalid Bearer token ' + marker,
+      'Invalid request: Bearer%20' + marker, 'Authorization Basic ' + marker,
+      'Authorization%20GatewayScheme%20' + marker, 'Digest realm="public", response="' + marker + '"',
+      'x-auth-token "' + marker + ' with spaces"', 'Bearer [REDACTED] ' + marker,
+    ]) {
+      expect(scrubProbeErrorText(raw), raw).toContain('[REDACTED]')
+      expect(scrubProbeErrorText(raw), raw).not.toContain(marker)
+    }
+    for (const encodedName of ['%42earer', 'x%2Dapi%2Dkey', 'Auth\\u006frization', 'B%2565arer']) {
+      expect(scrubProbeErrorText(encodedName + '%2520' + marker), encodedName).toBeNull()
+    }
+    for (const prose of [
+      'invalid x-api-key', 'API key is valid. Unsupported parameter: max_tokens',
+      'API key revoked', 'API key does not have access to model gpt-x', 'Missing Cookie header',
+      'Authorization failed for account', 'Bearer header is invalid', 'Invalid x-api-key provided',
+    ]) expect(scrubProbeErrorText(prose)).toBe(prose)
+  })
+
   it('separates token quantities from authentication failures in HTTP 400 diagnostics', () => {
     const classify = (message: string, param?: string, code?: string, status = 400) => {
       const upstream = extractUpstreamErrorFromBody(JSON.stringify({
@@ -369,6 +405,31 @@ describe('probeError scrubbing & upstream parsing', () => {
         expect(classify(message, param), message).toMatchObject({ code: 'unauthorized', category: 'auth' })
       }
       expect(classify(message, 'max_tokens', 'invalid_parameters').code).toBe('invalid_parameters')
+    }
+    for (const message of [
+      'Authentication succeeded. Invalid max_tokens: must be a positive integer',
+      'API key is valid. Unsupported parameter: max_tokens',
+      'Auth passed; invalid max_tokens', 'Valid API key, unsupported parameter: max_tokens',
+      'Credentials are valid! Invalid token count', 'Authentication succeeded\nInvalid max_tokens',
+      'Token is valid. Invalid max_tokens', 'Authorization header present. Invalid max_tokens',
+    ]) {
+      expect(classify(message, 'max_tokens'), message).toMatchObject({ code: 'invalid_parameters', category: 'parameters' })
+    }
+    for (const message of [
+      'Invalid x-api-key: synth-r23-independent', 'Invalid x-api-key synth-r23-independent',
+      'Missing x-api-key: synth-r23-independent', 'Expired api_key: synth-r23-independent',
+      'Incorrect API key provided: synth-r23-independent', 'API key is not valid',
+      'Authentication succeeded. Invalid x-api-key: synth-r23-independent',
+    ]) {
+      const result = classify(message, 'max_tokens')
+      expect(result, message).toMatchObject({ code: 'unauthorized', category: 'auth' })
+      expect(result.upstreamSummary).not.toContain('synth-r23-independent')
+    }
+    for (const message of ['Authorization: [REDACTED]', 'Cookie: [REDACTED]', 'X-Auth: [REDACTED]', 'gateway rejected Cookie: [REDACTED]']) {
+      const result = classifyProbeError(new LlmError('bad_request', 400, undefined, {
+        code: null, type: null, param: null, summary: message,
+      }))
+      expect(result.code, message).toBe('bad_request')
     }
     expect(classify('Token count for max_tokens with this API key', 'max_tokens').code).toBe('invalid_parameters')
     expect(classify('Invalid token count for max_tokens', 'max_tokens').code).toBe('invalid_parameters')

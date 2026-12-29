@@ -292,6 +292,66 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
+  it('samples repeated mask and background stops at the same physical pixel centers on both axes', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    try {
+      for (const layer of ['mask', 'background']) {
+        for (const horizontal of [true, false]) {
+          for (const [period, stop, visible] of [[1, 60, false], [1, 40, true], [1.5, 90, false], [2, 80, false]] as const) {
+            const dir = horizontal ? 'to right,' : ''
+            const size = horizontal ? period + 'px 100%' : '100% ' + period + 'px'
+            cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;' + (layer === 'mask' ? 'background:white;' : '')
+              + `${layer}-image:linear-gradient(${dir}white ${stop}%,transparent ${stop}%);`
+              + `${layer}-repeat:repeat;${layer}-position:0 0;${layer}-size:${size}`
+            expect(isDisclosureBannerActuallyVisible(banner), cover.style.cssText).toBe(visible)
+            expect(getElement2DVisibilityState(banner)).toBe('occluded')
+          }
+        }
+      }
+      cover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
+  it('uses the fixed background owner’s local origin even for identity transforms', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    cover.getBoundingClientRect = () => makeRect(0, 99, 390, 62)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    try {
+      for (const property of [
+        '', 'transform:translateZ(0)', 'transform:translateX(0)', 'transform:translateY(0)',
+        'transform:matrix(1,0,0,1,0,0)', 'scale:1', 'rotate:0deg', 'translate:0px', 'filter:blur(0px)',
+        'perspective:500px', 'contain:paint', 'contain:layout', 'will-change:transform', 'will-change:scale',
+      ]) {
+        cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;background-image:linear-gradient(white,white);'
+          + 'background-attachment:fixed;background-repeat:no-repeat;background-size:100% 62px;' + property
+        for (const offset of [0, 99]) {
+          cover.style.backgroundPosition = '0 ' + offset + 'px'
+          expect(isDisclosureBannerActuallyVisible(banner), property + ' at ' + offset).toBe(property ? offset === 99 : offset === 0)
+          expect(getElement2DVisibilityState(banner)).toBe('occluded')
+        }
+      }
+      cover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
   it('positions fixed gradients against the viewport or containing block and local ones against scrolled content', () => {
     const banner = document.createElement('div')
     const host = document.createElement('div')

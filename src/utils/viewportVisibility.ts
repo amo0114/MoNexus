@@ -115,6 +115,7 @@ function establishesFixedContainingBlock(style: CSSStyleDeclaration, disclosureM
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
   if (style.contain && /(layout|paint|strict|content)/.test(style.contain)) return true
   if (style.willChange && /(transform|perspective|filter|backdrop-filter)/.test(style.willChange)) return true
+  if (disclosureMode && /\b(?:scale|rotate|translate|contain)\b/.test(style.willChange)) return true
   return false
 }
 
@@ -2665,6 +2666,7 @@ function parseTransform2DMatrix(
       if (fnTokens.length === 0) return { kind: 'unverified' }
       for (const tok of fnTokens) {
         const lower = tok.toLowerCase()
+        if (/^translatez\(\s*0(?:px)?\s*\)$/.test(lower)) continue
         const scaleMatch = lower.match(/^scale\(\s*([^)]+)\s*\)$/)
         const scaleXMatch = lower.match(/^scalex\(\s*([^)]+)\s*\)$/)
         const scaleYMatch = lower.match(/^scaley\(\s*([^)]+)\s*\)$/)
@@ -3469,6 +3471,13 @@ function extractAllCssFunctionArgs(raw: string, fnName: string): string[] {
   return results
 }
 
+// Periodic paint is rasterized at device-pixel centers. Snap in viewport
+// coordinates before converting the sample to a transformed tile's local space.
+function pixelCenter(point: number): number {
+  const ratio = window.devicePixelRatio || 1
+  return (Math.floor(point * ratio) + 0.5) / ratio
+}
+
 function projectLocalRectToDisclosureOccluder(
   localRect: DisclosureVisualOccluder,
   localW: number,
@@ -3529,8 +3538,8 @@ function projectLocalRectToDisclosureOccluder(
     right: or,
     bottom: ob,
     containsPoint: (x: number, y: number) => {
-      const rx = x - cx
-      const ry = y - cy
+      const rx = (localRect.containsPoint ? pixelCenter(x) : x) - cx
+      const ry = (localRect.containsPoint ? pixelCenter(y) : y) - cy
       const lx = (d * rx - c * ry) / det + halfW
       const ly = (-b * rx + a * ry) / det + halfH
       return lx >= lx1 - 0.01 && lx <= lx2 + 0.01 && ly >= ly1 - 0.01 && ly <= ly2 + 0.01
@@ -3579,12 +3588,15 @@ function projectPaintBand(
   const last = Math.ceil((max - base - start) / period) - 1
   const lo = Math.max(min, base + first * period + start)
   const hi = Math.min(max, base + last * period + end)
-  if (first >= last) return { lo, hi }
+  // For very small tiles a sample near either edge of a strip can still
+  // belong to a painted pixel. Clip to the layer and let the center decide.
+  const fine = period <= 2
+  if (!fine && first >= last) return { lo, hi }
   return {
-    lo, hi,
+    lo: fine ? min : lo, hi: fine ? max : hi,
     contains: (point: number) => {
       const local = ((point - base) % period + period) % period
-      return local >= start && local <= end
+      return local >= start && local < end
     },
   }
 }
@@ -3607,7 +3619,12 @@ function projectTileStrip(
 // space. Convert the fixed positioning area into that space before clipping.
 function fixedBackgroundArea(
   node: Element, pseudo: boolean, box: VisibleRect2D, linear: ReturnType<typeof getCumulative2DLinearTransform>,
+  ownStyle: CSSStyleDeclaration, ownOrigin: VisibleRect2D | null,
 ): VisibleRect2D | null {
+  // A transformed element (even an identity matrix) positions its own fixed
+  // image as a scroll background. For generated content check the pseudo first,
+  // then start the ancestor search at its host.
+  if (ownStyle.display !== 'contents' && establishesFixedContainingBlock(ownStyle, true)) return ownOrigin
   if (linear.kind !== 'affine' || linear.b !== 0 || linear.c !== 0 || linear.a <= 0 || linear.d <= 0) return null
   const parent = pseudo ? node : boxParent(node, true)
   const cb = parent && findPseudoContainingBlock(parent, 'fixed')
@@ -3675,7 +3692,8 @@ function disclosureBackgroundRects(
     }
     if (image === 'none') continue
     const attach = attachment(i)
-    let area = attach === 'fixed' ? fixedBackgroundArea(node, pseudo, box, linear) : cssBox(origin(i))
+    let area = cssBox(origin(i))
+    if (attach === 'fixed') area = fixedBackgroundArea(node, pseudo, box, linear, style, area)
     if (area && attach === 'local' && !pseudo) area = localBackgroundArea(node, area)
     const fallback = () => {
       if (hasDisclosureImagePaint(image, style.color)) paint.push({ rect: bounds, text })
@@ -4127,7 +4145,7 @@ function clipDisclosurePaint(
         if (!withinMask) return [{ ...paint, ...intersection }]
         return [{
           ...intersection,
-          containsPoint: (x: number, y: number) => withinMask(x, y) && (!paint.containsPoint || paint.containsPoint(x, y)),
+          containsPoint: (x: number, y: number) => withinMask(pixelCenter(x), pixelCenter(y)) && (!paint.containsPoint || paint.containsPoint(x, y)),
         }]
       }))
     }

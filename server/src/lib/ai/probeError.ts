@@ -233,19 +233,28 @@ const AUTH_SIGNAL_RE =
 const TOKEN_QUANTITY_SIGNAL_RE =
   /\btokens?[_\s-]+(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?|ranges?|values?|quotas?|thresholds?|allocations?|bounds?)(?![a-z0-9])|\b(?:invalid|incorrect|missing)\s+tokens\b/i
 
-// Scan the two signals independently. A gateway can put arbitrary modifiers
-// between them. A redacted field assignment is only an echo, not a diagnosis.
-const CREDENTIAL_CONTEXT_RE =
-  /\b(?:(?:proxy )?authorization|www authenticate|bearer|(?:x )?api ?key|(?:set )?cookie|authentication|credentials?|(?:access|refresh|auth|id|session) ?token|(?:jwt|token) signature|secret key)\b(?!\s*[:=]\s*\[REDACTED\])/i
+// A neutral header dump is not a diagnosis. A rejection directly qualifying
+// the field remains evidence even after its value has been removed.
+const CREDENTIAL_CONTEXT = String.raw`\b(?:(?:proxy )?authorization|www authenticate|bearer|(?:x )?api ?key|x auth(?: token)?|(?:set )?cookie|authentication|credentials?|(?:access|refresh|auth|id|session) ?token|(?:jwt|token) signature|secret key|(?:api|client) secret|subscription key)\b`
+const CREDENTIAL_CONTEXT_RE = new RegExp(CREDENTIAL_CONTEXT + String.raw`(?!\s*[:=]\s*\[REDACTED\])`, 'i')
+const DIRECT_CREDENTIAL_REJECTION_RE = new RegExp(
+  String.raw`\b(?:invalid|incorrect|missing|expired|revoked|disabled|malformed|unrecognized|unauthorized|wrong|bad) +` + CREDENTIAL_CONTEXT, 'i',
+)
 const CREDENTIAL_FAILURE_RE =
-  /\b(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|rejected|denied|failed|required|unrecognized|mismatch|failure|bad|unsupported|empty|wrong|error)\b/i
+  /\b(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|rejected|denied|failed|required|unrecognized|mismatch|failure|bad|unsupported|empty|wrong|error|not valid|not authorized)\b/i
+const CREDENTIAL_SUCCESS_RE =
+  /\b(?:(?:authentication|authorization|auth) (?:has )?(?:succeeded|passed|was successful|successful)|(?:(?:x )?api ?key|token|credentials?) (?:is |are )?valid|valid (?:api ?key|token|credentials?))\b/i
 const TOKEN_REJECTION_RE =
   /(?:^(?:invalid|incorrect|missing|malformed|rejected)[_\s-]+token[.!]?$|\b(?:expired|revoked|disabled)[_\s-]+token\b|\btoken[_\s-]+(?:is[_\s-]+)?(?:expired|invalid|revoked|disabled|missing|unrecognized|rejected)\b)/i
 
 function hasCredentialRejection(text: string): boolean {
-  const normalized = text.replace(/[\s_-]+/g, ' ')
-  return /\b(?:unauthorized|unauthenticated)\b|鉴权失败|认证失败|身份验证失败|未授权|无效的?\s*(?:api\s*key|密钥|令牌)|密钥(?:无效|错误|已过期)/i.test(normalized)
-    || (CREDENTIAL_CONTEXT_RE.test(normalized) && CREDENTIAL_FAILURE_RE.test(normalized))
+  return text.split(/[.!?;|\r\n。！？；]+/).some((part) => {
+    const clause = part.replace(/[\s_-]+/g, ' ').trim()
+    if (/\b(?:unauthorized|unauthenticated)\b|鉴权失败|认证失败|身份验证失败|未授权|无效的?\s*(?:api\s*key|密钥|令牌)|密钥(?:无效|错误|已过期)/i.test(clause)) return true
+    if (DIRECT_CREDENTIAL_REJECTION_RE.test(clause)) return true
+    if (CREDENTIAL_SUCCESS_RE.test(clause) && !/\b(?:not|never)\b/i.test(clause)) return false
+    return CREDENTIAL_CONTEXT_RE.test(clause) && CREDENTIAL_FAILURE_RE.test(clause)
+  })
 }
 
 const NUMERIC_CONSTRAINT_RE =
@@ -591,14 +600,8 @@ const AUTHORIZATION_PROSE_WORDS: ReadonlySet<string> = new Set([
   'server', 'gateway', 'endpoint', 'request', 'response', 'client', 'user', 'account', 'policy',
   'rule', 'mode', 'level', 'status', 'state', 'result', 'info', 'details', 'message', 'reason',
   'issue', 'problem', 'failure', 'warning', 'notice', 'unknown', 'unrecognized', 'incorrect',
-  'malformed', 'empty', 'null', 'none', 'key', 'token', '[redacted]',
-])
-
-const AUTHORIZATION_PROSE_FOLLOW_WORDS: ReadonlySet<string> = new Set([
-  'is', 'was', 'has', 'not', 'are', 'were', 'must', 'cannot', 'could', 'did', 'does', 'failed',
-  'required', 'error', 'denied', 'invalid', 'missing', 'rejected', 'expired', 'revoked', 'disabled',
-  'mismatch', 'not', 'empty', 'null', 'none', 'for', 'of', 'to', 'by', 'from', 'with', 'without',
-  'header', 'headers', 'parameter', 'param', 'field', 'value', 'format', 'type', '[redacted]',
+  'malformed', 'empty', 'null', 'none', 'key', 'token', 'values', 'valid', 'supplied', 'found',
+  'in', 'at', 'on', 'should', 'passed', 'are', 'were', 'verification', 'presented',
 ])
 
 // In compact field names "key" alone is ambiguous (monkey, turkey, hockey). Require a
@@ -676,6 +679,39 @@ function isAlreadySafelyRedactedKvValue(keyName: string, rest: string): boolean 
 // and bracketed parameters in both raw and decoded queries.
 function credentialAssignmentPattern(): RegExp {
   return /(?<![A-Za-z0-9_-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\[\s*["']?[A-Za-z0-9_.-]*["']?\s*\])*)\s*(?:=>|[:=])\s*/gi
+}
+
+// Match a colonless header or authentication scheme followed by a value.
+// Return the end of the name so the caller can discard the entire ambiguous
+// tail (quoted values, multiple cookies, Digest parameters, etc.). The same
+// scanner runs on every canonical view, including nested encodings.
+function spaceCredentialEnd(text: string): number | null {
+  const prefix = /(?<![a-z0-9_-])(api\s+(?:key|secret|token)|[a-z][a-z0-9_-]*)["']?(?:\s|\+|%(?:20|09|0a|0d)|\\(?:u00|x)(?:20|09|0a|0d)|\\[nrt])+/gi
+  for (const match of text.matchAll(prefix)) {
+    const name = match[1]
+    const scheme = /^(?:bearer|basic|digest|apikey|oauth|aws4-hmac-sha256)$/i.test(name)
+    const header = /^(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie|x[-_]?auth[a-z0-9_-]*)$/i.test(name)
+    const compound = /^(?:x[-_]|api\s)|(?:token|secret|key|password|passwd|cookie|sessionid|credentials?)$/i.test(name)
+      && !/^(?:token|key|secret|credentials?)$/i.test(name) && isSensitiveCredentialName(name)
+    if (!scheme && !header && !compound) continue
+    const rest = text.slice(match.index + match[0].length)
+    if (!rest || /^[:=]/.test(rest) || isRedactedEndValue(rest) || /^\[REDACTED\]\)[.,;]?$/.test(rest)) continue
+    const word = rest.match(/^\S+/)?.[0].toLowerCase() ?? ''
+    const tail = rest.slice(word.length).trim()
+    if (header && AUTHORIZATION_KNOWN_SCHEMES_RE.test(word) && isRedactedEndValue(tail)) continue
+    // A second label can introduce a value ("Bearer token ...", "x-api-key
+    // provided: ..."). Exempt diagnostic prose only if no such value follows.
+    const label = word.replace(/[.,;:!?]$/, '')
+    if (AUTHORIZATION_PROSE_WORDS.has(label)) {
+      if (!tail || isRedactedEndValue(tail)) continue
+      if (!word.endsWith(':')) {
+        if (!/^(?:token|key|provided|supplied)$/.test(word)) continue
+        if (AUTHORIZATION_PROSE_WORDS.has(tail.split(/\s+/, 1)[0].toLowerCase())) continue
+      }
+    }
+    return match.index + name.length
+  }
+  return null
 }
 
 function redactLineSensitiveAssignments(line: string): string {
@@ -769,14 +805,7 @@ function hasResidualUnredactedCredentialAssignment(scrubbed: string): boolean {
       }
     }
 
-    // 4. A decoded header may have neither a colon nor an auth scheme.
-    for (const header of view.matchAll(/\b(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie)\s+(\S+)/gi)) {
-      const word = header[1].toLowerCase()
-      if (word === '[redacted]' || AUTHORIZATION_PROSE_WORDS.has(word)) continue
-      const tail = view.slice(header.index + header[0].length).trim()
-      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(word) && isRedactedEndValue(tail)) continue
-      return true
-    }
+    if (spaceCredentialEnd(view) !== null) return true
 
     const decoded = decodeEscapesLossy(decodePercentSequencesLossy(view))
       .normalize('NFKC')
@@ -815,8 +844,8 @@ export function scrubProbeErrorText(
     .split(/\r?\n/)
     .map((line) => redactLineSensitiveAssignments(line))
     .join('\n')
-  // Strip control characters and normalize whitespace to a single line.
-  out = out.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim()
+  // Preserve line boundaries until credential checks have seen folded values.
+  out = out.replace(/[\u0000-\u0009\u000B\u000C\u000E-\u001F\u007F]+/g, ' ').trim()
   if (!out) return null
 
   // Redact URL userinfo credentials (`https://user:pass@host`).
@@ -860,45 +889,18 @@ export function scrubProbeErrorText(
     (match, prefix: string, suffix: string, keyName: string) =>
       isSensitiveCredentialName(keyName) ? `${prefix}"[REDACTED]"${suffix}` : match,
   )
-  // Redact space-separated `Authorization <scheme> <credential>` (any non-prose auth scheme) and
-  // space-separated `<sensitive-name> "<val>"` / `<sensitive-name> '<val>'` (e.g. `rejected token "..."`).
-  out = out.replace(
-    /(\b(?:proxy[-_]?)?authorization\s+)([A-Za-z0-9._-]+)(\s+)(.+)$/gi,
-    (match, prefix: string, w1: string, sp: string, rest: string) => {
-      const low1 = w1.toLowerCase()
-      const firstRest = rest.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
-      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(low1)) {
-        return `${prefix}${w1}${sp}[REDACTED]`
-      }
-      if (
-        (low1 === 'token' || low1 === 'key')
-        && firstRest
-        && !AUTHORIZATION_PROSE_FOLLOW_WORDS.has(firstRest)
-      ) {
-        return `${prefix}${w1}${sp}[REDACTED]`
-      }
-      if (!AUTHORIZATION_PROSE_WORDS.has(low1) && firstRest && !AUTHORIZATION_PROSE_FOLLOW_WORDS.has(firstRest)) {
-        return `${prefix}[REDACTED]`
-      }
-      return match
-    },
-  )
+  // Redact space-separated quoted values, including generic names like "token".
   out = out.replace(
     /((?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]*)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
     (match, prefix: string, keyName: string) =>
       isSensitiveCredentialName(keyName) ? `${prefix}[REDACTED]` : match,
   )
-  // Header dumps can omit the colon, including a single opaque Authorization value
-  // and Cookie/Set-Cookie pairs. Preserve ordinary diagnostic prose.
-  out = out.replace(
-    /(\b(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie)\s+)(\S+)(.*)$/i,
-    (match, prefix: string, first: string, tail: string) => {
-      if (AUTHORIZATION_PROSE_WORDS.has(first.toLowerCase())) return match
-      if (AUTHORIZATION_KNOWN_SCHEMES_RE.test(first) && tail.trim() === '[REDACTED]') return match
-      return prefix + '[REDACTED]'
-    },
-  )
-  out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/*…=-]{6,}/gi, '$1 [REDACTED]')
+  const credentialEnd = spaceCredentialEnd(out)
+  if (credentialEnd !== null) {
+    const prefix = out.slice(0, credentialEnd)
+    const closing = /\([^()]*$/.test(prefix) && out.endsWith(')') ? ')' : ''
+    out = prefix + ' [REDACTED]' + closing
+  }
   // Redact well-known provider key prefixes (including partially masked echoes with `*`, `…`, or bullet chars).
   out = out.replace(
     /\b(?:sk|pk|rk|ak|gsk|xai|hf|pplx|r8|pat|ghp|gho|ghs|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9*…•●·∗]{6,}/gi,
@@ -911,12 +913,14 @@ export function scrubProbeErrorText(
     /[A-Za-z]/.test(token) && /\d/.test(token) ? '[REDACTED]' : token,
   )
 
-  out = out.replace(/\s+/g, ' ').trim()
+  out = out.trim()
   if (!out) return null
   // R5/R15/R17 P0-01 fail-closed safety nets: if ANY residual known-key fragment, unredacted structured
   // credential/header payload, OR unredacted credential/header assignment survives after all redaction
   // passes (including percent-/escape-decoded views), discard the free-text summary conservatively.
   if (hasResidualUnredactedCredentialAssignment(out)) return null
+  // Retain diagnostic clause boundaries when making the public summary single-line.
+  out = out.replace(/[\r\n]+/g, '; ').replace(/\s+/g, ' ')
   out = scrubKnownKeyFragments(out, apiKey).replace(/(?:\[REDACTED\]){2,}/g, '[REDACTED]')
   if (hasResidualKnownKeyLeak(out, apiKey)) return null
   if (out.length > maxChars) {
