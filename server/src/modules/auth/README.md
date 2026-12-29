@@ -11,9 +11,19 @@ and `/me`.
   email-verification, password-cost, and revoke-all exports for compatibility
   with callers.
 - `registrationService.ts` owns registration switches, public availability,
-  and the complete registration flow: protection, consent evidence, invite-code
-  claims, account/reward creation, and initial session issuance. Both the route
-  gate and the service entry enforce the same registration switch.
+  and the two-phase email-proof registration flow (`startRegistration`,
+  `inspectPendingRegistration`, `completeRegistration`): protection, consent
+  evidence, invite-code claims, verified account + held-reward creation, and
+  initial session issuance. Both the route gate and the service entry enforce
+  the same registration switch.
+- `registrationMailWorker.ts` runs on `lib/pgRowLeaseWorker.ts` (`skipInTest: false`,
+  started by `main.ts` whenever `processRole !== 'api'`) to asynchronously
+  deliver registration confirmation links (new emails) or existing-account
+  safety notices (existing active accounts) without holding DB locks across SMTP
+  and without leaking account existence in HTTP timing.
+- `registrationLock.ts` provides the email-scoped advisory lock
+  (`lockRegistrationEmail`), best-effort `pg_notify` wake helper, and safe mail
+  readiness evaluation.
 - `passwordService.ts` owns password-reset delivery/activation, token claims,
   and password changes, including MFA invalidation and session revocation.
 - `emailVerificationService.ts` owns verification-email issuance and authenticated
@@ -60,9 +70,14 @@ behavior.
 
 | Method | Path | Auth | Notes |
 | --- | --- | :---: | --- |
-| GET | `/api/auth/registration-status` | — | Public no-store `{ registrationEnabled, registrationAvailable, challenge }`. ALTCHA returns `{ provider:'altcha', challengeUrl }`; Turnstile returns only a safe site key. |
-| GET | `/api/auth/human-challenge` | — | Public no-store ALTCHA challenge. Query `action` is a server enum (`register` \| `forgot_password`). Client cannot choose algorithm, difficulty, callback, or provider. |
-| POST | `/api/auth/register` | — | Checks the registration switch, then (when enabled) Redis/human-verification protection. Proof is `humanVerification: { provider, payload }`; legacy `turnstileToken` works only while the configured provider is still turnstile. Creates User + zero-balance PointAccount + held-ledger `GrowthReward`, never an immediate registration or referral PointLog. |
+| GET | `/api/auth/registration-status` | — | Public no-store `{ registrationEnabled, registrationAvailable, inviteRequired, challenge, legalRequirement }`. Fails closed (`registrationAvailable=false`) if production SMTP is unconfigured or encrypted mail credentials cannot be decrypted. |
+| GET | `/api/auth/login-verification` | — | Public no-store `{ challenge }` for `login` action (independent of registration switch). |
+| GET | `/api/auth/forgot-password-verification` | — | Public no-store `{ challenge }` for `forgot_password` action (independent of registration switch or registration mail readiness). |
+| GET | `/api/auth/human-challenge` | — | Public no-store ALTCHA challenge. Query `action` is a server enum (`register` \| `forgot_password` \| `login`). Client cannot choose algorithm, difficulty, callback, or provider. |
+| POST | `/api/auth/register` | — | **Deprecated**. Checks `registrationGate` first (`403 REGISTRATION_DISABLED` when closed); returns `410 REGISTRATION_FLOW_UPGRADED` when open. |
+| POST | `/api/auth/register/start` | — | Phase 1: enforces switch → preflight → human verification → shared IP/email buckets (`email: 1/60s, 2/24h`) → invite-only presence check → mail readiness (`503 MAILER_NOT_CONFIGURED`), then persists `PendingRegistration` identically for new/existing/banned emails and returns `202 Accepted`. |
+| POST | `/api/auth/register/inspect` | — | Phase 2 preflight: validates active unexpired token under dedicated `registration-inspect` limits and returns `{ maskedEmail, hasInviteCode, expiresAt }` (`Cache-Control: no-store`). |
+| POST | `/api/auth/register/complete` | — | Phase 2 commit: validates password policy + legal consent before burning the per-token completion bucket, atomically claims `PendingRegistration` under `lockRegistrationEmail`, creates `User(emailVerified=now)`, records consents, claims optional invite code (`undefined` keep / `null` clear / string replace), transitions growth rewards to `held`, and issues first session (`201`). |
 | POST | `/api/auth/login` | — | User/merchant succeeds with `200 AuthSession` + Cookie. Correct admin password returns only `202 MfaLoginChallenge`; it has no access token and never sets a refresh Cookie. |
 | POST | `/api/auth/mfa/enrollment/start` | Pre-auth challenge | Starts first admin TOTP enrollment and returns a provisioning URI/manual key for that active challenge only. These values are secrets and must stay in component memory. |
 | POST | `/api/auth/mfa/enrollment/confirm` | Pre-auth challenge | Correct factor atomically enables MFA, creates the first MFA session, and returns the one-time recovery-code display with `201`. |
@@ -107,11 +122,25 @@ Release ordering and versioned announcement compatibility are documented in
 `SystemConfig.registrationEnabled` (`1` = open, `0` = closed, missing row = open) is the single
 public-registration switch, written through `PUT /api/admin/config/registrationEnabled`.
 
-- `assertRegistrationEnabled()` runs as the **first statement** of `registerUser()` — ahead of
-  the duplicate-email lookup, bcrypt, and every transaction. A blocked attempt therefore leaves
-  no `User` / `PointAccount` / `PointLog` / `InviteRelation` / `RefreshToken` row, issues no
-  access token, and sets no refresh cookie. It also closes the "does this email exist" oracle,
-  because the duplicate lookup never runs.
+- `assertRegistrationEnabled()` runs as the **first statement** of `startRegistration()`,
+  `inspectPendingRegistration()`, `completeRegistration()`, and the retired legacy `/register`
+  handler. A blocked attempt leaves no `PendingRegistration` / `User` / `PointAccount` / `PointLog`
+  / `InviteRelation` / `RefreshToken` row, issues no access token, and sets no refresh cookie.
+- **Release & rollback runbook**: apply the additive `PendingRegistration` migration first, then
+  deploy backend and frontend together. Before rolling back to an older image that still serves
+  single-step `POST /api/auth/register`, operators **must** disable public registration first
+  (`registrationEnabled = 0`) and only reopen registration after confirming the compatible release.
+- **Registration mail worker metrics, alerts & remediation**: `registrationMailMetrics.ts` exposes
+  DB-backed scrape-time gauges (`monexus_registration_mail_backlog`,
+  `monexus_registration_mail_oldest_due_age_seconds`, `monexus_registration_mail_worker_expected`,
+  15s cached so `PROCESS_ROLE=api` replicas report queue health even if workers stop) alongside
+  worker-side `monexus_registration_mail_worker_heartbeat_timestamp_seconds`,
+  `monexus_registration_mail_worker_inflight`, and `monexus_registration_mail_jobs_total{outcome}`.
+  Alert rules (`MoNexusRegistrationMailBacklog`, `MoNexusRegistrationMailFailures`,
+  `MoNexusRegistrationMailWorkerAbsent`) and manual remediation steps live in
+  `docs/operations/background-alerts.rules.yml` and `docs/operations/background-alerts.md`.
+  Never edit or replay `PendingRegistration` rows manually; pause `registrationEnabled = 0` during
+  prolonged SMTP outages and let `authSessionRetention` purge expired rows 24h after expiry.
 - Enforcement lives in the service, not the route, so CLI and in-process callers share the same
   boundary. Closing registration by deleting the route is forbidden: reopening would need a
   redeploy and would leave no operational audit trail.

@@ -15207,31 +15207,115 @@
         "tags": [
           "Auth"
         ],
-        "summary": "用户注册",
-        "description": "成功后创建零余额 `PointAccount`、待邮箱验证的注册奖励账本行；不会立即写注册或邀请 `PointLog`，`user.points` 仍为实际可用余额。合格的邀请码只建立待验证关系，邀请奖励也会延迟发放。response body 不含 refresh token，refresh token 通过 HttpOnly Cookie 下发。\n\n固定安全顺序：注册总开关 → Redis preflight → Turnstile verify → Redis 完整 buckets → bcrypt → 数据库事务。生产保护启用时需提交短生命周期 `turnstileToken`；Redis 或验证服务不可用会 fail closed。",
+        "deprecated": true,
+        "summary": "用户注册（已废弃，请改用两阶段注册）",
+        "description": "已被两阶段邮箱持有证明注册（`/api/auth/register/start` → `/api/auth/register/inspect` → `/api/auth/register/complete`）替代。注册关闭时继续优先返回 `403 REGISTRATION_DISABLED`（REG-03）；注册开放时返回 `410 REGISTRATION_FLOW_UPGRADED`，不再直接建号。",
+        "responses": {
+          "403": {
+            "description": "`REGISTRATION_DISABLED`（注册开关关闭）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "`REGISTRATION_FLOW_UPGRADED`（注册开放态下旧接口退役提示）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/register/start": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "两阶段注册第一步：受理邮箱并异步发信",
+        "description": "防邮箱枚举的两阶段注册受理端点。严格顺序：注册开关 → 请求参数校验 → Redis preflight → 人机验证 → 共享 IP/邮箱桶（含 `email 1/60s` 冷却与 `2/24h`）→ invite-only 缺码判定 → 邮件配置可投递性检查 → 持久化 `PendingRegistration` 队列行并立即返回 `202 Accepted`。新邮箱、已注册正常账号与已封禁账号在 HTTP 路径上执行完全一致的代码，后台行级租约 worker 异步发送注册确认链接或已注册安全提醒。",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RegisterRequest"
+                "type": "object",
+                "required": [
+                  "email"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "inviteCode": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9]{8}$"
+                  },
+                  "humanVerification": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "provider",
+                      "payload"
+                    ],
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "enum": [
+                          "altcha",
+                          "turnstile"
+                        ]
+                      },
+                      "payload": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "turnstileToken": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "201": {
-            "description": "注册成功",
+          "202": {
+            "description": "请求已受理（账号无关中性响应）",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthSession"
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "message"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "verification_required"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
           },
           "400": {
-            "description": "参数无效或 `HUMAN_VERIFICATION_REQUIRED`：启用保护但未提交 challenge proof。",
+            "description": "参数无效、`HUMAN_VERIFICATION_REQUIRED` 或 `当前仅限邀请注册`。",
             "content": {
               "application/json": {
                 "schema": {
@@ -15241,7 +15325,180 @@
             }
           },
           "403": {
-            "description": "`REGISTRATION_DISABLED`（注册开关关闭）或 `HUMAN_VERIFICATION_FAILED`（proof 无效、过期、action/hostname 不匹配）。两者均不会创建用户、账务、邀请或 session。",
+            "description": "`REGISTRATION_DISABLED` 或 `HUMAN_VERIFICATION_FAILED`。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "`MAILER_NOT_CONFIGURED`、`HUMAN_VERIFICATION_UNAVAILABLE` 或 `ABUSE_PROTECTION_UNAVAILABLE`。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/register/inspect": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "两阶段注册第二步预检：验证确认令牌状态",
+        "description": "由 `/register/complete` 页面读取 `#token=` 后调用，响应带 `Cache-Control: no-store`，仅返回脱敏邮箱、是否携带预填邀请码以及到期时间。受独立 `registration-inspect` 限流保护。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "有效待完成注册信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "maskedEmail",
+                    "hasInviteCode",
+                    "expiresAt"
+                  ],
+                  "properties": {
+                    "maskedEmail": {
+                      "type": "string"
+                    },
+                    "hasInviteCode": {
+                      "type": "boolean"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "链接无效或已过期。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`REGISTRATION_DISABLED`。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/auth/register/complete": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "两阶段注册第二步：设置密码并创建已验证账号",
+        "description": "凭邮箱持有证明一次性令牌设置密码、可选昵称、协议确认及可选邀请码（`undefined` 沿用第一步邀请码、`null` 清除、字符串替换）。可纠正的密码策略与协议版本错误不消耗令牌与按令牌限流配额；成功后同事务创建 `emailVerified=now` 账号、落协议证据、领用邀请码并将奖励推进至 `held` 冷静期，再签发首个会话与 HttpOnly refresh Cookie。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token",
+                  "password"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "nickname": {
+                    "type": "string",
+                    "maxLength": 20
+                  },
+                  "inviteCode": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "agreements": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "账号创建成功并签发首会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSession"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "令牌无效/过期、密码策略不通过、`LEGAL_AGREEMENT_REQUIRED` 或邀请码无效。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`REGISTRATION_DISABLED`。",
             "content": {
               "application/json": {
                 "schema": {
@@ -15251,13 +15508,20 @@
             }
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "`LEGAL_AGREEMENT_STALE`。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
           "503": {
-            "description": "`HUMAN_VERIFICATION_UNAVAILABLE` 或 `ABUSE_PROTECTION_UNAVAILABLE`。不会降级到本地/内存 limiter，也不会继续任何注册副作用。",
+            "description": "`ABUSE_PROTECTION_UNAVAILABLE`。",
             "content": {
               "application/json": {
                 "schema": {
@@ -15356,6 +15620,55 @@
         "responses": {
           "200": {
             "description": "登录验证的浏览器配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "challenge"
+                  ],
+                  "properties": {
+                    "challenge": {
+                      "type": "object",
+                      "nullable": true,
+                      "additionalProperties": false,
+                      "required": [
+                        "provider"
+                      ],
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "altcha",
+                            "turnstile"
+                          ]
+                        },
+                        "siteKey": {
+                          "type": "string"
+                        },
+                        "challengeUrl": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/forgot-password-verification": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "读取找回密码人机验证的公开配置",
+        "description": "找回密码页独立读取 `forgot_password` 人机验证公开描述符，不依赖注册开关或注册邮件可用性。响应 Cache-Control 为 no-store。",
+        "responses": {
+          "200": {
+            "description": "找回密码验证的浏览器配置",
             "content": {
               "application/json": {
                 "schema": {

@@ -2,14 +2,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import api from './client'
 import {
   changePassword,
+  completeRegistration,
   confirmMfaEnrollment,
   finalizePendingAuthSession,
+  forgotPassword,
+  getForgotPasswordVerification,
+  inspectRegistration,
   loginWithPassword,
   logoutCurrentSession,
-  registerAccount,
+  resetPassword,
+  startRegistration,
+  verifyMfaLogin,
 } from './auth'
+import { getApiErrorMessage, isReportableRequestError } from './error'
+import {
+  AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE,
+  AuthCorrelationIdUnavailableError,
+} from '../auth/correlationId'
 import { AuthSessionChangedError, getAuthSessionContext } from '../auth/sessionContext'
-import { beginPendingAuthSessionCommit, readPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import {
+  beginPendingAuthSessionCommit,
+  PENDING_AUTH_SESSION_STORAGE_KEY,
+  readPendingAuthSessionCommit,
+} from '../auth/pendingAuthSession'
 import {
   beginPendingAuthRefresh,
   markAuthRefreshUncertain,
@@ -284,8 +299,8 @@ describe('changePassword & logoutCurrentSession cross-tab safety', () => {
         } else if (scenario === 'register') {
           const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
           vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { user: userB, accessToken: nextToken } } as never)
-          await registerAccount(
-            { email: userB.email, password: 'ok' },
+          await completeRegistration(
+            { token: 'pending-reg-token', password: 'ok' },
             epoch,
             async (token, proof) => {
               expect(useAuthStore.getState().login(userB, token, epoch, proof)).toBe(false)
@@ -328,5 +343,128 @@ describe('changePassword & logoutCurrentSession cross-tab safety', () => {
 
     await changePassword({ currentPassword: 'old', newPassword: 'Fresh#Password-2026' }, pwdCtx)
     expect(readPendingAuthRefresh()).toBeNull()
+  })
+})
+
+describe('two-phase registration and password recovery API helpers', () => {
+  it('calls public auth endpoints with skipAuthRefresh so business errors never trigger token refresh', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { message: 'ok' } } as never)
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { challenge: null } } as never)
+
+    await startRegistration({ email: 'new@test.local', inviteCode: 'ABCD2345' })
+    expect(post).toHaveBeenLastCalledWith(
+      '/auth/register/start',
+      { email: 'new@test.local', inviteCode: 'ABCD2345' },
+      { skipAuthRefresh: true },
+    )
+
+    await inspectRegistration('raw-reg-tok')
+    expect(post).toHaveBeenLastCalledWith(
+      '/auth/register/inspect',
+      { token: 'raw-reg-tok' },
+      { skipAuthRefresh: true },
+    )
+
+    await getForgotPasswordVerification()
+    expect(get).toHaveBeenLastCalledWith('/auth/forgot-password-verification', { skipAuthRefresh: true })
+
+    await forgotPassword({ email: 'new@test.local' })
+    expect(post).toHaveBeenLastCalledWith('/auth/forgot-password', { email: 'new@test.local' }, { skipAuthRefresh: true })
+
+    await resetPassword('raw-reset-tok', 'Fresh#Pass-2026')
+    expect(post).toHaveBeenLastCalledWith(
+      '/auth/reset-password',
+      { token: 'raw-reset-tok', password: 'Fresh#Pass-2026' },
+      { skipAuthRefresh: true },
+    )
+  })
+
+  it('aborts completeRegistration inside the cookie mutation lock when assertBeforeSubmit rejects', async () => {
+    const epoch = establishSession(userA, 'session-a')
+    const post = vi.spyOn(api, 'post')
+    await expect(
+      completeRegistration(
+        { token: 'tok', password: 'Fresh#Pass-2026' },
+        epoch,
+        async () => {},
+        {
+          assertBeforeSubmit: () => {
+            throw new AuthSessionChangedError()
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(AuthSessionChangedError)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('fails closed before sending any POST across all four cookie-mutating auth entrypoints when Web Crypto is unavailable (P1-CI-02)', async () => {
+    const existingToken = createAccessToken(userA.id, 'existing-sibling-session')
+    const existingMarker = beginPendingAuthSessionCommit(existingToken)
+    const rawBefore = localStorage.getItem(PENDING_AUTH_SESSION_STORAGE_KEY)
+    const epoch = useAuthStore.getState().authEpoch
+    const post = vi.spyOn(api, 'post')
+    const onAuthenticated = vi.fn()
+    const onPendingSession = vi.fn()
+
+    vi.stubGlobal('crypto', undefined)
+    try {
+      await expect(
+        loginWithPassword({ email: userA.email, password: 'Password#2026' }, epoch, onAuthenticated),
+      ).rejects.toBeInstanceOf(AuthCorrelationIdUnavailableError)
+
+      await expect(
+        completeRegistration({ token: 'reg-tok', password: 'Password#2026' }, epoch, onAuthenticated),
+      ).rejects.toBeInstanceOf(AuthCorrelationIdUnavailableError)
+
+      await expect(
+        confirmMfaEnrollment({ challengeId: 'chg-enroll', code: '123456' }, epoch, onPendingSession),
+      ).rejects.toBeInstanceOf(AuthCorrelationIdUnavailableError)
+
+      await expect(
+        verifyMfaLogin({ challengeId: 'chg-login', method: 'totp', code: '123456' }, epoch, onAuthenticated),
+      ).rejects.toBeInstanceOf(AuthCorrelationIdUnavailableError)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    expect(post).not.toHaveBeenCalled()
+    expect(onAuthenticated).not.toHaveBeenCalled()
+    expect(onPendingSession).not.toHaveBeenCalled()
+    expect(localStorage.getItem(PENDING_AUTH_SESSION_STORAGE_KEY)).toBe(rawBefore)
+    expect(readPendingAuthSessionCommit()).toEqual(existingMarker)
+
+    const capabilityError = new AuthCorrelationIdUnavailableError()
+    expect(getApiErrorMessage(capabilityError, 'fallback')).toBe(AUTH_CORRELATION_ID_UNAVAILABLE_MESSAGE)
+    expect(isReportableRequestError(capabilityError)).toBe(false)
+  })
+
+  it('keeps normal login 202 MFA challenge free of pending markers and writes commit markers only after POST succeeds (P1-CI-02)', async () => {
+    const epoch = useAuthStore.getState().authEpoch
+    const onAuthenticated = vi.fn()
+
+    // 1. 202 MFA challenge: pre-generated transitionId is discarded without touching shared storage.
+    vi.spyOn(api, 'post').mockImplementationOnce(async () => {
+      expect(localStorage.getItem(PENDING_AUTH_SESSION_STORAGE_KEY)).toBeNull()
+      return { data: { status: 'mfa_required', challengeId: 'chg-mfa-202' } } as never
+    })
+    const mfaRes = await loginWithPassword({ email: userA.email, password: 'Password#2026' }, epoch, onAuthenticated)
+    expect(mfaRes).toEqual({ status: 'mfa_required', challengeId: 'chg-mfa-202' })
+    expect(onAuthenticated).not.toHaveBeenCalled()
+    expect(localStorage.getItem(PENDING_AUTH_SESSION_STORAGE_KEY)).toBeNull()
+
+    // 2. 200 authenticated login: shared marker is absent during POST and populated after response.
+    const issuedToken = createAccessToken(userA.id, 'session-pre-gen')
+    vi.spyOn(api, 'post').mockImplementationOnce(async () => {
+      expect(localStorage.getItem(PENDING_AUTH_SESSION_STORAGE_KEY)).toBeNull()
+      return { data: { user: userA, accessToken: issuedToken } } as never
+    })
+    let capturedProof: ReturnType<typeof beginPendingAuthSessionCommit> | null = null
+    await loginWithPassword({ email: userA.email, password: 'Password#2026' }, epoch, async (token, proof) => {
+      expect(token).toBe(issuedToken)
+      capturedProof = proof
+      expect(readPendingAuthSessionCommit()).toEqual(proof)
+    })
+    expect(capturedProof).not.toBeNull()
+    expect(capturedProof!.transitionId).toMatch(/^tx-/)
   })
 })

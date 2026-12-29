@@ -1,19 +1,14 @@
 import { expect, test } from '@playwright/test'
+import { registerUserTwoPhaseViaUi } from './support/authRegistration'
 
-test('logged-in user can claim daily check-in', async ({ page }) => {
+test.use({ trace: 'off', screenshot: 'off', video: 'off' })
+
+test('logged-in user can claim daily check-in', async ({ page, request }) => {
   const email = `checkin+${Date.now()}@test.local`
   const password = 'TestPass123!'
 
-  await page.goto('/login')
-  await page.addStyleTag({
-    content: '*, *::before, *::after { animation: none !important; transition: none !important; }',
-  })
-  await page.getByRole('button', { name: '没有账号？立即注册' }).click()
-  await page.getByPlaceholder('邮箱地址').fill(email)
-  await page.getByPlaceholder('密码').fill(password)
-  await page.getByRole('button', { name: '创建账号' }).click()
+  await registerUserTwoPhaseViaUi(page, request, { email, password })
 
-  await expect(page).toHaveURL(/\/$/)
   await page.goto('/profile')
 
   const checkinButton = page.getByRole('button', { name: '签到打卡' })

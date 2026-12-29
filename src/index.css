@@ -26,4 +26,5 @@
 @import './styles/70-support-utilities.css';
 @import './styles/80-themes.css';
 @import './styles/85-product-shell.css';
+@import './styles/86-auth-shell.css';
 @import './styles/90-leaderboard-transitions.css';

@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express'
 import { extractRequestNetworkMetadata } from '../../lib/authNetworkMetadata.js'
 import { refreshTokenCookieName, setRefreshTokenCookie, clearRefreshTokenCookie } from '../../lib/cookies.js'
-import { HttpError, sessionChanged, unauthenticated } from '../../lib/httpError.js'
+import { HttpError, registrationFlowUpgraded, sessionChanged, unauthenticated } from '../../lib/httpError.js'
 import { logger } from '../../lib/logger.js'
 import * as authService from './service.js'
 import * as registrationService from './registrationService.js'
@@ -33,17 +33,59 @@ function presentedRefreshToken(req: Request): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-export async function register(req: Request, res: Response, next: NextFunction) {
+export async function register(_req: Request, _res: Response, next: NextFunction) {
   try {
-    const { email, password, inviteCode, turnstileToken, humanVerification, agreements, nickname } = req.body
+    // REG-03 stays ahead of legacy retirement: closed registration still returns 403.
+    await registrationService.assertRegistrationEnabled()
+    next(registrationFlowUpgraded())
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function registerStart(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { email, inviteCode, turnstileToken, humanVerification } = req.body
+    const result = await registrationService.startRegistration({
+      email,
+      inviteCode,
+      ip: req.ip,
+      proof: { humanVerification, turnstileToken },
+    })
+    res.status(202).json(result)
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function registerInspect(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await registrationService.inspectPendingRegistration({
+      token: req.body.token,
+      ip: req.ip,
+    })
+    res.set('Cache-Control', 'no-store')
+    res.json(result)
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function registerComplete(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { token, password, nickname, inviteCode, agreements } = req.body
     const network = extractRequestNetworkMetadata(req)
-    const result = await registrationService.registerUser(
-      email, password, inviteCode,
-      req.ip, req.headers['user-agent'], { humanVerification, turnstileToken }, agreements,
+    const result = await registrationService.completeRegistration({
+      token,
+      password,
       nickname,
-      presentedRefreshToken(req),
+      inviteCode,
+      agreements,
+      ip: req.ip,
+      userAgent: req.headers['user-agent'],
+      existingRefreshToken: presentedRefreshToken(req),
       network,
-    )
+    })
     setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresAt)
     res.status(201).json({ user: result.user, accessToken: result.accessToken })
   } catch (err) {
@@ -65,6 +107,12 @@ export async function registrationStatus(_req: Request, res: Response, next: Nex
 export function loginVerification(_req: Request, res: Response) {
   res.set('Cache-Control', 'no-store').json({
     challenge: registrationProtectionIsEnforced() ? publicChallengeDescriptor('login') : null,
+  })
+}
+
+export function forgotPasswordVerification(_req: Request, res: Response) {
+  res.set('Cache-Control', 'no-store').json({
+    challenge: registrationProtectionIsEnforced() ? publicChallengeDescriptor('forgot_password') : null,
   })
 }
 

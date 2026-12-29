@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { API_BASE, E2E_PRODUCT_COVER, SEED_ACCOUNTS, loginAs } from './helpers'
+import { extractRegisterCompletePathAndToken, waitForCapturedEmail } from './support/authRegistration'
 
 /**
  * SPEC-LEGAL-001：法律页面与协议同意的端到端验收（独立 e2e 栈，
@@ -58,12 +59,32 @@ test.describe('legal pages: footer links (gate-aware)', () => {
 })
 
 test.describe('registration consent gate', () => {
-  test('submit stays disabled until agreements are checked; registration then succeeds', async ({ page }) => {
+  test('unchecked consent blocks registration completion inline; checking consent allows completion', async ({ page, request }) => {
+    const email = `legal-e2e-${Date.now()}@test.local`
+    const startedAt = Date.now() - 1_000
+
     await page.goto('/login')
     await page.addStyleTag({
       content: '*, *::before, *::after { animation: none !important; transition: none !important; }',
     })
-    await page.getByRole('button', { name: '没有账号？立即注册' }).click()
+    await page.getByRole('tab', { name: '注册' }).click()
+    await page.getByLabel('邮箱地址').fill(email)
+
+    const startResponse = page.waitForResponse((response) =>
+      response.url().includes('/api/auth/register/start') && response.request().method() === 'POST'
+    )
+    await page.getByRole('button', { name: '发送注册确认邮件' }).click()
+    expect((await startResponse).status()).toBe(202)
+    await expect(page.getByTestId('register-start-submitted')).toBeVisible()
+
+    const mail = await waitForCapturedEmail(request, email, { sinceMs: startedAt })
+    const { relativePath } = extractRegisterCompletePathAndToken(mail)
+
+    await page.goto(relativePath)
+    await page.addStyleTag({
+      content: '*, *::before, *::after { animation: none !important; transition: none !important; }',
+    })
+    await expect(page.getByRole('heading', { name: '完成账号注册' })).toBeVisible({ timeout: 10_000 })
 
     const agreement = page.getByTestId('register-agreement')
     await expect(agreement).toBeVisible()
@@ -71,23 +92,30 @@ test.describe('registration consent gate', () => {
     await expect(agreement.getByRole('link', { name: '《服务协议》' })).toBeVisible()
     await expect(agreement.getByRole('link', { name: '《隐私政策》' })).toBeVisible()
 
-    const email = `legal-e2e-${Date.now()}@test.local`
-    await page.getByPlaceholder('邮箱地址').fill(email)
-    await page.getByPlaceholder('密码').fill('Reg1ster#Flow-2026')
+    await page.getByLabel('设置密码', { exact: true }).fill('Reg1ster#Flow-2026')
+    await page.getByLabel('确认密码', { exact: true }).fill('Reg1ster#Flow-2026')
 
-    const submit = page.getByRole('button', { name: '创建账号' })
-    await expect(submit).toBeDisabled()
+    const completeCalls: number[] = []
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === '/api/auth/register/complete' && req.method() === 'POST') {
+        completeCalls.push(1)
+      }
+    })
+
+    const submit = page.getByRole('button', { name: '完成注册' })
+    await submit.click()
+    await expect(page.getByText('请先阅读并同意相关协议')).toBeVisible()
+    await expect(agreement.getByRole('checkbox')).toBeFocused()
+    expect(completeCalls).toHaveLength(0)
 
     await agreement.getByRole('checkbox').check()
-    await expect(submit).toBeEnabled()
-
-    const registerResponse = page.waitForResponse((response) =>
-      response.url().includes('/api/auth/register') && response.request().method() === 'POST'
+    const completeResponse = page.waitForResponse((response) =>
+      response.url().includes('/api/auth/register/complete') && response.request().method() === 'POST'
     )
     await submit.click()
-    const result = await registerResponse
+    const result = await completeResponse
     const body = result.ok() ? '' : `: ${(await result.text()).slice(0, 500)}`
-    await expect(result.status(), `register response status${body}`).toBe(201)
+    await expect(result.status(), `register/complete response status${body}`).toBe(201)
     await expect(page).toHaveURL(/\/$/, { timeout: 15_000 })
   })
 })
@@ -183,9 +211,18 @@ test.describe('checkout consent gate', () => {
   })
 
   test('enforce mode rejects agreement-less orders and registrations at the API boundary', async ({ request }) => {
-    // 注册：缺协议确认 → 400 REQUIRED
-    const register = await request.post(`${API_BASE}/api/auth/register`, {
-      data: { email: `legal-api-${Date.now()}@test.local`, password: 'Reg1ster#Flow-2026' },
+    // 两阶段注册完成阶段：缺协议确认 → 400 LEGAL_AGREEMENT_REQUIRED
+    const apiEmail = `legal-api-${Date.now()}@test.local`
+    const startedAt = Date.now() - 1_000
+    const start = await request.post(`${API_BASE}/api/auth/register/start`, {
+      data: { email: apiEmail },
+    })
+    expect(start.status()).toBe(202)
+    const mail = await waitForCapturedEmail(request, apiEmail, { sinceMs: startedAt })
+    const { token: regToken } = extractRegisterCompletePathAndToken(mail)
+
+    const register = await request.post(`${API_BASE}/api/auth/register/complete`, {
+      data: { token: regToken, password: 'Reg1ster#Flow-2026' },
     })
     expect(register.status()).toBe(400)
     expect((await register.json()).error.code).toBe('LEGAL_AGREEMENT_REQUIRED')

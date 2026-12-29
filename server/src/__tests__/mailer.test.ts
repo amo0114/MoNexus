@@ -98,7 +98,8 @@ describe('mailer adapter', () => {
     expect(nodemailerMock.sendMail).not.toHaveBeenCalled()
     expect(consoleLog).toHaveBeenCalledTimes(1)
     const logged = consoleLog.mock.calls[0][0]
-    expect(logged).toContain('[mailer] to: recipient@monexus.test')
+    expect(logged).toContain('[mailer] to: re***@monexus.test')
+    expect(logged).not.toContain('recipient@monexus.test')
     expect(logged).toContain('[mailer] subject: Fallback email')
     expect(logged).not.toContain('deadbeef123456')
     expect(logged).not.toContain('super-secret-smtp-pass')

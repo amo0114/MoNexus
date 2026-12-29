@@ -20,6 +20,14 @@ import {
   type PasswordResetVars,
 } from './kinds/passwordReset.js'
 import {
+  renderRegistrationConfirm,
+  type RegistrationConfirmVars,
+} from './kinds/registrationConfirm.js'
+import {
+  renderRegistrationExistingAccount,
+  type RegistrationExistingAccountVars,
+} from './kinds/registrationExistingAccount.js'
+import {
   renderProvisionDegraded,
   type ProvisionDegradedVars,
 } from './kinds/provisionDegraded.js'
@@ -48,6 +56,8 @@ import {
 export type MailTemplateKind =
   | 'email_verification'
   | 'password_reset'
+  | 'registration_confirm'
+  | 'registration_existing_account_notice'
   | 'provision_email_otp'
   | 'mail_delivery_test'
   | 'low_stock'
@@ -62,6 +72,8 @@ export type MailTemplateKind =
 export type MailTemplateVarsMap = {
   email_verification: EmailVerificationVars
   password_reset: PasswordResetVars
+  registration_confirm: RegistrationConfirmVars
+  registration_existing_account_notice: RegistrationExistingAccountVars
   provision_email_otp: ProvisionOtpVars
   mail_delivery_test: MailTestVars
   low_stock: LowStockVars
@@ -87,6 +99,10 @@ export function renderMail<K extends MailTemplateKind>(
       return renderEmailVerification(vars as EmailVerificationVars)
     case 'password_reset':
       return renderPasswordReset(vars as PasswordResetVars)
+    case 'registration_confirm':
+      return renderRegistrationConfirm(vars as RegistrationConfirmVars)
+    case 'registration_existing_account_notice':
+      return renderRegistrationExistingAccount(vars as RegistrationExistingAccountVars)
     case 'provision_email_otp':
       return renderProvisionOtp(vars as ProvisionOtpVars)
     case 'mail_delivery_test':

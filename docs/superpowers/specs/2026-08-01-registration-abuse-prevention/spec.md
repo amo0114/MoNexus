@@ -400,3 +400,4 @@ GrowthReward
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | 1.0.0 | 2026-08-01 | 初版：将邮箱交易资格、Turnstile、Redis 限流、邮件防滥发、邀请码额度、延迟奖励和运营闭环统一定义。 |
+| 1.1.0 | 2026-12-27 | Owner 批准修订（认证页全站升级与防邮箱枚举）：① §4.1 新注册升级为两阶段邮箱持有证明（`POST /api/auth/register/start` → 后台租约 worker 异步发信 → `POST /api/auth/register/complete`），建号即 `emailVerified = now` 且 `GrowthReward`（注册/邀请）立即进入标准 `held` 冷静期，不再停留于 `pending_verification`；存量未验证账号保留既有登录与已认证 `POST /api/auth/verify-email` 流程。② §5.3 在注册邮箱维度增加 `1/60s` 邮件冷却（保留既有 `2/24h` 桶不重复消耗），并为 `register/inspect` 与 `register/complete` 新增独立限流桶（引入经 HMAC 隔离的 `token` 维度）。③ §5.4 正式下线 `VerifyEmailPage` 对历史 `?token=` 查询参数的过渡兼容，仅接受 `#token=` fragment。 |

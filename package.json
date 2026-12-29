@@ -44,6 +44,7 @@
     "e2e:mobile-island": "playwright test --config playwright.mobile-island.config.ts",
     "verify:mobile-island": "npm run test:mobile-island && npm run e2e:mobile-island && npm run build",
     "e2e": "playwright test",
+    "e2e:auth-registration": "playwright test --config playwright.auth-registration.config.ts",
     "e2e:legal": "playwright test --config playwright.legal-pages.config.ts",
     "e2e:ui": "playwright test --ui",
     "e2e:report": "playwright show-report"

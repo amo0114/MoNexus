@@ -31,6 +31,9 @@ import {
   consumeAbusePolicy,
   consumePasswordReset,
   consumeRegistrationAttempt,
+  consumeRegistrationCompleteIp,
+  consumeRegistrationCompleteToken,
+  consumeRegistrationInspect,
   consumeRegistrationProviderPreflight,
   consumeVerificationEmailSend,
   getShanghaiDayWindow,
@@ -191,6 +194,29 @@ describe('SPEC-RAP-001 security primitives', () => {
     expect(userKey.endsWith(':42:60000')).toBe(true)
     expect(emailKey).toContain(':abuse:v1:registration:email:')
 
+    const tokenHash = 'a'.repeat(64)
+    const tokenKey = buildAbuseLimiterKey(
+      { flow: 'registration-complete', dimension: 'token', limit: 5, windowMs: 900_000 },
+      tokenHash,
+      { cacheKeyPrefix: 'rap-test', hashKey: HASH_KEY },
+    )
+    expect(tokenKey).toContain(':abuse:v1:registration-complete:token:')
+    expect(tokenKey).not.toContain(tokenHash)
+    expect(
+      buildAbuseLimiterKey(
+        { flow: 'registration-complete', dimension: 'token', limit: 5, windowMs: 900_000 },
+        tokenHash.toUpperCase(),
+        { cacheKeyPrefix: 'rap-test', hashKey: HASH_KEY },
+      ),
+    ).toBe(tokenKey)
+    expect(() =>
+      buildAbuseLimiterKey(
+        { flow: 'registration-complete', dimension: 'token', limit: 5, windowMs: 900_000 },
+        'not-a-sha256-digest',
+        { cacheKeyPrefix: 'rap-test', hashKey: HASH_KEY },
+      ),
+    ).toThrow(AbuseProtectionUnavailableError)
+
     // IPv4-mapped IPv6 maps to the same key as bare IPv4; IPv6 hosts in the
     // same /56 share one rate-limit key while different /56 blocks stay isolated.
     expect(buildAbuseLimiterKey(TEST_BUCKET, '::ffff:203.0.113.17', {
@@ -244,6 +270,9 @@ describe('SPEC-RAP-001 security primitives', () => {
     const limiter = new RecordingLimiter()
     await consumeRegistrationProviderPreflight('203.0.113.19', limiter)
     await consumeRegistrationAttempt({ ip: '203.0.113.19', email: 'rate@example.com' }, limiter)
+    await consumeRegistrationInspect({ ip: '203.0.113.19', tokenHash: 'b'.repeat(64) }, limiter)
+    await consumeRegistrationCompleteIp('203.0.113.19', limiter)
+    await consumeRegistrationCompleteToken('b'.repeat(64), limiter)
     await consumeVerificationEmailSend({ userId: 7, email: 'rate@example.com', ip: '203.0.113.19' }, limiter)
     await consumePasswordReset({ email: 'rate@example.com', ip: '203.0.113.19' }, limiter)
 
@@ -251,7 +280,12 @@ describe('SPEC-RAP-001 security primitives', () => {
       ['registration-preflight', 'ip', 20, 600_000],
       ['registration', 'ip', 5, 3_600_000],
       ['registration', 'ip', 20, 86_400_000],
+      ['registration', 'email', 1, 60_000],
       ['registration', 'email', 2, 86_400_000],
+      ['registration-inspect', 'ip', 30, 900_000],
+      ['registration-inspect', 'token', 10, 900_000],
+      ['registration-complete', 'ip', 20, 900_000],
+      ['registration-complete', 'token', 5, 900_000],
       ['verification-email', 'user', 1, 60_000],
       ['verification-email', 'user', 5, 86_400_000],
       ['verification-email', 'email', 1, 60_000],

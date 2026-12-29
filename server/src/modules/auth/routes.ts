@@ -7,8 +7,11 @@ import { authenticate, requireActiveUser } from '../../middlewares/auth.js'
 import { config } from '../../config/index.js'
 import { clientIpRateLimitKey } from '../../lib/clientIp.js'
 import { refreshTokenCookieName } from '../../lib/cookies.js'
+import './registrationMailMetrics.js'
 import {
-  registerSchema,
+  registerStartSchema,
+  registerInspectSchema,
+  registerCompleteSchema,
   loginSchema,
   mfaEnrollmentStartSchema,
   mfaEnrollmentConfirmSchema,
@@ -67,10 +70,22 @@ function createAuthLimiter(flow: 'authentication' | 'authentication-password') {
 const mfaLimiter = createAuthLimiter('authentication')
 const passwordLimiter = createAuthLimiter('authentication-password')
 const localLoginLimiter = createLocalAuthLimiter()
+const localRegistrationInspectLimiter = createLocalAuthLimiter()
+const localRegistrationCompleteLimiter = createLocalAuthLimiter()
 
 function loginLimiter(req: Request, res: Response, next: NextFunction) {
   if (config.abuseProtectionMode === 'enforce') return next()
   return localLoginLimiter(req, res, next)
+}
+
+function registrationInspectLimiter(req: Request, res: Response, next: NextFunction) {
+  if (config.abuseProtectionMode === 'enforce') return next()
+  return localRegistrationInspectLimiter(req, res, next)
+}
+
+function registrationCompleteLimiter(req: Request, res: Response, next: NextFunction) {
+  if (config.abuseProtectionMode === 'enforce') return next()
+  return localRegistrationCompleteLimiter(req, res, next)
 }
 
 // A valid refresh cookie is a per-session credential, not a password-guessing
@@ -117,15 +132,18 @@ async function registrationGate(_req: Request, _res: Response, next: NextFunctio
 // /api limiter 已足够（C17/F9）。
 router.get('/registration-status', controller.registrationStatus)
 router.get('/login-verification', controller.loginVerification)
+router.get('/forgot-password-verification', controller.forgotPasswordVerification)
 router.get('/human-challenge', validate({ query: humanChallengeQuerySchema }), controller.humanChallenge)
 
-// Registration deliberately has its own abuse policy. Its
-// service boundary owns the fixed order: switch -> Redis preflight ->
-// human verification -> shared Redis buckets -> bcrypt/DB/session. Putting a
-// memory limiter before that boundary would both weaken multi-instance
-// protection and let it consume/reject a request before the registration
-// switch is observed.
-router.post('/register', registrationGate, validate(registerSchema), controller.register)
+// Registration deliberately has its own abuse policy. Its service boundary
+// owns the fixed order: switch -> Redis preflight -> human verification ->
+// shared Redis buckets -> invite-only check -> mail readiness -> enqueue.
+// Legacy POST /register stays behind registrationGate (403 when closed) and
+// returns 410 REGISTRATION_FLOW_UPGRADED when open.
+router.post('/register', registrationGate, controller.register)
+router.post('/register/start', registrationGate, validate(registerStartSchema), controller.registerStart)
+router.post('/register/inspect', registrationGate, registrationInspectLimiter, validate(registerInspectSchema), controller.registerInspect)
+router.post('/register/complete', registrationGate, registrationCompleteLimiter, validate(registerCompleteSchema), controller.registerComplete)
 router.post('/login', loginLimiter, validate(loginSchema), controller.login)
 router.post('/mfa/enrollment/start', mfaLimiter, validate(mfaEnrollmentStartSchema), controller.startMfaEnrollment)
 router.post('/mfa/enrollment/confirm', mfaLimiter, validate(mfaEnrollmentConfirmSchema), controller.confirmMfaEnrollment)

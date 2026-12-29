@@ -40,13 +40,39 @@ describe('renderMail', () => {
   it('renders password reset', () => {
     const msg = renderMail('password_reset', {
       to: 'user@example.test',
-      resetUrl: 'https://app.example.test/reset-password/raw-token',
+      resetUrl: 'https://app.example.test/reset-password#token=raw-token',
       expiresMinutes: 30,
       brand,
     })
     expect(msg.subject).toContain('密码重置')
-    expect(msg.text).toContain('reset-password/raw-token')
+    expect(msg.text).toContain('reset-password#token=raw-token')
     expect(msg.html).toContain('重置密码')
+  })
+
+  it('renders registration confirmation and existing-account notice with dual bodies', () => {
+    const confirm = renderMail('registration_confirm', {
+      to: 'newuser@example.test',
+      confirmUrl: 'https://app.example.test/register/complete#token=confirm-token',
+      expiresMinutes: 25,
+      brand,
+    })
+    expect(confirm.subject).toContain('完成账号注册')
+    expect(confirm.text).toContain('25 分钟')
+    expect(confirm.text).toContain('register/complete#token=confirm-token')
+    expect(confirm.html).toContain('href="https://app.example.test/register/complete#token=confirm-token"')
+
+    const notice = renderMail('registration_existing_account_notice', {
+      to: 'existing@example.test',
+      loginUrl: 'https://app.example.test/login',
+      forgotPasswordUrl: 'https://app.example.test/forgot-password',
+      brand,
+    })
+    expect(notice.subject).toContain('账号安全提醒')
+    expect(notice.text).toContain('https://app.example.test/login')
+    expect(notice.text).toContain('https://app.example.test/forgot-password')
+    expect(notice.text).not.toContain('#token=')
+    expect(notice.html).toContain('href="https://app.example.test/login"')
+    expect(notice.html).not.toContain('#token=')
   })
 
   it('renders provision OTP with code in text and html', () => {

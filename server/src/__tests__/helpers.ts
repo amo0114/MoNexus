@@ -3,8 +3,11 @@ import request from 'supertest'
 import bcrypt from 'bcryptjs'
 import { app } from '../app.js'
 import { generateInviteCode } from '../lib/inviteCode.js'
+import { CaptureMailer } from '../lib/mailer/capture.js'
+import { __setMailerForTesting, type MailMessage } from '../lib/mailer/index.js'
 import { prisma } from '../lib/prisma.js'
 import { decryptMfaSecret, generateTotp } from '../modules/auth/mfa.js'
+import { drainRegistrationMailWorker } from '../modules/auth/registrationMailWorker.js'
 import { ensureSeedCategories } from '../modules/catalog/bootstrap.js'
 import { getActiveCategoryIdByLabel, getActiveNetworkNodeCategoryId } from './catalogFixture.js'
 import type { ValuePolicyStatus } from '@prisma/client'
@@ -280,6 +283,85 @@ export async function loginAsMerchant(email: string, password: string) {
 
 export function authHeader(token: string) {
   return { Authorization: `Bearer ${token}` }
+}
+
+/** Extracts the single-use registration token from a `registration_confirm` email. */
+export function extractRegistrationTokenFromMail(mail: MailMessage): string {
+  const match = mail.text.match(/\/register\/complete#token=([a-f0-9]+)/)
+  if (!match) throw new Error(`registration confirmation email did not contain a #token= link: ${mail.subject}`)
+  return match[1]
+}
+
+/**
+ * Runs Phase 1 (`POST /api/auth/register/start`) + deterministic worker drain
+ * with a scoped CaptureMailer, returning the minted confirmation token.
+ */
+export async function issueRegistrationTokenViaApi(input: {
+  email: string
+  inviteCode?: string
+  humanVerification?: { provider: 'altcha' | 'turnstile'; payload: string }
+  turnstileToken?: string
+  mailer?: CaptureMailer
+}) {
+  const ownMailer = !input.mailer
+  const mailer = input.mailer ?? new CaptureMailer()
+  if (ownMailer) __setMailerForTesting(mailer)
+  try {
+    const startRes = await api
+      .post('/api/auth/register/start')
+      .send({
+        email: input.email,
+        ...(input.inviteCode === undefined ? {} : { inviteCode: input.inviteCode }),
+        ...(input.humanVerification === undefined ? {} : { humanVerification: input.humanVerification }),
+        ...(input.turnstileToken === undefined ? {} : { turnstileToken: input.turnstileToken }),
+      })
+      .expect(202)
+    await drainRegistrationMailWorker()
+    const mail = mailer.lastTo(input.email.trim().toLowerCase())
+    if (!mail) throw new Error(`no registration email captured for ${input.email}`)
+    const token = extractRegistrationTokenFromMail(mail)
+    return { startRes, mail, token }
+  } finally {
+    if (ownMailer) __setMailerForTesting(null)
+  }
+}
+
+/**
+ * Runs the full real two-phase HTTP registration flow (`start` -> worker -> `complete`)
+ * and returns the Supertest response from `POST /api/auth/register/complete`.
+ */
+export async function registerTwoPhaseViaApi(input: {
+  email: string
+  password: string
+  inviteCode?: string
+  completeInviteCode?: string | null
+  nickname?: string
+  agreements?: Record<string, string>
+  humanVerification?: { provider: 'altcha' | 'turnstile'; payload: string }
+  turnstileToken?: string
+  userAgent?: string
+  cookies?: string[]
+  mailer?: CaptureMailer
+  expectStatus?: number
+}) {
+  const { token } = await issueRegistrationTokenViaApi({
+    email: input.email,
+    inviteCode: input.inviteCode,
+    humanVerification: input.humanVerification,
+    turnstileToken: input.turnstileToken,
+    mailer: input.mailer,
+  })
+  let req = api.post('/api/auth/register/complete')
+  if (input.userAgent) req = req.set('User-Agent', input.userAgent)
+  if (input.cookies?.length) req = req.set('Cookie', input.cookies)
+  const pending = req.send({
+    token,
+    password: input.password,
+    ...(input.nickname === undefined ? {} : { nickname: input.nickname }),
+    ...(input.completeInviteCode === undefined ? {} : { inviteCode: input.completeInviteCode }),
+    ...(input.agreements === undefined ? {} : { agreements: input.agreements }),
+  })
+  return input.expectStatus !== undefined ? pending.expect(input.expectStatus) : pending
 }
 
 /** P4a：取商品默认 Offer id（测试里手工造库存条目时挂载用）。 */

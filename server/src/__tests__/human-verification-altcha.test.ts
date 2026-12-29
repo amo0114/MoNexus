@@ -2,7 +2,10 @@ import pino from 'pino'
 import { Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createChallenge, extractParams, solveChallenge } from 'altcha-lib/v1'
-import { api } from './helpers.js'
+import { api, extractRegistrationTokenFromMail } from './helpers.js'
+import { CaptureMailer } from '../lib/mailer/capture.js'
+import { __setMailerForTesting } from '../lib/mailer/index.js'
+import { drainRegistrationMailWorker } from '../modules/auth/registrationMailWorker.js'
 import { config } from '../config/index.js'
 import { prisma } from '../lib/prisma.js'
 import { loggerRedact } from '../lib/logger.js'
@@ -290,60 +293,69 @@ describe('ALTCHA human verification', () => {
   })
 
   it('maps missing, mismatched provider, failed, and unavailable proofs to 400/403/503', async () => {
-    const missing = await api.post('/api/auth/register').send({
-      email: 'altcha-missing@test.local', password: 'Reg1ster#Flow-2026',
+    const missing = await api.post('/api/auth/register/start').send({
+      email: 'altcha-missing@test.local',
     }).expect(400)
     expect(missing.body.error.code).toBe('HUMAN_VERIFICATION_REQUIRED')
 
-    const legacy = await api.post('/api/auth/register').send({
-      email: 'altcha-legacy@test.local', password: 'Reg1ster#Flow-2026', turnstileToken: 'old-turnstile-proof',
+    const legacy = await api.post('/api/auth/register/start').send({
+      email: 'altcha-legacy@test.local', turnstileToken: 'old-turnstile-proof',
     }).expect(400)
     expect(legacy.body.error.code).toBe('HUMAN_VERIFICATION_REQUIRED')
 
-    const weaker = await api.post('/api/auth/register').send({
+    const weaker = await api.post('/api/auth/register/start').send({
       email: 'altcha-weaker@test.local',
-      password: 'Reg1ster#Flow-2026',
       humanVerification: { provider: 'turnstile', payload: 'turnstile-proof' },
     }).expect(403)
     expect(weaker.body.error.code).toBe('HUMAN_VERIFICATION_FAILED')
 
-    const oversized = await api.post('/api/auth/register').send({
+    const oversized = await api.post('/api/auth/register/start').send({
       email: 'altcha-oversize@test.local',
-      password: 'Reg1ster#Flow-2026',
       humanVerification: { provider: 'altcha', payload: 'a'.repeat(HUMAN_VERIFICATION_PAYLOAD_MAX_BYTES + 1) },
     }).expect(400)
     expect(oversized.body.error.code).toBe('VALIDATION_ERROR')
 
-    const malformed = await api.post('/api/auth/register').send({
+    const malformed = await api.post('/api/auth/register/start').send({
       email: 'altcha-malformed@test.local',
-      password: 'Reg1ster#Flow-2026',
       humanVerification: { provider: 'altcha', payload: 'not-a-proof' },
     }).expect(403)
     expect(malformed.body.error.code).toBe('HUMAN_VERIFICATION_FAILED')
-    expect(await prisma.user.findUnique({ where: { email: 'altcha-malformed@test.local' } })).toBeNull()
+    expect(await prisma.pendingRegistration.count({ where: { email: 'altcha-malformed@test.local' } })).toBe(0)
   })
 
   it('registers only after switch, preflight, proof, and attempt buckets', async () => {
-    const challengeRes = await api.get('/api/auth/human-challenge?action=register').expect(200)
-    const payload = await solveToPayload(challengeRes.body)
-    const evalsBeforeProof = redis.evalCalls
+    const mailer = new CaptureMailer()
+    __setMailerForTesting(mailer)
+    try {
+      const challengeRes = await api.get('/api/auth/human-challenge?action=register').expect(200)
+      const payload = await solveToPayload(challengeRes.body)
+      const evalsBeforeProof = redis.evalCalls
 
-    const accepted = await api.post('/api/auth/register').send({
-      email: 'altcha-success@test.local',
-      password: 'Reg1ster#Flow-2026',
-      humanVerification: { provider: 'altcha', payload },
-    }).expect(201)
-    expect(accepted.body.user.email).toBe('altcha-success@test.local')
-    expect(redis.evalCalls).toBeGreaterThan(evalsBeforeProof)
-    expect(redis.setCalls.length).toBeGreaterThan(0)
+      const accepted = await api.post('/api/auth/register/start').send({
+        email: 'altcha-success@test.local',
+        humanVerification: { provider: 'altcha', payload },
+      }).expect(202)
+      expect(accepted.body.status).toBe('verification_required')
+      expect(redis.evalCalls).toBeGreaterThan(evalsBeforeProof)
+      expect(redis.setCalls.length).toBeGreaterThan(0)
 
-    const replay = await api.post('/api/auth/register').send({
-      email: 'altcha-replay@test.local',
-      password: 'Reg1ster#Flow-2026',
-      humanVerification: { provider: 'altcha', payload },
-    }).expect(403)
-    expect(replay.body.error.code).toBe('HUMAN_VERIFICATION_FAILED')
-    expect(await prisma.user.findUnique({ where: { email: 'altcha-replay@test.local' } })).toBeNull()
+      await drainRegistrationMailWorker()
+      const token = extractRegistrationTokenFromMail(mailer.lastTo('altcha-success@test.local')!)
+      const completed = await api.post('/api/auth/register/complete').send({
+        token,
+        password: 'Reg1ster#Flow-2026',
+      }).expect(201)
+      expect(completed.body.user.email).toBe('altcha-success@test.local')
+
+      const replay = await api.post('/api/auth/register/start').send({
+        email: 'altcha-replay@test.local',
+        humanVerification: { provider: 'altcha', payload },
+      }).expect(403)
+      expect(replay.body.error.code).toBe('HUMAN_VERIFICATION_FAILED')
+      expect(await prisma.pendingRegistration.count({ where: { email: 'altcha-replay@test.local' } })).toBe(0)
+    } finally {
+      __setMailerForTesting(null)
+    }
   })
 
   it('returns 503 when Redis is down and does not leak internals', async () => {
@@ -355,9 +367,8 @@ describe('ALTCHA human verification', () => {
     const issued = await issueAltchaChallenge('register', { hmacKey: HMAC_KEY, maxNumber: 1_000 })
     if ('kind' in issued) throw new Error('challenge unavailable')
     const payload = await solveToPayload(issued)
-    const register = await api.post('/api/auth/register').send({
+    const register = await api.post('/api/auth/register/start').send({
       email: 'altcha-redis-down@test.local',
-      password: 'Reg1ster#Flow-2026',
       humanVerification: { provider: 'altcha', payload },
     }).expect(503)
     expect(['ABUSE_PROTECTION_UNAVAILABLE', 'HUMAN_VERIFICATION_UNAVAILABLE']).toContain(register.body.error.code)

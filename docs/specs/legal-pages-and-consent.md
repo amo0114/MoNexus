@@ -166,7 +166,7 @@ GET /api/legal/documents/:slug?version=x.y
 | 文档页版式（R1 重做） | 「法律文书中心」：桌面端 250px 侧栏（文档导航 + 本页目录锚点 + 文档信息卡：版本/更新日期/SHA-256 内容哈希）+ 正文纸面（居中题名、双细律分隔线、衬线章节题名、首行缩进两端对齐正文、文末落款）；移动端折叠为横向文档切换条 + 单栏文书，哈希落款文末展示；装饰光斑 `overflow-x-clip` 裁剪，全断点（390–1920）无横向溢出。 |
 | `api/legal.ts` | 摘要列表模块级缓存（404 → `null`，门禁感知）；`agreementVersionsOf()` 把 `legalRequirement` 摊平为请求体。 |
 | Footer | 「协议」（terms/privacy/refund）与「支持」（points-rules/about）两组；功能关闭（404）整组隐藏，不渲染死链。 |
-| LoginPage | 注册表单在 Turnstile 之后渲染勾选区（链接新标签页打开，不中断注册）；**仅 `enforcement === 'enforce'` 门控提交**（off 记录模式勾选可选、标注「可选」）；仅在勾选后随请求携带版本；STALE → 刷新状态 + 强制重勾；REQUIRED → toast。 |
+| LoginPage / RegisterCompletePage | 2026-12-27 Owner 批准修订（两阶段注册）：注册协议同意勾选区迁移至 `/register/complete` 第二阶段密码与确认密码表单中（链接新标签页打开，不中断注册）；**仅 `enforcement === 'enforce'` 门控提交**（off 记录模式勾选可选、标注「可选」）；仅在勾选后随 `POST /api/auth/register/complete` 携带版本；`LEGAL_AGREEMENT_STALE` → 重新拉取最新 `legalRequirement`、取消勾选并展示行内提示（不丢失注册证明令牌）；`LEGAL_AGREEMENT_REQUIRED` → 协议字段下方行内报错并聚焦复选框（不再仅依赖 Toast）。 |
 | PurchaseModal | 预览含 `legalRequirement` 时渲染退款披露条（要点 + 《退款政策》链接）与勾选区；**仅 enforce 时** `missingAgreement` 参与确认按钮禁用；勾选状态经 `onConfirm` 第五参 `agreementVersions` 回传（未勾选 = undefined，服务端只留证真实确认过的文本）；购买与续费两个入口共用。 |
 
 ## 8. 测试

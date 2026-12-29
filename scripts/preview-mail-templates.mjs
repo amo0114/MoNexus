@@ -41,8 +41,24 @@ const samples = [
     kind: 'password_reset',
     vars: {
       to: 'user@example.com',
-      resetUrl: 'https://preview.local/reset-password/demo-token',
+      resetUrl: 'https://preview.local/reset-password#token=demo-token',
       expiresMinutes: 30,
+    },
+  },
+  {
+    kind: 'registration_confirm',
+    vars: {
+      to: 'newuser@example.com',
+      confirmUrl: 'https://preview.local/register/complete#token=demo-token',
+      expiresMinutes: 30,
+    },
+  },
+  {
+    kind: 'registration_existing_account_notice',
+    vars: {
+      to: 'existing@example.com',
+      loginUrl: 'https://preview.local/login',
+      forgotPasswordUrl: 'https://preview.local/forgot-password',
     },
   },
   {

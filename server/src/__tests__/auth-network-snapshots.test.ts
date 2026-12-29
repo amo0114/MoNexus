@@ -21,7 +21,7 @@ import {
 import { cleanupExpiredAuthNetworkSnapshots } from '../modules/auth/sessionRetentionCron.js'
 import { banUser } from '../modules/admin/userAdmin.js'
 import { generateTotp } from '../modules/auth/mfa.js'
-import { api, authHeader, createTestUser, loginAs } from './helpers.js'
+import { api, authHeader, createTestUser, loginAs, registerTwoPhaseViaApi } from './helpers.js'
 
 const TEST_KEY_V1 = Buffer.alloc(32, 0x31)
 const TEST_KEY_V2 = Buffer.alloc(32, 0x42)
@@ -257,12 +257,13 @@ describe('auth network snapshots capture, retention, and D4 isolation', () => {
   it('captures on registration and MFA completion (never on 202 pre-auth), and never writes target user snapshots on admin ban', async () => {
     enableTestNetworkCapture()
 
-    // 1) Registration writes session_login + session_latest
-    const regRes = await api
-      .post('/api/auth/register')
-      .set('User-Agent', 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0')
-      .send({ email: 'net-reg@test.local', password: 'Reg#Pass-2026' })
-      .expect(201)
+    // 1) Registration completion writes session_login + session_latest
+    const regRes = await registerTwoPhaseViaApi({
+      email: 'net-reg@test.local',
+      password: 'Reg#Pass-2026',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0',
+      expectStatus: 201,
+    })
     const regUserId = regRes.body.user.id as number
     const regSessionId = sessionIdFromToken(regRes.body.accessToken)
     const regDetail = await readSessionNetworkSnapshots(prisma, regUserId, regSessionId)

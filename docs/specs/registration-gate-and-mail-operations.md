@@ -3,6 +3,13 @@
 > 2026-11-13 扩展：业务 SMTP 已新增后台加密草稿、测试、激活和回滚。
 > 下文“SMTP 仅在环境编辑”的原始范围由[运行时配置说明](../operations/runtime-settings.md)
 > 扩展；状态接口仍维持五字段白名单，不回显主机或凭据。
+>
+> 2026-12-27 修订（Owner 批准，认证页全站升级与防邮箱枚举）：公开注册升级为两阶段邮箱持有证明
+> （`POST /api/auth/register/start` → 后台行级租约 worker 投递确认邮件 → `POST /api/auth/register/inspect` / `complete`）。
+> 旧单步入口 `POST /api/auth/register` 在 `registrationEnabled=0` 时继续优先返回 `403 REGISTRATION_DISABLED`（REG-03），
+> 在开放态返回 `410 REGISTRATION_FLOW_UPGRADED`。生产环境下当生效邮件通道未就绪（`console` 模式或运行时密文不可解密）时，
+> 公开注册 fail-closed（`GET /api/auth/registration-status` 返回 `registrationAvailable: false`，`register/start` 返回 `503 MAILER_NOT_CONFIGURED`）。
+> 发布回滚至单步注册旧镜像前，运营必须先关闭 `registrationEnabled=0`，确认目标版本安全后再决定是否重新开启。
 
 | 字段 | 值 |
 | --- | --- |

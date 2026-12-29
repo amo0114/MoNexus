@@ -14,6 +14,7 @@ import {
 } from '../modules/auth/sessionService.js'
 import {
   backfillLegacyRefreshTokenAbsoluteExpiry,
+  cleanupExpiredPendingRegistrations,
   cleanupExpiredRefreshTokenFamilies,
   scrubLegacyFileGrantUserAgents,
   scrubLegacyRefreshTokenMetadata,
@@ -22,6 +23,7 @@ import {
   archiveIncludesAuthNetworkSnapshotTable,
   dumpDatabase,
   filterRestoreTocList,
+  legacyTargetOnlyDropPrefix,
   restoreDatabase,
   writeCombinedRestoreSql,
 } from '../modules/portable-backups/service.js'
@@ -964,5 +966,57 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
     expect(backfilledCount).toBeGreaterThanOrEqual(0)
     expect(revokedCount).toBe(1)
     expect(await prisma.refreshToken.count({ where: { userId: admin.id, revoked: false } })).toBe(0)
+  })
+
+  it('purges PendingRegistration rows older than 24h past expiresAt and excludes PendingRegistration data from portable backups', async () => {
+    const now = new Date('2026-12-27T12:00:00.000Z')
+    const expiredOld = await prisma.pendingRegistration.create({
+      data: {
+        email: 'expired-old@test.local',
+        deliveryStatus: 'delivered',
+        tokenHash: '1'.repeat(64),
+        active: false,
+        expiresAt: new Date(now.getTime() - 25 * 60 * 60 * 1_000),
+      },
+    })
+    const expiredRecent = await prisma.pendingRegistration.create({
+      data: {
+        email: 'expired-recent@test.local',
+        deliveryStatus: 'delivered',
+        tokenHash: '2'.repeat(64),
+        active: false,
+        expiresAt: new Date(now.getTime() - 2 * 60 * 60 * 1_000),
+      },
+    })
+    const stillActive = await prisma.pendingRegistration.create({
+      data: {
+        email: 'still-active@test.local',
+        deliveryStatus: 'delivered',
+        tokenHash: '3'.repeat(64),
+        active: true,
+        expiresAt: new Date(now.getTime() + 20 * 60 * 1_000),
+      },
+    })
+
+    expect(await cleanupExpiredPendingRegistrations({ now, batchSize: 10, maxBatches: 5 })).toBe(1)
+    expect(await prisma.pendingRegistration.findUnique({ where: { id: expiredOld.id } })).toBeNull()
+    expect(await prisma.pendingRegistration.findUnique({ where: { id: expiredRecent.id } })).not.toBeNull()
+    expect(await prisma.pendingRegistration.findUnique({ where: { id: stillActive.id } })).not.toBeNull()
+
+    // Portable backup TOC filter drops PendingRegistration TABLE DATA while preserving DDL,
+    // and legacy archives lacking PendingRegistration emit a safe target-only DROP TABLE.
+    const tocWithTable = [
+      '100; 1259 1001 TABLE public "PendingRegistration" monexus',
+      '101; 0 1001 TABLE DATA public "PendingRegistration" monexus',
+      '102; 0 1002 TABLE DATA public "User" monexus',
+    ].join('\n')
+    const filtered = filterRestoreTocList(tocWithTable)
+    expect(filtered).toContain('TABLE public "PendingRegistration"')
+    expect(filtered).not.toContain('TABLE DATA public "PendingRegistration"')
+    expect(filtered).toContain('TABLE DATA public "User"')
+    expect(legacyTargetOnlyDropPrefix('102; 1259 1002 TABLE public "User" monexus')).toContain(
+      'DROP TABLE IF EXISTS public."PendingRegistration";',
+    )
+    expect(legacyTargetOnlyDropPrefix(tocWithTable)).not.toContain('PendingRegistration')
   })
 })
