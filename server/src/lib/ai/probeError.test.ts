@@ -405,10 +405,10 @@ describe('probeError scrubbing & upstream parsing', () => {
       url, encoded, 'https://service.example.test/api?redirect=' + encoded,
       escaped, unicode, encodeURIComponent(unicode), encodeURIComponent(escaped),
       encodeURIComponent(encoded), encodeURIComponent(encodeURIComponent(encoded)),
-      encoded.replace('%40', '%2540'), url.replace('@', '\\u0040'),
+      encoded.replaceAll('%40', '%2540'), url.replaceAll('@', '\\u0040'),
       url.replace('https:', ''), url.replace('https://', ''), url.replace('demo:', 'demo:part@'),
-      url.replace('demo:', 'demo:%2F%20').replace('@', '%40'),
-      url.replaceAll('/', '&sol;').replace('@', '&commat;'),
+      url.replace('demo:', 'demo:%2F%20').replaceAll('@', '%40'),
+      url.replaceAll('/', '&sol;').replaceAll('@', '&commat;'),
       'https://demo:' + marker + 'x'.repeat(4096) + '@proxy.example.test',
     ]) {
       const message = 'Invalid request to ' + value

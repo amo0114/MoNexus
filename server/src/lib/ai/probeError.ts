@@ -723,7 +723,7 @@ function isAlreadySafelyRedactedKvValue(keyName: string, rest: string): boolean 
 // Share the scanner across redaction and validation. Include dotted paths, array indices
 // and bracketed parameters in both raw and decoded queries.
 function credentialAssignmentPattern(): RegExp {
-  return /(?<![A-Za-z0-9_-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\[\s*["']?[A-Za-z0-9_.-]*["']?\s*\])*)\s*(?:=>|[:=])\s*/gi
+  return /(?<![A-Za-z0-9_-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\[\s*(?:(?:["'][A-Za-z0-9_.-]*["']?|[A-Za-z0-9_.-]+["']?)\s*)?\])*)\s*(?:=>|[:=])\s*/gi
 }
 
 // Labels can be chained before a value. Bound the scan and treat any
