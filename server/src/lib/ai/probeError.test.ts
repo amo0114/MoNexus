@@ -463,6 +463,45 @@ describe('probeError scrubbing & upstream parsing', () => {
     }
   })
 
+  it('scopes balance negation to each diagnosis before and after credential redaction', () => {
+    const classify = (message: string, code?: string) => {
+      const upstream = extractUpstreamErrorFromBody(JSON.stringify({
+        error: { type: 'invalid_request_error', message, code },
+      }))
+      return classifyProbeError(new LlmError('bad_request', 400, undefined, upstream))
+    }
+    for (const message of [
+      'Your API key has not exceeded its quota. Unsupported parameter: max_tokens',
+      'You have not exhausted your credits. Invalid parameter: temperature',
+      "Your API key hasn't reached its quota, but max_tokens is invalid",
+      "You haven't used up your funds. Invalid parameter: temperature",
+      "You didn't exceed your quota. Unsupported parameter: max_tokens",
+      'You’ve never depleted your balance; Unsupported parameter: max_tokens',
+      'You haven’t yet consumed your credits. Invalid parameter: temperature',
+      'Not insufficient quota. Unsupported parameter: max_tokens',
+      'You are not out of credit. Unsupported parameter: max_tokens',
+      'Balance is not low. Invalid parameter: temperature',
+      'Quota has not been exhausted; invalid parameter: temperature',
+      'This is not a billing issue. Invalid parameter: temperature',
+      'No payment required. Invalid parameter: temperature',
+    ]) {
+      expect(classify(message), message).toMatchObject({ code: 'invalid_parameters', category: 'parameters' })
+      expect(classify(message, 'insufficient_quota').code, message).toBe('insufficient_balance')
+    }
+    for (const message of [
+      'You have not exhausted your credits, but your balance is too low',
+      'Your API key has not exceeded its quota. Insufficient funds',
+      'Your API key has not exceeded its quota and has no available credits',
+      'Not enough credits. Unsupported parameter: max_tokens',
+      'Your balance is not enough. Unsupported parameter: max_tokens',
+      'Not authorized to use model; payment required',
+      'You do not have enough credits. Unsupported parameter: max_tokens',
+    ]) {
+      expect(classify(message), message).toMatchObject({ code: 'insufficient_balance', category: 'balance' })
+      expect(classify(message, 'invalid_parameters').code, message).toBe('invalid_parameters')
+    }
+  })
+
   it('separates token quantities from authentication failures in HTTP 400 diagnostics', () => {
     const classify = (message: string, param?: string, code?: string, status = 400) => {
       const upstream = extractUpstreamErrorFromBody(JSON.stringify({

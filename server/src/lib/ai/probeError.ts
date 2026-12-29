@@ -232,8 +232,24 @@ const BALANCE_STATUS = [
 ].join('|')
 const BALANCE_SIGNAL_RE = new RegExp([
   /(?:insufficient[_\s-]?(?:(?:account|user|credit|credits|billing|wallet|remaining|available|current|api|token)[_\s-]+)?(?:quota|balance|credit|credits|funds)|quota[_\s-]?(?:exceeded|exhausted|depleted|not[_\s-]?enough|insufficient|limit[_\s-]?reached|used[_\s-]?up)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|inactive|suspended|disabled|required|issue|error)|payment[_\s-]?required|(?:credit|account|wallet|user|remaining|available)?[_\s-]?balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|low|exhausted|depleted|empty|zero|not[_\s-]?enough)|(?:credit|credits|funds|quota)[_\s-]?(?:is|are|has|have)?[_\s-]?(?:insufficient|too[_\s-]?low|exhausted|depleted|used[_\s-]?up|run[_\s-]?out|zero)|out[_\s-]?of[_\s-]?(?:credit|credits|quota|balance|funds)|(?:exceeded|reached)[_\s]+(?:your[_\s]+|the[_\s]+)?(?:current[_\s]+|monthly[_\s]+|spending[_\s]+|usage[_\s]+|hard[_\s]+|billing[_\s]+)?(?:quota|credits?|spending[_\s-]+limit|billing[_\s-]+limit|usage[_\s-]+limit)|not[_\s]+enough[_\s]+(?:(?:account|user|remaining|available)[_\s]+)?(?:credit|credits|balance|quota|funds)|no[_\s]+(?:remaining[_\s]+)?(?:credits?|quota|balance|funds)|account[_\s]+(?:has[_\s]+)?(?:insufficient|no|zero)[_\s]+(?:balance|credits?|funds?|quota)|please[_\s]+(?:top[_\s-]*up|recharge|add[_\s]+(?:credits?|funds?|balance))|余额不足|账户余额不足|可用余额不足|额度不足|额度已用尽|额度耗尽|配额不足|欠费|请充值|积分不足)/.source,
+  /\b(?:do(?:es)? not|do(?:es)?n['’]t) have enough (?:quota|credits?|balance|funds)\b/.source,
   String.raw`\b(?:${BALANCE_STATUS.replaceAll(' ', String.raw`\s+`)})\b`,
-].join('|'), 'i')
+].join('|'), 'gi')
+
+// Scope negation to the matched phrase. "Not enough" and "no available
+// credits" are themselves positive shortage signals. A later affirmative
+// diagnosis must survive even if another clause denies a quota failure.
+function hasBalanceDiagnosticSignal(text: string): boolean {
+  const boundary = /[.!?;|。！？；\r\n]+|\b(?:but|however|though|although|whereas|while|except|instead)\b/i
+  const negated = /(?:\b(?:not|never|without|no(?: longer)?)|n['’]t)(?: (?:yet|ever|actually|currently|already|really|fully|been|have|has|be|being|an?|the)){0,4}$/i
+  for (const clause of text.split(boundary)) {
+    for (const match of clause.matchAll(BALANCE_SIGNAL_RE)) {
+      const prefix = clause.slice(0, match.index).replace(/[\s_-]+/g, ' ').trimEnd()
+      if (!negated.test(prefix)) return true
+    }
+  }
+  return false
+}
 
 const AUTH_SIGNAL_RE =
   /(?:(?:invalid|incorrect|expired|revoked|disabled|missing|malformed)[_\s-]?token(?![a-z0-9]|[_\s-]+(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?|ranges?|values?|quotas?|thresholds?|allocations?|bounds?)(?![a-z0-9]))|invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|credentials?|(?:access|refresh|auth|id|session|bearer)[_\s-]?token|secret[_\s-]?key)|incorrect[_\s-]?(?:api[_\s-]?key|credentials?)|authentication[_\s-]?(?:error|failed|required|invalid)|unauthorized|unauthenticated|(?:expired|revoked|disabled|missing|malformed)[_\s-]?(?:api[_\s-]?key|credentials?)|(?:api[_\s-]?key|token|credentials?)[_\s-]?(?:is[_\s-]?)?(?:invalid|incorrect|missing|expired|revoked|disabled|not[_\s-]?found|unrecognized)|invalid\s+x-api-key|missing\s+(?:authorization|bearer|x-api-key)|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|密钥错误|密钥已过期|鉴权失败|认证失败|身份验证失败|未授权)/i
@@ -1009,7 +1025,7 @@ interface DiagnosticPair {
 function lostDiagnosticSignals(raw: string, safe: string): string[] {
   if (raw === safe) return []
   const signals: string[] = []
-  if (BALANCE_SIGNAL_RE.test(raw) && !BALANCE_SIGNAL_RE.test(safe)) signals.push('insufficient balance')
+  if (hasBalanceDiagnosticSignal(raw) && !hasBalanceDiagnosticSignal(safe)) signals.push('insufficient balance')
   if (RATE_LIMIT_SIGNAL_RE.test(raw) && !RATE_LIMIT_SIGNAL_RE.test(safe)) signals.push('rate limited')
   if (MODEL_UNAVAILABLE_SIGNAL_RE.test(raw) && !MODEL_UNAVAILABLE_SIGNAL_RE.test(safe)) signals.push('model not found')
   if (PARAMETER_SIGNAL_RE.test(raw) && !PARAMETER_SIGNAL_RE.test(safe)) signals.push('unsupported parameter')
@@ -1094,7 +1110,7 @@ function extractFastApiDetail(detail: unknown, apiKey?: string | null): LlmUpstr
 
 function hasDiagnosticTextSignal(text: string): boolean {
   return (
-    BALANCE_SIGNAL_RE.test(text)
+    hasBalanceDiagnosticSignal(text)
     || hasCredentialRejection(text)
     || AUTH_SIGNAL_RE.test(text)
     || RATE_LIMIT_SIGNAL_RE.test(text)
@@ -1548,7 +1564,7 @@ export function classifyProbeError(
     }
 
     // Phase B: Natural-language text signals & HTTP status fallbacks when no explicit protocol code matched.
-    if (signalText && BALANCE_SIGNAL_RE.test(signalText)) {
+    if (signalText && hasBalanceDiagnosticSignal(signalText)) {
       return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
     }
     // Gateways sometimes attach max_tokens to every failure. Explicit credential
@@ -1603,7 +1619,7 @@ export function classifyProbeError(
     return makeStructuredProbeError('unavailable', httpStatus, upstreamCode, upstreamSummary)
   }
   if (httpStatus !== null && httpStatus >= 400) {
-    if (hasExplicitCodeIn(upstream, EXPLICIT_BALANCE_CODES) || (signalText && BALANCE_SIGNAL_RE.test(signalText))) {
+    if (hasExplicitCodeIn(upstream, EXPLICIT_BALANCE_CODES) || (signalText && hasBalanceDiagnosticSignal(signalText))) {
       return makeStructuredProbeError('insufficient_balance', httpStatus, upstreamCode, upstreamSummary)
     }
     if (hasExplicitCodeIn(upstream, EXPLICIT_AUTH_CODES) || (signalText && AUTH_SIGNAL_RE.test(signalText))) {

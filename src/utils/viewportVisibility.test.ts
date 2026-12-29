@@ -312,6 +312,19 @@ describe('isDisclosureBannerActuallyVisible', () => {
     try {
       for (const layer of ['mask', 'background']) {
         for (const horizontal of [true, false]) {
+          calcImage = ''
+          for (const dir of horizontal ? ['right', 'left'] : ['bottom', 'top']) {
+            for (const [stops, visible] of [
+              ['transparent 0.5px,white 0.5px', false], ['white 0.5px,transparent 0.5px', true],
+              ['transparent 50%,white 50%', false], ['white 50%,transparent 50%', true],
+            ] as const) {
+              const size = horizontal ? '1px 100%' : '100% 1px'
+              cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;' + (layer === 'mask' ? 'background:white;' : '')
+                + `${layer}-image:linear-gradient(to ${dir},${stops});${layer}-repeat:repeat;${layer}-size:${size}`
+              expect(isDisclosureBannerActuallyVisible(banner), cover.style.cssText).toBe(visible)
+              expect(getElement2DVisibilityState(banner)).toBe('occluded')
+            }
+          }
           for (const [period, stop, visible] of [
             [0.5, 40, true], [0.8, 40, true], [0.8, 60, false], [0.8, 80, false],
             [1, 60, false], [1, 40, true], [1.25, 60, true], [1.5, 60, true], [1.5, 90, false],
@@ -337,6 +350,18 @@ describe('isDisclosureBannerActuallyVisible', () => {
         }
       }
       calcImage = ''
+      for (const [direction, period, stops, visible] of [
+        ['left', 0.65, 'white 50%,transparent 50%', true],
+        ['top', 0.65, 'white 50%,transparent 50%', false],
+        ['top', 1.25, 'white 50%,transparent 50%', true],
+        ['bottom', 1.25, 'transparent 50%,white 50%', true],
+        ['top', 1.25, 'white 40%,transparent 40% 60%,white 60%', false],
+      ] as const) {
+        cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;background-repeat:repeat;'
+          + `background-image:linear-gradient(to ${direction},${stops});background-size:`
+          + (direction === 'left' ? period + 'px 100%' : '100% ' + period + 'px')
+        expect(isDisclosureBannerActuallyVisible(banner), cover.style.cssText).toBe(visible)
+      }
       vi.stubGlobal('devicePixelRatio', 2)
       try {
         for (const [size, visible] of [[0.65, false], [0.9, true], [0.95, true]] as const) {
@@ -364,8 +389,16 @@ describe('isDisclosureBannerActuallyVisible', () => {
     const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
     Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
     const white = 'linear-gradient(white,white)'
+    const fade = `-webkit-cross-fade(${white}, ${white}, 50%)`
     try {
       for (const [content, visible] of [
+        [fade, false], [fade + ';filter:opacity(0)', true], [fade + ';clip-path:inset(100%)', true],
+        [fade + ';mask-image:linear-gradient(transparent,transparent)', true],
+        ['-webkit-cross-fade(url("a.svg"), url("b.svg"), 50%)', false],
+        ['cross-fade(white 50%, url("a.svg"))', false], ['image(url("a.svg"), white)', false],
+        ['paint(overlay)', false], ['element(#overlay)', false], ['-moz-element(#overlay)', false],
+        ['-ms-linear-gradient(white, white)', false], ['-o-radial-gradient(white, white)', false],
+        ['-webkit-image-set(url("image.png") 1x)', false], ['-webkit-linear-gradient(transparent, transparent)', true],
         [white, false], [white + ' / "alt"', false], ['radial-gradient(white,white)', false],
         ['conic-gradient(white,white)', false], ['repeating-linear-gradient(white,white)', false],
         ['url("data:image/svg+xml,%3Csvg%2F%3E")', false], ['image-set(url("image.png") 1x)', false],
@@ -765,6 +798,8 @@ describe('isDisclosureBannerActuallyVisible', () => {
         ['radial-gradient(white, white)', false],
         ['repeating-conic-gradient(transparent, transparent)', true],
         ['url("https://example.test/image.png")', false],
+        ['-webkit-cross-fade(linear-gradient(white, white), linear-gradient(white, white), 50%)', false],
+        ['-webkit-cross-fade(url("a.svg"), url("b.svg"), 50%)', false],
         ['image-set(url("https://example.test/image.png") 1x)', false],
         ['"linear-gradient(white, white)"', true],
       ] as const) {

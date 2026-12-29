@@ -698,8 +698,8 @@ function computeElementCssBox(
 // Blink lays out repeated images in 1/64 CSS px before rasterizing at device scale.
 // Resolve absolute and mixed stops against that same length, while retaining
 // the original positioning coordinates for projection and non-repeating images.
-function paintTileLength(tile: number, repeat: string, area: number): number {
-  if (repeat === 'no-repeat' || (repeat === 'space' && area < 2 * tile)) return tile
+function paintTileLength(tile: number, repeat: string, area: number): number | undefined {
+  if (repeat === 'no-repeat' || (repeat === 'space' && area < 2 * tile)) return undefined
   return Math.max(1, Math.floor(tile * 64)) / 64
 }
 
@@ -710,6 +710,7 @@ function linearGradientIntervals(
   style: CSSStyleDeclaration,
   mode: 'paint' | 'alpha' | 'luminance',
   opacity = 1,
+  rasterized = false,
 ) {
   // Parse linear-gradient direction and exact color stops against the FINAL concrete tile size
   // `(effTileW, effTileH)` so `mask-repeat: round` never rescales absolute `px` stops (R16 P1-01).
@@ -733,7 +734,8 @@ function linearGradientIntervals(
     for (const token of tokens.slice(1)) {
       const px = resolveClipLengthPx(token, gradLen, style)
       if (!Number.isFinite(px)) return null
-      stops.push({ vis, pos: px / gradLen })
+      const length = rasterized && !token.endsWith('%') ? Math.fround(px) : px
+      stops.push({ vis, pos: length / gradLen })
     }
   }
 
@@ -1020,11 +1022,12 @@ function getDisclosureMaskVisibleRects(
     const posPair = resolveMaskPositionPair(posRaw, originW, originH, effTileW, effTileH, style)
     if (!posPair) continue
 
+    const tile = paintBox ? {
+      w: paintTileLength(effTileW, repX, originW), h: paintTileLength(effTileH, repY, originH),
+    } : undefined
     const parsed = linearGradientIntervals(
-      gradInner,
-      paintBox ? paintTileLength(effTileW, repX, originW) : effTileW,
-      paintBox ? paintTileLength(effTileH, repY, originH) : effTileH,
-      style, luminanceMode ? 'luminance' : 'alpha',
+      gradInner, tile?.w ?? effTileW, tile?.h ?? effTileH, style,
+      luminanceMode ? 'luminance' : 'alpha', 1, Boolean(tile),
     )
     if (!parsed) continue
     const { direction, visIntervals, allVisible } = parsed
@@ -1034,6 +1037,14 @@ function getDisclosureMaskVisibleRects(
       continue
     }
     if (direction.kind === 'diagonal' && !allVisible) continue
+    if (paintBox) {
+      resolvedLayer = true
+      for (const strip of gradientPaintStrips(parsed, effTileW, effTileH, tile)) {
+        const region = projectTileStrip(strip, originBox, clipBox, effTileW, effTileH, posPair, repX, repY)
+        if (region) visibleRects.push(region)
+      }
+      continue
+    }
     const bands = (axis: 'x' | 'y', length: number): Array<[number, number]> => {
       if (direction.kind !== axis || allVisible) return [[0, length]]
       return intervals.map(([a, b]) => direction.dir === 1
@@ -1041,20 +1052,6 @@ function getDisclosureMaskVisibleRects(
     }
     const localX = bands('x', effTileW)
     const localY = bands('y', effTileH)
-    // Occluders are queried at sample points. Project periodic strips without
-    // enumerating thousands of subpixel copies or losing the gaps between them.
-    if (paintBox) {
-      resolvedLayer = true
-      for (const [x0, x1] of localX) {
-        for (const [y0, y1] of localY) {
-          const region = projectTileStrip({ left: x0, top: y0, right: x1, bottom: y1 },
-            originBox, clipBox, effTileW, effTileH, posPair, repX, repY)
-          if (region) visibleRects.push(region)
-        }
-      }
-      continue
-    }
-
     const xIntervals = projectAxisTileIntervals(localX, effTileW, originW, clipMinX, clipMaxX, posPair.x, repX)
     const yIntervals = projectAxisTileIntervals(localY, effTileH, originH, clipMinY, clipMaxY, posPair.y, repY)
     if (!xIntervals || !yIntervals) continue
@@ -2463,7 +2460,7 @@ function hasDisclosureImagePaint(image: string, color: string): boolean {
   if (!image || image === 'none') return false
   return splitTopLevelCsv(image).some((layer) => {
     if (layer === 'none') return false
-    const gradient = layer.match(/^(?:repeating-)?(?:linear|radial|conic)-gradient\((.*)\)$/i)
+    const gradient = layer.match(/^(?:-(?:webkit|moz|ms|o)-)?(?:repeating-)?(?:linear|radial|conic)-gradient\((.*)\)$/i)
     if (!gradient) return true
     const stops = splitTopLevelCsv(gradient[1])
     if (/^(?:to\s|from\s|at\s|in\s|circle\b|ellipse\b|(?:closest|farthest)-(?:side|corner)|[+-]?[\d.]+(?:deg|grad|rad|turn|px|%))/i.test(stops[0])) {
@@ -2477,22 +2474,55 @@ function hasDisclosureImagePaint(image: string, color: string): boolean {
   })
 }
 
-// Known axis-aligned gradients produce disjoint strips in image coordinates.
-// Preserve possible paint for unsupported images, angles, hints and color syntax.
-function disclosureImageStrips(
-  image: string, w: number, h: number, style: CSSStyleDeclaration, opacity: number,
-  gradientW = w, gradientH = h,
+type PaintTile = { w: number | undefined; h: number | undefined }
+
+// Count source samples before each stop in the ORIGINAL gradient direction.
+// Reflecting a continuous [a,b) first would turn it into (1-b,1-a] and
+// incorrectly exchange the colors at a hard stop on a pixel center.
+function rasterGradientIntervals(
+  intervals: Array<[number, number]>, length: number, reverse?: 'x' | 'y',
+): Array<[number, number]> {
+  const extent = length * (window.devicePixelRatio || 1)
+  const samples = Math.max(1, Math.ceil(extent))
+  // Preserve the float32 rounding of normalization, rotation and inverse
+  // image scale. Vertical rotation also scales the translated origin.
+  const f = Math.fround
+  const unit = f(1 / extent)
+  const direction = f(extent * unit)
+  const scale = f(f(direction * unit) * f(1 / f(samples / extent)))
+  const translation = reverse === 'y' ? f(f(direction * extent) * unit) : direction
+  const edge = (value: number) => {
+    const stop = f(value)
+    const nearest = Math.floor(stop * samples)
+    const center = reverse ? f(translation - (samples - nearest - 0.5) * scale) : f((nearest + 0.5) * scale)
+    return Math.min(samples, nearest + (center < stop ? 1 : 0)) / samples
+  }
+  const bands: Array<[number, number]> = []
+  for (const [a, b] of intervals) {
+    const start = edge(a)
+    const end = edge(b)
+    if (end <= start) continue
+    const previous = bands[bands.length - 1]
+    if (previous && previous[1] === start) previous[1] = end
+    else bands.push([start, end])
+  }
+  // When two samples are filtered into one pixel, either transparent half
+  // leaves content visible. Combine all strips before deciding coverage.
+  if (samples === 2 && extent < 1.5 && (bands[0]?.[0] !== 0 || bands[0]?.[1] !== 1)) return []
+  return bands
+}
+
+function gradientPaintStrips(
+  parsed: NonNullable<ReturnType<typeof linearGradientIntervals>>, w: number, h: number, tile?: PaintTile,
 ): VisibleRect2D[] {
-  if (!hasDisclosureImagePaint(image, style.color)) return []
-  const whole = [{ left: 0, top: 0, right: w, bottom: h }]
-  const inner = image.match(/^linear-gradient\((.*)\)$/i)?.[1]
-  if (!inner) return whole
-  const parsed = linearGradientIntervals(inner, gradientW, gradientH, style, 'paint', opacity)
-  if (!parsed || parsed.direction.kind === 'diagonal' || parsed.allVisible) return whole
-  const { direction, visIntervals } = parsed
+  const { direction, visIntervals, allVisible } = parsed
+  if (direction.kind === 'diagonal' || allVisible) return [{ left: 0, top: 0, right: w, bottom: h }]
+  const rasterLength = direction.kind === 'x' ? tile?.w : tile?.h
+  const intervals = rasterLength === undefined ? visIntervals
+    : rasterGradientIntervals(visIntervals, rasterLength, direction.dir === -1 ? direction.kind : undefined)
   const length = direction.kind === 'x' ? w : h
   const strips: VisibleRect2D[] = []
-  for (const [a, b] of visIntervals) {
+  for (const [a, b] of intervals) {
     if (b <= a) continue
     const start = (direction.dir === 1 ? a : 1 - b) * length
     const end = (direction.dir === 1 ? b : 1 - a) * length
@@ -2501,6 +2531,17 @@ function disclosureImageStrips(
       : { left: 0, right: w, top: start, bottom: end })
   }
   return strips
+}
+
+// Preserve possible paint for unsupported images, angles, hints and color syntax.
+function disclosureImageStrips(
+  image: string, w: number, h: number, style: CSSStyleDeclaration, opacity: number,
+  tile?: PaintTile,
+): VisibleRect2D[] {
+  if (!hasDisclosureImagePaint(image, style.color)) return []
+  const inner = image.match(/^linear-gradient\((.*)\)$/i)?.[1]
+  const parsed = inner && linearGradientIntervals(inner, tile?.w ?? w, tile?.h ?? h, style, 'paint', opacity, Boolean(tile))
+  return parsed ? gradientPaintStrips(parsed, w, h, tile) : [{ left: 0, top: 0, right: w, bottom: h }]
 }
 
 function disclosurePaintOpacity(host: Element, pseudoStyle?: CSSStyleDeclaration, backdrop = false): number {
@@ -2549,7 +2590,7 @@ function disclosureContentItems(style: CSSStyleDeclaration): string[] {
   return splitTopLevelWhitespace(splitCssList(content, '/')[0] || '')
 }
 
-const CONTENT_IMAGE_RE = /^(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|(?:-webkit-)?image-set)\(/i
+const CONTENT_IMAGE_RE = /^(?:-(?:webkit|moz|ms|o)-)?(?:(?:repeating-)?(?:linear|radial|conic)-gradient|gradient|url|image-set|image|cross-fade|paint|element)\(/i
 
 function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo = false, backdrop = false): boolean {
   if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false
@@ -3615,28 +3656,14 @@ function projectPaintBand(
     return { lo: Math.max(min, base + start), hi: Math.min(max, base + end) }
   }
   const ratio = window.devicePixelRatio || 1
-  const extent = paintTileLength(tile, rep, length) * ratio
+  const extent = (paintTileLength(tile, rep, length) ?? tile) * ratio
   const pixels = Math.max(1, Math.round(extent))
   const period = spaced ? (length - tile) / (count - 1) : pixels / ratio
-  // Quantize the strip by the centers of the generated gradient's pixels
-  // before repeating it. Blink can filter a larger source into a fractional
-  // destination (e.g. a 1.25px gradient still has two source samples).
-  const sourcePixels = Math.max(pixels, Math.ceil(extent))
-  // A hard stop belongs to the next color at equality. At a pixel center
-  // the float32 gradient and inverse tile scales can put it just *before*
-  // the stop. Bound both direct and reciprocal scaling, without a blanket
-  // epsilon that would also paint exact ties (e.g. 1.5px at 75%).
-  const f = Math.fround
-  const scale = f(f(1 / extent) * Math.min(f(extent / sourcePixels), f(1 / f(sourcePixels / extent))))
-  const edge = (value: number) => {
-    const stop = f(value / tile)
-    const nearest = Math.floor(stop * sourcePixels)
-    const beforeStop = f((nearest + 0.5) * scale) < stop
-    const count = Math.min(sourcePixels, nearest + (beforeStop ? 1 : 0))
-    return count * (spaced ? tile : period) / sourcePixels
+  // Source samples have already been resolved in gradient coordinates.
+  if (!spaced) {
+    start = start / tile * period
+    end = end / tile * period
   }
-  start = edge(start)
-  end = edge(end)
   if (end <= start) return { lo: min, hi: min }
   if (start === 0 && end >= period) return { lo: min, hi: max }
   const first = Math.floor((min - base - end) / period) + 1
@@ -3778,8 +3805,9 @@ function disclosureBackgroundRects(
       : mode === 'repeat-y' ? ['no-repeat', 'repeat'] : splitTopLevelWhitespace(mode)
     if (rx === 'round') tw = w / Math.max(1, Math.round(w / tw))
     if (ry === 'round') th = h / Math.max(1, Math.round(h / th))
-    const strips = disclosureImageStrips(image, tw, th, style, opacity,
-      paintTileLength(tw, rx, w), paintTileLength(th, ry, h))
+    const strips = disclosureImageStrips(image, tw, th, style, opacity, {
+      w: paintTileLength(tw, rx, w), h: paintTileLength(th, ry, h),
+    })
     if (!strips.length) continue
     const pos = resolveMaskPositionPair(position(i), w, h, tw, th, style)
     if (!pos) {

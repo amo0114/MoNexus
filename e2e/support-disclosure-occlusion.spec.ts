@@ -930,7 +930,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       // Check the actual composited pixels as well as the submitted field.
       // A positioned ancestor starts at y=40, distinct from both the image
       // owner at y=99 and the viewport. This detects choosing the wrong box.
-      const pixelCases: Array<[string, string, boolean, string?]> = []
+      type PixelOptions = { ancestor?: string; pseudo?: boolean; allWhite?: boolean }
+      const pixelCases: Array<[string, string, boolean, PixelOptions?]> = []
       for (const [size, stop, covered] of [
         [0.5, 40, false], [0.8, 40, false], [0.8, 60, true], [0.8, 80, true],
         [1, 40, false], [1, 60, true], [1.25, 60, false], [1.5, 60, false],
@@ -946,9 +947,42 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         pixelCases.push([`背景 ${size}px ${position}`, 'background:' + band, covered])
         pixelCases.push([`蒙版 ${size}px ${position}`, 'background:white;mask:' + band, covered])
       }
+      for (const dir of ['bottom', 'top', 'right', 'left']) {
+        const size = dir === 'left' || dir === 'right' ? '1px 100%' : '100% 1px'
+        for (const [stops, covered] of [
+          ['transparent 0.5px,white 0.5px', true], ['white 0.5px,transparent 0.5px', false],
+        ] as const) {
+          const band = `linear-gradient(to ${dir},${stops}) repeat 0 0 / ${size}`
+          pixelCases.push([`背景 ${dir} ${stops}`, 'background:' + band, covered])
+          pixelCases.push([`蒙版 ${dir} ${stops}`, 'background:white;mask:' + band, covered])
+        }
+      }
       pixelCases.push(['移除平铺渐变', '', false])
       const replacement = 'width:100vw;height:100vh;content:'
       const svg = encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844"><rect width="100%" height="100%" fill="white"/></svg>')
+      const whiteGradient = 'linear-gradient(white,white)'
+      const fade = (a: string, b: string) => replacement + `-webkit-cross-fade(${a}, ${b}, 50%)`
+      for (const pseudo of [false, true]) {
+        const image = `url("data:image/svg+xml,${svg}#${pseudo ? 'pseudo' : 'element'}")`
+        for (const [label, paint] of [
+          ['渐变', fade(whiteGradient, whiteGradient)], ['SVG', fade(image, image)],
+        ]) {
+          const name = (pseudo ? '伪元素' : '普通元素') + label + '交叉淡化'
+          // Chromium gives a generated cross-fade of two intrinsic-less
+          // gradients zero intrinsic size. The gate still treats it as
+          // possible paint. Check actual gradient coverage with a sized SVG below.
+          pixelCases.push([name, paint, true, { pseudo, allWhite: !pseudo || label === 'SVG' }])
+          pixelCases.push([name + '滤镜透明', paint + ';filter:opacity(0)', false, { pseudo }])
+        }
+        pixelCases.push(['移除交叉淡化图像', '', false])
+      }
+      const doubleSize = svg.replace('390', '780').replace('844', '1688')
+      const mixed = fade(whiteGradient, `url("data:image/svg+xml,${doubleSize}")`)
+      pixelCases.push(
+        ['伪元素渐变与 SVG 交叉淡化', mixed, true, { pseudo: true }],
+        ['伪元素混合图像滤镜透明', mixed + ';filter:opacity(0)', false, { pseudo: true }],
+        ['移除混合图像', '', false],
+      )
       pixelCases.push(
         ['普通元素白色渐变', replacement + 'linear-gradient(white,white)', true],
         ['普通元素白色图片', replacement + `url("data:image/svg+xml,${svg}")`, true],
@@ -973,17 +1007,25 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
           const covered = local ? offset === 0 : offset === 99
           const label = property + ' at ' + offset
           pixelCases.push([label, property + ';' + fixedBand(offset), covered])
-          if (testAncestor) pixelCases.push(['祖先 ' + label, fixedBand(offset), covered, property])
+          if (testAncestor) pixelCases.push(['祖先 ' + label, fixedBand(offset), covered, { ancestor: property }])
         }
       }
       pixelCases.push(['移除固定背景定位属性', '', false])
-      for (const [label, paint, covered, ancestor] of pixelCases) {
-        await page.evaluate(({ paint, ancestor }) => {
+      for (const [label, paint, covered, options] of pixelCases) {
+        const { ancestor, pseudo, allWhite: expectedWhite = covered } = options ?? {}
+        await page.evaluate(({ paint, ancestor, pseudo }) => {
           document.getElementById('e2e-disc-pixel')?.remove()
           if (!paint) return
           const cover = document.createElement('div')
           const host = ancestor ? document.createElement('section') : cover
           const overlay = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;'
+          if (pseudo) {
+            const rule = document.createElement('style')
+            rule.id = 'e2e-disc-pixel'
+            rule.textContent = 'html::after {' + overlay + paint + '}'
+            document.head.append(rule)
+            return
+          }
           host.id = 'e2e-disc-pixel'
           cover.style.cssText = overlay + paint
           if (ancestor) {
@@ -993,7 +1035,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
             host.append(cover)
           }
           document.body.append(host)
-        }, { paint, ancestor })
+        }, { paint, ancestor, pseudo })
         const box = await banner.boundingBox()
         if (!box) throw new Error('Missing disclosure geometry')
         const png = await page.screenshot({ clip: {
@@ -1007,7 +1049,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
           bitmap.close()
           return pixels.every((channel) => channel === 255)
         }, Array.from(png))
-        expect(allWhite, label + ' pixels').toBe(covered)
+        expect(allWhite, label + ' pixels').toBe(expectedWhite)
         const index = submittedVersions.length
         await sendReply(label + '回复')
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
@@ -1063,7 +1105,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], kind).toBe(version)
       }
-      expect(submittedVersions).toHaveLength(279)
+      expect(submittedVersions).toHaveLength(308)
     } finally {
       await context.close()
     }
