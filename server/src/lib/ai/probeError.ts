@@ -224,8 +224,16 @@ export function pickPreferredUpstreamCode(candidates: ReadonlyArray<string | nul
   return null
 }
 
-const BALANCE_SIGNAL_RE =
-  /(?:insufficient[_\s-]?(?:(?:account|user|credit|credits|billing|wallet|remaining|available|current|api|token)[_\s-]+)?(?:quota|balance|credit|credits|funds)|quota[_\s-]?(?:exceeded|exhausted|depleted|not[_\s-]?enough|insufficient|limit[_\s-]?reached|used[_\s-]?up)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|inactive|suspended|disabled|required|issue|error)|payment[_\s-]?required|(?:credit|account|wallet|user|remaining|available)?[_\s-]?balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|low|exhausted|depleted|empty|zero|not[_\s-]?enough)|(?:credit|credits|funds|quota)[_\s-]?(?:is|are|has|have)?[_\s-]?(?:insufficient|too[_\s-]?low|exhausted|depleted|used[_\s-]?up|run[_\s-]?out|zero)|out[_\s-]?of[_\s-]?(?:credit|credits|quota|balance|funds)|(?:exceeded|reached)[_\s]+(?:your[_\s]+|the[_\s]+)?(?:current[_\s]+|monthly[_\s]+|spending[_\s]+|usage[_\s]+|hard[_\s]+|billing[_\s]+)?(?:quota|credits?|spending[_\s-]+limit|billing[_\s-]+limit|usage[_\s-]+limit)|not[_\s]+enough[_\s]+(?:(?:account|user|remaining|available)[_\s]+)?(?:credit|credits|balance|quota|funds)|no[_\s]+(?:remaining[_\s]+)?(?:credits?|quota|balance|funds)|account[_\s]+(?:has[_\s]+)?(?:insufficient|no|zero)[_\s]+(?:balance|credits?|funds?|quota)|please[_\s]+(?:top[_\s-]*up|recharge|add[_\s]+(?:credits?|funds?|balance))|余额不足|账户余额不足|可用余额不足|额度不足|额度已用尽|额度耗尽|配额不足|欠费|请充值|积分不足)/i
+// Share the closed vocabulary between display-safe credential diagnostics
+// and classification. Only the classifier may search inside a longer message.
+const BALANCE_STATUS = [
+  /(?:insufficient|no|not enough) (?:(?:remaining|available|more|free|left|active|sufficient) )?(?:quota|balance|credits?|funds)/.source,
+  /(?:exceeded|exhausted|depleted|reached|used up|consumed) (?:(?:its|their|this|that|your|the) )?(?:(?:current|monthly|hard) )?(?:quota|credits?|balance|funds|(?:spending|billing|usage) limit)/.source,
+].join('|')
+const BALANCE_SIGNAL_RE = new RegExp([
+  /(?:insufficient[_\s-]?(?:(?:account|user|credit|credits|billing|wallet|remaining|available|current|api|token)[_\s-]+)?(?:quota|balance|credit|credits|funds)|quota[_\s-]?(?:exceeded|exhausted|depleted|not[_\s-]?enough|insufficient|limit[_\s-]?reached|used[_\s-]?up)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|inactive|suspended|disabled|required|issue|error)|payment[_\s-]?required|(?:credit|account|wallet|user|remaining|available)?[_\s-]?balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|low|exhausted|depleted|empty|zero|not[_\s-]?enough)|(?:credit|credits|funds|quota)[_\s-]?(?:is|are|has|have)?[_\s-]?(?:insufficient|too[_\s-]?low|exhausted|depleted|used[_\s-]?up|run[_\s-]?out|zero)|out[_\s-]?of[_\s-]?(?:credit|credits|quota|balance|funds)|(?:exceeded|reached)[_\s]+(?:your[_\s]+|the[_\s]+)?(?:current[_\s]+|monthly[_\s]+|spending[_\s]+|usage[_\s]+|hard[_\s]+|billing[_\s]+)?(?:quota|credits?|spending[_\s-]+limit|billing[_\s-]+limit|usage[_\s-]+limit)|not[_\s]+enough[_\s]+(?:(?:account|user|remaining|available)[_\s]+)?(?:credit|credits|balance|quota|funds)|no[_\s]+(?:remaining[_\s]+)?(?:credits?|quota|balance|funds)|account[_\s]+(?:has[_\s]+)?(?:insufficient|no|zero)[_\s]+(?:balance|credits?|funds?|quota)|please[_\s]+(?:top[_\s-]*up|recharge|add[_\s]+(?:credits?|funds?|balance))|余额不足|账户余额不足|可用余额不足|额度不足|额度已用尽|额度耗尽|配额不足|欠费|请充值|积分不足)/.source,
+  String.raw`\b(?:${BALANCE_STATUS.replaceAll(' ', String.raw`\s+`)})\b`,
+].join('|'), 'i')
 
 const AUTH_SIGNAL_RE =
   /(?:(?:invalid|incorrect|expired|revoked|disabled|missing|malformed)[_\s-]?token(?![a-z0-9]|[_\s-]+(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?|ranges?|values?|quotas?|thresholds?|allocations?|bounds?)(?![a-z0-9]))|invalid[_\s-]?(?:api[_\s-]?key|auth|authentication|credentials?|(?:access|refresh|auth|id|session|bearer)[_\s-]?token|secret[_\s-]?key)|incorrect[_\s-]?(?:api[_\s-]?key|credentials?)|authentication[_\s-]?(?:error|failed|required|invalid)|unauthorized|unauthenticated|(?:expired|revoked|disabled|missing|malformed)[_\s-]?(?:api[_\s-]?key|credentials?)|(?:api[_\s-]?key|token|credentials?)[_\s-]?(?:is[_\s-]?)?(?:invalid|incorrect|missing|expired|revoked|disabled|not[_\s-]?found|unrecognized)|invalid\s+x-api-key|missing\s+(?:authorization|bearer|x-api-key)|无效的?\s*(?:api\s*key|密钥|令牌)|密钥无效|密钥错误|密钥已过期|鉴权失败|认证失败|身份验证失败|未授权)/i
@@ -695,8 +703,11 @@ const CREDENTIAL_LABEL_RE =
 
 // Only whole diagnostic phrases can follow a credential without being a
 // value. No free-form project names, identifiers, or arbitrary English words.
-const AUTH_STATUS_PROSE_RE =
-  /^(?:(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|not valid|not authorized|not authenticated)(?: (?:or|and) (?:invalid|incorrect|expired|revoked|disabled|missing|malformed))?(?: (?:for|in) (?:this|the|your) (?:project|account|organization|region|workspace|request))?|(?:has |have )?(?:insufficient|no|not enough) (?:remaining |available )?(?:quota|balance|credits?|funds)|(?:has |have )?(?:exceeded|exhausted) (?:its |the |your )?(?:quota|credits?|balance))[.!?]?$/i
+const AUTH_STATUS_PROSE_RE = new RegExp(
+  '^(?:' + /(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|not valid|not authorized|not authenticated)(?: (?:or|and) (?:invalid|incorrect|expired|revoked|disabled|missing|malformed))?(?: (?:for|in) (?:this|the|your) (?:project|account|organization|region|workspace|request))?/.source
+    + '|(?:has |have )?(?:' + BALANCE_STATUS + '))[.!?]?$',
+  'i',
+)
 
 // Return the last safe prefix position. Both redaction and the residual
 // checks of nested percent/escape encodings must walk the entire label chain.

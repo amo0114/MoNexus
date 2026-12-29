@@ -300,6 +300,15 @@ describe('isDisclosureBannerActuallyVisible', () => {
     cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
     const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
     Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    // jsdom drops background-image declarations with calc() in gradient stops.
+    const computed = window.getComputedStyle.bind(window)
+    let calcImage = ''
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
+      if (pseudo) return { content: 'none' } as CSSStyleDeclaration
+      const style = computed(node)
+      if (node === cover && calcImage) Object.defineProperty(style, 'backgroundImage', { value: calcImage })
+      return style
+    })
     try {
       for (const layer of ['mask', 'background']) {
         for (const horizontal of [true, false]) {
@@ -310,17 +319,24 @@ describe('isDisclosureBannerActuallyVisible', () => {
             [1.8, 74, true], [1.8, 75, false], [1.8, 76, false], [1.5, 75, true],
             [0.65, 50, false], [0.75, 50, true], [1.3, 75, false], [1.65, 75, false],
             [1.9, 75, false], [2, 75, true],
+            [0.8, '0.39px', true], [0.8, '0.4px', false], [1.2, '0.88px', true], [1.2, '0.9px', false],
+            [1.6, '1.2px', false], [1.4, '1.05px', false], [0.7, '0.35px', false],
+            [0.8, 'calc(25% + 0.19px)', true], [0.8, 'calc(25% + 0.2px)', false],
           ] as const) {
+            const position = typeof stop === 'number' ? stop + '%' : stop
             const dir = horizontal ? 'to right,' : ''
+            const image = `linear-gradient(${dir}white ${position},transparent ${position})`
+            calcImage = layer === 'background' && position.startsWith('calc(') ? image : ''
             const size = horizontal ? period + 'px 100%' : '100% ' + period + 'px'
             cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;' + (layer === 'mask' ? 'background:white;' : '')
-              + `${layer}-image:linear-gradient(${dir}white ${stop}%,transparent ${stop}%);`
+              + `${layer}-image:${image};`
               + `${layer}-repeat:repeat;${layer}-position:0 0;${layer}-size:${size}`
             expect(isDisclosureBannerActuallyVisible(banner), cover.style.cssText).toBe(visible)
             expect(getElement2DVisibilityState(banner)).toBe('occluded')
           }
         }
       }
+      calcImage = ''
       vi.stubGlobal('devicePixelRatio', 2)
       try {
         for (const [size, visible] of [[0.65, false], [0.9, true], [0.95, true]] as const) {
@@ -330,6 +346,40 @@ describe('isDisclosureBannerActuallyVisible', () => {
         }
       } finally {
         vi.unstubAllGlobals()
+      }
+      cover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
+  it('projects single replacement images on ordinary elements only for disclosure', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    const white = 'linear-gradient(white,white)'
+    try {
+      for (const [content, visible] of [
+        [white, false], [white + ' / "alt"', false], ['radial-gradient(white,white)', false],
+        ['conic-gradient(white,white)', false], ['repeating-linear-gradient(white,white)', false],
+        ['url("data:image/svg+xml,%3Csvg%2F%3E")', false], ['image-set(url("image.png") 1x)', false],
+        ['linear-gradient(transparent,transparent)', true], ['"linear-gradient(white,white)"', true],
+        [white + ' "text"', true], [white + ';clip-path:inset(100%)', true],
+        [white + ';opacity:0', true], [white + ';filter:opacity(0)', true],
+        [white + ';mask-image:linear-gradient(transparent,transparent)', true],
+        ['linear-gradient(white 60px,transparent 60px)', true],
+        ['linear-gradient(white 80px,transparent 80px);transform:scale(2)', false],
+        [white + ';padding-top:150px', true],
+      ] as const) {
+        cover.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:999;content:' + content
+        expect(isDisclosureBannerActuallyVisible(banner), content).toBe(visible)
+        expect(getElement2DVisibilityState(banner), content).toBe('visible')
       }
       cover.remove()
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)

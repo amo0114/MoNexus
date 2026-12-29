@@ -2867,6 +2867,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         ['API key is invalid or expired', 'unauthorized', 'auth', 'omit'],
         ['API key is not valid for this project', 'unauthorized', 'auth', 'omit'],
         ['Your API key has insufficient quota', 'insufficient_balance', 'balance', 'omit'],
+        ['Your API key has exceeded its quota', 'insufficient_balance', 'balance', 'omit'],
+        ['Your API key has exhausted its quota', 'insufficient_balance', 'balance', 'omit'],
+        ['API key has no available credits', 'insufficient_balance', 'balance', 'omit'],
         ...[
           ['Authentication failed', 'unauthorized', 'auth'],
           ['Insufficient quota', 'insufficient_balance', 'balance'],
@@ -3013,6 +3016,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('API key is invalid or expired')
     expect(JSON.stringify(failureLogs)).not.toContain('API key is not valid for this project')
     expect(JSON.stringify(failureLogs)).not.toContain('Your API key has insufficient quota')
+    expect(JSON.stringify(failureLogs)).not.toContain('Your API key has exceeded its quota')
+    expect(JSON.stringify(failureLogs)).not.toContain('Your API key has exhausted its quota')
+    expect(JSON.stringify(failureLogs)).not.toContain('API key has no available credits')
     expect(JSON.stringify(failureLogs)).not.toContain('maxTokens=8192')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))

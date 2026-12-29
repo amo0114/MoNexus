@@ -695,6 +695,14 @@ function computeElementCssBox(
   return r > l + 0.5 && b > t + 0.5 ? { left: l, top: t, right: r, bottom: b } : null
 }
 
+// Blink lays out repeated images in 1/64 CSS px before rasterizing at device scale.
+// Resolve absolute and mixed stops against that same length, while retaining
+// the original positioning coordinates for projection and non-repeating images.
+function paintTileLength(tile: number, repeat: string, area: number): number {
+  if (repeat === 'no-repeat' || (repeat === 'space' && area < 2 * tile)) return tile
+  return Math.max(1, Math.floor(tile * 64)) / 64
+}
+
 function linearGradientIntervals(
   gradInner: string,
   effTileW: number,
@@ -1012,7 +1020,12 @@ function getDisclosureMaskVisibleRects(
     const posPair = resolveMaskPositionPair(posRaw, originW, originH, effTileW, effTileH, style)
     if (!posPair) continue
 
-    const parsed = linearGradientIntervals(gradInner, effTileW, effTileH, style, luminanceMode ? 'luminance' : 'alpha')
+    const parsed = linearGradientIntervals(
+      gradInner,
+      paintBox ? paintTileLength(effTileW, repX, originW) : effTileW,
+      paintBox ? paintTileLength(effTileH, repY, originH) : effTileH,
+      style, luminanceMode ? 'luminance' : 'alpha',
+    )
     if (!parsed) continue
     const { direction, visIntervals, allVisible } = parsed
     const intervals = visIntervals.filter(([a, b]) => b > a)
@@ -2468,19 +2481,21 @@ function hasDisclosureImagePaint(image: string, color: string): boolean {
 // Preserve possible paint for unsupported images, angles, hints and color syntax.
 function disclosureImageStrips(
   image: string, w: number, h: number, style: CSSStyleDeclaration, opacity: number,
+  gradientW = w, gradientH = h,
 ): VisibleRect2D[] {
   if (!hasDisclosureImagePaint(image, style.color)) return []
   const whole = [{ left: 0, top: 0, right: w, bottom: h }]
   const inner = image.match(/^linear-gradient\((.*)\)$/i)?.[1]
   if (!inner) return whole
-  const parsed = linearGradientIntervals(inner, w, h, style, 'paint', opacity)
+  const parsed = linearGradientIntervals(inner, gradientW, gradientH, style, 'paint', opacity)
   if (!parsed || parsed.direction.kind === 'diagonal' || parsed.allVisible) return whole
   const { direction, visIntervals } = parsed
+  const length = direction.kind === 'x' ? w : h
   const strips: VisibleRect2D[] = []
   for (const [a, b] of visIntervals) {
     if (b <= a) continue
-    const start = (direction.dir === 1 ? a : 1 - b) * direction.gradLen
-    const end = (direction.dir === 1 ? b : 1 - a) * direction.gradLen
+    const start = (direction.dir === 1 ? a : 1 - b) * length
+    const end = (direction.dir === 1 ? b : 1 - a) * length
     strips.push(direction.kind === 'x'
       ? { left: start, right: end, top: 0, bottom: h }
       : { left: 0, right: w, top: start, bottom: end })
@@ -2526,6 +2541,16 @@ function hasEffectiveDisclosureBackdropFilter(raw: string): boolean {
   })
 }
 
+// Ordinary elements are replaced only by a single image. The optional
+// accessibility text after "/" is not painted. Pseudos also allow mixed lists.
+function disclosureContentItems(style: CSSStyleDeclaration): string[] {
+  const content = style.content
+  if (!content || content === 'none' || content === 'normal') return []
+  return splitTopLevelWhitespace(splitCssList(content, '/')[0] || '')
+}
+
+const CONTENT_IMAGE_RE = /^(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|(?:-webkit-)?image-set)\(/i
+
 function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo = false, backdrop = false): boolean {
   if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false
   const opacity = disclosurePaintOpacity(host, pseudo ? style : undefined, backdrop)
@@ -2535,14 +2560,14 @@ function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo
   // Preserve the full-box fallback for unverified pseudo transforms.
   const clip = style.backgroundClip || style.getPropertyValue?.('-webkit-background-clip') || 'border-box'
   if (clip === 'border-box' && parseDisclosureOccluderAlpha(style.backgroundColor, style.color) * opacity >= 0.2) return true
+  const items = disclosureContentItems(style)
+  // Project single images in the content box below. Mixed generated content
+  // has no queryable layout, so retain the conservative pseudo fallback.
+  if (items.length === 1 && CONTENT_IMAGE_RE.test(items[0])) {
+    return pseudo && !/^linear-gradient\(/i.test(items[0]) && hasDisclosureImagePaint(items[0], style.color)
+  }
   if (!pseudo) return OPAQUE_MEDIA_TAGS.has(host.tagName.toUpperCase())
-  // A single generated linear gradient is projected strip by strip with the
-  // other local paint below. Mixed generated content has no queryable layout.
-  const items = splitTopLevelWhitespace(splitCssList(style.content || '', '/')[0] || '')
-  if (items.length === 1 && /^linear-gradient\(/i.test(items[0])) return false
-  return items.some((item) =>
-    /^(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|(?:-webkit-)?image-set)\(/i.test(item)
-    && hasDisclosureImagePaint(item, style.color))
+  return items.some((item) => CONTENT_IMAGE_RE.test(item) && hasDisclosureImagePaint(item, style.color))
 }
 
 function getViewportBoundsRect(): VisibleRect2D {
@@ -3590,8 +3615,7 @@ function projectPaintBand(
     return { lo: Math.max(min, base + start), hi: Math.min(max, base + end) }
   }
   const ratio = window.devicePixelRatio || 1
-  // Blink quantizes layout in CSS pixels before applying device scale.
-  const extent = Math.max(1, Math.floor(tile * 64)) / 64 * ratio
+  const extent = paintTileLength(tile, rep, length) * ratio
   const pixels = Math.max(1, Math.round(extent))
   const period = spaced ? (length - tile) / (count - 1) : pixels / ratio
   // Quantize the strip by the centers of the generated gradient's pixels
@@ -3754,7 +3778,8 @@ function disclosureBackgroundRects(
       : mode === 'repeat-y' ? ['no-repeat', 'repeat'] : splitTopLevelWhitespace(mode)
     if (rx === 'round') tw = w / Math.max(1, Math.round(w / tw))
     if (ry === 'round') th = h / Math.max(1, Math.round(h / th))
-    const strips = disclosureImageStrips(image, tw, th, style, opacity)
+    const strips = disclosureImageStrips(image, tw, th, style, opacity,
+      paintTileLength(tw, rx, w), paintTileLength(th, ry, h))
     if (!strips.length) continue
     const pos = resolveMaskPositionPair(position(i), w, h, tw, th, style)
     if (!pos) {
@@ -3829,9 +3854,16 @@ function getDisclosureBorderAndShadowOccluders(
   const textClips = new Map<VisibleRect2D, VisibleRect2D[]>()
   if (!options.inwardOutlineOnly && effectiveOpacity >= 0.2) {
     if (!options.fullOpaque) {
-      const content = options.pseudoStyle && splitCssList(options.pseudoStyle.content || '', '/')[0]
-      if (content && /^linear-gradient\(/i.test(content)) {
-        localInteriorRects.push(...disclosureImageStrips(content, localW, localH, style, effectiveOpacity))
+      const items = disclosureContentItems(style)
+      if (items.length === 1 && CONTENT_IMAGE_RE.test(items[0])) {
+        const area = computeElementCssBox(borderBox, style, 'content-box')
+        if (area) {
+          const strips = disclosureImageStrips(items[0], area.right - area.left, area.bottom - area.top, style, effectiveOpacity)
+          for (const strip of strips) localInteriorRects.push({
+            left: area.left + strip.left, right: area.left + strip.right,
+            top: area.top + strip.top, bottom: area.top + strip.bottom,
+          })
+        }
       }
       let glyphs: VisibleRect2D[] | null | undefined
       for (const { rect, text } of disclosureBackgroundRects(node, style, borderBox, effectiveOpacity, box, linear, Boolean(options.pseudoStyle))) {

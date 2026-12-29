@@ -414,6 +414,9 @@ describe('probeError scrubbing & upstream parsing', () => {
       ['API key is invalid or expired', 'unauthorized'],
       ['API key is not valid for this project', 'unauthorized'],
       ['Your API key has insufficient quota', 'insufficient_balance'],
+      ['Your API key has exceeded its quota', 'insufficient_balance'],
+      ['Your API key has exhausted its quota', 'insufficient_balance'],
+      ['API key has no available credits', 'insufficient_balance'],
       ['Your API key has insufficient credits.', 'insufficient_balance'],
       ['API key is expired or revoked for your account', 'unauthorized'],
     ]) {
@@ -432,6 +435,31 @@ describe('probeError scrubbing & upstream parsing', () => {
       for (const prefix of ['API key is ', 'API key is invalid or ', 'API key is not valid for this ', 'Your API key has insufficient ']) {
         expect(scrubProbeErrorText(prefix + token) ?? '').not.toContain(token)
       }
+    }
+  })
+
+  it('classifies complete quota diagnostics while protecting tails and explicit protocol codes', () => {
+    const classify = (message: string, code?: string) => {
+      const upstream = extractUpstreamErrorFromBody(JSON.stringify({
+        error: { type: 'invalid_request_error', message, code },
+      }))
+      return classifyProbeError(new LlmError('bad_request', 400, undefined, upstream))
+    }
+    for (const phrase of [
+      'depleted their funds', 'reached this monthly quota', 'used up that balance',
+      'consumed your credits', 'exceeded the billing limit', 'exhausted its credit',
+      'no remaining funds', 'no more credits', 'no free quota', 'no credits', 'no active balance',
+      'no sufficient funds', 'no left credit', 'not enough available quota', 'insufficient remaining balance',
+    ]) {
+      const message = 'Your API key has ' + phrase + '.'
+      expect(classify(message), message).toMatchObject({
+        code: 'insufficient_balance', category: 'balance', upstreamSummary: message,
+      })
+      const unsafe = classify(message + ' synth-r26-tail')
+      expect(unsafe.code).toBe('insufficient_balance')
+      expect(JSON.stringify(unsafe)).not.toContain('synth-r26-tail')
+      expect(classify(message, 'invalid_parameters').code).toBe('invalid_parameters')
+      expect(classify(message, 'invalid_api_key').code).toBe('unauthorized')
     }
   })
 

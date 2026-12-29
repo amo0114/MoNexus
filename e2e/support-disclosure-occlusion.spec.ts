@@ -937,12 +937,28 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         [1.8, 40, false], [1.8, 80, true],
         [1.8, 74, false], [1.8, 75, true], [1.8, 76, true], [1.5, 75, false],
         [0.65, 50, true], [0.75, 50, false],
+        [0.8, '0.39px', false], [0.8, '0.4px', true], [1.2, '0.88px', false], [1.2, '0.9px', true],
+        [1.6, '1.2px', true], [1.4, '1.05px', true], [0.7, '0.35px', true],
+        [0.8, 'calc(25% + 0.19px)', false], [0.8, 'calc(25% + 0.2px)', true],
       ] as const) {
-        const band = `linear-gradient(white ${stop}%,transparent ${stop}%) repeat 0 0 / 100% ${size}px`
-        pixelCases.push([`背景 ${size}px ${stop}%`, 'background:' + band, covered])
-        pixelCases.push([`蒙版 ${size}px ${stop}%`, 'background:white;mask:' + band, covered])
+        const position = typeof stop === 'number' ? stop + '%' : stop
+        const band = `linear-gradient(white ${position},transparent ${position}) repeat 0 0 / 100% ${size}px`
+        pixelCases.push([`背景 ${size}px ${position}`, 'background:' + band, covered])
+        pixelCases.push([`蒙版 ${size}px ${position}`, 'background:white;mask:' + band, covered])
       }
       pixelCases.push(['移除平铺渐变', '', false])
+      const replacement = 'width:100vw;height:100vh;content:'
+      const svg = encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844"><rect width="100%" height="100%" fill="white"/></svg>')
+      pixelCases.push(
+        ['普通元素白色渐变', replacement + 'linear-gradient(white,white)', true],
+        ['普通元素白色图片', replacement + `url("data:image/svg+xml,${svg}")`, true],
+        ['普通元素透明渐变', replacement + 'linear-gradient(transparent,transparent)', false],
+        ['普通元素文字', replacement + '"linear-gradient(white,white)"', false],
+        ['普通元素裁空', replacement + 'linear-gradient(white,white);clip-path:inset(100%)', false],
+        ['普通元素滤镜透明', replacement + 'linear-gradient(white,white);filter:opacity(0)', false],
+        ['普通元素局部渐变', replacement + 'linear-gradient(white 60px,transparent 60px)', false],
+        ['移除替换图片', '', false],
+      )
       for (const [property, local, testAncestor] of [
         ['transform:translateX(0)', true, true], ['scale:1', true], ['rotate:0deg', true],
         ['translate:0px', true], ['will-change:transform', true], ['filter:blur(0px)', false, true],
@@ -1047,7 +1063,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], kind).toBe(version)
       }
-      expect(submittedVersions).toHaveLength(253)
+      expect(submittedVersions).toHaveLength(279)
     } finally {
       await context.close()
     }
