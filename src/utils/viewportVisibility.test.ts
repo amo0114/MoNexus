@@ -380,6 +380,46 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
+  it('checks every short repeat phase inside the text box at each device scale', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(17, 101, 356, 58)
+    cover.getBoundingClientRect = () => makeRect(0, 0, 390, 844)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    try {
+      for (const dpr of [1, 2, 3]) {
+        vi.stubGlobal('devicePixelRatio', dpr)
+        for (const layer of ['background', 'mask']) {
+          for (const horizontal of [false, true]) {
+            const direction = horizontal ? 'left' : 'top'
+            for (const pixels of [4, 3.6, 6, 8]) {
+              const size = pixels / dpr
+              for (const offset of [0, 1 / dpr, 0.33, -0.5]) {
+                for (const visible of [true, false]) {
+                  const stop = visible ? 100 - 100 / Math.ceil(pixels) : 99
+                  const image = `linear-gradient(to ${direction}, white ${stop}%, transparent ${stop}%)`
+                  cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;' + (layer === 'mask' ? 'background:white;' : '')
+                    + `${layer}-image:${image};${layer}-repeat:repeat;${layer}-position:${offset}px ${offset}px;`
+                    + `${layer}-size:${horizontal ? size + 'px 100%' : '100% ' + size + 'px'}`
+                  expect(isDisclosureBannerActuallyVisible(banner), dpr + ' ' + cover.style.cssText).toBe(visible)
+                  expect(getElement2DVisibilityState(banner)).toBe('occluded')
+                }
+              }
+            }
+          }
+        }
+      }
+      cover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
   it('projects single replacement images on ordinary elements only for disclosure', () => {
     const banner = document.createElement('div')
     const cover = document.createElement('div')

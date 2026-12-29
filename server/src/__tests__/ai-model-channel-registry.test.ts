@@ -2201,6 +2201,10 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       'accessToken', 'refreshToken', 'authToken', 'https://example.test/path?accessToken',
       'clientSecret', 'apiSecret', 'secretKey', 'accesstoken', 'clientsecret',
     ]
+    const urlMarker = 'synth-r28-url'
+    const tokenMarker = 'synth-r28-token'
+    const userinfo = 'https://demo:' + urlMarker + '@proxy.example.test/v1'
+    const encoded = encodeURIComponent(userinfo)
     const cases = [
       {
         name: '401 auth with echoed API key',
@@ -2864,6 +2868,23 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         },
       },
       ...[
+        ...[encoded, 'https://service.example.test/api?redirect=' + encoded,
+          userinfo.replaceAll('/', '\\/'), userinfo.replaceAll('/', '\\u002f'), encodeURIComponent(encoded),
+        ].map((url) => ['Invalid request to ' + url, 'invalid_parameters', 'parameters', 'omit', null]),
+        ['Invalid request to ' + userinfo, 'invalid_parameters', 'parameters', 'omit',
+          'Invalid request to https://[REDACTED]@proxy.example.test/v1'],
+        ['Invalid request to https://proxy.example.test/v1', 'invalid_parameters', 'parameters', 'omit'],
+        ...['Invalid token', 'Invalid access token', 'Invalid auth token', 'Invalid session token'].map(
+          (label) => [label + ' ' + tokenMarker, 'unauthorized', 'auth', 'omit', label + ' [REDACTED]']),
+        ['Token ' + tokenMarker + ' has expired', 'unauthorized', 'auth', 'omit', 'Token [REDACTED]'],
+        ['The error is not due to insufficient balance. Unsupported parameter: max_tokens',
+          'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid parameter: temperature. This is not caused by insufficient credits.',
+          'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid parameter: temperature，并非余额不足。', 'invalid_parameters', 'parameters', 'omit',
+          'Invalid parameter: temperature,并非余额不足。'],
+        ['Not due to insufficient balance, but your balance is too low.', 'insufficient_balance', 'balance', 'omit'],
+        ['并非参数错误，但余额不足。', 'insufficient_balance', 'balance', 'omit', '并非参数错误,但余额不足。'],
         ['API key is invalid or expired', 'unauthorized', 'auth', 'omit'],
         ['API key is not valid for this project', 'unauthorized', 'auth', 'omit'],
         ['Your API key has insufficient quota', 'insufficient_balance', 'balance', 'omit'],
@@ -2951,8 +2972,12 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(res.body.item.probeErrorCode).toBe(tc.expected.code)
       if (tc.name.startsWith('Token classification:')) {
         const stored = await prisma.aiModelChannelRegistry.findUniqueOrThrow({
-          where: { id: created.id }, select: { probeErrorCode: true },
+          where: { id: created.id },
         })
+        for (const marker of [urlMarker, tokenMarker]) {
+          expect(JSON.stringify(stored).includes(marker)).toBe(false)
+          expect(JSON.stringify(res.body).includes(marker)).toBe(false)
+        }
         expect(stored.probeErrorCode, tc.name).toBe(tc.expected.code)
       }
       const serialized = JSON.stringify(res.body)
@@ -3016,6 +3041,10 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r23-independent')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r24-independent')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r25-independent')
+    expect(JSON.stringify(failureLogs)).not.toContain(urlMarker)
+    expect(JSON.stringify(failureLogs)).not.toContain(tokenMarker)
+    expect(JSON.stringify(failureLogs)).not.toContain('not due to insufficient balance')
+    expect(JSON.stringify(failureLogs)).not.toContain('并非余额不足')
     expect(JSON.stringify(failureLogs)).not.toContain('API key is invalid or expired')
     expect(JSON.stringify(failureLogs)).not.toContain('API key is not valid for this project')
     expect(JSON.stringify(failureLogs)).not.toContain('Your API key has insufficient quota')

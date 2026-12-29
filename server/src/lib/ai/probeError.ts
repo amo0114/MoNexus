@@ -240,12 +240,18 @@ const BALANCE_SIGNAL_RE = new RegExp([
 // credits" are themselves positive shortage signals. A later affirmative
 // diagnosis must survive even if another clause denies a quota failure.
 function hasBalanceDiagnosticSignal(text: string): boolean {
-  const boundary = /[.!?;|。！？；\r\n]+|\b(?:but|however|though|although|whereas|while|except|instead)\b/i
+  const boundary = /[.!?;|。！？；，,\r\n]+|\b(?:but|however|though|although|whereas|while|except|instead)\b|但是?|然而|不过|而是/i
   const negated = /(?:\b(?:not|never|without|no(?: longer)?)|n['’]t)(?: (?:yet|ever|actually|currently|already|really|fully|been|have|has|be|being|an?|the)){0,4}$/i
+  const cause = /\b(?:due to|caused by|because of|related to|attributable to|a result of|resulting from|from)(?: (?:an?|the|your|our|their))?$/i
+  const excluded = /(?:\bunrelated to|\bindependent of|\bnothing to do with)(?: (?:an?|the|your|our|their))?$|(?:并非|并不是|不是|并无|并未|没有|未曾|绝非|非|无关)(?:因(?:为)?|由于|由|源于|在于|发生|出现)?(?:账户|账号|可用|当前|用户)?$/i
   for (const clause of text.split(boundary)) {
     for (const match of clause.matchAll(BALANCE_SIGNAL_RE)) {
       const prefix = clause.slice(0, match.index).replace(/[\s_-]+/g, ' ').trimEnd()
-      if (!negated.test(prefix)) return true
+      const suffix = clause.slice(match.index + match[0].length).trimStart()
+      if (excluded.test(prefix) || negated.test(prefix.replace(cause, '').trimEnd())) continue
+      if (/^(?:无关|没有关系|并非原因|不是原因|并不存在|未发生|并未发生|不是问题)/.test(suffix)) continue
+      if (/^(?:(?:is|was) )?(?:not (?:the )?(?:cause|reason|problem)|unrelated)\b/i.test(suffix)) continue
+      return true
     }
   }
   return false
@@ -274,6 +280,11 @@ const TOKEN_REJECTION_RE =
   /(?:^(?:invalid|incorrect|missing|malformed|rejected)[_\s-]+token[.!]?$|\b(?:expired|revoked|disabled)[_\s-]+token\b|\btoken[_\s-]+(?:is[_\s-]+)?(?:expired|invalid|revoked|disabled|missing|unrecognized|rejected)\b)/i
 
 function hasCredentialRejection(text: string): boolean {
+  // Inspect the token-value-status form before splitting dots or folding
+  // hyphens inside the value. Only the fixed rejection signal survives.
+  for (const match of text.matchAll(/\btoken\s+\S+\s+(?:has|is|was)\s+(?:expired|revoked|invalid|disabled|rejected|unrecognized)\b/gi)) {
+    if (!TOKEN_QUANTITY_SIGNAL_RE.test(match[0])) return true
+  }
   // Contrastive conjunctions separate diagnostics even without a full stop.
   // Negation belongs to the authentication phrase it modifies, not to another
   // field later in the message (e.g. "max_tokens is not valid").
@@ -282,6 +293,9 @@ function hasCredentialRejection(text: string): boolean {
   return text.split(boundary).some((part) => {
     const clause = part.replace(/[\s_-]+/g, ' ').trim()
     if (/\b(?:unauthorized|unauthenticated)\b|鉴权失败|认证失败|身份验证失败|未授权|无效的?\s*(?:api\s*key|密钥|令牌)|密钥(?:无效|错误|已过期)/i.test(clause)) return true
+    if (/\b(?:invalid|incorrect|missing|unknown|revoked|expired|rejected|malformed) token \[REDACTED\]/i.test(clause)) return true
+    if (/\btoken (?:has |is |was )?(?:expired|revoked|invalid|rejected|disabled|unrecognized)$/i.test(clause)
+      && !TOKEN_QUANTITY_SIGNAL_RE.test(clause)) return true
     if (DIRECT_CREDENTIAL_REJECTION_RE.test(clause) || CREDENTIAL_NEGATION_RE.test(clause)) return true
     if (CREDENTIAL_SUCCESS_RE.test(clause)) return false
     return CREDENTIAL_CONTEXT_RE.test(clause) && CREDENTIAL_FAILURE_RE.test(clause)
@@ -725,19 +739,35 @@ const AUTH_STATUS_PROSE_RE = new RegExp(
   'i',
 )
 
+// Keep only closed count/validation prose after a bare "token". In
+// particular, "value" can also be a label before an actual credential.
+function isTokenDiagnosticProse(rest: string): boolean {
+  if (/^(?:(?:value|format|supplied|provided|passed) )?(?:in|via) (?:the )?(?:HTTP )?(?:Proxy-)?Authorization header[.!?]?$/i.test(rest)) return true
+  if (/^(?:signature(?: verification failed)?|(?:has |is |was )?(?:expired|revoked|invalid|disabled|valid|unrecognized|missing)|(?:is |was )?(?:not|never) (?:valid|authenticated|authorized))[.!?]?$/i.test(rest)) return true
+  if (/^(?:is |was )?valid[.!;]\s+/i.test(rest)) return true
+  if (!/^(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?|ranges?|values?|quotas?|thresholds?|allocations?|bounds?|settings?)\b/i.test(rest)) return false
+  const tail = rest.replace(/^\w+/, '').trim()
+  if (/^(?:exceeded|reached|supplied by caller|(?:is )?(?:invalid|too (?:high|low|large|small)))?[.!?]?$/i.test(tail)) return true
+  const param = /^for\s+([\w-]+)(.*)$/i.exec(tail)
+  if (param && !LLM_TOKEN_COUNT_PARAM_RE.test(param[1].replace(/[-_]/g, ''))) return false
+  return /^(?: with this API key|[:=]?\s*(?:(?:expected|must be|should be|maximum|minimum|between)\s+)?(?:an? (?:positive )?integer|\d+(?: (?:to|and) \d+)?))?[.!?]?$/i.test(param ? param[2] : tail)
+}
+
 // Return the last safe prefix position. Both redaction and the residual
 // checks of nested percent/escape encodings must walk the entire label chain.
 function spaceCredentialEnd(text: string): number | null {
-  const prefix = /(?<![a-z0-9_%\\-])(api\s+(?:key|secret|token)|[a-z][a-z0-9_-]*)["']?(?:\s|\+|%(?:20|09|0a|0d)|\\(?:u00|x)(?:20|09|0a|0d)|\\[nrt])+/gi
+  const prefix = /(?<![a-z0-9_%\\-])((?:api|access|auth|session|refresh|id|oauth|client|secret|private|signing|master|subscription|service|webhook|encryption|app|security|csrf|xsrf)[\s+]+(?:token|secret|key)|[a-z][a-z0-9_-]*)["']?(?:\s|\+|%(?:20|09|0a|0d)|\\(?:u00|x)(?:20|09|0a|0d)|\\[nrt])+/gi
   for (const match of text.matchAll(prefix)) {
     const name = match[1]
     const scheme = /^(?:bearer|basic|digest|apikey|oauth|aws4-hmac-sha256)$/i.test(name)
     const header = /^(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie|x[-_]?auth[a-z0-9_-]*)$/i.test(name)
     const compound = /^(?:x[-_]|api\s)|(?:token|secret|key|password|passwd|cookie|sessionid|credentials?)$/i.test(name)
       && !/^(?:token|key|secret|credentials?)$/i.test(name) && isSensitiveCredentialName(name)
-    if (!scheme && !header && !compound) continue
+    const bareToken = /^token$/i.test(name)
+    if (!scheme && !header && !compound && !bareToken && !/[\s+]/.test(name)) continue
     let end = match.index + name.length
     let rest = text.slice(match.index + match[0].length)
+    if (bareToken && isTokenDiagnosticProse(rest)) continue
     let labels = 0
     while (labels < 4) {
       const label = CREDENTIAL_LABEL_RE.exec(rest)
@@ -754,6 +784,7 @@ function spaceCredentialEnd(text: string): number | null {
     if (!rest || isRedactedEndValue(rest) || /^\[REDACTED\]\)[.,;]?$/.test(rest)) continue
     if (separator || CREDENTIAL_LABEL_RE.test(rest)) return end
     if (AUTH_STATUS_PROSE_RE.test(rest)) continue
+    if (bareToken) return end
     const word = rest.match(/^\S+/)?.[0].toLowerCase() ?? ''
     const tail = rest.slice(word.length).trim()
     if (header && AUTHORIZATION_KNOWN_SCHEMES_RE.test(word) && isRedactedEndValue(tail)) continue
@@ -802,77 +833,88 @@ function redactLineSensitiveAssignments(line: string): string {
   return line
 }
 
-/**
- * Fail-closed check (R17 P0-01): after all scrubbing passes, inspect BOTH the scrubbed string and
- * its percent-/escape-decoded canonical views. If ANY sensitive header, bracketed header map,
- * space-separated Authorization credential, or key/value credential assignment cannot be reliably
- * proved fully redacted, discard the summary conservatively (`null`).
- */
-function hasResidualUnredactedCredentialAssignment(scrubbed: string): boolean {
-  // Percent and JSON escapes can be nested in either order. Bound work and discard
-  // ambiguous encodings instead of accepting a partially decoded field name.
+// Inspect each canonical view before truncation. Decoding a password may
+// introduce '/', '?', whitespace or another '@', so a URL parser alone
+// cannot prove that the whole userinfo has been removed.
+function hasUrlUserinfo(view: string): boolean {
+  if (!view.includes('@')) return false
+  const candidate = view.replaceAll('//[REDACTED]@', '//')
+  const at = candidate.lastIndexOf('@')
+  return at >= 0 && (candidate.slice(0, at).includes('//')
+    || /(?:^|[\s="'(])[^/\s:]+:[^/\s@]+@[\w.-]+/i.test(candidate))
+}
+
+// Check URL structure before any other redactor can remove a delimiter,
+// then validate the final result with the same bounded decoding loop.
+function hasUnsafeCredentialView(scrubbed: string, urlsOnly = false): boolean {
   let view = scrubbed
   for (let depth = 0; depth <= 4; depth++) {
-    if (hasResidualStructuredSensitivePayload(view)) return true
-    // An earlier exact/encoded known-key match may have replaced the name itself.
-    if (/\[REDACTED\]["']?\s*[:=]\s*(?!\s|\[REDACTED\])\S/i.test(view)) return true
-    // 1. Check bracketed header/cookie containers (`headers[Cookie]=...`, `cookies['sid']: ...`).
-    const bracketRe = /\b(headers?|cookies?|meta|req|request)\s*\[\s*["']?([^\]\r\n]{1,64})["']?\s*\]\s*(?:=>|[:=])\s*/gi
-    let bm: RegExpExecArray | null
-    while ((bm = bracketRe.exec(view)) !== null) {
-      const container = bm[1].toLowerCase()
-      const key = bm[2]
-      const rest = view.slice(bracketRe.lastIndex)
-      if ((container.startsWith('header') || container.startsWith('cookie') || isSensitiveCredentialName(key)) && rest.trim() && !isRedactedEndValue(rest)) {
-        return true
-      }
-    }
-
-    // 2. Check quoted sensitive key assignments (`"Cookie": ...`, `'X-Auth': ...`).
-    const quotedRe = /(["'])([^"'\r\n]{1,64})\1\s*(?:=>|[:=])\s*/gi
-    let qm: RegExpExecArray | null
-    while ((qm = quotedRe.exec(view)) !== null) {
-      const keyName = qm[2]
-      if (!isSensitiveCredentialName(keyName)) continue
-      const rest = view.slice(quotedRe.lastIndex).trim()
-      if (!rest) continue
-      // Valid if value is strictly `[REDACTED]` (or `"[REDACTED]"`) followed by end-of-string,
-      // JSON closing delimiter, period, OR (for non-multi-token headers) plain prose without `;=:[]{}'"`.
-      if (isMultiTokenHeaderName(keyName)) {
-        if (!/^(?:["']?\[REDACTED\]["']?)(?:\s*$|\s*[.,}\])](?:\s|$))/.test(rest)) return true
-      } else if (
-        !/^(?:["']?\[REDACTED\]["']?)(?:\s*$|\s*[.,}\])](?:\s|$)|\s+[^;=:'"`[\]{}]+$)/.test(rest)
-      ) {
-        return true
-      }
-    }
-
-    // 3. Check unquoted sensitive header & key=value assignments (`Cookie: ...`, `X-Auth: ...`, `token=...`, `?api_key=...`).
-    const unquotedRe = credentialAssignmentPattern()
-    let um: RegExpExecArray | null
-    while ((um = unquotedRe.exec(view)) !== null) {
-      const keyName = um[1]
-      if (!isSensitiveCredentialName(keyName)) continue
-      const rest = view.slice(unquotedRe.lastIndex).trim()
-      if (!rest) continue
-      if (!isAlreadySafelyRedactedKvValue(keyName, rest)) {
-        return true
-      }
-    }
-
-    if (spaceCredentialEnd(view) !== null) return true
-
+    if (hasUrlUserinfo(view) || (!urlsOnly && hasResidualUnredactedCredentialAssignment(view))) return true
     const decoded = decodeEscapesLossy(decodePercentSequencesLossy(view))
       .normalize('NFKC')
       .replace(/[\u200B-\u200D\uFEFF]/g, '')
-      .replace(/\\(["'\\:=])/g, '$1')
+      .replace(/\\(["'\\:=/@])/g, '$1')
       .replace(/\\[nrt]/g, ' ')
       .replace(/&(?:quot|apos);/gi, '"')
-      .replace(/&(?:colon|equals);/gi, '=')
+      .replace(/&colon;/gi, ':')
+      .replace(/&equals;/gi, '=')
+      .replace(/&sol;/gi, '/')
+      .replace(/&commat;/gi, '@')
     if (decoded === view) return false
     view = decoded
   }
   return true
+}
+
+function hasResidualUnredactedCredentialAssignment(view: string): boolean {
+  if (hasResidualStructuredSensitivePayload(view)) return true
+  // An earlier exact/encoded known-key match may have replaced the name itself.
+  if (/\[REDACTED\]["']?\s*[:=]\s*(?!\s|\[REDACTED\])\S/i.test(view)) return true
+  // 1. Check bracketed header/cookie containers (`headers[Cookie]=...`, `cookies['sid']: ...`).
+  const bracketRe = /\b(headers?|cookies?|meta|req|request)\s*\[\s*["']?([^\]\r\n]{1,64})["']?\s*\]\s*(?:=>|[:=])\s*/gi
+  let bm: RegExpExecArray | null
+  while ((bm = bracketRe.exec(view)) !== null) {
+    const container = bm[1].toLowerCase()
+    const key = bm[2]
+    const rest = view.slice(bracketRe.lastIndex)
+    if ((container.startsWith('header') || container.startsWith('cookie') || isSensitiveCredentialName(key)) && rest.trim() && !isRedactedEndValue(rest)) {
+      return true
+    }
+  }
+
+  // 2. Check quoted sensitive key assignments (`"Cookie": ...`, `'X-Auth': ...`).
+  const quotedRe = /(["'])([^"'\r\n]{1,64})\1\s*(?:=>|[:=])\s*/gi
+  let qm: RegExpExecArray | null
+  while ((qm = quotedRe.exec(view)) !== null) {
+    const keyName = qm[2]
+    if (!isSensitiveCredentialName(keyName)) continue
+    const rest = view.slice(quotedRe.lastIndex).trim()
+    if (!rest) continue
+    // Valid if value is strictly `[REDACTED]` (or `"[REDACTED]"`) followed by end-of-string,
+    // JSON closing delimiter, period, OR (for non-multi-token headers) plain prose without `;=:[]{}'"`.
+    if (isMultiTokenHeaderName(keyName)) {
+      if (!/^(?:["']?\[REDACTED\]["']?)(?:\s*$|\s*[.,}\])](?:\s|$))/.test(rest)) return true
+    } else if (
+      !/^(?:["']?\[REDACTED\]["']?)(?:\s*$|\s*[.,}\])](?:\s|$)|\s+[^;=:'"`[\]{}]+$)/.test(rest)
+    ) {
+      return true
+    }
+  }
+
+  // 3. Check unquoted sensitive header & key=value assignments (`Cookie: ...`, `X-Auth: ...`, `token=...`, `?api_key=...`).
+  const unquotedRe = credentialAssignmentPattern()
+  let um: RegExpExecArray | null
+  while ((um = unquotedRe.exec(view)) !== null) {
+    const keyName = um[1]
+    if (!isSensitiveCredentialName(keyName)) continue
+    const rest = view.slice(unquotedRe.lastIndex).trim()
+    if (!rest) continue
+    if (!isAlreadySafelyRedactedKvValue(keyName, rest)) {
+      return true
+    }
+  }
+
+  return spaceCredentialEnd(view) !== null
 }
 
 /**
@@ -885,10 +927,13 @@ export function scrubProbeErrorText(
   maxChars = MAX_UPSTREAM_SUMMARY_CHARS,
 ): string | null {
   if (typeof raw !== 'string') return null
-  // Scrub full/known key BEFORE any length slicing so a key near the cutoff cannot leak half-sliced.
-  let out = scrubKnownApiKey(raw, apiKey)
-  // Keep working text bounded before pattern passes.
-  if (out.length > 4096) out = out.slice(0, 4096)
+  // Never slice off a closing delimiter before inspecting the credential.
+  if (raw.length > 4096) return null
+  // Redact through the final literal @ in the authority. Encoded or
+  // escaped delimiters are also checked after each decoding pass below.
+  const withoutUserinfo = raw.replace(/\/\/[^/\s?#]*@/g, '//[REDACTED]@')
+  if (hasUnsafeCredentialView(withoutUserinfo, true)) return null
+  let out = scrubKnownApiKey(withoutUserinfo, apiKey)
 
   // Replace PEM blocks before collapsing newlines so multi-line blocks are fully removed.
   out = out.replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/gi, '[REDACTED]')
@@ -903,8 +948,6 @@ export function scrubProbeErrorText(
   out = out.replace(/[\u0000-\u0009\u000B\u000C\u000E-\u001F\u007F]+/g, ' ').trim()
   if (!out) return null
 
-  // Redact URL userinfo credentials (`https://user:pass@host`).
-  out = out.replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
   // Redact quoted/JSON sensitive keys (including escaped JSON keys `\"X-Api-Key\":\"...\"`,
   // scalar values AND JSON array values, R14/R15 P0-01). When a quoted sensitive key has an
   // UNQUOTED value (e.g. `"Cookie": prefs=[en]; foo=...`), consume to end-of-string.
@@ -973,7 +1016,7 @@ export function scrubProbeErrorText(
   // R5/R15/R17 P0-01 fail-closed safety nets: if ANY residual known-key fragment, unredacted structured
   // credential/header payload, OR unredacted credential/header assignment survives after all redaction
   // passes (including percent-/escape-decoded views), discard the free-text summary conservatively.
-  if (hasResidualUnredactedCredentialAssignment(out)) return null
+  if (hasUnsafeCredentialView(out)) return null
   // Retain diagnostic clause boundaries when making the public summary single-line.
   out = out.replace(/[\r\n]+/g, '; ').replace(/\s+/g, ' ')
   out = scrubKnownKeyFragments(out, apiKey).replace(/(?:\[REDACTED\]){2,}/g, '[REDACTED]')

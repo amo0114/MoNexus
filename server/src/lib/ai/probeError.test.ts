@@ -395,6 +395,61 @@ describe('probeError scrubbing & upstream parsing', () => {
     ]) expect(scrubProbeErrorText(message), message).toBe(message)
   })
 
+  it('checks URL userinfo through nested query, percent and slash escape layers', () => {
+    const marker = 'synth-r28-url'
+    const url = 'https://demo:' + marker + '@proxy.example.test/v1'
+    const encoded = encodeURIComponent(url)
+    const escaped = url.replaceAll('/', '\\/')
+    const unicode = url.replaceAll('/', '\\u002f')
+    for (const value of [
+      url, encoded, 'https://service.example.test/api?redirect=' + encoded,
+      escaped, unicode, encodeURIComponent(unicode), encodeURIComponent(escaped),
+      encodeURIComponent(encoded), encodeURIComponent(encodeURIComponent(encoded)),
+      encoded.replace('%40', '%2540'), url.replace('@', '\\u0040'),
+      url.replace('https:', ''), url.replace('https://', ''), url.replace('demo:', 'demo:part@'),
+      url.replace('demo:', 'demo:%2F%20').replace('@', '%40'),
+      url.replaceAll('/', '&sol;').replace('@', '&commat;'),
+      'https://demo:' + marker + 'x'.repeat(4096) + '@proxy.example.test',
+    ]) {
+      const message = 'Invalid request to ' + value
+      const upstream = extractUpstreamErrorFromBody(JSON.stringify({ error: { message } }))
+      const sdk = extractUpstreamErrorFromSdkError({ error: { message } })
+      for (const result of [scrubProbeErrorText(message), upstream, sdk]) {
+        expect(JSON.stringify(result ?? null), value).not.toContain(marker)
+      }
+    }
+    expect(scrubProbeErrorText(url)).toBe('https://[REDACTED]@proxy.example.test/v1')
+    expect(scrubProbeErrorText(encoded)).toBeNull()
+    for (const clean of ['https://proxy.example.test/v1', encodeURIComponent('https://proxy.example.test/v1'),
+      'model seed@latest not found']) expect(scrubProbeErrorText(clean)).toBe(clean)
+  })
+
+  it('redacts short bare and multi-word credentials while preserving closed token diagnostics', () => {
+    const marker = 'synth-r28-token'
+    for (const name of ['token', 'access token', 'auth token', 'session token', 'refresh token', 'id token',
+      'api token', 'oauth token', 'client secret', 'secret key', 'private key', 'signing key']) {
+      for (const sep of [' ', '+', '%20', '%2520', '\\u0020', '\n']) {
+        const message = 'Invalid ' + name.replaceAll(' ', sep) + sep + marker
+        const upstream = extractUpstreamErrorFromBody(JSON.stringify({ error: { message } }))
+        expect(JSON.stringify(upstream ?? null), message).not.toContain(marker)
+        expect(scrubProbeErrorText(message) ?? '', message).not.toContain(marker)
+      }
+    }
+    for (const message of [
+      ...['Invalid', 'Expired', 'Revoked', 'Unknown', 'Missing'].map((status) => status + ' token ' + marker),
+      ...['has expired', 'is invalid', 'is revoked'].map((status) => 'Token ' + marker + ' ' + status),
+    ]) {
+      const upstream = extractUpstreamErrorFromBody(JSON.stringify({ error: { type: 'invalid_request_error', message } }))
+      expect(JSON.stringify(upstream), message).not.toContain(marker)
+      expect(classifyProbeError(new LlmError('bad_request', 400, undefined, upstream)).code, message).toBe('unauthorized')
+    }
+    for (const prose of [
+      'token count', 'token limit', 'token range', 'token value', 'Token limit exceeded',
+      'Invalid token value for max_tokens: expected a positive integer',
+      'Invalid token value in Authorization header', 'maximum context length is 4096 tokens',
+    ]) expect(scrubProbeErrorText(prose), prose).toBe(prose)
+  })
+
   it('keeps complete credential diagnostics and recovers only closed signals when the display is unsafe', () => {
     const marker = 'synth-r25-independent'
     const classify = (message: string, expected: string, summary?: string | null) => {
@@ -471,6 +526,17 @@ describe('probeError scrubbing & upstream parsing', () => {
       return classifyProbeError(new LlmError('bad_request', 400, undefined, upstream))
     }
     for (const message of [
+      'The error is not due to insufficient balance. Unsupported parameter: max_tokens',
+      'Invalid parameter: temperature. This is not caused by insufficient credits.',
+      'Invalid parameter: temperature，并非余额不足。',
+      'Invalid parameter: temperature，与余额不足无关。',
+      'Invalid parameter: temperature，不是因为额度不足。',
+      'Invalid parameter: temperature，并非因为账户余额不足。',
+      'Invalid parameter: temperature，配额未超出，额度并未耗尽。',
+      'Invalid parameter: temperature. Not because of insufficient quota.',
+      'Invalid parameter: temperature. Unrelated to insufficient credits.',
+      'Invalid parameter: temperature. This is not related to the insufficient balance.',
+      'Invalid parameter: temperature. Insufficient balance is not the cause.',
       'Your API key has not exceeded its quota. Unsupported parameter: max_tokens',
       'You have not exhausted your credits. Invalid parameter: temperature',
       "Your API key hasn't reached its quota, but max_tokens is invalid",
@@ -489,6 +555,9 @@ describe('probeError scrubbing & upstream parsing', () => {
       expect(classify(message, 'insufficient_quota').code, message).toBe('insufficient_balance')
     }
     for (const message of [
+      'Not due to insufficient funds, but your balance is too low.',
+      '并非参数错误，但余额不足。',
+      '并非余额不足，但额度已用尽。',
       'You have not exhausted your credits, but your balance is too low',
       'Your API key has not exceeded its quota. Insufficient funds',
       'Your API key has not exceeded its quota and has no available credits',

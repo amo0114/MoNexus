@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import { createMockAccessToken } from './auth-fixtures'
 
 const buyerProfile = {
@@ -65,6 +65,98 @@ function parseMultipartField(rawBody: string, fieldName: string): string | null 
   return match ? match[1] : null
 }
 
+async function openDisclosureTicket(context: BrowserContext) {
+  const token = createMockAccessToken(buyerProfile)
+  await context.addInitScript(
+    ({ mock, accessToken }) => {
+      localStorage.setItem(
+        'monexus-auth',
+        JSON.stringify({
+          state: { user: mock, accessToken, isLoggedIn: true, sessionId: 'sess-e2e-disc', authEpoch: 1 },
+          version: 0,
+        }),
+      )
+    },
+    { mock: buyerProfile, accessToken: token },
+  )
+
+  const messages: Array<{ id: number; body: string; aiDisclosureVersion?: string | null }> = [
+    { id: 10, body: '初始订单咨询' },
+  ]
+  const submittedVersions: Array<string | null> = []
+
+  await context.route(
+    (url) => url.pathname.startsWith('/api/'),
+    async (route) => {
+      const url = new URL(route.request().url())
+      const path = url.pathname
+      const method = route.request().method()
+
+      if (path === '/api/auth/me') return route.fulfill({ json: buyerProfile })
+      if (path === '/api/config/registry') return route.fulfill({ json: mockRegistry })
+      if (path === '/api/announcements') return route.fulfill({ json: [] })
+      if (path === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+      }
+      if (path === '/api/notifications/unread-count' || path === '/api/orders/attention-count') {
+        return route.fulfill({ json: { count: 0 } })
+      }
+      if (path === '/api/support/tickets/TK-DISC-E2E-1' && method === 'GET') {
+        return route.fulfill({ json: makeTicket(messages) })
+      }
+      if (path === '/api/support/tickets/TK-DISC-E2E-1/read' && method === 'POST') {
+        return route.fulfill({
+          json: { ticketNo: 'TK-DISC-E2E-1', lastReadMessageId: messages[messages.length - 1].id, lastReadAt: new Date().toISOString() },
+        })
+      }
+      if (path === '/api/support/tickets/TK-DISC-E2E-1/messages' && method === 'POST') {
+        const raw = route.request().postData() ?? ''
+        const bodyText = parseMultipartField(raw, 'body') ?? ''
+        const disclosure = parseMultipartField(raw, 'aiDisclosureVersion')
+        submittedVersions.push(disclosure)
+        messages.push({ id: messages[messages.length - 1].id + 1, body: bodyText, aiDisclosureVersion: disclosure })
+        return route.fulfill({ json: makeTicket(messages) })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'fixture' } } })
+    },
+  )
+
+  const page = await context.newPage()
+  await page.goto('/support/TK-DISC-E2E-1')
+  const banner = page.getByTestId('cs-ai-disclosure-banner')
+  await expect(banner).toBeVisible()
+
+  const sendReply = async (text: string) => {
+    const input = page.getByLabel('回复内容')
+    await input.fill(text)
+    const submitBtn = page.getByRole('button', { name: '发送回复' })
+    // Trigger form submit directly when full-screen overlays cover viewport pointer events.
+    await submitBtn.evaluate((btn: HTMLButtonElement) => btn.click())
+    await expect.poll(() => submittedVersions.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(messages.length - 1)
+  }
+  return { page, banner, submittedVersions, sendReply }
+}
+
+async function disclosurePixels(page: Page, banner: Locator) {
+  const box = await banner.boundingBox()
+  if (!box) throw new Error('Missing disclosure geometry')
+  const png = await page.screenshot({ clip: {
+    x: box.x + 2, y: box.y + 2, width: box.width - 4, height: box.height - 4,
+  } })
+  return page.evaluate(async (bytes) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: 'image/png' }))
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
+    ctx.drawImage(bitmap, 0, 0)
+    const pixels = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data
+    bitmap.close()
+    let dark = 0
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) < 200) dark++
+    }
+    return { allWhite: pixels.every((channel) => channel === 255), dark }
+  }, Array.from(png))
+}
+
 /**
  * Browser-only regression (R2 P1-03): verifies real Chromium layout, hit-testing,
  * and `getComputedStyle(el, '::before' | '::after')` occlusion detection for the
@@ -72,6 +164,52 @@ function parseMultipartField(rawBody: string, fieldName: string): string | null 
  */
 test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
   test.use({ viewport: { width: 390, height: 844 } })
+
+  for (const dpr of [1, 2, 3]) {
+    test(`samples short repeats across disclosure text at DPR ${dpr}`, async ({ browser, baseURL }) => {
+      const context = await browser.newContext({
+        baseURL, deviceScaleFactor: dpr, viewport: { width: 390, height: 844 }, serviceWorkers: 'block',
+      })
+      try {
+        const { page, banner, sendReply, submittedVersions } = await openDisclosureTicket(context)
+        const check = async (css: string, visible: boolean) => {
+          await page.evaluate((paint) => {
+            document.getElementById('phase-cover')?.remove()
+            if (!paint) return
+            const cover = document.createElement('div')
+            cover.id = 'phase-cover'
+            cover.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;' + paint
+            document.body.append(cover)
+          }, css)
+          const { allWhite, dark } = await disclosurePixels(page, banner)
+          expect(allWhite, css).toBe(!visible)
+          if (visible) expect(dark, css).toBeGreaterThan(0)
+          const index = submittedVersions.length
+          await sendReply('周期遮挡回复' + index)
+          await expect.poll(() => submittedVersions.length).toBe(index + 1)
+          expect(submittedVersions[index], css).toBe(visible ? '1.2' : null)
+        }
+        for (const layer of ['background', 'mask']) {
+          for (const horizontal of [false, true]) {
+            const direction = horizontal ? 'left' : 'top'
+            for (const pixels of [4, 3.6]) {
+              const size = horizontal ? pixels / dpr + 'px 100%' : '100% ' + pixels / dpr + 'px'
+              for (const offset of [0, 1 / dpr, 0.33]) {
+                const css = (layer === 'mask' ? 'background:white;' : '')
+                  + `${layer}:linear-gradient(to ${direction},white 75%,transparent 75%) repeat ${offset}px ${offset}px / ${size}`
+                await check(css, true)
+                if (offset === 0) await check(css.replaceAll('75%', '99%'), false)
+              }
+            }
+          }
+        }
+        await check('', true)
+        expect(submittedVersions).toHaveLength(33)
+      } finally {
+        await context.close()
+      }
+    })
+  }
 
   test('blocks aiDisclosureVersion when covered by fixed, pointer-events:none, or opaque ::before overlay, then recovers', async ({
     browser,
@@ -84,74 +222,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       serviceWorkers: 'block',
     })
     try {
-      const token = createMockAccessToken(buyerProfile)
-      await context.addInitScript(
-        ({ mock, accessToken }) => {
-          localStorage.setItem(
-            'monexus-auth',
-            JSON.stringify({
-              state: { user: mock, accessToken, isLoggedIn: true, sessionId: 'sess-e2e-disc', authEpoch: 1 },
-              version: 0,
-            }),
-          )
-        },
-        { mock: buyerProfile, accessToken: token },
-      )
-
-      const messages: Array<{ id: number; body: string; aiDisclosureVersion?: string | null }> = [
-        { id: 10, body: '初始订单咨询' },
-      ]
-      const submittedVersions: Array<string | null> = []
-
-      await context.route(
-        (url) => url.pathname.startsWith('/api/'),
-        async (route) => {
-          const url = new URL(route.request().url())
-          const path = url.pathname
-          const method = route.request().method()
-
-          if (path === '/api/auth/me') return route.fulfill({ json: buyerProfile })
-          if (path === '/api/config/registry') return route.fulfill({ json: mockRegistry })
-          if (path === '/api/announcements') return route.fulfill({ json: [] })
-          if (path === '/api/support/unread-summary') {
-            return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
-          }
-          if (path === '/api/notifications/unread-count' || path === '/api/orders/attention-count') {
-            return route.fulfill({ json: { count: 0 } })
-          }
-          if (path === '/api/support/tickets/TK-DISC-E2E-1' && method === 'GET') {
-            return route.fulfill({ json: makeTicket(messages) })
-          }
-          if (path === '/api/support/tickets/TK-DISC-E2E-1/read' && method === 'POST') {
-            return route.fulfill({
-              json: { ticketNo: 'TK-DISC-E2E-1', lastReadMessageId: messages[messages.length - 1].id, lastReadAt: new Date().toISOString() },
-            })
-          }
-          if (path === '/api/support/tickets/TK-DISC-E2E-1/messages' && method === 'POST') {
-            const raw = route.request().postData() ?? ''
-            const bodyText = parseMultipartField(raw, 'body') ?? ''
-            const disclosure = parseMultipartField(raw, 'aiDisclosureVersion')
-            submittedVersions.push(disclosure)
-            messages.push({ id: messages[messages.length - 1].id + 1, body: bodyText, aiDisclosureVersion: disclosure })
-            return route.fulfill({ json: makeTicket(messages) })
-          }
-          return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'fixture' } } })
-        },
-      )
-
-      const page = await context.newPage()
-      await page.goto('/support/TK-DISC-E2E-1')
-      const banner = page.getByTestId('cs-ai-disclosure-banner')
-      await expect(banner).toBeVisible()
-
-      const sendReply = async (text: string) => {
-        const input = page.getByLabel('回复内容')
-        await input.fill(text)
-        const submitBtn = page.getByRole('button', { name: '发送回复' })
-        // Trigger form submit directly when full-screen overlays cover viewport pointer events.
-        await submitBtn.evaluate((btn: HTMLButtonElement) => btn.click())
-        await expect.poll(() => submittedVersions.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(messages.length - 1)
-      }
+      const { page, banner, sendReply, submittedVersions } = await openDisclosureTicket(context)
 
       // 1. Unoccluded visible banner -> submits aiDisclosureVersion = "1.2"
       await sendReply('正常可见回复')
@@ -1036,19 +1107,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
           }
           document.body.append(host)
         }, { paint, ancestor, pseudo })
-        const box = await banner.boundingBox()
-        if (!box) throw new Error('Missing disclosure geometry')
-        const png = await page.screenshot({ clip: {
-          x: box.x + 2, y: box.y + 2, width: box.width - 4, height: box.height - 4,
-        } })
-        const allWhite = await page.evaluate(async (bytes) => {
-          const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: 'image/png' }))
-          const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
-          ctx.drawImage(bitmap, 0, 0)
-          const pixels = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data
-          bitmap.close()
-          return pixels.every((channel) => channel === 255)
-        }, Array.from(png))
+        const { allWhite } = await disclosurePixels(page, banner)
         expect(allWhite, label + ' pixels').toBe(expectedWhite)
         const index = submittedVersions.length
         await sendReply(label + '回复')

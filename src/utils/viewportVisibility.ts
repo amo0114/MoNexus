@@ -2067,6 +2067,21 @@ function getDisclosureSamplePointsForRect(r: VisibleRect2D): Array<[number, numb
   ]
 }
 
+// Fixed fractions of a line can all hit the same few phases of a short
+// repeat. Probe consecutive device-pixel centers, starting near the middle
+// of the clipped text. Never sample beyond the line to complete a period.
+function disclosurePhaseCenters(lo: number, hi: number, period: number): number[] {
+  if (!period) return [(lo + hi) / 2]
+  const ratio = window.devicePixelRatio || 1
+  const first = Math.ceil(lo * ratio - 0.5)
+  const last = Math.ceil(hi * ratio - 0.5)
+  // Bound work on unusually large or transformed images. Long patterns
+  // retain the original quarter points in addition to these central samples.
+  const count = Math.min(last - first, Math.ceil(period * ratio) + 1, 64)
+  const start = first + Math.floor((last - first - count) / 2)
+  return Array.from({ length: count }, (_, i) => (start + i + 0.5) / ratio)
+}
+
 /**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
  * not blocked by an active modal/drawer, in a visible tab, not CSS-hidden,
@@ -2127,7 +2142,7 @@ export function isDisclosureBannerActuallyVisible(
   // AND bind hit-test sampling directly to that mandatory target (`top === target || target.contains(top)`) so
   // Blink's native hit-tester rejects ANY CSS clip-path (`circle`, `ellipse`, `inset(calc(...))`, `path`,
   // SVG `<clipPath>`) or disjoint mask gap that hides disclosure text while leaving host background exposed.
-  let sampleEntries: Array<{ x: number; y: number; target: HTMLElement | null }>
+  const sampleBoxes: Array<{ rect: VisibleRect2D; target: HTMLElement | null }> = []
   let occluderRegion: VisibleRect2D = { left: ixLeft, top: ixTop, right: ixRight, bottom: ixBottom }
   if (isRealBrowserLayout && mandatoryNodes.length > 0) {
     const contentTargets: HTMLElement[] = []
@@ -2141,7 +2156,6 @@ export function isDisclosureBannerActuallyVisible(
         contentTargets.push(node)
       }
     }
-    const visibleTargetBoxes: Array<{ target: HTMLElement; rect: VisibleRect2D }> = []
     for (const target of contentTargets) {
       const targetPointerNone = window.getComputedStyle(target).pointerEvents === 'none'
       const effRects = getDisclosureEffectiveVisibleRects(target, bounds, targetPointerNone)
@@ -2171,31 +2185,24 @@ export function isDisclosureBannerActuallyVisible(
         for (const lineRect of lineBoxes) {
           const clippedLines = intersectRectListWithRect(effRects, lineRect)
           for (const cl of clippedLines) {
-            visibleTargetBoxes.push({ target, rect: cl })
+            sampleBoxes.push({ target, rect: cl })
           }
         }
       } else {
         for (const eff of effRects) {
-          visibleTargetBoxes.push({ target, rect: eff })
+          sampleBoxes.push({ target, rect: eff })
         }
       }
     }
-    if (visibleTargetBoxes.length === 0) return false
-    sampleEntries = visibleTargetBoxes.flatMap(({ target, rect: r }) =>
-      getDisclosureSamplePointsForRect(r).map(([x, y]) => ({ x, y, target })),
-    )
+    if (sampleBoxes.length === 0) return false
     occluderRegion = {
-      left: Math.min(...visibleTargetBoxes.map((entry) => entry.rect.left)),
-      top: Math.min(...visibleTargetBoxes.map((entry) => entry.rect.top)),
-      right: Math.max(...visibleTargetBoxes.map((entry) => entry.rect.right)),
-      bottom: Math.max(...visibleTargetBoxes.map((entry) => entry.rect.bottom)),
+      left: Math.min(...sampleBoxes.map((entry) => entry.rect.left)),
+      top: Math.min(...sampleBoxes.map((entry) => entry.rect.top)),
+      right: Math.max(...sampleBoxes.map((entry) => entry.rect.right)),
+      bottom: Math.max(...sampleBoxes.map((entry) => entry.rect.bottom)),
     }
   } else {
-    sampleEntries = getDisclosureSamplePointsForRect(occluderRegion).map(([x, y]) => ({
-      x,
-      y,
-      target: null,
-    }))
+    sampleBoxes.push({ rect: occluderRegion, target: null })
   }
 
   const hasElementsFromPoint =
@@ -2203,11 +2210,15 @@ export function isDisclosureBannerActuallyVisible(
   const hasElementFromPoint =
     typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
 
-  let pointerNoneOccluders: DisclosureVisualOccluder[] | null = null
+  const occluders = getPointerNoneVisualOccluders(
+    el, occluderRegion.left, occluderRegion.top, occluderRegion.right, occluderRegion.bottom, true,
+  )
   let bannerStackChain: Element[] | null = null
   const hostPointerNone = window.getComputedStyle(el).pointerEvents === 'none'
 
   const pointIsUnoccluded = (x: number, y: number, target: HTMLElement | null): boolean => {
+    if (occluders.some((occ) => x >= occ.left && x <= occ.right && y >= occ.top && y <= occ.bottom
+      && (!occ.containsPoint || occ.containsPoint(x, y)))) return false
     const matchesExpectedHit = (top: Element | null | undefined): boolean => {
       if (!top) return false
       if (target && window.getComputedStyle(target).pointerEvents !== 'none') {
@@ -2229,27 +2240,26 @@ export function isDisclosureBannerActuallyVisible(
     } else if (hasElementFromPoint) {
       if (!matchesExpectedHit(document.elementFromPoint(x, y))) return false
     }
-    if (pointerNoneOccluders === null) {
-      pointerNoneOccluders = getPointerNoneVisualOccluders(
-        el,
-        occluderRegion.left,
-        occluderRegion.top,
-        occluderRegion.right,
-        occluderRegion.bottom,
-        true,
-      )
-    }
-    return !pointerNoneOccluders.some(
-      (occ) =>
-        x >= occ.left
-        && x <= occ.right
-        && y >= occ.top
-        && y <= occ.bottom
-        && (!occ.containsPoint || occ.containsPoint(x, y)),
-    )
+    return true
   }
 
-  return sampleEntries.some(({ x, y, target }) => pointIsUnoccluded(x, y, target))
+  if (sampleBoxes.some(({ target, rect }) =>
+    getDisclosureSamplePointsForRect(rect).some(([x, y]) => pointIsUnoccluded(x, y, target)))) return true
+
+  // A second pass is needed only for periodic paint. Cross the phases when
+  // a background and a mask (or separate covers) repeat on different axes.
+  let periodX = 0
+  let periodY = 0
+  for (const occ of occluders) {
+    periodX = Math.max(periodX, occ.periodX ?? 0)
+    periodY = Math.max(periodY, occ.periodY ?? 0)
+  }
+  if (!periodX && !periodY) return false
+  return sampleBoxes.some(({ target, rect }) => {
+    const xs = disclosurePhaseCenters(rect.left, rect.right, periodX)
+    const ys = disclosurePhaseCenters(rect.top, rect.bottom, periodY)
+    return xs.some((x) => ys.some((y) => pointIsUnoccluded(x, y, target)))
+  })
 }
 
 export type Element2DVisibilityState = 'visible' | 'occluded' | 'outside'
@@ -3446,6 +3456,8 @@ interface DisclosureVisualOccluder {
   top: number
   right: number
   bottom: number
+  periodX?: number
+  periodY?: number
   containsPoint?: (x: number, y: number) => boolean
 }
 
@@ -3610,6 +3622,8 @@ function projectLocalRectToDisclosureOccluder(
     top: ot,
     right: or,
     bottom: ob,
+    periodX: Math.abs(a) * (localRect.periodX ?? 0) + Math.abs(c) * (localRect.periodY ?? 0),
+    periodY: Math.abs(b) * (localRect.periodX ?? 0) + Math.abs(d) * (localRect.periodY ?? 0),
     containsPoint: (x: number, y: number) => {
       const rx = (localRect.containsPoint ? pixelCenter(x) : x) - cx
       const ry = (localRect.containsPoint ? pixelCenter(y) : y) - cy
@@ -3675,10 +3689,16 @@ function projectPaintBand(
   const fine = period <= 2
   if (!fine && first >= last) return { lo, hi }
   return {
-    lo: fine ? min : lo, hi: fine ? max : hi,
+    lo: fine ? min : lo, hi: fine ? max : hi, period,
     contains: (point: number) => {
-      const local = ((point - base) % period + period) % period
-      return local >= start && local < end
+      // Reduce in device pixels. CSS periods such as 8/3 drift across a
+      // line when reduced in CSS pixels, losing a phase at half-pixel offsets.
+      const span = spaced ? period * ratio : pixels
+      // Discard double-precision noise from the inverse transform before
+      // taking the remainder (391.9999999999999 is device phase 392).
+      const phase = Math.fround((point - base) * ratio)
+      const local = ((phase % span) + span) % span
+      return local >= Math.fround(start * ratio) && local < Math.fround(end * ratio)
     },
   }
 }
@@ -3692,6 +3712,8 @@ function projectTileStrip(
   if (x.hi <= x.lo || y.hi <= y.lo) return null
   const rect: DisclosureVisualOccluder = { left: x.lo, right: x.hi, top: y.lo, bottom: y.hi }
   if (x.contains || y.contains) {
+    rect.periodX = x.period
+    rect.periodY = y.period
     rect.containsPoint = (px, py) => (!x.contains || x.contains(px)) && (!y.contains || y.contains(py))
   }
   return rect
@@ -4235,6 +4257,8 @@ function clipDisclosurePaint(
         if (!withinMask) return [{ ...paint, ...intersection }]
         return [{
           ...intersection,
+          periodX: Math.max(paint.periodX ?? 0, region.periodX ?? 0),
+          periodY: Math.max(paint.periodY ?? 0, region.periodY ?? 0),
           containsPoint: (x: number, y: number) => withinMask(pixelCenter(x), pixelCenter(y)) && (!paint.containsPoint || paint.containsPoint(x, y)),
         }]
       }))
