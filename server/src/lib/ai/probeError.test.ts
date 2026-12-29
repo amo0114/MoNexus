@@ -332,13 +332,23 @@ describe('probeError scrubbing & upstream parsing', () => {
     for (const message of [
       'Invalid token count for max_tokens', 'Invalid token length', 'Token limit exceeded',
       'Invalid tokens', 'Missing token budget', 'Invalid token parameters', 'Invalid token size',
+      'Invalid token range for max_tokens: expected 1 to 4096',
+      'Invalid token value for max_tokens: expected a positive integer',
+      'Invalid token setting: expected 1 to 4096', 'Invalid token setting for maxTokens',
+      'Invalid token threshold', 'Invalid token allocation', 'Invalid token bounds',
     ]) {
       for (const param of [undefined, 'max_tokens', 'body.max_tokens', 'maxTokens', 'max_completion_tokens',
         'max_output_tokens', 'max_input_tokens', 'tokenBudget']) {
         expect(classify(message, param), message).toMatchObject({ code: 'invalid_parameters', category: 'parameters' })
       }
     }
-    for (const message of ['Invalid token', 'Invalid access token', 'Token expired', 'Invalid API key']) {
+    for (const param of ['body.max_tokens', 'maxTokens', 'prompt_tokens', 'completion_tokens',
+      'total_tokens', 'context_tokens', 'num_tokens', 'max_input_tokens']) {
+      expect(classify('Invalid token setting supplied by caller', param).code).toBe('invalid_parameters')
+    }
+    for (const message of ['Invalid token', 'Invalid access token', 'Token expired', 'Invalid API key',
+      'Invalid refresh token', 'Invalid session token', 'Invalid auth token', 'Invalid ID token',
+      'Invalid API key for max_tokens: expected a positive integer']) {
       expect(classify(message, 'max_tokens'), message).toMatchObject({ code: 'unauthorized', category: 'auth' })
     }
     for (const code of ['invalid_api_key', 'authentication_error', 'unauthorized']) {

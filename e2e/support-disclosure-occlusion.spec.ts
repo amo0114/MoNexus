@@ -845,6 +845,23 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['伪元素裁空', 'html::after', 'background:white;clip-path:inset(100%)', '1.2'],
         ['透明蒙版', 'div', 'background:white;mask-image:linear-gradient(transparent,transparent)', '1.2'],
         ['移除边框图像', '', '', '1.2'],
+        ['伪元素内容实色渐变', 'body::after', `content:${white}`, null],
+        ['伪元素内容透明渐变', 'body::after', 'content:linear-gradient(transparent, transparent)', '1.2'],
+        ['伪元素内容滤镜透明', 'body::after', 'content:radial-gradient(white,white);filter:opacity(0)', '1.2'],
+        ['伪元素内容裁空', 'body::after', 'content:conic-gradient(white,white);clip-path:inset(100%)', '1.2'],
+        ['移除伪元素内容', '', '', '1.2'],
+        ['左上角圆形', 'div', 'background:white;clip-path:circle(2px at 0 0)', '1.2'],
+        ['全屏圆形', 'div', 'background:white;clip-path:circle(2000px at 0 0)', null],
+        ['左上角单块背景', 'div', `background:${white} no-repeat 0 0 / 2px 2px`, '1.2'],
+        ['零尺寸背景', 'div', `background:${white} no-repeat 0 0 / 0 0`, '1.2'],
+        ['全屏单块背景', 'div', `background:${white} no-repeat 0 0 / 100% 100%`, null],
+        ['单轴平铺背景', 'div', `background:${white} repeat-x 0 0 / 2px 2px`, '1.2'],
+        ['多层背景', 'div', `background:${white} no-repeat 0 0 / 2px 2px, ${white} no-repeat 0 0 / 100% 100%`, null],
+        ['空文本背景', 'div', 'background:white;background-clip:text', '1.2'],
+        ['空伪元素文本背景', 'body::after', 'background:white;-webkit-background-clip:text', '1.2'],
+        ['小圆裁掉外扩边框', 'div', `bottom:auto;height:1px;border-image:${white} fill 0 / 0 / 0 0 100vh;clip-path:circle(2px at 0 0)`, '1.2'],
+        ['大圆保留外扩边框', 'div', `bottom:auto;height:1px;border-image:${white} fill 0 / 0 / 0 0 100vh;clip-path:circle(2000px at 0 0)`, null],
+        ['移除背景', '', '', '1.2'],
       ] as const
       for (const [label, selector, paint, version] of imageCases) {
         await page.evaluate(({ selector, paint }) => {
@@ -864,6 +881,8 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       }
 
       for (const [kind, version] of [
+        ['hidden', '1.2'], ['hidden-overridden', null],
+        ['contents-opacity', null], ['removed', '1.2'], ['contents-clip', null], ['removed', '1.2'],
         ['shadow', null], ['shadow-clipped', '1.2'], ['shadow-behind', '1.2'],
         ['popover', null], ['popover-transparent', '1.2'], ['popover-clipped', '1.2'],
         ['shadow-popover', null], ['popover-border', null], ['popover-body', null], ['removed', '1.2'],
@@ -879,6 +898,15 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
           root.appendChild(cover)
           if (!kind.includes('popover')) {
             cover.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;background:white'
+            if (kind.startsWith('hidden')) {
+              host.hidden = true
+              if (kind === 'hidden-overridden') host.style.setProperty('display', 'block', 'important')
+              if (Boolean(cover.getClientRects().length) !== (kind === 'hidden-overridden')) {
+                throw new Error('unexpected hidden host layout')
+              }
+            }
+            if (kind === 'contents-opacity') host.style.cssText = 'display:contents;opacity:0'
+            if (kind === 'contents-clip') host.style.cssText = 'display:contents;clip-path:inset(100%)'
             if (kind === 'shadow-clipped') host.style.clipPath = 'inset(100%)'
             if (kind === 'shadow-behind') host.style.cssText = 'position:relative;z-index:-1'
             return
@@ -901,6 +929,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], kind).toBe(version)
       }
+      expect(submittedVersions).toHaveLength(117)
     } finally {
       await context.close()
     }

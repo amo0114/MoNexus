@@ -75,6 +75,16 @@ function visibilityParent(node: Element, disclosureMode: boolean): HTMLElement |
   return root instanceof ShadowRoot ? root.host as HTMLElement : null
 }
 
+// A contents element stays in the composed tree for inheritance, hidden and DOM
+// ordering, but contributes no box to positioning, stacking or paint.
+function boxParent(node: Element, disclosureMode: boolean): HTMLElement | null {
+  let parent = visibilityParent(node, disclosureMode)
+  while (disclosureMode && parent && window.getComputedStyle(parent).display === 'contents') {
+    parent = visibilityParent(parent, true)
+  }
+  return parent
+}
+
 function disclosureContains(parent: Element, node: Element): boolean {
   for (let cur: Element | null = node; cur; cur = visibilityParent(cur, true)) {
     if (cur === parent) return true
@@ -121,13 +131,13 @@ function establishesFixedContainingBlock(style: CSSStyleDeclaration, disclosureM
  */
 function getContainingBlockAncestor(el: Element, disclosureMode = false): HTMLElement | null {
   const pos = window.getComputedStyle(el).position
-  let cur = visibilityParent(el, disclosureMode)
+  let cur = boxParent(el, disclosureMode)
   if (pos === 'fixed') {
     while (cur && cur !== document.body && cur !== document.documentElement) {
       if (establishesFixedContainingBlock(window.getComputedStyle(cur), disclosureMode)) {
         return cur
       }
-      cur = visibilityParent(cur, disclosureMode)
+      cur = boxParent(cur, disclosureMode)
     }
     return null
   }
@@ -137,7 +147,7 @@ function getContainingBlockAncestor(el: Element, disclosureMode = false): HTMLEl
       if (style.position !== 'static' || establishesFixedContainingBlock(style, disclosureMode)) {
         return cur
       }
-      cur = visibilityParent(cur, disclosureMode)
+      cur = boxParent(cur, disclosureMode)
     }
     return null
   }
@@ -385,6 +395,10 @@ function hasNonTranslationTransformInChain(node: HTMLElement): boolean {
   let cur: HTMLElement | null = node
   while (cur) {
     const s = window.getComputedStyle(cur)
+    if (s.display === 'contents') {
+      cur = visibilityParent(cur, true)
+      continue
+    }
     const rawZoom = ((s as unknown as { zoom?: string }).zoom || s.getPropertyValue?.('zoom') || '').trim().toLowerCase()
     if (rawZoom && rawZoom !== 'normal' && rawZoom !== '1') {
       const z = rawZoom.endsWith('%') ? Number.parseFloat(rawZoom) / 100 : Number.parseFloat(rawZoom)
@@ -1445,8 +1459,11 @@ function getDisclosureClipPathRect(
   const hasBox = rect.width > 0 && rect.height > 0
 
   if (rawClipPath && rawClipPath !== 'none') {
+    const paintTransform = paintBox && hasAnyCssTransform(style) ? parseTransform2DMatrix(style) : null
     const transformedChain = hasNonTranslationTransformInChain(node)
+      || (paintTransform && (paintTransform.kind === 'unverified' || !isIdentity2DLinear(paintTransform)))
     const hasCustomRefBox = /\b(?:content-box|padding-box|margin-box|fill-box|stroke-box|view-box)\b/.test(rawClipPath)
+    if (paintBox && hasCustomRefBox) return 'unverified'
     // R13 P1-01: `clip-path` is evaluated in the element's pre-transform local coordinate space (`offsetWidth`/`offsetHeight`),
     // NOT post-transform `getBoundingClientRect()`. Under any non-translation transform (e.g. `scaleX(2)`, `rotate`, `skew`,
     // `matrix3d`, `zoom` on self or ancestor), detect local collapse when possible and NEVER mark a viewport box `exact: true`.
@@ -1552,6 +1569,17 @@ function getDisclosureClipPathRect(
       return null
     }
 
+    // A clip can extend beyond the border box. Limit banner content to the
+    // element itself, but retain the full clip for outsets, outlines and shadows.
+    const shapeBounds = (x1: number, y1: number, x2: number, y2: number, exact: boolean): DisclosureClipPathResult => {
+      const left = rect.left + (paintBox ? x1 : Math.max(0, x1))
+      const top = rect.top + (paintBox ? y1 : Math.max(0, y1))
+      const right = rect.left + (paintBox ? x2 : Math.min(rect.width, x2))
+      const bottom = rect.top + (paintBox ? y2 : Math.min(rect.height, y2))
+      if (right <= left + 0.01 || bottom <= top + 0.01) return 'collapsed'
+      return { rect: { left, top, right, bottom }, exact }
+    }
+
     // 2. `xywh(x y w h [round ...])`
     const xywhArgs = extractCssFunctionArgs(rawClipPath, 'xywh')
     if (xywhArgs !== null) {
@@ -1567,12 +1595,7 @@ function getDisclosureClipPathRect(
           const w = resolveClipLengthPx(vals[2], rect.width, style)
           const h = resolveClipLengthPx(vals[3], rect.height, style)
           if (Number.isNaN(x) || Number.isNaN(y) || Number.isNaN(w) || Number.isNaN(h)) return 'unverified'
-          const left = Math.max(rect.left, rect.left + x)
-          const top = Math.max(rect.top, rect.top + y)
-          const right = Math.min(rect.right, rect.left + x + w)
-          const bottom = Math.min(rect.bottom, rect.top + y + h)
-          if (w <= 0.01 || h <= 0.01 || right <= left + 0.01 || bottom <= top + 0.01) return 'collapsed'
-          return { rect: { left, top, right, bottom }, exact: !hasRound }
+          return shapeBounds(x, y, x + w, y + h, !hasRound)
         }
       }
       return 'unverified'
@@ -1590,12 +1613,7 @@ function getDisclosureClipPathRect(
           const bottom = vals[2] === 'auto' ? rect.height : resolveClipLengthPx(vals[2], rect.height, style)
           const left = vals[3] === 'auto' ? 0 : resolveClipLengthPx(vals[3], rect.width, style)
           if (Number.isNaN(top) || Number.isNaN(right) || Number.isNaN(bottom) || Number.isNaN(left)) return 'unverified'
-          const cl = Math.max(rect.left, rect.left + left)
-          const ct = Math.max(rect.top, rect.top + top)
-          const cr = Math.min(rect.right, rect.left + right)
-          const cb = Math.min(rect.bottom, rect.top + bottom)
-          if (cb <= ct + 0.01 || cr <= cl + 0.01) return 'collapsed'
-          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: !hasRound }
+          return shapeBounds(left, top, right, bottom, !hasRound)
         }
       }
       return 'unverified'
@@ -1623,12 +1641,7 @@ function getDisclosureClipPathRect(
         }
         if (!Number.isNaN(cx) && !Number.isNaN(cy) && !Number.isNaN(r)) {
           if (r <= 0.01) return 'collapsed'
-          const cl = Math.max(rect.left, rect.left + cx - r)
-          const ct = Math.max(rect.top, rect.top + cy - r)
-          const cr = Math.min(rect.right, rect.left + cx + r)
-          const cb = Math.min(rect.bottom, rect.top + cy + r)
-          if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
-          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: false }
+          return shapeBounds(cx - r, cy - r, cx + r, cy + r, false)
         }
       }
       return 'unverified'
@@ -1654,12 +1667,7 @@ function getDisclosureClipPathRect(
         const ry = resolveShapeRadiusPx(rToks[1] ?? rToks[0], rect.height, cy, rect.height, style)
         if (!Number.isNaN(cx) && !Number.isNaN(cy) && !Number.isNaN(rx) && !Number.isNaN(ry)) {
           if (rx <= 0.01 || ry <= 0.01) return 'collapsed'
-          const cl = Math.max(rect.left, rect.left + cx - rx)
-          const ct = Math.max(rect.top, rect.top + cy - ry)
-          const cr = Math.min(rect.right, rect.left + cx + rx)
-          const cb = Math.min(rect.bottom, rect.top + cy + ry)
-          if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
-          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: false }
+          return shapeBounds(cx - rx, cy - ry, cx + rx, cy + ry, false)
         }
       }
       return 'unverified'
@@ -1707,12 +1715,7 @@ function getDisclosureClipPathRect(
         }
         if (Math.abs(twiceArea) * 0.5 <= 0.1) return 'collapsed'
         if (hasBox) {
-          const cl = Math.max(rect.left, rect.left + minX)
-          const ct = Math.max(rect.top, rect.top + minY)
-          const cr = Math.min(rect.right, rect.left + maxX)
-          const cb = Math.min(rect.bottom, rect.top + maxY)
-          if (cr <= cl + 0.01 || cb <= ct + 0.01) return 'collapsed'
-          return { rect: { left: cl, top: ct, right: cr, bottom: cb }, exact: false }
+          return shapeBounds(minX, minY, maxX, maxY, false)
         }
       }
       return 'unverified'
@@ -1794,6 +1797,10 @@ function isDisclosureChainRenderable(node: HTMLElement): boolean {
     if (cur.hasAttribute('hidden')) return false
     const style = window.getComputedStyle(cur)
     if (style.display === 'none') return false
+    if (cur !== node && style.display === 'contents') {
+      cur = visibilityParent(cur, true)
+      continue
+    }
     const contentVis = (
       (style as unknown as { contentVisibility?: string }).contentVisibility
       || style.getPropertyValue?.('content-visibility')
@@ -1884,7 +1891,7 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
   let bottom = rect.bottom
 
   // Intersect with `host` and every overflow/paint-clipping ancestor between `node` and `host`.
-  let cur: HTMLElement | null = visibilityParent(node, true)
+  let cur: HTMLElement | null = boxParent(node, true)
   while (cur) {
     const style = window.getComputedStyle(cur)
     const paintContained = Boolean(style.contain && /(paint|strict|content)/.test(style.contain))
@@ -1917,7 +1924,7 @@ function hasPositiveClippedBoxWithinHost(node: HTMLElement, host: HTMLElement): 
       if (right <= left || bottom <= top) return false
     }
     if (cur === host) break
-    cur = visibilityParent(cur, true)
+    cur = boxParent(cur, true)
   }
   return right > left && bottom > top
 }
@@ -1968,7 +1975,7 @@ function getDisclosureEffectiveVisibleRects(
       if (rects.length === 0) return []
     }
     if (cur === document.documentElement) break
-    cur = visibilityParent(cur, true)
+    cur = boxParent(cur, true)
   }
 
   return rects
@@ -2069,8 +2076,8 @@ export function isDisclosureBannerActuallyVisible(
 ): boolean {
   if (options?.occludedByModal) return false
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
-  if (!isElementCssVisible(el)) return false
-  if (typeof window === 'undefined' || !el) return true
+  if (!el?.isConnected) return false
+  if (typeof window === 'undefined') return true
   const rootRect = document.documentElement.getBoundingClientRect()
   const rect = el.getBoundingClientRect()
   const hasRealLayout =
@@ -2298,6 +2305,7 @@ function isVisuallyOpaqueOccluder(node: Element, style: CSSStyleDeclaration): bo
 
 function createsStackingContext(node: Element, style: CSSStyleDeclaration, disclosureMode = false): boolean {
   if (node === document.documentElement) return true
+  if (disclosureMode && style.display === 'contents') return false
   const pos = style.position
   if (pos === 'fixed' || pos === 'sticky') return true
   const z = style.zIndex
@@ -2315,7 +2323,7 @@ function createsStackingContext(node: Element, style: CSSStyleDeclaration, discl
   if (style.willChange && /(transform|opacity|filter|backdrop-filter|z-index|clip-path)/.test(style.willChange)) {
     return true
   }
-  const parent = visibilityParent(node, disclosureMode)
+  const parent = boxParent(node, disclosureMode)
   if (hasIntegerZ && parent) {
     const pDisplay = window.getComputedStyle(parent).display
     if (pDisplay.includes('flex') || pDisplay.includes('grid')) return true
@@ -2325,12 +2333,12 @@ function createsStackingContext(node: Element, style: CSSStyleDeclaration, discl
 
 function getStackingChain(node: Element, disclosureMode = false): Element[] {
   const chain: Element[] = [node]
-  let cur: Element | null = visibilityParent(node, disclosureMode)
+  let cur: Element | null = boxParent(node, disclosureMode)
   while (cur) {
     if (cur === document.documentElement || createsStackingContext(cur, window.getComputedStyle(cur), disclosureMode)) {
       chain.push(cur)
     }
-    cur = visibilityParent(cur, disclosureMode)
+    cur = boxParent(cur, disclosureMode)
   }
   chain.reverse()
   return chain
@@ -2344,7 +2352,7 @@ function getLayerRankInCommonContext(
 ): { layer: number; z: number; domRef: Element } {
   const style = window.getComputedStyle(entry)
   const isPositioned = style.position !== 'static'
-  const parent = visibilityParent(entry, disclosureMode)
+  const parent = boxParent(entry, disclosureMode)
   const isFlexOrGridChild = Boolean(
     parent && /(flex|grid)/.test(window.getComputedStyle(parent).display),
   )
@@ -2366,12 +2374,12 @@ function getLayerRankInCommonContext(
 
   if (entry === leaf) {
     let outermostPos: Element | null = null
-    let cur = visibilityParent(leaf, disclosureMode)
+    let cur = boxParent(leaf, disclosureMode)
     while (cur && cur !== commonContext) {
       if (window.getComputedStyle(cur).position !== 'static') {
         outermostPos = cur
       }
-      cur = visibilityParent(cur, disclosureMode)
+      cur = boxParent(cur, disclosureMode)
     }
     if (outermostPos) {
       return { layer: 2, z: 0, domRef: outermostPos }
@@ -2467,7 +2475,8 @@ function disclosurePaintOpacity(host: Element, pseudoStyle?: CSSStyleDeclaration
   let value = pseudoStyle ? alpha(pseudoStyle) : 1
   if (backdrop) return value
   for (let cur: Element | null = host; cur && value > 0.05; cur = visibilityParent(cur, true)) {
-    value *= alpha(window.getComputedStyle(cur))
+    const style = window.getComputedStyle(cur)
+    if (style.display !== 'contents') value *= alpha(style)
   }
   return value
 }
@@ -2477,11 +2486,14 @@ function hasDisclosureBoxPaint(host: Element, style: CSSStyleDeclaration, pseudo
   const opacity = disclosurePaintOpacity(host, pseudo ? style : undefined, backdrop)
   if (opacity <= 0.05) return false
   if (style.backdropFilter && style.backdropFilter !== 'none') return true
-  return opacity >= 0.2 && (
-    parseDisclosureOccluderAlpha(style.backgroundColor, style.color) * opacity >= 0.2
-    || hasDisclosureImagePaint(style.backgroundImage, style.color)
-    || (!pseudo && OPAQUE_MEDIA_TAGS.has(host.tagName.toUpperCase()))
-  )
+  if (opacity < 0.2) return false
+  // Preserve the full-box fallback for unverified pseudo transforms.
+  const clip = style.backgroundClip || style.getPropertyValue?.('-webkit-background-clip') || 'border-box'
+  if (clip === 'border-box' && parseDisclosureOccluderAlpha(style.backgroundColor, style.color) * opacity >= 0.2) return true
+  if (!pseudo) return OPAQUE_MEDIA_TAGS.has(host.tagName.toUpperCase())
+  return splitTopLevelWhitespace(style.content || '').some((item) =>
+    /^(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|(?:-webkit-)?image-set)\(/i.test(item)
+    && hasDisclosureImagePaint(item, style.color))
 }
 
 function getViewportBoundsRect(): VisibleRect2D {
@@ -2701,6 +2713,7 @@ function getCumulative2DLinearTransform(
   let c = 0
   let d = 1
   for (let i = stylesToCompose.length - 1; i >= 0; i -= 1) {
+    if (stylesToCompose[i].display === 'contents') continue
     const m = parseTransform2DMatrix(stylesToCompose[i])
     if (m.kind === 'unverified') return { kind: 'unverified' }
     const ra = a * m.a + c * m.b
@@ -2878,11 +2891,11 @@ function hasOverflowingVisualPaint(style: CSSStyleDeclaration): boolean {
 }
 
 function findPseudoContainingBlock(host: Element, pos: string): Element | null {
-  let cur: Element | null = host
+  let cur: Element | null = window.getComputedStyle(host).display === 'contents' ? boxParent(host, true) : host
   if (pos === 'fixed') {
     while (cur && cur !== document.documentElement) {
       if (establishesFixedContainingBlock(window.getComputedStyle(cur), true)) return cur
-      cur = visibilityParent(cur, true)
+      cur = boxParent(cur, true)
     }
     return null
   }
@@ -2890,11 +2903,11 @@ function findPseudoContainingBlock(host: Element, pos: string): Element | null {
     while (cur && cur !== document.documentElement) {
       const s = window.getComputedStyle(cur)
       if (s.position !== 'static' || establishesFixedContainingBlock(s, true)) return cur
-      cur = visibilityParent(cur, true)
+      cur = boxParent(cur, true)
     }
     return null
   }
-  return host
+  return cur
 }
 
 interface PseudoElementGeometry {
@@ -2958,7 +2971,7 @@ function getPseudoElementGeometry(
   const outerW = rawW !== null ? (isBorderBox ? rawW : rawW + padBorderX) : null
   const outerH = rawH !== null ? (isBorderBox ? rawH : rawH + padBorderY) : null
 
-  const cbEl = backdrop ? null : pos === 'fixed' || pos === 'absolute' ? findPseudoContainingBlock(host, pos) : host
+  const cbEl = backdrop ? null : findPseudoContainingBlock(host, pos)
   const cbLinear = cbEl ? getCumulative2DLinearTransform(cbEl) : { kind: 'affine' as const, a: 1, b: 0, c: 0, d: 1 }
   const selfParsed = parseTransform2DMatrix(pStyle)
   const isUnverifiedTransform = cbLinear.kind === 'unverified' || selfParsed.kind === 'unverified'
@@ -3159,7 +3172,8 @@ function getPseudoLayerRank(
 ): { layer: number; z: number } {
   const pos = pStyle.position || 'static'
   const isPositioned = pos !== 'static'
-  const hostDisplay = window.getComputedStyle(host).display
+  const parent = findPseudoContainingBlock(host, 'static')
+  const hostDisplay = parent ? window.getComputedStyle(parent).display : ''
   const isFlexOrGridChild = hostDisplay.includes('flex') || hostDisplay.includes('grid')
   const zAllowed = isPositioned || isFlexOrGridChild
   const parsedZ =
@@ -3463,6 +3477,103 @@ function projectLocalRectToDisclosureOccluder(
   }
 }
 
+// Range rectangles are already in viewport coordinates. Apply them after projecting
+// the background, independently of borders, outlines and shadows.
+function disclosureTextRects(node: Element, pseudo?: CSSStyleDeclaration): VisibleRect2D[] | null {
+  if (pseudo) {
+    // Generated text has no DOM Range. Retain a conservative bound for nonempty content.
+    return /^(?:none|normal|"\s*"|'\s*'|)$/.test(pseudo.content || '') ? [] : null
+  }
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  const rects: VisibleRect2D[] = []
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (!text.textContent?.trim()) continue
+    if (typeof range.getClientRects !== 'function') return null
+    if (text.parentElement && window.getComputedStyle(text.parentElement).visibility === 'hidden') continue
+    range.selectNodeContents(text)
+    for (const r of range.getClientRects()) {
+      if (r.width > 0 && r.height > 0) rects.push(r)
+    }
+  }
+  return rects
+}
+
+function disclosureBackgroundRects(
+  style: CSSStyleDeclaration,
+  borderBox: VisibleRect2D,
+  opacity: number,
+): { rect: VisibleRect2D; text: boolean }[] {
+  const images = splitTopLevelCsv(style.backgroundImage || 'none')
+  const solid = parseDisclosureOccluderAlpha(style.backgroundColor, style.color) * opacity >= 0.2
+  if (!solid && images.every((image) => image === 'none')) return []
+  const layers = (raw: string | undefined, fallback: string) => {
+    const list = splitTopLevelCsv(raw || fallback)
+    return (i: number) => list[i % list.length] ?? fallback
+  }
+  const clip = layers(style.backgroundClip || style.getPropertyValue?.('-webkit-background-clip'), 'border-box')
+  const origin = layers(style.backgroundOrigin, 'padding-box')
+  const size = layers(style.backgroundSize, 'auto')
+  const position = layers(style.backgroundPosition, '0% 0%')
+  const repeat = layers(style.backgroundRepeat, 'repeat')
+  const attachment = layers(style.backgroundAttachment, 'scroll')
+  const cssBox = (kind: string) => computeElementCssBox(borderBox, style,
+    kind === 'padding-box' || kind === 'content-box' ? kind : 'border-box')
+  const paint: { rect: VisibleRect2D; text: boolean }[] = []
+  for (const [i, image] of images.entries()) {
+    const text = clip(i) === 'text'
+    const bounds = cssBox(clip(i))
+    if (!bounds) continue
+    // The background color uses the bottom layer's clip, independently of tile size.
+    if (solid && i === images.length - 1) {
+      paint.push({ rect: bounds, text })
+      continue
+    }
+    if (!hasDisclosureImagePaint(image, style.color)) continue
+    const area = cssBox(origin(i))
+    const fallback = () => paint.push({ rect: bounds, text })
+    if (!area || attachment(i) !== 'scroll') {
+      fallback()
+      continue
+    }
+    const w = area.right - area.left
+    const h = area.bottom - area.top
+    const [sx, sy = 'auto'] = splitTopLevelWhitespace(size(i))
+    const tw = sx === 'auto' ? w : resolveClipLengthPx(sx, w, style)
+    const th = sy === 'auto' ? h : resolveClipLengthPx(sy, h, style)
+    if (tw <= 0.5 || th <= 0.5) continue
+    // An external image may have intrinsic dimensions/aspect ratio. Unknown
+    // sizing or positioning must not move potentially opaque paint off-screen.
+    if (!Number.isFinite(tw) || !Number.isFinite(th)
+      || ((sx === 'auto' || sy === 'auto') && !/gradient\(/i.test(image))) {
+      fallback()
+      continue
+    }
+    const pos = resolveMaskPositionPair(position(i), w, h, tw, th, style)
+    if (!pos) {
+      fallback()
+      continue
+    }
+    const mode = repeat(i)
+    const [rx, ry = rx] = mode === 'repeat-x' ? ['repeat', 'no-repeat']
+      : mode === 'repeat-y' ? ['no-repeat', 'repeat'] : splitTopLevelWhitespace(mode)
+    const intervals = (rep: string, tile: number, length: number, min: number, max: number, offset: number): Array<[number, number]> => {
+      // A full tile repeated or rounded along this axis covers the entire clip.
+      if (rep !== 'no-repeat' && rep !== 'space') return [[min, max]]
+      if (rep === 'space' && (length / tile > MAX_MASK_VISIBLE_RECTS || min < 0 || max > length)) return [[min, max]]
+      return projectAxisTileIntervals([[0, tile]], tile, length, min, max, offset, rep) ?? []
+    }
+    const xs = intervals(rx, tw, w, bounds.left - area.left, bounds.right - area.left, pos.x)
+    const ys = intervals(ry, th, h, bounds.top - area.top, bounds.bottom - area.top, pos.y)
+    for (const [left, right] of xs) {
+      for (const [top, bottom] of ys) {
+        paint.push({ rect: { left: area.left + left, right: area.left + right, top: area.top + top, bottom: area.top + bottom }, text })
+      }
+    }
+  }
+  return paint
+}
+
 function getDisclosureBorderAndShadowOccluders(
   node: Element,
   style: CSSStyleDeclaration,
@@ -3520,7 +3631,19 @@ function getDisclosureBorderAndShadowOccluders(
 
   // Image borders paint independently of border-style and can extend outside the hit-test box.
   const borderBox = { left: 0, top: 0, right: localW, bottom: localH }
+  const textClips = new Map<VisibleRect2D, VisibleRect2D[]>()
   if (!options.inwardOutlineOnly && effectiveOpacity >= 0.2) {
+    if (!options.fullOpaque) {
+      let glyphs: VisibleRect2D[] | null | undefined
+      for (const { rect, text } of disclosureBackgroundRects(style, borderBox, effectiveOpacity)) {
+        if (text) {
+          if (glyphs === undefined) glyphs = disclosureTextRects(node, options.pseudoStyle)
+          if (glyphs?.length === 0) continue
+          if (glyphs) textClips.set(rect, glyphs)
+        }
+        localInteriorRects.push(rect)
+      }
+    }
     const imageRects = getDisclosureBorderImageRects(style, localW, localH, [bTop, bRight, bBottom, bLeft])
     localInteriorRects.push(...intersectRectListWithRect(imageRects, borderBox))
     if (options.includeExterior) {
@@ -3758,7 +3881,11 @@ function getDisclosureBorderAndShadowOccluders(
 
   for (const lr of targetLocalRects) {
     const projected = projectLocalRectToDisclosureOccluder(lr, localW, localH, box, linear, clipBounds)
-    if (projected) results.push(projected)
+    if (!projected) continue
+    const glyphs = textClips.get(lr)
+    if (glyphs) {
+      for (const r of intersectRectListWithRect(glyphs, projected)) results.push({ ...projected, ...r })
+    } else results.push(projected)
   }
   return results
 }
@@ -3829,6 +3956,7 @@ function clipDisclosurePaint(
 ): DisclosureVisualOccluder[] {
   let result = candidates
   const apply = (node: Element, style: CSSStyleDeclaration, box?: VisibleRect2D) => {
+    if (style.display === 'contents') return
     const hasClip = (style.clipPath && style.clipPath !== 'none') || (style.clip && style.clip !== 'auto')
     const mask = style.maskImage || style.getPropertyValue?.('-webkit-mask-image')
     if (!hasClip && (!mask || mask === 'none')) return
@@ -3845,7 +3973,8 @@ function clipDisclosurePaint(
         intersectRectListWithRect(regions, paint).map((r) => ({ ...paint, ...r })),
       )
     }
-    if (clip && clip !== 'unverified' && clip.exact) constrain([clip.rect])
+    // The bounding rectangle is an upper bound even for circles, ellipses and polygons.
+    if (clip && clip !== 'unverified') constrain([clip.rect])
     if (mask && mask !== 'none') {
       const masked = getDisclosureMaskVisibleRects(node as HTMLElement, style, rect)
       if (masked === 'invisible') result = []
@@ -3887,7 +4016,7 @@ function getPointerNoneVisualOccluders(
       const backdrop = pseudo === '::backdrop'
       if (backdrop && (!isActiveTopLayer(host) || disclosureContains(host, target))) continue
       const pStyle = window.getComputedStyle(host, pseudo)
-      if (!pStyle || (!backdrop && !hasGeneratedPseudoContent(pStyle))) continue
+      if (!pStyle || pStyle.display === 'contents' || (!backdrop && !hasGeneratedPseudoContent(pStyle))) continue
       const hasOverflowPaint = hasOverflowingVisualPaint(pStyle)
       const geom = getPseudoElementGeometry(host, pStyle, hasOverflowPaint, backdrop)
       if (!geom) continue
@@ -3927,11 +4056,14 @@ function getPointerNoneVisualOccluders(
     const isTarget = node === target
 
     const style = window.getComputedStyle(node)
+    // Author CSS can override the UA display:none rule for a hidden overlay.
+    // Only prune its subtree if the computed display actually suppresses layout.
     if (style.display === 'none') return
 
     const isAncestorOfTarget = !isTarget && !insideTarget && disclosureContains(node, target)
 
-    if (!isTarget && !insideTarget && !isAncestorOfTarget) {
+    const hasBox = style.display !== 'contents'
+    if (hasBox && !isTarget && !insideTarget && !isAncestorOfTarget) {
       const r = node.getBoundingClientRect()
       const hasPositiveBox = r.width > 0 && r.height > 0
       const boxOverlaps =
@@ -3983,7 +4115,7 @@ function getPointerNoneVisualOccluders(
           }
         }
       }
-    } else if (isAncestorOfTarget) {
+    } else if (hasBox && isAncestorOfTarget) {
       // Inward-pulled negative `outline-offset` on an ancestor paints over non-stacking descendants per CSS 2.2 Appendix E.
       const ancOutline = parseOutlineProps(style)
       if (
@@ -4007,7 +4139,7 @@ function getPointerNoneVisualOccluders(
           }
         }
       }
-    } else if (insideTarget) {
+    } else if (hasBox && insideTarget) {
       // R5/R16/R17 P1-01 (disclosure-only): detect a positioned opaque solid descendant inside `target`
       // (including transformed borders, inset/outset box-shadow, outline, and drop-shadow overlays)
       // that paints over the disclosure text while leaving legitimate static icons/text untouched.

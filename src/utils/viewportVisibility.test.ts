@@ -215,6 +215,96 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
+  it('skips box effects of display:contents ancestors on the banner and covering descendants', () => {
+    const banner = document.createElement('div')
+    const host = document.createElement('div')
+    const cover = document.createElement('div')
+    banner.style.cssText = 'position:relative;z-index:1'
+    cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;background:white'
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+    document.body.append(banner, host)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    try {
+      for (const css of ['opacity:0', 'clip-path:inset(100%)', 'filter:opacity(0)',
+        'mask-image:linear-gradient(transparent,transparent)', 'transform:scale(0);overflow:hidden;contain:paint',
+        'position:relative;z-index:-1;scale:0']) {
+        host.style.cssText = 'display:contents;' + css
+        host.append(cover)
+        expect(isDisclosureBannerActuallyVisible(banner), css).toBe(false)
+        cover.remove()
+        expect(isDisclosureBannerActuallyVisible(banner), css).toBe(true)
+        host.append(banner)
+        expect(isDisclosureBannerActuallyVisible(banner), css).toBe(true)
+        document.body.prepend(banner)
+      }
+      host.append(cover)
+      host.style.cssText = ''
+      host.hidden = true
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      host.style.setProperty('display', 'block', 'important')
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      cover.remove()
+      host.append(banner)
+      host.style.display = 'contents'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
+  it('intersects background tiles with text line boxes and nonrectangular clips', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    const base = 'position:fixed;z-index:999;pointer-events:none;'
+    const tile = 'background-image:linear-gradient(white, white);background-repeat:no-repeat;background-position:0 0;'
+    try {
+      for (const [paint, visible] of [
+        ['background:white;clip-path:circle(2px at 0 0)', true],
+        ['background:white;clip-path:ellipse(4px 3px at 0 0)', true],
+        ['background:white;clip-path:polygon(0 0,2px 0,2px 2px)', true],
+        ['background:white;clip-path:circle(1000px at 0 0)', false],
+        [tile + 'background-size:2px 2px', true],
+        [tile + 'background-size:0 0', true],
+        [tile + 'background-size:100% 100%', false],
+        [tile + 'background-size:100% 40px;background-position:0 100px', false],
+        [tile + 'background-size:2px 2px;background-repeat:repeat-x', true],
+        [tile + 'background-size:2px 2px;background-repeat:repeat-y', true],
+        [tile + 'background-size:2px 2px;background-repeat:repeat', false],
+        [tile + 'background-size:100% 100%;background-origin:content-box;padding-top:200px', true],
+        [tile + 'background-size:100% 100%;background-clip:content-box;padding-top:200px', true],
+        [tile + 'background-size:2px 2px;background-color:white', false],
+        ['background:white;background-clip:text', true],
+        [tile + 'background-clip:text', true],
+        ['background:white;background-clip:text;box-shadow:inset 0 0 0 500px white', false],
+      ] as const) {
+        cover.style.cssText = base + paint
+        expect(isDisclosureBannerActuallyVisible(banner), paint).toBe(visible)
+      }
+      cover.style.cssText = base + 'background:white;background-clip:text'
+      cover.textContent = 'Visible text'
+      const range = document.createRange()
+      let lines = [makeRect(0, 0, 390, 20)]
+      Object.defineProperty(range, 'getClientRects', { value: () => lines })
+      vi.spyOn(document, 'createRange').mockReturnValue(range)
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      lines = [makeRect(0, 90, 390, 60)]
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      cover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
   it('projects border-image fill, strips and outsets only for disclosure (R18 P1-01)', () => {
     const banner = document.createElement('div')
     const cover = document.createElement('div')
@@ -245,6 +335,8 @@ describe('isDisclosureBannerActuallyVisible', () => {
       [`border-image: ${gradient} 10 / 15px 0 0; transform:scaleY(10)`, full, false],
       [`border-top: 15px solid transparent; border-image: ${gradient} 10 / 10 0 0`, full, false],
       [`border-image: ${gradient} 0 fill / 0 / 0 0 150px`, thin, false],
+      [`border-image: ${gradient} 0 fill / 0 / 0 0 150px;clip-path:circle(2px at 0 0)`, thin, true],
+      [`border-image: ${gradient} 0 fill / 0 / 0 0 150px;clip-path:circle(1000px at 0 0)`, thin, false],
       [`border-image: ${gradient} 10 / 0 0 150px / 0 0 150px;pointer-events:auto`, thin, false],
       [`border-image: ${gradient} 10 / 0 0 10px / 0 0 300px`, thin, true],
       [`border-image-source: ${gradient}; border-image-slice: fill 0; border-image-outset: 150px`, thin, false],
@@ -329,10 +421,11 @@ describe('isDisclosureBannerActuallyVisible', () => {
       const origGetComputedStyle = window.getComputedStyle.bind(window)
       let pseudoZIndex = 'auto'
       let pseudoBg = 'rgb(255, 255, 255)'
+      let pseudoContent = '""'
       vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
         if (el === pseudoHost && pseudo === '::before') {
           return {
-            content: '""',
+            content: pseudoContent,
             display: 'block',
             visibility: 'visible',
             opacity: '1',
@@ -376,6 +469,21 @@ describe('isDisclosureBannerActuallyVisible', () => {
       // Transparent ::before must NOT falsely block visibility
       pseudoBg = 'transparent'
       expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+
+      for (const [content, visible] of [
+        ['linear-gradient(white, white)', false],
+        ['linear-gradient(transparent, transparent)', true],
+        ['radial-gradient(white, white)', false],
+        ['repeating-conic-gradient(transparent, transparent)', true],
+        ['url("https://example.test/image.png")', false],
+        ['image-set(url("https://example.test/image.png") 1x)', false],
+        ['"linear-gradient(white, white)"', true],
+      ] as const) {
+        pseudoContent = content
+        expect(isDisclosureBannerActuallyVisible(banner), content).toBe(visible)
+        expect(getElement2DVisibilityState(banner)).toBe('visible')
+      }
+      pseudoContent = '""'
 
       // Opaque ::before placed behind banner (host z-index: -1) must NOT falsely block visibility
       pseudoBg = 'rgb(255, 255, 255)'

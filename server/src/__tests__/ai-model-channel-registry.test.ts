@@ -2865,12 +2865,14 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       },
       ...[
         ['Invalid token count for max_tokens', 'invalid_parameters', 'parameters'],
+        ['Invalid token range for max_tokens: expected 1 to 4096', 'invalid_parameters', 'parameters'],
+        ['Invalid token value for max_tokens: expected a positive integer', 'invalid_parameters', 'parameters'],
         ['Invalid token', 'unauthorized', 'auth'],
         ['Invalid access token', 'unauthorized', 'auth'],
         ['Token expired', 'unauthorized', 'auth'],
         ['Invalid API key', 'unauthorized', 'auth'],
       ].map(([message, code, category]) => ({
-        name: 'R19 token classification: ' + message,
+        name: 'R19/R20 token classification: ' + message,
         status: 400,
         body: { error: { type: 'invalid_request_error', param: 'max_tokens', message } },
         expected: { code, category, httpStatus: 400, upstreamCode: 'invalid_request_error', upstreamSummary: message },
@@ -3014,7 +3016,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['insufficient_balance', 'balance', 400, null],
       ...compoundFields.map(() => ['bad_request', 'parameters', 400, null]),
       ['invalid_parameters', 'parameters', 400, null],
-      ['invalid_parameters', 'parameters', 400, 'invalid_request_error'],
+      ...Array.from({ length: 3 }, () => ['invalid_parameters', 'parameters', 400, 'invalid_request_error']),
       ...Array.from({ length: 4 }, () => ['unauthorized', 'auth', 400, 'invalid_request_error']),
     ])
 

@@ -21,8 +21,9 @@
   - **R17 (`053d897c..076fa769`)**: `REQUEST_CHANGES`（1 P0 / 1 P1 / 1 P2）— [Astra 代码 R17 独立复审（053d897c..076fa769）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Abbfaa461-105e-41b2-9c7c-9cb4d08025f0%3Adelegate-task%3Aastra-code-review-r17-076fa769)
   - **R18 (`053d897c..6c0d7e28`)**: `REQUEST_CHANGES`（1 P0 / 1 P1 / 0 P2）— [Astra 代码 R18 独立复审（053d897c..6c0d7e28）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Ad528d612-9ee3-44d3-9132-881aef1a2454%3Adelegate-task%3Aastra-code-review-r18-6c0d7e28)
   - **R19 (`053d897c..cae6f122`)**: `REQUEST_CHANGES`（0 P0 / 3 P1 / 2 P2，R18 P0-01 已通过复核）— [Astra 代码 R19 独立复审（053d897c..cae6f122）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3A1e6270e4-6a92-4969-a599-43d6d791cc5b%3Adelegate-task%3Aastra-code-review-r19-cae6f122)
-- **当前状态**: **待 Astra R20 独立复审**（未推送、未创建 PR、未合并）
-- **写入负责人**: Codex / GPT-6.3-Astra（更新时间 2026-12-28）
+  - **R20 (`053d897c..3a729382`)**: `REQUEST_CHANGES`（0 P0 / 2 P1 / 2 P2，R19 五项原复现已通过复核）— [Astra 代码 R20 独立复审（053d897c..3a729382）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3A1e6270e4-6a92-4969-a599-43d6d791cc5b%3Adelegate-task%3Aastra-code-review-r20-3a729382)
+- **当前状态**: **待 Astra R21 独立复审**（未推送、未创建 PR、未合并）
+- **写入负责人**: Codex / GPT-6.3-Astra（更新时间 2026-12-29）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
 - **Base**: `053d897cbb0c418acf355ea2edbb77e4278c86e7`
 - **隔离资源**: 临时 PG16 容器 `monexus-test-debt-cleanup`（`127.0.0.1:55439`，`monexus_test_debt`，tmpfs；待 PR 推送前清理）
@@ -61,7 +62,7 @@
 | P0-01 | `accessToken`、`refreshToken`、`authToken` 赋值与 URL 查询参数进入 `/verify` 上游摘要 | `probeError.ts` 先拆分大小写、缩写和字段路径，再识别紧凑复合词，保留 LLM 计数参数。统一查询、片段、数组下标和行内赋值扫描，检查嵌套编码及结构化残留，最后遮盖已知密钥片段，避免先遮字段名而遗漏值。无法确定边界时舍弃摘要。`probeError.test.ts` 覆盖普通英文词、计数参数、转义、换行、JSON、Cookie 与 Authorization。`ai-model-channel-registry.test.ts` 在 PG16 核对真实 `/verify` 响应、OpenAPI 与 AdminLog，覆盖九组凭据及 `maxTokens` 对照。 |
 | P1-01 | `border-image: linear-gradient(white, white) fill 0` 完全遮挡时仍上报告知版本 | `viewportVisibility.ts` 告知专用路径计算中心、边带及外扩绘制矩形，复用变换投影与祖先/视口裁剪，覆盖交互节点外溢、定位子树和伪元素。识别全透明渐变和滤镜透明度，将外溢绘制纳入投影阴影来源。`viewportVisibility.test.ts` 同步断言商家已读门禁，`support-disclosure-occlusion.spec.ts` 增加 13 步真实 Chromium 正反例与移除恢复。 |
 
-6. **Astra R19 五项发现修复，待独立复核**
+6. **Astra R19 五项发现修复，原复现已通过 R20 复核**
 
 | 级别 | R19 发现 | 修复与证据 |
 |---|---|---|
@@ -71,12 +72,21 @@
 | P2-01 | `Invalid token count for max_tokens` 被当成鉴权失败 | `probeError.ts` 区分 token 数量、限额、长度词与真实令牌错误。PG16 核实 `/verify` 返回 `invalid_parameters / parameters`，注册表持久化与 AdminLog 一致；同时验证四组真实鉴权语义。 |
 | P2-02 | 空中心切片和完全裁空的覆盖物误阻断告知 | 九宫格逐块检查源、目标正面积。普通节点、伪元素和开放根内节点统一核对自身和祖先的裁剪与蒙版，保留无明确裁剪的外溢绘制。Chromium 验证三组空切片及 `inset(100%)`、`circle(0)`、透明蒙版和伪元素裁空。 |
 
-7. **红线守卫**
+7. **Astra R20 四项发现修复，待独立复核**
+
+| 级别 | R20 发现 | 修复与回归 |
+|---|---|---|
+| P1-01 | `display:contents` 祖先的透明度或裁剪导致全屏覆盖物漏判 | 告知路径沿组合树检查挂载、隐藏和继承可见性，计算包含块、层叠、透明度、变换和裁剪时跳过无盒祖先。单测覆盖告知条和遮挡物两侧，Chromium 对 `opacity:0` 与 `clip-path:inset(100%)` 分别验证遮挡及移除恢复。额外验证普通 `hidden` 祖先与被 CSS 显式显示的祖先，遮挡扫描以计算后的 display 为准。 |
+| P1-02 | 伪元素 `content` 图像漏判 | 按顶层项识别渐变、URL 与 image-set，复用透明色标、有效透明度、滤镜与裁剪判断。单测覆盖多种图像与普通字符串，Chromium 对照白色、透明、滤镜透明与裁空渐变。 |
+| P2-01 | `Invalid token range/value for max_tokens` 误判鉴权 | 结合规范化计数参数、数值约束和凭据语义，保留明确协议码、HTTP 401 及真实令牌拒绝。PG16 通过实际 `/verify` 验证两个原例均为 `invalid_parameters / parameters`，并核对注册表持久化、AdminLog 与四组鉴权对照。 |
+| P2-02 | 局部裁剪、小尺寸背景和空文本背景误阻断 | 用非矩形裁剪的外接框约束各层绘制，保留边框外仍在裁剪区内的外溢。按各层尺寸、位置、重复、原点和裁剪框投影背景，文本背景再与 DOM Range 行盒求交。Chromium 覆盖四个可见原例及全屏反例、单轴平铺、多层背景、空伪元素和外扩边框大小圆对照。 |
+
+8. **红线守卫**
    - 未触碰 `AiDisclosureBanner.tsx`、单向已读回执/800ms dwell/商家已读水印逻辑（`getElement2DVisibilityState` 与基线一致）、业务 AI 默认脱敏边界、支付/充值开关、`prisma/schema.prisma`、迁移、CI workflow、Dockerfile 或依赖版本。
 
 ## 待完成
 
-- 将 R19 修复提交交由 **Astra（gpt-6.3-astra high + priority）** 进行 R20 独立复审，按固定基线对照新 SHA。
+- 将 R20 修复提交交由 **Astra（gpt-6.3-astra high + priority）** 进行 R21 独立复审，按固定基线对照新 SHA。
 - Astra `APPROVE` 后：追加终态交接段落、清理临时 PG16 容器、推送分支并创建独立 PR（`base: develop`，创建即带 `run-e2e` 标签），逐项核对 GitHub Actions CI 与 CodeQL Alert #24 全绿后停等 Owner 批准合入。
 
 ## 已批准的设计决策
@@ -86,25 +96,27 @@
 
 ## 风险与阻断
 
-- 待 Astra R20 独立复审确认。URL 图片未读取像素，按可能遮挡处理。探针遇到敏感赋值时可能省略同一行后续诊断。
+- 待 Astra R21 独立复审确认。URL 图片未读取像素，未知固有尺寸、无法解析的背景布局和无 DOM Range 的非空伪元素文本采用保守范围。非矩形外接框与文本行盒可能高估实际遮挡。探针遇到敏感赋值时可能省略同一行后续诊断。
 - CodeQL Alert #24 消除状态与全量 E2E 回归将在带 `run-e2e` 标签的 PR CI 中逐项核实。
 
-## 验证记录（R19，2026-12-28）
+## 验证记录（R20，2026-12-29）
 
-验证对象为 `cae6f1221a4072ffca86d635c6dac4c10613e7b9` 加本次提交的 6 个实现与测试文件。使用 Node `v22.23.1`、npm `10.9.8`。后端测试通过 `TEST_DATABASE_URL` 连接 `monexus_test_debt`（PostgreSQL 16.14），串行执行。Chromium 使用临时 Vite 服务，端口 5197 已释放。
+验证对象为 `3a7293827c28b8feb2cb84b9203ec1bf04e9d73a` 加本次提交的 6 个实现与测试文件。使用 Node `v22.23.1`、npm `10.9.8`。后端测试通过 `TEST_DATABASE_URL` 连接 `monexus_test_debt`（PostgreSQL 16.14），串行执行。Chromium 使用临时 Vite 服务，端口 5197 已释放。
 
 | 命令 | 退出码 | 实跑结果 |
 |---|---|---|
-| `npx vitest run src/utils/viewportVisibility.test.ts src/hooks/useMerchantReadReceiptDwell.test.tsx src/pages/{SupportTicketPage,SupportNewPage}.test.tsx src/components/preSales/PreSalesAndBuyerSync.test.tsx src/components/admin/{AdminAiModelRegistrySection,AdminAiSettingsPanel}.test.tsx src/styles/tailwindVarOpacity.test.ts` | 0 | 8/8 文件，150/150 用例 |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 npx playwright test e2e/support-disclosure-occlusion.spec.ts --reporter=list --retries=0` | 0 | Chromium 1/1，94 步，22.7s |
-| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/lib/ai/{probeError,openaiProvider,compatibleProvider,endpoint}.test.ts src/lib/cookies.test.ts src/__tests__/{ai-model-channel-registry,admin-ai-settings,refresh-token-wiring,support-after-sales-ai}.test.ts` | 0 | 9/9 文件，127/127 用例，112.85s |
-| `NODE_OPTIONS="--max-old-space-size=4096" npm run build` | 0 | 前端类型检查与构建完成，Vite 提示存在超过 500 kB 的产物 |
+| `npx vitest run src/utils/viewportVisibility.test.ts src/hooks/useMerchantReadReceiptDwell.test.tsx src/pages/{SupportTicketPage,SupportNewPage}.test.tsx src/components/preSales/PreSalesAndBuyerSync.test.tsx src/components/admin/{AdminAiModelRegistrySection,AdminAiSettingsPanel}.test.tsx src/styles/tailwindVarOpacity.test.ts` | 0 | 8/8 文件，152/152 用例，8.95s，含真实已读 Hook 对照 |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 npx playwright test e2e/support-disclosure-occlusion.spec.ts --reporter=list --retries=0` | 0 | Chromium 1/1，117 次实际表单提交，修复后连续两次通过，测试分别为 54.7s、33.3s |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/lib/ai/{probeError,openaiProvider,compatibleProvider,endpoint}.test.ts src/lib/cookies.test.ts src/__tests__/{ai-model-channel-registry,admin-ai-settings,refresh-token-wiring,support-after-sales-ai}.test.ts` | 0 | 9/9 文件，127/127 用例，121.44s |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm run build` | 0 | 前端类型检查与构建通过，Vite 提示存在超过 500 kB 的产物 |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | 后端 tsc 与 check:build 通过 |
 | `npm run lint` | 0 | 0 errors，64 warnings（上限 65） |
 | `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构单测、Compose、边界、OpenAPI、2/2 迁移单测与历史安全检查 |
-| `NODE_OPTIONS="--max-old-space-size=4096" npm test -- --maxWorkers=3` | 0 | 335/335 文件，3,099/3,099 用例，163.64s |
-| `node --input-type=module`（内存加载 `git show 053d897c:src/utils/viewportVisibility.ts` 与本轮实现） | 0 | jsdom 240 组已读状态及裁剪边界完全一致（168 visible、60 outside、12 occluded）。Chromium 另验三种独立变换与传统 transform，及原生 dialog 打开遮挡和关闭恢复 |
-| `git diff --check` 与基线红线比对 | 0 | 两个禁改组件/钩子无差异。已读扫描与基线原文一致（仅函数名调整），共享辅助函数默认禁用告知扩展 |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm test -- --maxWorkers=3` | 0 | 335/335 文件，3,101/3,101 用例，183.60s |
+| `node --input-type=module`（内存加载 `git show 053d897c:src/utils/viewportVisibility.ts` 与本轮实现） | 0 | jsdom 240 组已读状态及裁剪边界完全一致（168 visible、60 outside、12 occluded）。另核对已读函数原文，三组独立变换的 799ms/800ms Hook 断言通过 |
+| `git diff --check` 与基线红线比对 | 0 | 对照契约 §3，基线差异精确匹配 35 个允许路径，本轮 7 个文件。两个禁改组件/钩子无差异。已读扫描与基线原文一致（仅函数名调整），共享辅助函数默认禁用告知扩展 |
+
+新增 Chromium 对照首次运行退出 1，显示被 CSS 覆盖的 `hidden` 祖先仍产生全屏绘制，提交字段误为 `1.2`。改用计算后的 display 后，上表的 117 次提交全部符合预期。
 
 ## 未运行 / 无法验证
 
@@ -112,4 +124,4 @@
 
 ## 下一步
 
-- 启动 Astra R20 独立复审。本轮写入仅限本地提交，保留隔离 PG16 容器。
+- 启动 Astra R21 独立复审。本轮写入仅限本地提交，保留隔离 PG16 容器。
