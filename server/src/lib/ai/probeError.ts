@@ -233,21 +233,19 @@ const AUTH_SIGNAL_RE =
 const TOKEN_QUANTITY_SIGNAL_RE =
   /\btokens?[_\s-]+(?:counts?|limits?|budgets?|usage|sizes?|lengths?|windows?|allowance|caps?|number|total|per|maximum|minimum|param(?:eter)?s?|ranges?|values?|quotas?|thresholds?|allocations?|bounds?)(?![a-z0-9])|\b(?:invalid|incorrect|missing)\s+tokens\b/i
 
-// A header dump or a reference to an API key's model permissions is not itself
-// an authentication failure. Require rejection language tied to the credential.
-const CREDENTIAL_SUBJECT = String.raw`\b(?:(?:proxy )?authorization|bearer(?: token)?|(?:x )?api ?key|(?:set )?cookie|authentication|credentials?|(?:access|refresh|auth|id|session) ?token|(?:jwt|token) signature|secret key)\b(?!\s*[:=]\s*\[REDACTED\])`
-const CREDENTIAL_FAILURE = String.raw`\b(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|rejected|failed|required|unrecognized|mismatch|failure)\b`
-const CREDENTIAL_REJECTION_RE = new RegExp(
-  CREDENTIAL_FAILURE + String.raw`\s+(?:(?:the|a|an|token|value|signature|in|from|for|of|on|header|validation|verification|verify|validate|to)\s+){0,7}` + CREDENTIAL_SUBJECT
-  + '|' + CREDENTIAL_SUBJECT + String.raw`\s+(?:(?:header|token|value|signature|validation|verification|is|was|has|been|are|\[REDACTED\])\s+){0,6}` + CREDENTIAL_FAILURE,
-  'i',
-)
+// Scan the two signals independently. A gateway can put arbitrary modifiers
+// between them. A redacted field assignment is only an echo, not a diagnosis.
+const CREDENTIAL_CONTEXT_RE =
+  /\b(?:(?:proxy )?authorization|www authenticate|bearer|(?:x )?api ?key|(?:set )?cookie|authentication|credentials?|(?:access|refresh|auth|id|session) ?token|(?:jwt|token) signature|secret key)\b(?!\s*[:=]\s*\[REDACTED\])/i
+const CREDENTIAL_FAILURE_RE =
+  /\b(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|rejected|denied|failed|required|unrecognized|mismatch|failure|bad|unsupported|empty|wrong|error)\b/i
 const TOKEN_REJECTION_RE =
   /(?:^(?:invalid|incorrect|missing|malformed|rejected)[_\s-]+token[.!]?$|\b(?:expired|revoked|disabled)[_\s-]+token\b|\btoken[_\s-]+(?:is[_\s-]+)?(?:expired|invalid|revoked|disabled|missing|unrecognized|rejected)\b)/i
 
 function hasCredentialRejection(text: string): boolean {
-  return /\b(?:unauthorized|unauthenticated|authentication[_\s-]+error)\b|鉴权失败|认证失败|身份验证失败|未授权|无效的?\s*(?:api\s*key|密钥|令牌)|密钥(?:无效|错误|已过期)/i.test(text)
-    || CREDENTIAL_REJECTION_RE.test(text.replace(/[_-]+/g, ' '))
+  const normalized = text.replace(/[\s_-]+/g, ' ')
+  return /\b(?:unauthorized|unauthenticated)\b|鉴权失败|认证失败|身份验证失败|未授权|无效的?\s*(?:api\s*key|密钥|令牌)|密钥(?:无效|错误|已过期)/i.test(normalized)
+    || (CREDENTIAL_CONTEXT_RE.test(normalized) && CREDENTIAL_FAILURE_RE.test(normalized))
 }
 
 const NUMERIC_CONSTRAINT_RE =
@@ -1483,7 +1481,11 @@ export function classifyProbeError(
     }
     // Gateways sometimes attach max_tokens to every failure. Explicit credential
     // rejections (including a bare "Invalid token") precede numeric diagnostics.
-    if (httpStatus !== 429 && (hasCredentialRejection(signalText) || TOKEN_REJECTION_RE.test(upstreamSummary ?? ''))) {
+    // Keep the envelope separate: invalid_request_error alone cannot turn
+    // a neutral header mention in the message into a rejection.
+    const credentialFailure = [upstream?.code, upstream?.type, upstreamSummary, upstream?.extraSignals]
+      .some((text) => text && hasCredentialRejection(text))
+    if (httpStatus !== 429 && (credentialFailure || TOKEN_REJECTION_RE.test(upstreamSummary ?? ''))) {
       return makeStructuredProbeError('unauthorized', httpStatus, upstreamCode, upstreamSummary)
     }
     if (httpStatus !== 429 && !RATE_LIMIT_SIGNAL_RE.test(signalText) && isTokenQuantityError(upstream, signalText)) {

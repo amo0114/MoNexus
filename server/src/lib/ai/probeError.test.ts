@@ -354,6 +354,11 @@ describe('probeError scrubbing & upstream parsing', () => {
     for (const message of [
       'Invalid token value in Authorization header', 'Missing token value in Authorization header',
       'Invalid token signature', 'Token signature verification failed', 'Malformed X-Api-Key header',
+      'Invalid token format in Authorization header', 'Invalid token supplied in Authorization header',
+      'Invalid token in HTTP Authorization header', 'Bad token passed via Proxy-Authorization',
+      'Wrong encoding provided in the WWW-Authenticate challenge', 'X-API-Key header unexpectedly empty',
+      'Access token presented by the upstream request was denied', 'Unsupported format for Bearer token',
+      'Error while checking the client credentials', 'Invalid token count for max_tokens with this API key',
       'Expired token value in Authorization header', 'Revoked token value in Authorization header',
       'Malformed token value in Authorization header', 'Rejected Bearer token', 'Cookie header is invalid',
       'Authentication failed', 'Authorization header missing', 'Missing credentials',
@@ -365,7 +370,8 @@ describe('probeError scrubbing & upstream parsing', () => {
       }
       expect(classify(message, 'max_tokens', 'invalid_parameters').code).toBe('invalid_parameters')
     }
-    expect(classify('Invalid token count for max_tokens with this API key', 'max_tokens').code).toBe('invalid_parameters')
+    expect(classify('Token count for max_tokens with this API key', 'max_tokens').code).toBe('invalid_parameters')
+    expect(classify('Invalid token count for max_tokens', 'max_tokens').code).toBe('invalid_parameters')
     for (const code of ['invalid_api_key', 'authentication_error', 'unauthorized']) {
       expect(classify('Invalid token count', 'max_tokens', code).code).toBe('unauthorized')
     }

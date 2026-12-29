@@ -2874,6 +2874,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         ['Invalid token value in Authorization header', 'unauthorized', 'auth', 'omit'],
         ['Missing token value in Authorization header', 'unauthorized', 'auth', 'omit'],
         ['Invalid token signature', 'unauthorized', 'auth'],
+        ['Invalid token format in Authorization header', 'unauthorized', 'auth'],
+        ['Invalid token supplied in Authorization header', 'unauthorized', 'auth'],
+        ['Invalid token in HTTP Authorization header', 'unauthorized', 'auth'],
       ].map(([message, code, category, paramMode]) => ({
         name: 'Token classification: ' + message,
         status: 400,
@@ -3020,7 +3023,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ...compoundFields.map(() => ['bad_request', 'parameters', 400, null]),
       ['invalid_parameters', 'parameters', 400, null],
       ...Array.from({ length: 3 }, () => ['invalid_parameters', 'parameters', 400, 'invalid_request_error']),
-      ...Array.from({ length: 7 }, () => ['unauthorized', 'auth', 400, 'invalid_request_error']),
+      ...Array.from({ length: 10 }, () => ['unauthorized', 'auth', 400, 'invalid_request_error']),
     ])
 
     // R17 P2-01: verify `text/plain` upstream body `[gateway] Insufficient balance` produces the exact

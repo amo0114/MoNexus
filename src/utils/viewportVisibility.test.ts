@@ -255,6 +255,107 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
+  it('projects positive mask tiles before applying the banner readability threshold', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    const mask = 'mask-image:linear-gradient(white,white);mask-repeat:repeat;mask-position:0 0;mask-size:'
+    const overlay = 'position:fixed;z-index:999;pointer-events:none;background:white;'
+    try {
+      for (const [size, paints] of [
+        ['100% 0.5px', true], ['100% 0.75px', true], ['100% 0.9px', true],
+        ['0.8px 0.8px', true], ['100% 1px', true], ['0.25px 100%;mask-repeat:round', true],
+        ['0.5px 0.5px;mask-repeat:space', true], ['0 0', false], ['0px 100%', false],
+        ['100% 0px', false], ['100% calc(1px - 1px)', false],
+      ] as const) {
+        banner.style.cssText = ''
+        cover.style.cssText = overlay + mask + size
+        expect(isDisclosureBannerActuallyVisible(banner), 'cover ' + size).toBe(!paints)
+        cover.style.cssText = ''
+        banner.style.cssText = mask + size
+        expect(isDisclosureBannerActuallyVisible(banner), 'banner ' + size).toBe(paints)
+      }
+      banner.style.cssText = ''
+      cover.style.cssText = overlay + mask + '100% 0.75px;mask-repeat:no-repeat'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      cover.style.cssText = overlay + mask + '100% 0.75px;mask-image:linear-gradient(white 0%,transparent 0%)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      cover.remove()
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
+  it('positions fixed gradients against the viewport or containing block and local ones against scrolled content', () => {
+    const banner = document.createElement('div')
+    const host = document.createElement('div')
+    const cover = document.createElement('div')
+    host.append(cover)
+    document.body.append(banner, host)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    host.getBoundingClientRect = cover.getBoundingClientRect = () => makeRect(0, 80, 390, 320)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    try {
+      cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;background-image:linear-gradient(white 70px, transparent 70px);background-attachment:fixed'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      host.style.cssText = 'transform:translateX(0px);position:relative;z-index:999'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      host.style.cssText = ''
+      cover.style.backgroundAttachment = 'local'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+      cover.scrollTop = 80
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(true)
+      cover.style.backgroundImage = 'linear-gradient(white, white)'
+      expect(isDisclosureBannerActuallyVisible(banner)).toBe(false)
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
+  it('ignores only provably identity backdrop filters for disclosure while retaining receipt behavior', () => {
+    const banner = document.createElement('div')
+    const cover = document.createElement('div')
+    cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none'
+    document.body.append(banner, cover)
+    banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    cover.getBoundingClientRect = () => makeRect(0, 0, 390, 400)
+    const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    const computed = window.getComputedStyle.bind(window)
+    let filter = ''
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
+      if (pseudo) return { content: 'none' } as CSSStyleDeclaration
+      const style = computed(node)
+      if (node === cover) Object.defineProperty(style, 'backdropFilter', { configurable: true, value: filter })
+      return style
+    })
+    try {
+      for (const [value, visible] of [
+        ['blur(0px)', true], ['blur(0)', true], ['brightness(1)', true],
+        ['contrast(100%) saturate(1) opacity(100%) brightness(100%)', true],
+        ['grayscale(0) sepia(0%) invert(0) hue-rotate(0turn)', true],
+        ['hue-rotate(0) hue-rotate(0deg) hue-rotate(0grad) hue-rotate(0rad)', true],
+        ['blur(12px)', false], ['brightness(0)', false], ['contrast(0)', false],
+        ['blur(0px) invert(1)', false], ['url(#filter)', false], ['unknown(0)', false],
+      ] as const) {
+        filter = value
+        expect(isDisclosureBannerActuallyVisible(banner), value).toBe(visible)
+        expect(getElement2DVisibilityState(banner), value).toBe('occluded')
+      }
+    } finally {
+      if (hits) Object.defineProperty(document, 'elementsFromPoint', hits)
+      else Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
   it('intersects background tiles with text line boxes and nonrectangular clips', () => {
     const banner = document.createElement('div')
     const cover = document.createElement('div')
@@ -281,6 +382,10 @@ describe('isDisclosureBannerActuallyVisible', () => {
         [tile + 'background-size:0.25px 0.25px;background-repeat:round', false],
         [tile + 'background-size:0.5px 0.5px;background-repeat:space', false],
         ['background-image:linear-gradient(white 0%, transparent 0%)', true],
+        ['background-image:linear-gradient(white 0%, transparent 0%);background-attachment:fixed', true],
+        ['background-image:linear-gradient(white 1px, transparent 1px);background-attachment:fixed', true],
+        ['background-image:linear-gradient(white 0%, transparent 0%);background-attachment:local', true],
+        ['background-image:linear-gradient(white, white);background-attachment:fixed', false],
         ['background-image:linear-gradient(transparent 100%, white 100%)', true],
         ['background-image:linear-gradient(white 1px, transparent 1px)', true],
         ['background-image:linear-gradient(white 1px, transparent 1px);background-size:cover', true],
