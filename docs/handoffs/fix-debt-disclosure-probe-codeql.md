@@ -30,11 +30,12 @@
   - **R26 (`053d897c..45f1db3d`)**: `REQUEST_CHANGES`（0 P0 / 2 P1 / 1 P2，R25 三项原发现已关闭，2,592 组商家已读对照零差异）— [Astra 代码 R26 独立复审（053d897c..45f1db3d）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af38d1fe4-9669-4815-965e-3e75c222c2c4%3Adelegate-task%3Aastra-code-review-r26-45f1db3d)
   - **R27 (`053d897c..4e585f7e`)**: `REQUEST_CHANGES`（0 P0 / 2 P1 / 1 P2，R26 三项原发现已关闭，2,304 组商家已读对照零差异）— [Astra 代码 R27 独立复审（053d897c..4e585f7e）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af38d1fe4-9669-4815-965e-3e75c222c2c4%3Adelegate-task%3Aastra-code-review-r27-4e585f7e)
   - **R28 (`053d897c..f9cabef9`)**: `REQUEST_CHANGES`（2 P0 / 0 P1 / 2 P2，R27 三项原始复现已通过，13,824 组商家已读基线对照零差异）— [Astra 代码 R28 独立复审（053d897c..f9cabef9）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af38d1fe4-9669-4815-965e-3e75c222c2c4%3Adelegate-task%3Aastra-code-review-r28-f9cabef9)
-- **当前状态**: **待 Astra R29 独立复审**（未推送、未创建 PR、未合并）
-- **写入负责人**: Codex / GPT-6.3-Astra（更新时间 2026-12-29）
+  - **R29 (`053d897c..a60cd839`)**: 中途触发 Codex 额度上限中止；随后 Owner 明确指示停止修复–复审循环，直接 rebase 到 `origin/develop` 头、推送并创建带 `run-e2e` 标签的独立 PR，核对 CI/CodeQL 后停等合入批准 — [Astra 代码 R29 独立复审（053d897c..a60cd839）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af38d1fe4-9669-4815-965e-3e75c222c2c4%3Adelegate-task%3Aastra-code-review-r29-a60cd839)
+- **当前状态**: **已 rebase 至 `origin/develop`（`011be16b`），推送并创建独立 PR（base `develop`，带 `run-e2e` 标签），核对 CI/CodeQL 全绿后停等 Owner 批准合入**
+- **写入负责人**: Antigravity（终态收口 / rebase / PR）/ Codex GPT-6.3-Astra（R18–R28 修复实现）（更新时间 2026-12-29）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
-- **Base**: `053d897cbb0c418acf355ea2edbb77e4278c86e7`
-- **隔离资源**: 临时 PG16 容器 `monexus-test-debt-cleanup`（`127.0.0.1:55439`，`monexus_test_debt`，tmpfs；待 PR 推送前清理）
+- **Base**: 固定审查基线 `053d897cbb0c418acf355ea2edbb77e4278c86e7`；当前已 rebase 至 `origin/develop` `011be16b2f6849d47dd48bf01b22b0f844f8aed1`
+- **隔离资源**: 临时 PG16 容器 `monexus-test-debt-cleanup` 已在推送前清理
 
 ## 已完成（附证据）
 
@@ -163,8 +164,7 @@
 
 ## 待完成
 
-- 将 R28 修复提交交由 **Astra（gpt-6.3-astra high + priority）** 进行 R29 独立复审，按固定基线对照新 SHA。
-- Astra `APPROVE` 后：追加终态交接段落、清理临时 PG16 容器、推送分支并创建独立 PR（`base: develop`，创建即带 `run-e2e` 标签），逐项核对 GitHub Actions CI 与 CodeQL Alert #24 全绿后停等 Owner 批准合入。
+- 在带 `run-e2e` 标签的 PR 上逐项核对 GitHub Actions CI（含 `CI OK`、全量前端/后端分片、全量 E2E）与 GitHub CodeQL（确认 Alert #24 消除且无新增告警），全绿后停等 Owner 批准合入 `develop`。
 
 ## 已批准的设计决策
 
@@ -198,10 +198,27 @@
 
 单独执行 `npm --prefix server test -- src/lib/ai/probeError.test.ts`（同一隔离环境）退出 0，20/20 通过。开跑前确认隔离库已应用 173 个迁移且无其他测试连接。受影响前端单测前两轮退出 1，发现 DPR 3、负半像素偏移下逆变换造成设备像素边界误差，调整余数计算及舍入后重跑通过。Chromium 修改前后两轮均通过。
 
-## 未运行 / 无法验证
+## 终态交接与 Rebase 验证记录（2026-12-29）
 
-- 全量 Playwright E2E 套件、全量 6-shard 后端套件、真实 Redis/MinIO 集成与 GitHub CodeQL 扫描将在 Astra `APPROVE` 后推送带 `run-e2e` 标签的 PR CI 中完整执行并逐项核实。
+- **Owner 指令**：停止修复–复审循环（不再重跑 Astra R29），将分支 rebase 至当前 `origin/develop`（`011be16b2f6849d47dd48bf01b22b0f844f8aed1`），推送并创建独立 PR（`base: develop`，带 `run-e2e` 标签），逐项核对 CI 与 CodeQL 后停等 Owner 批准合入。
+- **Rebase 冲突处理**：仅首提交在 `server/src/modules/auth/controller.ts`（保留 `readRefreshTokenCookie` 与 `develop` 新增的 `registrationFlowUpgraded` 导入）和 `server/src/modules/auth/routes.ts`（保留 `readRefreshTokenCookie` 与 `develop` 新增的 `import './registrationMailMetrics.js'`）发生两处 import 行合并冲突；`docs/superpowers/specs/monexus-api-openapi.json` 及后续 31 个提交均无冲突自动应用。Rebase 后校验 `origin/develop` 新增代码中无新增 `req.cookies` / `cookie-parser` 调用，相对 `origin/develop` 变更文件仍精确为契约允许的 35 个文件，禁改组件与钩子零差异。
+- **Rebase 后实跑本地验证（基线 `4ecf6ee8ca735ff0b7eb43f765181c3c112f1e66`，Node `v22.23.1` / npm `10.9.8`）**：
+
+| 命令 | 退出码 | 实跑结果 |
+|---|---:|---|
+| `npm --prefix server run db:generate && DATABASE_URL="$PG_URL" npm --prefix server run db:migrate:deploy` | 0 | Prisma Client 生成通过，隔离库应用全部 174 迁移（含 `20261227120000_add_pending_registration`） |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm run build` | 0 | 前端类型检查与构建通过 |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | 后端 tsc 与 check:build 通过 |
+| `npm run lint` | 0 | 0 errors，64 warnings（上限 65） |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构单测、Compose、边界、OpenAPI、2/2 迁移安全检查全部通过 |
+| `npx vitest run`（受影响前端 8 套） | 0 | 8/8 文件，159/159 用例，7.99s |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 ./node_modules/.bin/playwright test e2e/support-disclosure-occlusion.spec.ts --reporter=list --retries=0` | 0 | 4/4 通过（2.0m，覆盖 DPR 1/2/3 与全部遮挡恢复用例） |
+| `TEST_DATABASE_URL="$PG_URL" REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test --`（本任务 9 套 + `develop` 认证/两阶段注册 4 套） | 0 | 13/13 文件，208 passed / 1 skipped（202.99s） |
+
+- **已知状态提示**：
+  - R28 后的最后一笔增量修复（`f9cabef9..a60cd839` 对应 rebase 后顶提交 `4ecf6ee8`）已由 GPT 自测与本轮 rebase 后本地回归验证，但因 R29 撞额度且按 Owner 指令中止循环，该增量尚未经过独立审查者终审 `APPROVE`（需在 PR 审查阶段由人工/Owner 确认）。
+  - 全量 6-shard 后端套件、全量 Playwright E2E、真实 Redis/MinIO 集成与 GitHub CodeQL Alert #24 消除状态由本 PR CI 流水线完整验证。
 
 ## 下一步
 
-- 启动 Astra R29 独立复审。本轮写入仅限本地提交，保留隔离 PG16 容器。
+- 推送 `fix/debt-disclosure-probe-codeql`，创建独立 PR（`base: develop`，创建即带 `run-e2e` 标签），监控并逐项核对 GitHub Actions CI 与 CodeQL 全绿后停等 Owner 批准合入。
