@@ -25,7 +25,8 @@
   - **R21 (`053d897c..afb5d5c8`)**: `REQUEST_CHANGES`（0 P0 / 1 P1 / 2 P2，R20 四项原复现已通过复核，288 组商家已读对照零差异）— [Astra 代码 R21 独立复审（053d897c..afb5d5c8）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3A161bc2e8-9fc0-4cd3-80a3-95b166bad536%3Adelegate-task%3Aastra-code-review-r21-afb5d5c8)
   - **R22 (`053d897c..d0940936`)**: `REQUEST_CHANGES`（0 P0 / 1 P1 / 3 P2，R21 三项原复现已通过复核，1,152 组商家已读对照零差异）— [Astra 代码 R22 独立复审（053d897c..d0940936）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3A161bc2e8-9fc0-4cd3-80a3-95b166bad536%3Adelegate-task%3Aastra-code-review-r22-d0940936)
   - **R23 (`053d897c..d392b9ec`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 2 P2，R22 四项原复现已通过复核，1,152 组商家已读对照零差异）— [Astra 代码 R23 独立复审（053d897c..d392b9ec）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3A161bc2e8-9fc0-4cd3-80a3-95b166bad536%3Adelegate-task%3Aastra-code-review-r23-d392b9ec)
-- **当前状态**: **待 Astra R24 独立复审**（未推送、未创建 PR、未合并）
+  - **R24 (`053d897c..ae4c0a59`)**: `REQUEST_CHANGES`（1 P0 / 2 P1 / 1 P2，R23 五项原复现已通过复核，2,304 组商家已读对照零差异）— [Astra 代码 R24 独立复审（053d897c..ae4c0a59）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3A161bc2e8-9fc0-4cd3-80a3-95b166bad536%3Adelegate-task%3Aastra-code-review-r24-ae4c0a59)
+- **当前状态**: **待 Astra R25 独立复审**（未推送、未创建 PR、未合并）
 - **写入负责人**: Codex / GPT-6.3-Astra（更新时间 2026-12-29）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
 - **Base**: `053d897cbb0c418acf355ea2edbb77e4278c86e7`
@@ -101,7 +102,7 @@
 | P2-02 | fixed/local 背景提前按整盒遮挡 | 固定背景使用视口或固定包含块内边距盒定位，局部背景计入滚动范围与偏移，均经过渐变区间投影和背景裁剪。单测覆盖偏移和包含块，Chromium 覆盖零面积、顶部 1px 与全屏实色对照。 |
 | P2-03 | 透明零尺寸蒙版及恒等背景滤镜误阻断 | 明确区分零尺寸和未知蒙版，单测同时覆盖告知条和遮挡物。仅在告知绘制判断中忽略可证明恒等的滤镜链。Chromium 验证双轴和单轴零尺寸、零模糊、原亮度、恒等组合、12px 模糊和移除恢复。 |
 
-10. **Astra R23 五项发现修复，待独立复核**
+10. **Astra R23 五项发现修复，原复现已通过 R24 复核**
 
 | 级别 | R23 发现 | 修复与回归 |
 |---|---|---|
@@ -111,12 +112,21 @@
 | P2-01 | 鉴权成功与另一句的参数错误被合并判定 | 按标点、换行及各诊断之间的分隔符拆分，区分明确成功、否定和拒绝语义。PG16 两组鉴权成功后 max_tokens 出错均归 `invalid_parameters / parameters`。 |
 | P2-02 | 显式拒绝的已脱敏字段被当作中性回显 | 识别直接修饰凭据名的拒绝词，保留中性头部回显与明确协议码优先级。PG16 携带 max_tokens 的两组 Invalid x-api-key 均归 `unauthorized / auth`，逐项核对注册表与 AdminLog，保留 R21/R22 对照。 |
 
-11. **红线守卫**
+11. **Astra R24 四项发现修复，待独立复核**
+
+| 级别 | R24 发现 | 修复与回归 |
+|---|---|---|
+| P0-01 | 无冒号凭据尾部的说明词掩盖真实值 | `spaceCredentialEnd` 最多读取四个连续标签及可选赋值符，超出上限或边界不明时去掉剩余内容。原文和多层解码视图共用扫描，无法确认已脱敏则舍弃摘要。PG16 覆盖 value、header、header value、provided is 和 Bearer token is 五组原例及普通诊断，核对响应、解码摘要和 AdminLog。 |
+| P1-01 | 非整数像素的背景及蒙版重复带发生错判 | 根据 DPR 圆整重复周期，按源瓦片像素中心映射色标，额外采样相邻设备像素，避免全部采样点落在相同奇偶行。真实 Chromium 同步核对 0.5、0.8、1、1.25、1.5、1.8px 的 20 组背景与蒙版截图和版本字段，并覆盖移除恢复。 |
+| P1-02 | 将固定定位后代的包含块规则误用于固定背景 | `transformsFixedBackground` 单独核对自身、伪元素宿主和祖先链。变换或对应 will-change 使用背景自身原点，滤镜、contain、perspective 和 will-change: filter 仍按视口定位。Chromium 对 10 种自身属性及 4 种祖先属性分别实测两个偏移，祖先、元素和视口采用不同原点。 |
+| P2-01 | 参数的否定语义错误抵消前半句鉴权成功 | 按转折分句并将否定限定在凭据短语内，保留 while checking credentials 等单一失败诊断。PG16 核对成功后 max_tokens is not valid、is invalid 与真实 API key is not valid 对照，验证响应、注册表及 AdminLog 分类。 |
+
+12. **红线守卫**
    - 未触碰 `AiDisclosureBanner.tsx`、单向已读回执/800ms dwell/商家已读水印逻辑（`getElement2DVisibilityState` 与基线一致）、业务 AI 默认脱敏边界、支付/充值开关、`prisma/schema.prisma`、迁移、CI workflow、Dockerfile 或依赖版本。
 
 ## 待完成
 
-- 将 R23 修复提交交由 **Astra（gpt-6.3-astra high + priority）** 进行 R24 独立复审，按固定基线对照新 SHA。
+- 将 R24 修复提交交由 **Astra（gpt-6.3-astra high + priority）** 进行 R25 独立复审，按固定基线对照新 SHA。
 - Astra `APPROVE` 后：追加终态交接段落、清理临时 PG16 容器、推送分支并创建独立 PR（`base: develop`，创建即带 `run-e2e` 标签），逐项核对 GitHub Actions CI 与 CodeQL Alert #24 全绿后停等 Owner 批准合入。
 
 ## 已批准的设计决策
@@ -126,28 +136,30 @@
 
 ## 风险与阻断
 
-- 待 Astra R24 独立复审确认。URL 图片未读取像素。无法精确解析的渐变、非轴向渐变和非拉伸边框切片保留可能绘制范围。未知固有尺寸、无法解析的背景布局和无 DOM Range 的非空伪元素文本采用保守范围。非矩形外接框与文本行盒可能高估实际遮挡。探针遇到敏感赋值或无冒号凭据时可能省略后续诊断。
+- 待 Astra R25 独立复审确认。URL 图片未读取像素。无法精确解析的渐变、非轴向渐变和非拉伸边框切片保留可能绘制范围。未知固有尺寸、无法解析的背景布局和无 DOM Range 的非空伪元素文本采用保守范围。非矩形外接框与文本行盒可能高估实际遮挡。探针遇到敏感赋值或无冒号凭据时可能省略后续诊断。
 - CodeQL Alert #24 消除状态与全量 E2E 回归将在带 `run-e2e` 标签的 PR CI 中逐项核实。
 
-## 验证记录（R23，2026-12-29）
+## 验证记录（R24，2026-12-29）
 
-验证对象为 `d392b9ec4dc22957263abf09a2695a0dfaad64e8` 加本次提交的 6 个实现与测试文件。使用 Node `v22.23.1`、npm `10.9.8`。后端测试通过 `TEST_DATABASE_URL` 连接 `monexus_test_debt`（PostgreSQL 16.14），串行执行。Chromium 使用临时 Vite 服务，端口 5197 已释放。
+验证对象为 `ae4c0a594ac680467452d1520351c737e1f78604` 加本次提交的 6 个实现与测试文件。使用 Node `v22.23.1`、npm `10.9.8`。后端测试通过 `TEST_DATABASE_URL` 连接 `monexus_test_debt`（PostgreSQL 16.14），串行执行。Chromium 使用临时 Vite 服务，端口 5197 已释放。
 
 | 命令 | 退出码 | 实跑结果 |
 |---|---|---|
-| `npx vitest run src/utils/viewportVisibility.test.ts src/hooks/useMerchantReadReceiptDwell.test.tsx src/pages/{SupportTicketPage,SupportNewPage}.test.tsx src/components/preSales/PreSalesAndBuyerSync.test.tsx src/components/admin/{AdminAiModelRegistrySection,AdminAiSettingsPanel}.test.tsx src/styles/tailwindVarOpacity.test.ts` | 0 | 8/8 文件，157/157 用例，9.42s，含真实已读 Hook 对照 |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 npx playwright test e2e/support-disclosure-occlusion.spec.ts --reporter=list --retries=0` | 0 | Chromium 1/1，168 次实际表单提交，测试 39.0s，命令共 40.9s |
-| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/lib/ai/{probeError,openaiProvider,compatibleProvider,endpoint}.test.ts src/lib/cookies.test.ts src/__tests__/{ai-model-channel-registry,admin-ai-settings,refresh-token-wiring,support-after-sales-ai}.test.ts` | 0 | 9/9 文件，128/128 用例，132.13s |
+| `npx vitest run src/utils/viewportVisibility.test.ts src/hooks/useMerchantReadReceiptDwell.test.tsx src/pages/{SupportTicketPage,SupportNewPage}.test.tsx src/components/preSales/PreSalesAndBuyerSync.test.tsx src/components/admin/{AdminAiModelRegistrySection,AdminAiSettingsPanel}.test.tsx src/styles/tailwindVarOpacity.test.ts` | 0 | 8/8 文件，157/157 用例，7.19s，含真实已读 Hook 对照 |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 npx playwright test e2e/support-disclosure-occlusion.spec.ts --reporter=list --retries=0` | 0 | Chromium 1/1，213 次实际表单提交，其中 50 组同时断言告知条截图像素，测试 55.6s，命令共 57.3s |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/lib/ai/{probeError,openaiProvider,compatibleProvider,endpoint}.test.ts src/lib/cookies.test.ts src/__tests__/{ai-model-channel-registry,admin-ai-settings,refresh-token-wiring,support-after-sales-ai}.test.ts` | 0 | 9/9 文件，129/129 用例，155.49s |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm run build` | 0 | 前端类型检查与构建通过，Vite 提示存在超过 500 kB 的产物 |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | 后端 tsc 与 check:build 通过 |
 | `npm run lint` | 0 | 0 errors，64 warnings（上限 65） |
 | `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 23/23 架构单测、Compose、边界、OpenAPI、2/2 迁移单测与历史安全检查 |
-| `NODE_OPTIONS="--max-old-space-size=4096" npm test -- --maxWorkers=3` | 0 | 335/335 文件，3,106/3,106 用例，161.47s |
-| `node --input-type=module`（内存加载 `git show 053d897c:src/utils/viewportVisibility.ts` 与本轮实现） | 0 | jsdom 1,152 组已读状态及裁剪边界完全一致（756 visible、288 outside、108 occluded），含无滤镜、零模糊、原亮度和 12px 模糊。另核对已读函数原文，三组独立变换的 799ms/800ms Hook 断言通过 |
-| `node --experimental-strip-types --input-type=module`（内存合成诊断矩阵） | 0 | 21 类字段或鉴权方案 × 11 种分隔符 × 3 种前缀 × 3 种值，共 2,079 组，检查直接脱敏和 JSON 提取结果 |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm test -- --maxWorkers=3` | 0 | 335/335 文件，3,106/3,106 用例，161.17s |
+| `node --input-type=module`（内存加载 `git show 053d897c:src/utils/viewportVisibility.ts` 与本轮实现） | 0 | jsdom 2,304 组已读状态及裁剪边界完全一致（1,476 visible、576 outside、252 occluded），含无滤镜、零模糊、原亮度和 12px 模糊。另核对已读函数原文，三组独立变换的 799ms/800ms Hook 断言通过 |
+| `node --experimental-strip-types --input-type=module`（内存合成诊断矩阵） | 0 | 21 类字段或鉴权方案 × 11 种分隔符 × 3 种前缀 × 3 种值 × 7 种标签组合，共 14,553 组，检查直接脱敏和 JSON 提取结果 |
 | `git diff --check` 与基线红线比对 | 0 | 对照契约 §3，基线差异精确匹配 35 个允许路径，本轮 7 个文件。两个禁改组件/钩子无差异。已读扫描与基线原文一致（仅函数名调整），共享辅助函数默认禁用告知扩展 |
 
-初次 PG16 九套联测退出 1，兼容提供方断言检出右括号丢失。修正后以相同环境执行 `npm --prefix server test -- src/lib/ai/{probeError,compatibleProvider}.test.ts` 退出 1，检出普通 header 描述被误当成二级字段。保留闭括号并收紧二级标签匹配后，九套联测与后端构建均通过。
+使用 `node --input-type=module` 和 Playwright Chromium 149.0.7827.55 在 390×844、DPR 1 上完成独立像素实验（退出 0）。对照 15 种自身与祖先样式、三个背景偏移，以及 8 种平铺尺寸、6 个色标的背景和蒙版。另采样 15 种尺寸的逐行颜色（退出 0）。1.25px、1.5px 和 1.8px 在 60% 色标下出现混合像素，80% 下全白。按实测在圆整后的目标周期内保留分数尺寸源图的像素覆盖范围。浏览器回归将单测时限从 60s 调到 120s，覆盖新增的截图解码和表单请求。
+
+初次单独执行 `npm --prefix server test -- src/lib/ai/probeError.test.ts` 退出 1，检出转义片段被误识别为字段及 while checking 被断句，修正后 15/15 通过。
 
 ## 未运行 / 无法验证
 
@@ -155,4 +167,4 @@
 
 ## 下一步
 
-- 启动 Astra R24 独立复审。本轮写入仅限本地提交，保留隔离 PG16 容器。
+- 启动 Astra R25 独立复审。本轮写入仅限本地提交，保留隔离 PG16 容器。

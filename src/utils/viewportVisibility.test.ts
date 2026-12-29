@@ -303,7 +303,11 @@ describe('isDisclosureBannerActuallyVisible', () => {
     try {
       for (const layer of ['mask', 'background']) {
         for (const horizontal of [true, false]) {
-          for (const [period, stop, visible] of [[1, 60, false], [1, 40, true], [1.5, 90, false], [2, 80, false]] as const) {
+          for (const [period, stop, visible] of [
+            [0.5, 40, true], [0.8, 40, true], [0.8, 60, false], [0.8, 80, false],
+            [1, 60, false], [1, 40, true], [1.25, 60, true], [1.5, 60, true], [1.5, 90, false],
+            [1.8, 40, true], [1.8, 80, false], [2, 80, false],
+          ] as const) {
             const dir = horizontal ? 'to right,' : ''
             const size = horizontal ? period + 'px 100%' : '100% ' + period + 'px'
             cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;' + (layer === 'mask' ? 'background:white;' : '')
@@ -322,26 +326,38 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
-  it('uses the fixed background owner’s local origin even for identity transforms', () => {
+  it('distinguishes transforms from other fixed containing blocks on the owner and ancestors', () => {
     const banner = document.createElement('div')
+    const host = document.createElement('div')
     const cover = document.createElement('div')
-    document.body.append(banner, cover)
+    host.append(cover)
+    document.body.append(banner, host)
     banner.getBoundingClientRect = () => makeRect(10, 100, 300, 40)
+    host.getBoundingClientRect = () => makeRect(0, 40, 390, 500)
     cover.getBoundingClientRect = () => makeRect(0, 99, 390, 62)
     const hits = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
     Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [banner] })
+    const local = [
+      'transform:translateZ(0)', 'transform:translateX(0)', 'transform:translateY(0)',
+      'transform:matrix(1,0,0,1,0,0)', 'scale:1', 'rotate:0deg', 'translate:0px',
+      'will-change:transform', 'will-change:scale', 'will-change:opacity, translate',
+    ]
+    const viewport = [
+      '', 'filter:blur(0px)', 'perspective:500px', 'contain:paint', 'contain:layout',
+      'will-change:filter', 'backdrop-filter:blur(0px)',
+    ]
     try {
-      for (const property of [
-        '', 'transform:translateZ(0)', 'transform:translateX(0)', 'transform:translateY(0)',
-        'transform:matrix(1,0,0,1,0,0)', 'scale:1', 'rotate:0deg', 'translate:0px', 'filter:blur(0px)',
-        'perspective:500px', 'contain:paint', 'contain:layout', 'will-change:transform', 'will-change:scale',
-      ]) {
-        cover.style.cssText = 'position:fixed;z-index:999;pointer-events:none;background-image:linear-gradient(white,white);'
-          + 'background-attachment:fixed;background-repeat:no-repeat;background-size:100% 62px;' + property
-        for (const offset of [0, 99]) {
-          cover.style.backgroundPosition = '0 ' + offset + 'px'
-          expect(isDisclosureBannerActuallyVisible(banner), property + ' at ' + offset).toBe(property ? offset === 99 : offset === 0)
-          expect(getElement2DVisibilityState(banner)).toBe('occluded')
+      for (const ancestor of [false, true]) {
+        for (const property of [...local, ...viewport]) {
+          host.style.cssText = 'position:relative;z-index:999;' + (ancestor ? property : '')
+          cover.style.cssText = 'position:absolute;z-index:999;pointer-events:none;background-image:linear-gradient(white,white);'
+            + 'background-attachment:fixed;background-repeat:no-repeat;background-size:100% 62px;' + (ancestor ? '' : property)
+          for (const offset of [0, 99]) {
+            cover.style.backgroundPosition = '0 ' + offset + 'px'
+            const visible = local.includes(property) ? offset === 99 : offset === 0
+            expect(isDisclosureBannerActuallyVisible(banner), property + ' at ' + offset + ' ancestor=' + ancestor).toBe(visible)
+            expect(getElement2DVisibilityState(banner)).toBe('occluded')
+          }
         }
       }
       cover.remove()
@@ -352,7 +368,7 @@ describe('isDisclosureBannerActuallyVisible', () => {
     }
   })
 
-  it('positions fixed gradients against the viewport or containing block and local ones against scrolled content', () => {
+  it('positions fixed gradients against the viewport or transformed owner and local ones against scrolled content', () => {
     const banner = document.createElement('div')
     const host = document.createElement('div')
     const cover = document.createElement('div')

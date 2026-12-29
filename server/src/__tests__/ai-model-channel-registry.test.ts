@@ -2864,6 +2864,11 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         },
       },
       ...[
+        ['Authentication succeeded, but max_tokens is not valid', 'invalid_parameters', 'parameters'],
+        ['API key is valid, but max_tokens is not valid', 'invalid_parameters', 'parameters'],
+        ['Authentication succeeded, but max_tokens is invalid', 'invalid_parameters', 'parameters'],
+        ['API key is valid, however max_tokens is not valid', 'invalid_parameters', 'parameters'],
+        ['API key does not have access to model gpt-x', 'invalid_parameters', 'parameters'],
         ['Authentication succeeded. Invalid max_tokens: must be a positive integer', 'invalid_parameters', 'parameters'],
         ['API key is valid. Unsupported parameter: max_tokens', 'invalid_parameters', 'parameters'],
         ['Invalid token count for max_tokens', 'invalid_parameters', 'parameters'],
@@ -2879,6 +2884,15 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         ['Invalid token format in Authorization header', 'unauthorized', 'auth'],
         ['Invalid token supplied in Authorization header', 'unauthorized', 'auth'],
         ['Invalid token in HTTP Authorization header', 'unauthorized', 'auth'],
+        ['API key is not valid, and max_tokens is invalid', 'unauthorized', 'auth'],
+        ['invalid x-api-key', 'unauthorized', 'auth'],
+        ['API key revoked', 'unauthorized', 'auth'],
+        ['Missing Cookie header', 'unauthorized', 'auth'],
+        ['Authorization failed for account', 'unauthorized', 'auth'],
+        ...[
+          'Invalid x-api-key value', 'Invalid x-api-key header', 'Invalid x-api-key header value:',
+          'Invalid API key provided is', 'Invalid request: Bearer token is',
+        ].map((prefix) => [prefix + ' synth-r24-independent', 'unauthorized', 'auth', 'max_tokens', prefix + ' [REDACTED]']),
         ['Invalid x-api-key synth-r23-independent', 'unauthorized', 'auth', 'max_tokens', 'Invalid x-api-key [REDACTED]'],
         ['Invalid x-api-key: synth-r23-independent', 'unauthorized', 'auth', 'max_tokens', 'Invalid x-api-key: [REDACTED]'],
         ['Invalid request: Bearer%20synth-r23-independent', 'unauthorized', 'auth', 'omit', 'Invalid request: Bearer [REDACTED]'],
@@ -2949,6 +2963,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       expect(serialized).not.toContain('synth-r18-value')
       expect(serialized).not.toContain('synth-r23-independent')
       expect(decodedSummary).not.toContain('synth-r23-independent')
+      expect(serialized).not.toContain('synth-r24-independent')
+      expect(decodedSummary).not.toContain('synth-r24-independent')
       expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
       expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
@@ -2979,6 +2995,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-map-555')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r18-value')
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r23-independent')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r24-independent')
     expect(JSON.stringify(failureLogs)).not.toContain('maxTokens=8192')
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
     expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
@@ -3031,8 +3048,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       ['insufficient_balance', 'balance', 400, null],
       ...compoundFields.map(() => ['bad_request', 'parameters', 400, null]),
       ['invalid_parameters', 'parameters', 400, null],
-      ...Array.from({ length: 5 }, () => ['invalid_parameters', 'parameters', 400, 'invalid_request_error']),
-      ...Array.from({ length: 14 }, () => ['unauthorized', 'auth', 400, 'invalid_request_error']),
+      ...cases.filter((tc) => tc.name.startsWith('Token classification:')).map(({ expected }) =>
+        [expected.code, expected.category, expected.httpStatus, expected.upstreamCode]),
     ])
 
     // R17 P2-01: verify `text/plain` upstream body `[gateway] Insufficient balance` produces the exact

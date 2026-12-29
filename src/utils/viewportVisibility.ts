@@ -2037,6 +2037,12 @@ function isDisclosureContentVisiblyRendered(
 function getDisclosureSamplePointsForRect(r: VisibleRect2D): Array<[number, number]> {
   const w = r.right - r.left
   const h = r.bottom - r.top
+  // Quarter points can all land on the same row/column of a two-pixel
+  // pattern. Include the adjacent device pixel when it is inside the text box.
+  const step = 1 / (window.devicePixelRatio || 1)
+  const neighbor: Array<[number, number]> = []
+  if (w > 2 * step) neighbor.push([r.left + w * 0.5 + step, r.top + h * 0.5])
+  if (h > 2 * step) neighbor.push([r.left + w * 0.5, r.top + h * 0.5 + step])
   return [
     [r.left + w * 0.5, r.top + h * 0.5],
     [r.left + w * 0.25, r.top + h * 0.5],
@@ -2047,6 +2053,7 @@ function getDisclosureSamplePointsForRect(r: VisibleRect2D): Array<[number, numb
     [r.left + w * 0.75, r.top + h * 0.25],
     [r.left + w * 0.25, r.top + h * 0.75],
     [r.left + w * 0.75, r.top + h * 0.75],
+    ...neighbor,
   ]
 }
 
@@ -3582,7 +3589,18 @@ function projectPaintBand(
   if (rep === 'no-repeat' || (rep === 'space' && !spaced)) {
     return { lo: Math.max(min, base + start), hi: Math.min(max, base + end) }
   }
-  const period = spaced ? (length - tile) / (count - 1) : tile
+  const ratio = window.devicePixelRatio || 1
+  const pixels = Math.max(1, Math.round(tile * ratio))
+  const period = spaced ? (length - tile) / (count - 1) : pixels / ratio
+  // Quantize the strip by the centers of the generated gradient's pixels
+  // before repeating it. Blink can filter a larger source into a fractional
+  // destination (e.g. a 1.25px gradient still has two source samples).
+  const sourcePixels = Math.max(pixels, Math.ceil(Math.floor(tile * ratio * 64) / 64))
+  const edge = (value: number) => Math.ceil(value / tile * sourcePixels - 0.5)
+    * (spaced ? tile : period) / sourcePixels
+  start = edge(start)
+  end = edge(end)
+  if (end <= start) return { lo: min, hi: min }
   if (start === 0 && end >= period) return { lo: min, hi: max }
   const first = Math.floor((min - base - end) / period) + 1
   const last = Math.ceil((max - base - start) / period) - 1
@@ -3615,36 +3633,26 @@ function projectTileStrip(
   return rect
 }
 
-// Background tiles are projected in the element's pre-transform coordinate
-// space. Convert the fixed positioning area into that space before clipping.
+// Fixed backgrounds use the element's own scroll origin if it or an ancestor
+// is transformed. Other fixed-position containing blocks (filters, containment,
+// perspective) affect descendants' layout but leave the image viewport-fixed.
+function transformsFixedBackground(style: CSSStyleDeclaration): boolean {
+  return style.display !== 'contents' && (hasAnyCssTransform(style)
+    || /(?:^|,)\s*(?:transform|translate|rotate|scale)\s*(?:,|$)/i.test(style.willChange || ''))
+}
+
 function fixedBackgroundArea(
   node: Element, pseudo: boolean, box: VisibleRect2D, linear: ReturnType<typeof getCumulative2DLinearTransform>,
   ownStyle: CSSStyleDeclaration, ownOrigin: VisibleRect2D | null,
 ): VisibleRect2D | null {
-  // A transformed element (even an identity matrix) positions its own fixed
-  // image as a scroll background. For generated content check the pseudo first,
-  // then start the ancestor search at its host.
-  if (ownStyle.display !== 'contents' && establishesFixedContainingBlock(ownStyle, true)) return ownOrigin
-  if (linear.kind !== 'affine' || linear.b !== 0 || linear.c !== 0 || linear.a <= 0 || linear.d <= 0) return null
-  const parent = pseudo ? node : boxParent(node, true)
-  const cb = parent && findPseudoContainingBlock(parent, 'fixed')
-  let area: VisibleRect2D = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
-  if (cb) {
-    const r = cb.getBoundingClientRect()
-    const style = window.getComputedStyle(cb)
-    const transform = getCumulative2DLinearTransform(cb)
-    if (transform.kind !== 'affine' || transform.b !== 0 || transform.c !== 0 || transform.a <= 0 || transform.d <= 0) return null
-    area = {
-      left: r.left + pxOrZero(style.borderLeftWidth) * transform.a,
-      top: r.top + pxOrZero(style.borderTopWidth) * transform.d,
-      right: r.right - pxOrZero(style.borderRightWidth) * transform.a,
-      bottom: r.bottom - pxOrZero(style.borderBottomWidth) * transform.d,
-    }
+  if (transformsFixedBackground(ownStyle)) return ownOrigin
+  for (let cur = pseudo ? node : boxParent(node, true); cur; cur = boxParent(cur, true)) {
+    if (transformsFixedBackground(window.getComputedStyle(cur))) return ownOrigin
   }
-  if (area.right <= area.left || area.bottom <= area.top) return null
+  if (linear.kind !== 'affine' || linear.b !== 0 || linear.c !== 0 || linear.a <= 0 || linear.d <= 0) return null
   return {
-    left: (area.left - box.left) / linear.a, right: (area.right - box.left) / linear.a,
-    top: (area.top - box.top) / linear.d, bottom: (area.bottom - box.top) / linear.d,
+    left: -box.left / linear.a, right: (window.innerWidth - box.left) / linear.a,
+    top: -box.top / linear.d, bottom: (window.innerHeight - box.top) / linear.d,
   }
 }
 

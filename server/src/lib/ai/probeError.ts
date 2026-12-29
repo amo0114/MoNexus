@@ -242,17 +242,24 @@ const DIRECT_CREDENTIAL_REJECTION_RE = new RegExp(
 )
 const CREDENTIAL_FAILURE_RE =
   /\b(?:invalid|incorrect|expired|revoked|disabled|missing|malformed|rejected|denied|failed|required|unrecognized|mismatch|failure|bad|unsupported|empty|wrong|error|not valid|not authorized)\b/i
+const CREDENTIAL_NEGATION_RE =
+  /\b(?:(?:authentication|authorization|auth) (?:did not succeed|never succeeded|(?:is |was )?not (?:successful|authorized|authenticated))|(?:(?:x )?api ?key|token|credentials?) (?:is |are |was |were )?(?:not|never) (?:valid|authorized|authenticated)|(?:not|never) valid (?:api ?key|token|credentials?))\b/i
 const CREDENTIAL_SUCCESS_RE =
   /\b(?:(?:authentication|authorization|auth) (?:has )?(?:succeeded|passed|was successful|successful)|(?:(?:x )?api ?key|token|credentials?) (?:is |are )?valid|valid (?:api ?key|token|credentials?))\b/i
 const TOKEN_REJECTION_RE =
   /(?:^(?:invalid|incorrect|missing|malformed|rejected)[_\s-]+token[.!]?$|\b(?:expired|revoked|disabled)[_\s-]+token\b|\btoken[_\s-]+(?:is[_\s-]+)?(?:expired|invalid|revoked|disabled|missing|unrecognized|rejected)\b)/i
 
 function hasCredentialRejection(text: string): boolean {
-  return text.split(/[.!?;|\r\n。！？；]+/).some((part) => {
+  // Contrastive conjunctions separate diagnostics even without a full stop.
+  // Negation belongs to the authentication phrase it modifies, not to another
+  // field later in the message (e.g. "max_tokens is not valid").
+  // "Error while checking credentials" describes a single failed operation.
+  const boundary = /[.!?;|\r\n。！？；]+|[,\s](?:but|however|yet|though|although|while(?!\s+[a-z]+ing\b)|whereas|except)\b/i
+  return text.split(boundary).some((part) => {
     const clause = part.replace(/[\s_-]+/g, ' ').trim()
     if (/\b(?:unauthorized|unauthenticated)\b|鉴权失败|认证失败|身份验证失败|未授权|无效的?\s*(?:api\s*key|密钥|令牌)|密钥(?:无效|错误|已过期)/i.test(clause)) return true
-    if (DIRECT_CREDENTIAL_REJECTION_RE.test(clause)) return true
-    if (CREDENTIAL_SUCCESS_RE.test(clause) && !/\b(?:not|never)\b/i.test(clause)) return false
+    if (DIRECT_CREDENTIAL_REJECTION_RE.test(clause) || CREDENTIAL_NEGATION_RE.test(clause)) return true
+    if (CREDENTIAL_SUCCESS_RE.test(clause)) return false
     return CREDENTIAL_CONTEXT_RE.test(clause) && CREDENTIAL_FAILURE_RE.test(clause)
   })
 }
@@ -601,7 +608,7 @@ const AUTHORIZATION_PROSE_WORDS: ReadonlySet<string> = new Set([
   'rule', 'mode', 'level', 'status', 'state', 'result', 'info', 'details', 'message', 'reason',
   'issue', 'problem', 'failure', 'warning', 'notice', 'unknown', 'unrecognized', 'incorrect',
   'malformed', 'empty', 'null', 'none', 'key', 'token', 'values', 'valid', 'supplied', 'found',
-  'in', 'at', 'on', 'should', 'passed', 'are', 'were', 'verification', 'presented',
+  'in', 'at', 'on', 'should', 'passed', 'are', 'were', 'verification', 'presented', 'present',
 ])
 
 // In compact field names "key" alone is ambiguous (monkey, turkey, hockey). Require a
@@ -681,12 +688,15 @@ function credentialAssignmentPattern(): RegExp {
   return /(?<![A-Za-z0-9_-])(api\s+key(?:\s+provided)?|api\s+secret|api\s+token|[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\[\s*["']?[A-Za-z0-9_.-]*["']?\s*\])*)\s*(?:=>|[:=])\s*/gi
 }
 
-// Match a colonless header or authentication scheme followed by a value.
-// Return the end of the name so the caller can discard the entire ambiguous
-// tail (quoted values, multiple cookies, Digest parameters, etc.). The same
-// scanner runs on every canonical view, including nested encodings.
+// Labels can be chained before a value. Bound the scan and treat any
+// additional labels as part of the sensitive tail, never as proof of prose.
+const CREDENTIAL_LABEL_RE =
+  /^(header|headers|value|values|token|key|string|field|param|parameter|provided|supplied|passed|sent|received|given|was|is|are|were|equals|as|of)(?=\s|[:=]|$)/i
+
+// Return the last safe prefix position. Both redaction and the residual
+// checks of nested percent/escape encodings must walk the entire label chain.
 function spaceCredentialEnd(text: string): number | null {
-  const prefix = /(?<![a-z0-9_-])(api\s+(?:key|secret|token)|[a-z][a-z0-9_-]*)["']?(?:\s|\+|%(?:20|09|0a|0d)|\\(?:u00|x)(?:20|09|0a|0d)|\\[nrt])+/gi
+  const prefix = /(?<![a-z0-9_%\\-])(api\s+(?:key|secret|token)|[a-z][a-z0-9_-]*)["']?(?:\s|\+|%(?:20|09|0a|0d)|\\(?:u00|x)(?:20|09|0a|0d)|\\[nrt])+/gi
   for (const match of text.matchAll(prefix)) {
     const name = match[1]
     const scheme = /^(?:bearer|basic|digest|apikey|oauth|aws4-hmac-sha256)$/i.test(name)
@@ -694,22 +704,34 @@ function spaceCredentialEnd(text: string): number | null {
     const compound = /^(?:x[-_]|api\s)|(?:token|secret|key|password|passwd|cookie|sessionid|credentials?)$/i.test(name)
       && !/^(?:token|key|secret|credentials?)$/i.test(name) && isSensitiveCredentialName(name)
     if (!scheme && !header && !compound) continue
-    const rest = text.slice(match.index + match[0].length)
-    if (!rest || /^[:=]/.test(rest) || isRedactedEndValue(rest) || /^\[REDACTED\]\)[.,;]?$/.test(rest)) continue
+    let end = match.index + name.length
+    let rest = text.slice(match.index + match[0].length)
+    let labels = 0
+    while (labels < 4) {
+      const label = CREDENTIAL_LABEL_RE.exec(rest)
+      if (!label) break
+      end = text.length - rest.length + label[0].length
+      rest = text.slice(end).trimStart()
+      labels++
+    }
+    const separator = /^(?:=>|[:=])/.exec(rest)
+    if (separator) {
+      end = text.length - rest.length + separator[0].length
+      rest = text.slice(end).trimStart()
+    }
+    if (!rest || isRedactedEndValue(rest) || /^\[REDACTED\]\)[.,;]?$/.test(rest)) continue
+    if (separator || CREDENTIAL_LABEL_RE.test(rest)) return end
     const word = rest.match(/^\S+/)?.[0].toLowerCase() ?? ''
     const tail = rest.slice(word.length).trim()
     if (header && AUTHORIZATION_KNOWN_SCHEMES_RE.test(word) && isRedactedEndValue(tail)) continue
-    // A second label can introduce a value ("Bearer token ...", "x-api-key
-    // provided: ..."). Exempt diagnostic prose only if no such value follows.
-    const label = word.replace(/[.,;:!?]$/, '')
-    if (AUTHORIZATION_PROSE_WORDS.has(label)) {
-      if (!tail || isRedactedEndValue(tail)) continue
-      if (!word.endsWith(':')) {
-        if (!/^(?:token|key|provided|supplied)$/.test(word)) continue
-        if (AUTHORIZATION_PROSE_WORDS.has(tail.split(/\s+/, 1)[0].toLowerCase())) continue
-      }
-    }
-    return match.index + name.length
+    // One common word must not exempt the rest of an ambiguous header.
+    // Accept a complete status or a recognizable diagnostic phrase only.
+    if ((!tail || /[.,;!?]$/.test(word)) && AUTHORIZATION_PROSE_WORDS.has(word.replace(/[.,;!?]$/, ''))) continue
+    if (/^(?:(?:not|never) (?:valid|authorized|authenticated)|unexpectedly (?:empty|missing)|failed for account|does not have access to model [\w.-]+)(?:[.,;!?]|$)/i.test(rest)) continue
+    if (/^valid\s+(?:but|however|yet|though|although|while|whereas|except)\b/i.test(rest)) continue
+    const param = /^for\s+([\w-]+)/i.exec(rest)?.[1]
+    if (param && LLM_TOKEN_COUNT_PARAM_RE.test(param.replace(/[-_]/g, ''))) continue
+    return end
   }
   return null
 }

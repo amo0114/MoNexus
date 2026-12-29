@@ -77,7 +77,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
     browser,
     baseURL,
   }) => {
-    test.setTimeout(60_000)
+    test.setTimeout(120_000)
     const context = await browser.newContext({
       baseURL,
       viewport: { width: 390, height: 844 },
@@ -823,7 +823,6 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
       // R18 P1-01. Explicit image widths paint even with no ordinary CSS border. Check the
       // actual multipart field after each change, including paint outside the hit-test box.
       const white = 'linear-gradient(white, white)'
-      const band = (stop: number) => `linear-gradient(white ${stop}%,transparent ${stop}%) repeat 0 0 / 100% 1px`
       const fixedBand = (offset: number) => `top:99px;height:62px;background:${white} fixed no-repeat 0 ${offset}px / 100% 62px`
       const imageCases = [
         ['无边框中心填充', 'div', `border-image:${white} fill 0`, null],
@@ -892,11 +891,6 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         ['零宽蒙版', 'div', `background:white;mask:${white} repeat 0 0 / 0 100%`, '1.2'],
         ['零高蒙版', 'div', `background:white;mask:${white} repeat 0 0 / 100% 0`, '1.2'],
         ['移除亚像素蒙版', '', '', '1.2'],
-        ['一像素六成蒙版', 'div', `background:white;mask:${band(60)}`, null],
-        ['一像素四成蒙版', 'div', `background:white;mask:${band(40)}`, '1.2'],
-        ['一像素六成背景', 'div', `background:${band(60)}`, null],
-        ['一像素四成背景', 'div', `background:${band(40)}`, '1.2'],
-        ['移除一像素渐变', '', '', '1.2'],
         ['自身 Z 变换固定背景', 'div', `transform:translateZ(0);${fixedBand(0)}`, null],
         ['自身 X 变换固定背景', 'div', `transform:translateX(0);${fixedBand(0)}`, null],
         ['自身 Y 变换偏移背景', 'div', `transform:translateY(0);${fixedBand(99)}`, '1.2'],
@@ -931,6 +925,71 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await sendReply(label + '回复')
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], label).toBe(version)
+      }
+
+      // Check the actual composited pixels as well as the submitted field.
+      // A positioned ancestor starts at y=40, distinct from both the image
+      // owner at y=99 and the viewport. This detects choosing the wrong box.
+      const pixelCases: Array<[string, string, boolean, string?]> = []
+      for (const [size, stop, covered] of [
+        [0.5, 40, false], [0.8, 40, false], [0.8, 60, true], [0.8, 80, true],
+        [1, 40, false], [1, 60, true], [1.25, 60, false], [1.5, 60, false],
+        [1.8, 40, false], [1.8, 80, true],
+      ] as const) {
+        const band = `linear-gradient(white ${stop}%,transparent ${stop}%) repeat 0 0 / 100% ${size}px`
+        pixelCases.push([`背景 ${size}px ${stop}%`, 'background:' + band, covered])
+        pixelCases.push([`蒙版 ${size}px ${stop}%`, 'background:white;mask:' + band, covered])
+      }
+      pixelCases.push(['移除平铺渐变', '', false])
+      for (const [property, local, testAncestor] of [
+        ['transform:translateX(0)', true, true], ['scale:1', true], ['rotate:0deg', true],
+        ['translate:0px', true], ['will-change:transform', true], ['filter:blur(0px)', false, true],
+        ['contain:paint', false, true], ['perspective:500px', false, true],
+        ['will-change:filter', false], ['backdrop-filter:blur(0px)', false],
+      ] as const) {
+        for (const offset of [0, 99]) {
+          const covered = local ? offset === 0 : offset === 99
+          const label = property + ' at ' + offset
+          pixelCases.push([label, property + ';' + fixedBand(offset), covered])
+          if (testAncestor) pixelCases.push(['祖先 ' + label, fixedBand(offset), covered, property])
+        }
+      }
+      pixelCases.push(['移除固定背景定位属性', '', false])
+      for (const [label, paint, covered, ancestor] of pixelCases) {
+        await page.evaluate(({ paint, ancestor }) => {
+          document.getElementById('e2e-disc-pixel')?.remove()
+          if (!paint) return
+          const cover = document.createElement('div')
+          const host = ancestor ? document.createElement('section') : cover
+          const overlay = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;'
+          host.id = 'e2e-disc-pixel'
+          cover.style.cssText = overlay + paint
+          if (ancestor) {
+            host.style.cssText = overlay + 'top:40px;' + ancestor
+            cover.style.position = 'absolute'
+            cover.style.top = '59px'
+            host.append(cover)
+          }
+          document.body.append(host)
+        }, { paint, ancestor })
+        const box = await banner.boundingBox()
+        if (!box) throw new Error('Missing disclosure geometry')
+        const png = await page.screenshot({ clip: {
+          x: box.x + 2, y: box.y + 2, width: box.width - 4, height: box.height - 4,
+        } })
+        const allWhite = await page.evaluate(async (bytes) => {
+          const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: 'image/png' }))
+          const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
+          ctx.drawImage(bitmap, 0, 0)
+          const pixels = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data
+          bitmap.close()
+          return pixels.every((channel) => channel === 255)
+        }, Array.from(png))
+        expect(allWhite, label + ' pixels').toBe(covered)
+        const index = submittedVersions.length
+        await sendReply(label + '回复')
+        await expect.poll(() => submittedVersions.length).toBe(index + 1)
+        expect(submittedVersions[index], label).toBe(covered ? null : '1.2')
       }
 
       for (const [kind, version] of [
@@ -982,7 +1041,7 @@ test.describe('after-sales AI disclosure real-Chromium occlusion gate', () => {
         await expect.poll(() => submittedVersions.length).toBe(index + 1)
         expect(submittedVersions[index], kind).toBe(version)
       }
-      expect(submittedVersions).toHaveLength(168)
+      expect(submittedVersions).toHaveLength(213)
     } finally {
       await context.close()
     }

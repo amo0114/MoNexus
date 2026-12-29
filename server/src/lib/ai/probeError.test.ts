@@ -358,6 +358,43 @@ describe('probeError scrubbing & upstream parsing', () => {
     ]) expect(scrubProbeErrorText(prose)).toBe(prose)
   })
 
+  it('follows credential labels through the value and fails closed on decoded residuals', () => {
+    const marker = 'synth-r24-independent'
+    for (const prefix of [
+      'Invalid x-api-key value', 'Invalid x-api-key header', 'Invalid x-api-key header value:',
+      'Invalid API key provided is', 'Invalid request: Bearer token is',
+      'Authorization header value was given', 'Cookie header string supplied as',
+      'Set-Cookie header values =', 'client_secret field received =>', 'X-Auth-Token parameter sent is',
+    ]) {
+      const expected = prefix + ' [REDACTED]'
+      expect(scrubProbeErrorText(prefix + ' ' + marker), prefix).toBe(expected)
+      expect(scrubProbeErrorText(expected), prefix).toBe(expected)
+    }
+    for (const name of [
+      'x-api-key', 'X-Auth', 'api key', 'api_key', 'apikey', 'Bearer', 'Authorization', 'Cookie',
+      'Set-Cookie', 'access_token', 'refresh_token', 'auth_token', 'session_token', 'id_token',
+      'secret_key', 'client_secret', 'api_secret',
+    ]) {
+      for (const labels of ['header value:', 'string provided is', 'field supplied as', 'param was sent as',
+        'values received were', 'key of', 'header value provided was given as', 'header value from', 'is user']) {
+        for (const sep of [' ', '%20', '\\u0020', '+', '\n']) {
+          const raw = [name, labels, marker].join(sep)
+          expect(scrubProbeErrorText(raw) ?? '', raw).not.toContain(marker)
+        }
+      }
+    }
+    for (const name of ['x%2Dapi%2Dkey', '%2542earer', 'Authoriz\\u0061tion']) {
+      for (const chain of ['%20header%20value%3A%20', '\\u0020token\\u0020is\\u0020', '%2520provided%2520is%2520']) {
+        expect(scrubProbeErrorText(name + chain + marker), name + chain).toBeNull()
+      }
+    }
+    for (const message of [
+      'Invalid token value in Authorization header', 'Invalid token format in Authorization header',
+      'Invalid token supplied in Authorization header', 'X-API-Key header unexpectedly empty',
+      'Authorization header present. Invalid max_tokens', 'Bearer token is invalid',
+    ]) expect(scrubProbeErrorText(message), message).toBe(message)
+  })
+
   it('separates token quantities from authentication failures in HTTP 400 diagnostics', () => {
     const classify = (message: string, param?: string, code?: string, status = 400) => {
       const upstream = extractUpstreamErrorFromBody(JSON.stringify({
@@ -415,11 +452,20 @@ describe('probeError scrubbing & upstream parsing', () => {
     ]) {
       expect(classify(message, 'max_tokens'), message).toMatchObject({ code: 'invalid_parameters', category: 'parameters' })
     }
+    for (const success of ['Authentication succeeded', 'API key is valid', 'Credentials are valid']) {
+      for (const conjunction of [', but', ', however,', ' yet', ' though', ' although', ' while', ' whereas', ' except', ', and']) {
+        const message = success + conjunction + ' max_tokens is not valid'
+        expect(classify(message, 'max_tokens'), message).toMatchObject({ code: 'invalid_parameters', category: 'parameters' })
+      }
+    }
     for (const message of [
       'Invalid x-api-key: synth-r23-independent', 'Invalid x-api-key synth-r23-independent',
       'Missing x-api-key: synth-r23-independent', 'Expired api_key: synth-r23-independent',
       'Incorrect API key provided: synth-r23-independent', 'API key is not valid',
       'Authentication succeeded. Invalid x-api-key: synth-r23-independent',
+      'API key is not valid, and max_tokens is invalid', 'Authentication did not succeed',
+      'Authentication never succeeded', 'API key is not authorized', 'Token is not authenticated', 'API key was never valid',
+      'Authentication succeeded, but API key is not valid',
     ]) {
       const result = classify(message, 'max_tokens')
       expect(result, message).toMatchObject({ code: 'unauthorized', category: 'auth' })
