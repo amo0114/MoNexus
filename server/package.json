@@ -26,6 +26,8 @@
     "governance:migrate": "tsx src/scripts/governanceMigrate.ts",
     "governance:migrate:runtime": "node dist/scripts/governanceMigrate.js",
     "traffic-reset:reconcile": "tsx src/scripts/reconcileTrafficReset.ts",
+    "traffic-reset:grant-newyear-2027": "tsx src/scripts/grantNewYear2027TrafficReset.ts",
+    "traffic-reset:grant-newyear-2027:runtime": "node dist/scripts/grantNewYear2027TrafficReset.js",
     "xboard-accounts:backfill": "tsx src/scripts/backfillXboardAccounts.ts",
     "auth:revoke-legacy-admin-sessions": "tsx src/scripts/revokeLegacyAdminRefreshSessions.ts",
     "auth:break-glass-reset": "tsx src/scripts/resetAdminMfaForBreakGlass.ts",

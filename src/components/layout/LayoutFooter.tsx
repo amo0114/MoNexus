@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Eye, EyeOff } from 'lucide-react'
 import Logo from '../ui/Logo'
+import { useFestivalContext } from '../festival/FestivalContext'
 import {
   getLegalDocumentSummaries,
   LEGAL_PAGE_PATHS,
@@ -9,6 +10,7 @@ import {
 } from '../../api/legal'
 
 export default function LayoutFooter() {
+  const festival = useFestivalContext()
   // SPEC-LEGAL-001：法律页脚分组（门禁感知——功能关闭/接口 404 时整组隐藏，
   // 绝不渲染指向 404 的死链）。模块级缓存，全应用只请求一次。
   const [legalLinks, setLegalLinks] = useState<Array<{ slug: LegalDocumentSlug; title: string }> | null>(null)
@@ -91,8 +93,28 @@ export default function LayoutFooter() {
 
         {/* Lower row: Quiet copyright + Four-AI Sanctuary badge */}
         <div className="border-t border-[color-mix(in_srgb,var(--color-border)_68%,transparent)] py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--color-text-muted)]">
-          <div className="text-[11px] tracking-wide text-[color-mix(in_srgb,var(--color-text-muted)_86%,transparent)]">
-            © {new Date().getFullYear()} MoNexus · MoYuan
+          <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] tracking-wide text-[color-mix(in_srgb,var(--color-text-muted)_86%,transparent)]">
+            <span>© {new Date().getFullYear()} MoNexus · MoYuan</span>
+            {festival.featureActive && (
+              <button
+                type="button"
+                onClick={festival.toggleDecorHidden}
+                data-testid="footer-festival-decor-toggle"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-2.5 py-0.5 text-[11px] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] transition-colors cursor-pointer"
+              >
+                {festival.decorHidden ? (
+                  <>
+                    <Eye className="w-3 h-3" aria-hidden="true" />
+                    <span>恢复节日装饰</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-3 h-3" aria-hidden="true" />
+                    <span>隐藏节日装饰</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           <Link

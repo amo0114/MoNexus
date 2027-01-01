@@ -13,6 +13,19 @@ import {
   provisionEmailConfirmSchema,
   provisionEmailStatusQuerySchema,
 } from './schema.js'
+import {
+  confirmNewYear2027Reset,
+  createNewYear2027ResetIntent,
+  getNewYear2027ResetIntentStatus,
+  getNewYear2027ResetOperation,
+  getNewYear2027ResetStatus,
+} from '../trafficReset/webController.js'
+import {
+  webNewYearConfirmBodySchema,
+  webNewYearIntentBodySchema,
+  webNewYearIntentParamSchema,
+  webNewYearOperationParamSchema,
+} from '../trafficReset/webSchema.js'
 
 const router = Router()
 
@@ -74,6 +87,57 @@ router.get(
   authenticate,
   requireActiveUser,
   listBoundEmails
+)
+
+const newYearResetWriteLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 12,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipInTests,
+  message: {
+    error: {
+      code: 'RATE_LIMITED',
+      message: '请求过于频繁，请稍后再试',
+    },
+  },
+})
+
+router.get(
+  '/newyear-2027/traffic-reset',
+  authenticate,
+  requireActiveUser,
+  getNewYear2027ResetStatus
+)
+router.post(
+  '/newyear-2027/traffic-reset/intents',
+  newYearResetWriteLimiter,
+  authenticate,
+  requireActiveUser,
+  validate(webNewYearIntentBodySchema),
+  createNewYear2027ResetIntent
+)
+router.post(
+  '/newyear-2027/traffic-reset/confirm',
+  newYearResetWriteLimiter,
+  authenticate,
+  requireActiveUser,
+  validate(webNewYearConfirmBodySchema),
+  confirmNewYear2027Reset
+)
+router.get(
+  '/newyear-2027/traffic-reset/operations/:operationId',
+  authenticate,
+  requireActiveUser,
+  validate({ params: webNewYearOperationParamSchema }),
+  getNewYear2027ResetOperation
+)
+router.get(
+  '/newyear-2027/traffic-reset/intents/:intentId',
+  authenticate,
+  requireActiveUser,
+  validate({ params: webNewYearIntentParamSchema }),
+  getNewYear2027ResetIntentStatus
 )
 
 export { router as fakaBridgeRoutes }

@@ -21,6 +21,7 @@ export const fakaV2CapabilitiesSchema = envelope.extend({
     resolve_by_order: z.boolean(), subscription_by_user_id: z.boolean(),
     reset_idempotency: z.boolean(), reset_status: z.boolean(),
     cancel_tombstone: z.boolean(), paid_reset_by_user_id: z.boolean(),
+    reset_newyear_2027_web: z.boolean().optional(),
   }).strict(),
 }).strict()
 const resolveSchema = envelope.extend({
