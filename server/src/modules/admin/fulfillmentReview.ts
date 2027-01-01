@@ -1,7 +1,7 @@
 import { prisma } from '../../lib/prisma.js'
 import { badRequest, conflict, notFound } from '../../lib/httpError.js'
 import { assessAndBlockCancellationInTx, afterOrderCancellationAssessed } from '../orders/cancellation.js'
-import { afterOrderRefunded, onOrderRefundedInTx } from '../fulfillment/coordination.js'
+import { afterOrderDelivered, afterOrderRefunded, onOrderRefundedInTx } from '../fulfillment/coordination.js'
 import { deliverExternalResultInTx, refundUndeliveredExternalOrderInTx } from '../fulfillment/apply.js'
 
 import { canonicalDeliveryText, parseStoredDeliveryFields, validateDeliveryValues } from '../../lib/deliveryFields.js'
@@ -38,9 +38,33 @@ async function confirmDelivered(adminUserId: number, orderId: number, key: strin
         throw badRequest('交付正文与订单模板不符或超过长度限制')
       }
       const now = new Date()
+      const existingEvidence =
+        order.fulfillmentJob!.evidence &&
+        typeof order.fulfillmentJob!.evidence === 'object' &&
+        !Array.isArray(order.fulfillmentJob!.evidence)
+          ? (order.fulfillmentJob!.evidence as Record<string, unknown>)
+          : {}
+      const existingRef =
+        typeof existingEvidence.reference === 'string' && existingEvidence.reference.trim()
+          ? existingEvidence.reference.trim()
+          : `operator:${adminUserId}:${order.fulfillmentJob!.operationKey}`
+      const mergedEvidence = {
+        ...existingEvidence,
+        reference: existingRef,
+        operatorConfirmedBy: adminUserId,
+        operatorEvidence: input.evidence,
+      }
       const changed = await tx.fulfillmentJob.updateMany({
         where: { id: order.fulfillmentJob!.id, status: 'needs_reconcile', OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }] },
-        data: { status: 'succeeded', leaseToken: null, leaseUntil: null, lastError: null, completedAt: now, note: 'operator confirmed remote delivery' },
+        data: {
+          status: 'succeeded',
+          leaseToken: null,
+          leaseUntil: null,
+          lastError: null,
+          completedAt: now,
+          note: 'operator confirmed remote delivery',
+          evidence: mergedEvidence,
+        },
       })
       if (changed.count !== 1) throw conflict('履约任务状态已变化，请重新核对')
       const delivered = await deliverExternalResultInTx(tx, {
@@ -63,7 +87,9 @@ export async function reviewOrderFulfillment(adminUserId: number, orderId: numbe
   if (input.action === 'confirm_delivered') {
     const key = requestKey.safeParse(idempotencyKey)
     if (!key.success) throw badRequest('需要有效的 Idempotency-Key')
-    return confirmDelivered(adminUserId, orderId, key.data, input)
+    const out = await confirmDelivered(adminUserId, orderId, key.data, input)
+    await afterOrderDelivered(orderId)
+    return out
   }
   const result = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
-export type ProtocolV2Audience = 'bot' | 'xboard'
+export type ProtocolV2Audience = 'bot' | 'xboard' | 'media_bot' | 'media_core'
 export interface ProtocolV2Message {
   audience: ProtocolV2Audience
   method: string
@@ -15,7 +15,10 @@ export const PROTOCOL_V2_WINDOW_MS = 5 * 60 * 1000
 
 function assertEnvelope(message: ProtocolV2Message) {
   const prefix = message.audience === 'bot' ? '/api/bot/v2/xboard/'
-    : message.audience === 'xboard' ? '/plugin/faka-bridge/v2/' : null
+    : message.audience === 'xboard' ? '/plugin/faka-bridge/v2/'
+    : message.audience === 'media_bot' ? '/api/bot/v2/media/'
+    : message.audience === 'media_core' ? '/internal/'
+    : null
   if (!prefix || message.method !== 'POST' || !message.path.startsWith(prefix)
     || message.path.length > 200 || !/^(?:\/[a-z0-9-]+)+$/.test(message.path)
     || !Number.isSafeInteger(message.timestampMs) || message.timestampMs < 0

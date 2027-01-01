@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import type { Request, Response, NextFunction } from 'express'
 import { config } from '../../config/index.js'
 import { abuseProtectionUnavailable, HttpError } from '../../lib/httpError.js'
-import { getRedis, runRedisCommandWithTimeout } from '../../lib/redis.js'
+import { getRedis, isRedisConfigured, runRedisCommandWithTimeout } from '../../lib/redis.js'
 import { botSignaturesEqual, buildBotSignPayload, BOT_SIGNATURE_TOLERANCE_MS } from './service.js'
 
 /**
@@ -83,7 +83,8 @@ export function requireBotSignature(req: Request, res: Response, next: NextFunct
  * Redis 的本地/开发环境只保留时间窗校验。
  */
 async function rejectReplay(digest: string) {
-  if (!getRedis()) return
+  if (!isRedisConfigured()) return
+  if (!getRedis()) throw abuseProtectionUnavailable()
   const key = `${config.cacheKeyPrefix}:bot:v1:sig:${digest}`
   let consumed: unknown
   try {

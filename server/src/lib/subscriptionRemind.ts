@@ -34,6 +34,13 @@ const DAY_MS = 24 * 60 * 60 * 1000
 // 到期超过 7 天视为历史积压，只标记不发信（见文件头"积压护栏"）。
 const EXPIRED_BACKLOG_MS = 7 * DAY_MS
 
+/** Providers that own aggregated expiry reminders register here to avoid duplicate per-order emails. */
+const excludedProviders = new Set<string>()
+
+export function registerSubscriptionRemindExclusion(providerId: string): void {
+  if (providerId) excludedProviders.add(providerId)
+}
+
 interface CandidateRecord {
   orderId: number
   expiresAt: Date | null
@@ -164,18 +171,32 @@ export async function runSubscriptionRemindBatch(now = new Date()) {
     // 候选上界 = now + N 天：remindDays=0 时只剩已到期记录。已落 expired
     // 终态的在 DB 侧排除，避免历史订阅逐轮重复扫描。
     const windowEnd = new Date(now.getTime() + Math.max(remindDays, 0) * DAY_MS)
+    const excludedList = [...excludedProviders]
     const records = await prisma.deliveryRecord.findMany({
       where: {
         expiresAt: { not: null, lte: windowEnd },
         order: {
           // 已退款订阅不提醒；closed 等其余状态照常（订阅生命周期独立于关单）。
           status: { notIn: ['refunded'] },
+          // 拥有聚合通行证提醒的外部供应商由其自身调度提醒，跳过按单发信。
+          ...(excludedList.length > 0
+            ? {
+                OR: [
+                  { externalFulfillmentProvider: null },
+                  { externalFulfillmentProvider: { notIn: excludedList } },
+                ],
+              }
+            : {}),
           // 已有未退款续费单的订单不再提醒——续费必须在链尾发起，对已续费
           // 的原单催续费会诱导重复付费；续费单被退款后原单恢复提醒。
           renewals: { none: { status: { not: 'refunded' } } },
-          OR: [
-            { subscriptionReminder: null },
-            { subscriptionReminder: { lastStage: { not: 'expired' } } },
+          AND: [
+            {
+              OR: [
+                { subscriptionReminder: null },
+                { subscriptionReminder: { lastStage: { not: 'expired' } } },
+              ],
+            },
           ],
         },
       },
