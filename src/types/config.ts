@@ -16,6 +16,16 @@ export interface ProductCategoryRegistryItem {
   sortOrder: number
 }
 
+export type Festival2027Phase = 'off' | 'yuandan' | 'spring_prelude' | 'spring_festival'
+
+export interface Festival2027Config {
+  enabled: boolean
+  campaignId: 'suisijie_2027'
+  serverNow: string
+  phase: Festival2027Phase
+  nextTransitionAt: string | null
+}
+
 export interface ConfigRegistry {
   /** Dynamic taxonomy. Optional only for rolling compatibility with an old backend. */
   productCategories?: ProductCategoryRegistryItem[]
@@ -36,4 +46,5 @@ export interface ConfigRegistry {
     notificationRealtime: boolean
     browsingHistory?: boolean
   }
+  festival2027?: Festival2027Config
 }

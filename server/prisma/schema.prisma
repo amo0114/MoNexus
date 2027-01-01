@@ -217,6 +217,7 @@ model User {
   preSalesMessages        PreSalesMessage[]
   preSalesContextReceipts PreSalesContextSwitchReceipt[]
   conversationReadStates  ConversationReadState[]
+  trafficResetGrantMails  TrafficResetGrantMail[]
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -1406,6 +1407,7 @@ model XboardAccountLink {
   evidence XboardAccountEvidence[]
   resetIntents TrafficResetIntent[]
   resetOperations XboardTrafficResetOperation[]
+  campaignTargetGrants TrafficResetBenefitGrant[] @relation("CampaignResetTargetLink")
   defaultedBy XboardAccountPreference[]
   selections XboardAccountSelection[]
 
@@ -1473,6 +1475,9 @@ model TrafficResetBenefitGrant {
   id String @id @default(uuid()) @db.Uuid
   userId Int
   benefitCode String @default("welcome_traffic_reset_v1")
+  channel String @default("qq")
+  expiresAt DateTime?
+  targetAccountLinkId String? @db.Uuid
   granted Int @default(1)
   reserved Int @default(0)
   consumed Int @default(0)
@@ -1484,16 +1489,41 @@ model TrafficResetBenefitGrant {
   updatedAt DateTime @default(now()) @updatedAt
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
   sourceOrder Order @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  targetAccountLink XboardAccountLink? @relation("CampaignResetTargetLink", fields: [targetAccountLinkId], references: [id], onDelete: Restrict)
   intents TrafficResetIntent[]
   operations XboardTrafficResetOperation[]
+  grantMail TrafficResetGrantMail?
 
   @@unique([userId, benefitCode])
+}
+
+model TrafficResetGrantMail {
+  id String @id @default(uuid()) @db.Uuid
+  grantId String @unique @db.Uuid
+  userId Int
+  benefitCode String
+  status String @default("pending")
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  leaseUntil DateTime?
+  leaseToken String? @db.Uuid
+  sentAt DateTime?
+  lastErrorCode String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  grant TrafficResetBenefitGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, benefitCode])
+  @@index([status, nextAttemptAt, leaseUntil])
 }
 
 model TrafficResetIntent {
   id String @id @default(uuid()) @db.Uuid
   userId Int
-  chatBindingId Int
+  channel String @default("qq")
+  benefitCode String @default("welcome_traffic_reset_v1")
+  chatBindingId Int?
   accountLinkId String @db.Uuid
   benefitGrantId String @db.Uuid
   instanceIdSnapshot String @db.VarChar(64)
@@ -1533,6 +1563,7 @@ model XboardTrafficResetOperation {
   configRevision IntegrationConfigRevision? @relation(fields: [configRevisionId], references: [id], onDelete: Restrict)
   id String @id @default(uuid()) @db.Uuid
   userId Int
+  channel String @default("qq")
   intentId String @unique @db.Uuid
   benefitGrantId String @db.Uuid
   accountLinkId String @db.Uuid

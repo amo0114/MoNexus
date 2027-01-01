@@ -29,7 +29,8 @@ function intentDto(intent: TrafficResetIntent) {
     expiresAt: intent.expiresAt.toISOString(), expired: intent.expiresAt.getTime() <= Date.now(), consumes: 1 }
 }
 function assertReplay(intent: TrafficResetIntent, actor: AccountActor, requested?: string) {
-  if (intent.chatBindingId !== actor.bindingId || intent.requestedAccountLinkId !== (requested ?? null)) {
+  if (intent.channel !== 'qq' || intent.benefitCode !== BENEFIT_CODE
+    || intent.chatBindingId !== actor.bindingId || intent.requestedAccountLinkId !== (requested ?? null)) {
     throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '该请求编号已用于其他目标或绑定')
   }
 }
@@ -48,6 +49,14 @@ export async function requireResetCapabilities() {
   const caps = await callFakaV2Capabilities()
   if (!caps.ok || !caps.body.capabilities.resolve_by_order || !caps.body.capabilities.subscription_by_user_id
     || !caps.body.capabilities.reset_idempotency || !caps.body.capabilities.reset_status || !caps.body.capabilities.cancel_tombstone) throw resetUnavailable()
+}
+export async function requireWebNewYearResetCapabilities() {
+  const caps = await callFakaV2Capabilities()
+  if (!caps.ok || !caps.body.capabilities.resolve_by_order || !caps.body.capabilities.subscription_by_user_id
+    || !caps.body.capabilities.reset_idempotency || !caps.body.capabilities.reset_status
+    || !caps.body.capabilities.cancel_tombstone || caps.body.capabilities.reset_newyear_2027_web !== true) {
+    throw resetUnavailable()
+  }
 }
 
 export async function createIntent(actor: AccountActor, input: { accountLinkId?: string; requestId: string }) {
@@ -78,7 +87,7 @@ export async function createIntent(actor: AccountActor, input: { accountLinkId?:
     if (current.xboardUserId !== link.xboardUserId) throw ineligible()
     const secret = config.trafficReset.confirmSecret!
     const id = randomUUID(), expiresAt = new Date(Date.now() + 120_000)
-    const base = { id, userId: actor.userId, chatBindingId: actor.bindingId, accountLinkId: selected, expiresAt, keyId: keyId(secret) }
+    const base = { id, userId: actor.userId, channel: 'qq', benefitCode: BENEFIT_CODE, chatBindingId: actor.bindingId, accountLinkId: selected, expiresAt, keyId: keyId(secret) }
     const code = confirmation(base as TrafficResetIntent)
     const intent = await tx.trafficResetIntent.create({ data: { ...base, benefitGrantId: grant.id, instanceIdSnapshot: settings.instanceId,
       tokenHash: digest(code), expectedPlanId: snapshot.plan_id!, expectedFingerprint: snapshot.fingerprint,
@@ -90,8 +99,9 @@ export async function createIntent(actor: AccountActor, input: { accountLinkId?:
 
 export async function confirmReset(actor: AccountActor, input: { intentId: string; confirmationCode: string; requestId: string }) {
   const settings = await requireInstance()
-  const observed = await prisma.trafficResetIntent.findFirst({ where: { id: input.intentId, userId: actor.userId } })
+  const observed = await prisma.trafficResetIntent.findFirst({ where: { id: input.intentId, userId: actor.userId, channel: 'qq', benefitCode: BENEFIT_CODE } })
   if (!observed) throw notFound()
+  // Preserve legacy QQ confirmation hash format so pre-upgrade replay requests stay compatible.
   const requestHash = digest([input.intentId, actor.bindingId, 'confirm-reset'])
   // Existing operations remain readable when new requests are disabled.
   const result = await prisma.$transaction(async tx => {
@@ -100,7 +110,7 @@ export async function confirmReset(actor: AccountActor, input: { intentId: strin
     if (!grant || grant.id !== observed.benefitGrantId) throw ineligible()
     await tx.$queryRaw`SELECT "id" FROM "TrafficResetIntent" WHERE "id" = ${input.intentId}::uuid FOR UPDATE`
     const intent = await tx.trafficResetIntent.findUniqueOrThrow({ where: { id: input.intentId } })
-    if (intent.chatBindingId !== actor.bindingId || intent.instanceIdSnapshot !== settings.instanceId) throw ineligible()
+    if (intent.channel !== 'qq' || intent.benefitCode !== BENEFIT_CODE || intent.chatBindingId !== actor.bindingId || intent.instanceIdSnapshot !== settings.instanceId) throw ineligible()
     const alias = await tx.trafficResetConfirmationRequest.findUnique({ where: { userId_requestId: { userId: actor.userId, requestId: input.requestId } } })
     if (alias && alias.requestHash !== requestHash) throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '请求编号已用于其他重置')
     const reused = alias ? await tx.xboardTrafficResetOperation.findUniqueOrThrow({ where: { id: alias.operationId } })
@@ -124,7 +134,7 @@ export async function confirmReset(actor: AccountActor, input: { intentId: strin
     const link = await liveLink(tx, actor, intent.accountLinkId, settings.instanceId)
     await tx.trafficResetBenefitGrant.update({ where: { id: grant.id }, data: { reserved: { increment: 1 }, version: { increment: 1 } } })
     const configRevisionId = await pinFakaSnapshot(tx)
-    const op = await tx.xboardTrafficResetOperation.create({ data: { configRevisionId, id: randomUUID(), userId: actor.userId, intentId: intent.id,
+    const op = await tx.xboardTrafficResetOperation.create({ data: { configRevisionId, id: randomUUID(), userId: actor.userId, channel: 'qq', intentId: intent.id,
       benefitGrantId: grant.id, accountLinkId: link.id, instanceIdSnapshot: settings.instanceId, originSnapshot: accountSettings().origin,
       clientIdSnapshot: fakaClientId(), xboardUserIdSnapshot: link.xboardUserId, benefitCodeSnapshot: BENEFIT_CODE,
       sourceOrderId: grant.sourceOrderId, expectedPlanId: intent.expectedPlanId, expectedFingerprint: intent.expectedFingerprint,
@@ -139,7 +149,10 @@ export async function confirmReset(actor: AccountActor, input: { intentId: strin
 export async function resetStatus(actor: AccountActor, operationId: string) {
   await assertActor(actor)
   const { instanceId } = await requireInstance()
-  const op = await prisma.xboardTrafficResetOperation.findFirst({ where: { id: operationId, userId: actor.userId, instanceIdSnapshot: instanceId } })
+  // Strictly scope QQ operation lookup to QQ welcome reset so web campaign operations never leak.
+  const op = await prisma.xboardTrafficResetOperation.findFirst({
+    where: { id: operationId, userId: actor.userId, instanceIdSnapshot: instanceId, channel: 'qq', benefitCodeSnapshot: BENEFIT_CODE },
+  })
   if (!op) throw notFound()
   await assertActor(actor)
   return { operationId: op.id, accountLinkId: op.accountLinkId, status: op.status, errorCode: op.errorCode,
@@ -152,10 +165,10 @@ export async function resetIntentStatus(actor: AccountActor, intentId: string) {
   await assertActor(actor)
   const { instanceId } = await requireInstance()
   const intent = await prisma.trafficResetIntent.findFirst({ where: { id: intentId, userId: actor.userId,
-    chatBindingId: actor.bindingId, instanceIdSnapshot: instanceId }, select: { id: true } })
+    channel: 'qq', benefitCode: BENEFIT_CODE, chatBindingId: actor.bindingId, instanceIdSnapshot: instanceId }, select: { id: true } })
   if (!intent) throw notFound()
-  const op = await prisma.xboardTrafficResetOperation.findUnique({ where: { intentId }, select: { id: true } })
-  const operation = op ? await resetStatus(actor, op.id) : null
+  const op = await prisma.xboardTrafficResetOperation.findUnique({ where: { intentId }, select: { id: true, channel: true, benefitCodeSnapshot: true } })
+  const operation = op && op.channel === 'qq' && op.benefitCodeSnapshot === BENEFIT_CODE ? await resetStatus(actor, op.id) : null
   await assertActor(actor)
   return { intentId: intent.id, operation }
 }

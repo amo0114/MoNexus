@@ -5,22 +5,31 @@ import { randomUUID } from 'node:crypto'
 import type { XboardTrafficResetOperation } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
 import { config } from '../../config/index.js'
-import { callTrafficReset, type ResetPayload, type ResetResult } from '../../lib/fakaBridge/resetV2.js'
+import { callTrafficReset, TRAFFIC_RESET_BENEFIT_CODES, type ResetPayload, type ResetResult, type TrafficResetBenefitCode } from '../../lib/fakaBridge/resetV2.js'
 import { acquireCronLeaseWithHeartbeat } from '../../lib/cronLease.js'
 import { logger } from '../../lib/logger.js'
 import { accountSettings } from '../xboardAccounts/settings.js'
 import { invalidateAccountSnapshot } from '../xboardAccounts/bridgeQueries.js'
-import { refreshGrantInTx, type Tx } from './benefits.js'
-import { requireResetCapabilities } from './intents.js'
+import { BENEFIT_CODE, NEWYEAR_2027_BENEFIT_CODE, refreshGrantByIdInTx, type Tx } from './benefits.js'
+import { requireResetCapabilities, requireWebNewYearResetCapabilities } from './intents.js'
 
 const terminal = ['succeeded','failed','cancelled']
+function parseBenefitCode(code: string): TrafficResetBenefitCode {
+  if ((TRAFFIC_RESET_BENEFIT_CODES as readonly string[]).includes(code)) return code as TrafficResetBenefitCode
+  throw new Error(`Unsupported traffic reset benefit code: ${code}`)
+}
 export function operationPayload(op: XboardTrafficResetOperation): ResetPayload {
   return { operation_id: op.id, actor_ref: String(op.userId), user_id: op.xboardUserIdSnapshot,
-    benefit_code: 'welcome_traffic_reset_v1', expected_plan_id: op.expectedPlanId, subscription_fingerprint: op.expectedFingerprint }
+    benefit_code: parseBenefitCode(op.benefitCodeSnapshot), expected_plan_id: op.expectedPlanId, subscription_fingerprint: op.expectedFingerprint }
 }
 function sameTarget(op: XboardTrafficResetOperation) {
   const current = accountSettings()
   return current.instanceId === op.instanceIdSnapshot && current.origin === op.originSnapshot && fakaClientId() === op.clientIdSnapshot
+}
+function isDispatchEnabledForOperation(op: XboardTrafficResetOperation) {
+  return op.channel === 'web'
+    ? config.trafficReset.newyear2027DispatchEnabled
+    : config.trafficReset.dispatchEnabled
 }
 async function actorStillEligible(tx: Tx, op: XboardTrafficResetOperation) {
   const [link, intent, user] = await Promise.all([
@@ -28,10 +37,32 @@ async function actorStillEligible(tx: Tx, op: XboardTrafficResetOperation) {
     tx.trafficResetIntent.findUniqueOrThrow({ where: { id: op.intentId } }),
     tx.user.findUniqueOrThrow({ where: { id: op.userId }, select: { status: true } }),
   ])
+  const baseValid = !!link && link.status === 'active' && link.userId === op.userId && link.instanceId === op.instanceIdSnapshot
+    && link.xboardUserId === op.xboardUserIdSnapshot && user.status === 'active' && !await isAccountBanned(op.userId, tx)
+  if (!baseValid) return false
+  if (op.channel === 'web') {
+    return intent.channel === 'web' && intent.benefitCode === NEWYEAR_2027_BENEFIT_CODE
+      && op.benefitCodeSnapshot === NEWYEAR_2027_BENEFIT_CODE && intent.chatBindingId === null
+  }
+  if (op.channel !== 'qq' || intent.channel !== 'qq' || intent.benefitCode !== BENEFIT_CODE
+    || op.benefitCodeSnapshot !== BENEFIT_CODE || intent.chatBindingId === null) {
+    return false
+  }
   const binding = await tx.chatBinding.findUnique({ where: { id: intent.chatBindingId } })
-  return !!link && link.status === 'active' && link.userId === op.userId && link.instanceId === op.instanceIdSnapshot
-    && link.xboardUserId === op.xboardUserIdSnapshot && !await isAccountBanned(op.userId, tx)
-    && !!binding && binding.userId === op.userId && binding.platform === 'qq'
+  return !!binding && binding.userId === op.userId && binding.platform === 'qq'
+}
+function grantStillValidForOperation(
+  grant: Awaited<ReturnType<typeof refreshGrantByIdInTx>>,
+  op: XboardTrafficResetOperation,
+  nowMs: number,
+) {
+  if (!grant || grant.status !== 'active') return false
+  if (grant.id !== op.benefitGrantId || grant.channel !== op.channel || grant.benefitCode !== op.benefitCodeSnapshot) return false
+  if (op.channel === 'web') {
+    if (grant.targetAccountLinkId !== op.accountLinkId) return false
+    if (grant.expiresAt && grant.expiresAt.getTime() <= nowMs) return false
+  }
+  return true
 }
 async function applyResult(op: XboardTrafficResetOperation, result: ResetResult) {
   if (result.status === 'not_found') return false
@@ -66,15 +97,15 @@ async function processBoundResetOperation(id: string) {
   if (!observed || !sameTarget(observed)) return
   const claimed = await prisma.$transaction(async tx => {
     if (!await fakaMountedInTx(tx)) return null
-    const grant = await refreshGrantInTx(tx, observed.userId)
+    const grant = await refreshGrantByIdInTx(tx, observed.benefitGrantId)
     await tx.$queryRaw`SELECT "id" FROM "XboardTrafficResetOperation" WHERE "id" = ${id}::uuid FOR UPDATE`
     const op = await tx.xboardTrafficResetOperation.findUniqueOrThrow({ where: { id } })
     const [schedule] = await tx.$queryRaw<Array<{ expired: boolean; due: boolean }>>`SELECT ("leaseUntil" IS NULL OR "leaseUntil" <= now()) AS expired,
       ("nextAttemptAt" <= now()) AS due FROM "XboardTrafficResetOperation" WHERE "id" = ${id}::uuid`
     if (terminal.includes(op.status) || !schedule.expired || !schedule.due) return null
-    const invalid = !grant || grant.status !== 'active' || !await actorStillEligible(tx, op)
+    const invalid = !grantStillValidForOperation(grant, op, Date.now()) || !await actorStillEligible(tx, op)
     const cancel = op.cancelRequested || invalid
-    if (op.attempts === 0 && !config.trafficReset.dispatchEnabled && !cancel) return null
+    if (op.attempts === 0 && !isDispatchEnabledForOperation(op) && !cancel) return null
     const token = randomUUID()
     const updated = await tx.xboardTrafficResetOperation.update({ where: { id }, data: { leaseToken: token,
       leaseUntil: new Date(Date.now() + 90_000), status: 'sending', cancelRequested: cancel } })
@@ -97,16 +128,17 @@ async function processBoundResetOperation(id: string) {
       if (result.ok && await applyResult(claimed, result.body.operation)) return
       await park(claimed, 'CANCEL_UNCONFIRMED'); return
     }
-    if (!config.trafficReset.dispatchEnabled || claimed.attempts >= 3) { await park(claimed, 'AWAITING_RECONCILIATION'); return }
-    await requireResetCapabilities()
+    if (!isDispatchEnabledForOperation(claimed) || claimed.attempts >= 3) { await park(claimed, 'AWAITING_RECONCILIATION'); return }
+    if (claimed.channel === 'web') await requireWebNewYearResetCapabilities()
+    else await requireResetCapabilities()
     // Revalidate under the same Grant -> Operation lock order immediately
     // before recording the possible dispatch. Refund can mark cancellation;
     // its race with actual remote execution is resolved by remote row locks.
     const dispatch = await prisma.$transaction(async tx => {
-      const grant = await refreshGrantInTx(tx, claimed.userId)
+      const grant = await refreshGrantByIdInTx(tx, claimed.benefitGrantId)
       await tx.$queryRaw`SELECT "id" FROM "XboardTrafficResetOperation" WHERE "id" = ${id}::uuid FOR UPDATE`
       const op = await tx.xboardTrafficResetOperation.findUniqueOrThrow({ where: { id } })
-      if (!grant || grant.status !== 'active' || !await actorStillEligible(tx, op) || op.cancelRequested || op.leaseToken !== claimed.leaseToken || !sameTarget(op)) return false
+      if (!grantStillValidForOperation(grant, op, Date.now()) || !await actorStillEligible(tx, op) || op.cancelRequested || op.leaseToken !== claimed.leaseToken || !sameTarget(op)) return false
       await tx.xboardTrafficResetOperation.update({ where: { id }, data: { attempts: { increment: 1 } } })
       return true
     })

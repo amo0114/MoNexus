@@ -15,7 +15,7 @@ async function assertReady() {
       'FakaBridgeTask', 'FakaProvisionEmailProof', 'FakaProvisionEmailSendBudget', 'ExternalCatalogSyncIdempotency',
       'XboardInstance', 'XboardAccountLink', 'XboardAccountEvidence', 'XboardAccountPreference',
       'XboardAccountSelection', 'XboardAccountBackfillState', 'XboardTrafficResetOperation',
-      'TrafficResetBenefitGrant', 'TrafficResetIntent', 'TrafficResetConfirmationRequest'
+      'TrafficResetBenefitGrant', 'TrafficResetGrantMail', 'TrafficResetIntent', 'TrafficResetConfirmationRequest'
     ]) AS required(name)
   `
   if (!schema?.ready) throw conflict('请先安装插件数据库迁移')
@@ -41,7 +41,9 @@ async function assertDetachable(tx: Prisma.TransactionClient) {
       { leaseUntil: { gt: now } },
     ] }, select: { id: true } }),
     tx.trafficResetBenefitGrant.findFirst({ where: {
-      status: { in: ['active', 'pending_verification'] }, consumed: { lt: tx.trafficResetBenefitGrant.fields.granted },
+      status: { in: ['active', 'pending_verification'] },
+      consumed: { lt: tx.trafficResetBenefitGrant.fields.granted },
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }, { reserved: { gt: 0 } }],
     }, select: { id: true } }),
   ])
   const blockers = [

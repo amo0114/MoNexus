@@ -52,6 +52,10 @@ import {
   renderSubscriptionExpiring,
   type SubscriptionMailVars,
 } from './kinds/subscription.js'
+import {
+  renderNewYearTrafficResetGrant,
+  type NewYearTrafficResetGrantVars,
+} from './kinds/newYearTrafficResetGrant.js'
 
 export type MailTemplateKind =
   | 'email_verification'
@@ -68,6 +72,7 @@ export type MailTemplateKind =
   | 'provision_degraded'
   | 'chat_bind_otp'
   | 'support_ban_appeal_update'
+  | 'newyear_2027_traffic_reset_grant'
 
 export type MailTemplateVarsMap = {
   email_verification: EmailVerificationVars
@@ -84,6 +89,7 @@ export type MailTemplateVarsMap = {
   provision_degraded: ProvisionDegradedVars
   chat_bind_otp: ChatBindOtpVars
   support_ban_appeal_update: SupportBanAppealUpdateVars
+  newyear_2027_traffic_reset_grant: NewYearTrafficResetGrantVars
 }
 
 /**
@@ -123,6 +129,8 @@ export function renderMail<K extends MailTemplateKind>(
       return renderChatBindOtp(vars as ChatBindOtpVars)
     case 'support_ban_appeal_update':
       return renderSupportBanAppealUpdate(vars as SupportBanAppealUpdateVars)
+    case 'newyear_2027_traffic_reset_grant':
+      return renderNewYearTrafficResetGrant(vars as NewYearTrafficResetGrantVars)
     default: {
       const _exhaustive: never = kind
       throw new Error(`Unknown mail template kind: ${String(_exhaustive)}`)

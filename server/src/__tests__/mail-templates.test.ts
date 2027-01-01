@@ -184,6 +184,16 @@ describe('renderMail', () => {
           brand,
         },
       },
+      {
+        kind: 'newyear_2027_traffic_reset_grant',
+        vars: {
+          to: 'holder@example.test',
+          productLabel: '战斗老母鸡套餐',
+          portalUrl: 'https://app.example.test/?newyearReset=1',
+          expiresAtLabel: '2027-02-20 23:59（含当天，北京时间）',
+          brand,
+        },
+      },
     ]
 
     for (const c of cases) {

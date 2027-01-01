@@ -579,6 +579,10 @@ const envSchema = z.object({
   TRAFFIC_RESET_GRANT_ENABLED: realtimeBooleanEnvSchema(),
   TRAFFIC_RESET_REQUESTS_ENABLED: realtimeBooleanEnvSchema(),
   TRAFFIC_RESET_DISPATCH_ENABLED: realtimeBooleanEnvSchema(),
+  NEWYEAR_2027_WEB_RESET_ENABLED: realtimeBooleanEnvSchema(),
+  NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED: realtimeBooleanEnvSchema(),
+  NEWYEAR_2027_WEB_RESET_MAIL_ENABLED: realtimeBooleanEnvSchema(),
+  FESTIVAL_2027_ENABLED: realtimeBooleanEnvSchema(),
   TRAFFIC_RESET_CONFIRM_SECRET: optionalStringEnvSchema,
   TRAFFIC_RESET_PREVIOUS_CONFIRM_SECRET: optionalStringEnvSchema,
   TRAFFIC_RESET_CLIENT_ID: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).default('monexus'),
@@ -992,6 +996,14 @@ if ((env.TRAFFIC_RESET_DISPATCH_ENABLED || env.TRAFFIC_RESET_GRANT_ENABLED) && (
   console.error('[Config] reset grants/dispatch require stable instance and bridge credentials')
   process.exit(1)
 }
+if (env.NEWYEAR_2027_WEB_RESET_ENABLED && (!env.XBOARD_INSTANCE_ID || !fakaUrl || !fakaSecret || !env.TRAFFIC_RESET_CONFIRM_SECRET || env.TRAFFIC_RESET_CONFIRM_SECRET.length < 32)) {
+  console.error('[Config] NEWYEAR_2027_WEB_RESET_ENABLED requires stable instance, bridge credentials, and TRAFFIC_RESET_CONFIRM_SECRET (>= 32 chars)')
+  process.exit(1)
+}
+if (env.NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED && (!env.XBOARD_INSTANCE_ID || !fakaUrl || !fakaSecret)) {
+  console.error('[Config] NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED requires stable instance and bridge credentials')
+  process.exit(1)
+}
 const fakaPartial = Boolean(fakaUrl) !== Boolean(fakaSecret)
 if (fakaPartial) {
   console.error(
@@ -1365,7 +1377,11 @@ export const config = {
   // SPEC-CHAT-BOT-001: undefined secret ⇒ bot channel disabled (503).
   trafficReset: { grantsEnabled: env.TRAFFIC_RESET_GRANT_ENABLED, requestsEnabled: env.TRAFFIC_RESET_REQUESTS_ENABLED,
     dispatchEnabled: env.TRAFFIC_RESET_DISPATCH_ENABLED, confirmSecret: env.TRAFFIC_RESET_CONFIRM_SECRET,
-    previousConfirmSecret: env.TRAFFIC_RESET_PREVIOUS_CONFIRM_SECRET, clientId: env.TRAFFIC_RESET_CLIENT_ID },
+    previousConfirmSecret: env.TRAFFIC_RESET_PREVIOUS_CONFIRM_SECRET, clientId: env.TRAFFIC_RESET_CLIENT_ID,
+    newyear2027WebEnabled: env.NEWYEAR_2027_WEB_RESET_ENABLED,
+    newyear2027DispatchEnabled: env.NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED,
+    newyear2027MailEnabled: env.NEWYEAR_2027_WEB_RESET_MAIL_ENABLED },
+  festival2027: { enabled: env.FESTIVAL_2027_ENABLED },
   xboardAccounts: { enabled: env.XBOARD_ACCOUNT_QUERY_ENABLED, instanceId: env.XBOARD_INSTANCE_ID,
     paidResetEnabled: env.XBOARD_PAID_RESET_TARGET_V2_ENABLED },
   webPush: env.WEB_PUSH_ENABLED

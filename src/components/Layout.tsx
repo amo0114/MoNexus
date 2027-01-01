@@ -16,6 +16,12 @@ import FavoriteIsland from './FavoriteIsland'
 import QuietIslandNotice from './QuietIslandNotice'
 import ActionIslandNotice from './ActionIslandNotice'
 import FeedbackIslandHost from './FeedbackIslandHost'
+import { FestivalContext } from './festival/FestivalContext'
+import FestivalSideArt from './festival/FestivalSideArt'
+import { FestivalBrandSeal, FestivalHairlineDivider } from './festival/FestivalBrandSeal'
+import NewYearResetDrawer from './festival/NewYearResetDrawer'
+import { useFestival2027 } from '../hooks/useFestival2027'
+import { useNewYear2027Reset } from '../hooks/useNewYear2027Reset'
 import { useIsDesktopViewport, useIsMobileViewport } from '../hooks/useMediaQuery'
 import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import { useAnnouncements } from '../hooks/useAnnouncements'
@@ -35,6 +41,7 @@ import {
   isAdminRoute,
   isConversationRoute,
   isMerchantSupportRoute,
+  isNewYear2027BenefitAllowedRoute,
   isPreSalesRoute,
   isProductDetailRoute,
   isSupportWorkspaceRoute,
@@ -114,6 +121,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const isMobileMerchantThreadOpen = !isDesktopViewport && isMerchantSupportPage && bottomTabBarMode === 'hidden'
   const isDesktopFullScreenWorkspace = isDesktopSupportWorkspace || isDesktopMerchantWorkbench
   const isMobilePreSalesImmersive = isMobileViewport && isPreSalesPage
+  const festival = useFestival2027(mainRef)
+  const allowNewYearBenefitRoute = isNewYear2027BenefitAllowedRoute(location.pathname)
+    && !isDesktopFullScreenWorkspace
+    && !isMobileMerchantThreadOpen
+  const newYearIdentityKey = user?.id ? `${authEpoch}:${user.id}:${sessionId ?? ''}` : null
+  const newYearReset = useNewYear2027Reset({
+    enabled: allowNewYearBenefitRoute,
+    identityKey: newYearIdentityKey,
+  })
+  const showFestivalDecor = allowNewYearBenefitRoute
+  const activeFestivalPhase = showFestivalDecor ? festival.phase : 'off'
   const mobilePreSalesViewport = useMobileVisualViewportRaw(isMobilePreSalesImmersive)
   // Lock mobile immersive pre-sales shell to visualViewport whenever not pinch-zoomed and
   // either soft keyboard is open OR viewport is not a short landscape screen (<500px).
@@ -177,6 +195,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const chromeCompact = chromeMode !== 'expanded'
   const compactIsland = chromeMode === 'compact' || chromeMode === 'notice'
   const isBrandCondensed = isScrolled || compactIsland
+  const showNavbarFestivalSeal = activeFestivalPhase !== 'off' && festival.desktopMode === 'seal' && !isMobileViewport && !isBrandCondensed
 
   // The navbar is the source of truth for all mobile chrome. A toast that
   // falls back to its own banner reads this variable, so it remains attached
@@ -441,11 +460,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         >
 
           {/* Brand mark + Orbitron wordmark with Anthropic-style kinetic convergence (MONEXUS → M · X). */}
-          <KineticBrand
-            isCondensed={isBrandCondensed}
-            isAdminPage={isAdminPage}
-            onClick={() => navigate('/')}
-          />
+          <div className="flex items-center gap-2 min-w-0">
+            <KineticBrand
+              isCondensed={isBrandCondensed}
+              isAdminPage={isAdminPage}
+              onClick={() => navigate('/')}
+            />
+            {activeFestivalPhase !== 'off' && showNavbarFestivalSeal && (
+              <FestivalBrandSeal phase={activeFestivalPhase} />
+            )}
+          </div>
 
           <NavbarActions
             isAdminPage={isAdminPage}
@@ -501,7 +525,34 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           />
         </Fragment>
         </div>
+        {activeFestivalPhase !== 'off' && showNavbarFestivalSeal && (
+          <FestivalHairlineDivider phase={activeFestivalPhase} />
+        )}
       </nav>
+      )}
+
+      {activeFestivalPhase !== 'off' && (festival.desktopMode === 'full' || festival.desktopMode === 'compact') && (
+        <FestivalSideArt
+          phase={activeFestivalPhase}
+          mode={festival.desktopMode}
+          sideMarginPx={festival.sideMarginPx}
+          modalOpen={modalOpen}
+          onHideDecor={festival.toggleDecorHidden}
+        />
+      )}
+
+      {allowNewYearBenefitRoute && newYearReset.showEntry && (
+        <NewYearResetDrawer
+          open={newYearReset.drawerOpen}
+          onOpenChange={newYearReset.setDrawerOpen}
+          status={newYearReset.status}
+          loading={newYearReset.loading}
+          submitting={newYearReset.submitting}
+          polling={newYearReset.polling}
+          errorMessage={newYearReset.errorMessage}
+          onRefresh={() => { void newYearReset.refresh() }}
+          onExecuteReset={newYearReset.executeReset}
+        />
       )}
 
       <div ref={systemBannersRef} className={isMobilePreSalesViewportLocked ? 'shrink-0' : 'contents'}>
@@ -573,6 +624,23 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           充值页底栏在表单下方，随文档滚动，不叠在可点击金额上。
           宽度规范：页面默认占满 main（与 header/footer 同宽对齐）；阅读与表单页
           自行收窄到 max-w-3xl，认证卡片 max-w-md。页面不再各自设 max-w-6xl 等。 */}
+      <FestivalContext.Provider
+        value={{
+          phase: activeFestivalPhase,
+          rawPhase: showFestivalDecor ? festival.rawPhase : 'off',
+          featureActive: showFestivalDecor && festival.featureActive,
+          decorHidden: festival.decorHidden,
+          toggleDecorHidden: festival.toggleDecorHidden,
+          desktopMode: showFestivalDecor ? festival.desktopMode : 'hidden',
+          newYearReset: {
+            status: newYearReset.status,
+            showEntry: newYearReset.showEntry,
+            bannerCollapsed: newYearReset.bannerCollapsed,
+            openDrawer: newYearReset.openDrawer,
+            collapseBanner: newYearReset.collapseBanner,
+          },
+        }}
+      >
       <main ref={mainRef} className={`flex-grow ${
         isMobilePreSalesImmersive
           ? isMobilePreSalesViewportLocked
@@ -621,6 +689,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
       {bottomTabBarMode === 'inline' && <BottomTabBar inline />}
       {!isPreSalesPage && !isDesktopFullScreenWorkspace && !isMobileMerchantThreadOpen && <LayoutFooter />}
+      </FestivalContext.Provider>
     </div>
   )
 }

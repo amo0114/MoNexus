@@ -50,5 +50,36 @@ describe('Xboard query boot gates', () => {
     expect(load({ ...enabled, [flag]: 'true' }).status).toBe(0)
     expect(load({ ...enabled, [flag]: 'TRUE' }).status).toBe(1)
   })
+  it('requires stable bridge configuration and confirmation secret for NEWYEAR_2027_WEB_RESET_ENABLED without requiring QQ/Redis', () => {
+    const baseBridge = {
+      XBOARD_INSTANCE_ID: 'stable-panel',
+      FAKA_BRIDGE_URL: enabled.FAKA_BRIDGE_URL,
+      FAKA_BRIDGE_SECRET: enabled.FAKA_BRIDGE_SECRET,
+    }
+    expect(load({ NEWYEAR_2027_WEB_RESET_ENABLED: 'true' }).status).toBe(1)
+    expect(load({ ...baseBridge, NEWYEAR_2027_WEB_RESET_ENABLED: 'true' }).status).toBe(1)
+    expect(load({ ...baseBridge, NEWYEAR_2027_WEB_RESET_ENABLED: 'true', TRAFFIC_RESET_CONFIRM_SECRET: 'short' }).status).toBe(1)
+    expect(load({
+      ...baseBridge,
+      NEWYEAR_2027_WEB_RESET_ENABLED: 'true',
+      TRAFFIC_RESET_CONFIRM_SECRET: 'test-only-confirm-secret-at-least-32-chars',
+    }).status).toBe(0)
+    expect(load({ ...enabled, NEWYEAR_2027_WEB_RESET_ENABLED: 'TRUE' }).status).toBe(1)
+  })
+  it('requires stable bridge configuration for NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED without requiring QQ/Redis', () => {
+    expect(load({ NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED: 'true' }).status).toBe(1)
+    expect(load({
+      NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED: 'true',
+      XBOARD_INSTANCE_ID: 'stable-panel',
+      FAKA_BRIDGE_URL: enabled.FAKA_BRIDGE_URL,
+      FAKA_BRIDGE_SECRET: enabled.FAKA_BRIDGE_SECRET,
+    }).status).toBe(0)
+    expect(load({ ...enabled, NEWYEAR_2027_WEB_RESET_DISPATCH_ENABLED: 'TRUE' }).status).toBe(1)
+  })
+  it('allows FESTIVAL_2027_ENABLED and NEWYEAR_2027_WEB_RESET_MAIL_ENABLED strict booleans', () => {
+    expect(load({ FESTIVAL_2027_ENABLED: 'true', NEWYEAR_2027_WEB_RESET_MAIL_ENABLED: 'true' }).status).toBe(0)
+    expect(load({ FESTIVAL_2027_ENABLED: 'TRUE' }).status).toBe(1)
+    expect(load({ NEWYEAR_2027_WEB_RESET_MAIL_ENABLED: '1' }).status).toBe(1)
+  })
 
 })

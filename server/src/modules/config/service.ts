@@ -1,4 +1,5 @@
 import { businessRegistry } from '../../lib/businessRegistry.js'
+import { getFestival2027State } from '../../lib/festival2027.js'
 import { getSystemConfigValues } from '../../lib/systemConfig.js'
 import { getPublicCategoryRegistry } from '../catalog/registry.js'
 import { config } from '../../config/index.js'
@@ -35,5 +36,6 @@ export async function getConfigRegistry(
       notificationRealtime: notificationEnabled === 1 && config.notificationRealtime.enabled,
       browsingHistory: audience === 'member' && config.browsingHistory.mode !== 'off',
     },
+    festival2027: getFestival2027State(config.festival2027.enabled),
   }
 }
