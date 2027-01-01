@@ -409,6 +409,30 @@ export async function grantNewYear2027Snapshot(options: {
               nextAttemptAt: now,
             },
           })
+          await tx.notification.createMany({
+            data: [{
+              recipientUserId: item.link.userId,
+              recipientRole: 'user',
+              eventType: 'benefit.newyear_2027_traffic_reset_granted',
+              category: 'system',
+              title: '新年礼遇 · 战斗老母鸡免费流量重置 1 次',
+              body: '2027 新年礼遇已入账，有效至 2 月 20 日（含当天），中途过期续费仍保留，仅限站内 Web 使用。',
+              payload: {
+                benefitCode: NEWYEAR_2027_BENEFIT_CODE,
+                grantId,
+                productName: '战斗老母鸡套餐',
+                expiresAt: NEWYEAR_2027_EXPIRES_AT.toISOString(),
+              },
+              deeplink: '/?newyearReset=1',
+              level: 'success',
+              status: 'unread',
+              dedupeKey: `traffic_reset:newyear_2027:${grantId}`,
+              relatedOrderId: null,
+              relatedMerchantId: null,
+              expiresAt: NEWYEAR_2027_EXPIRES_AT,
+            }],
+            skipDuplicates: true,
+          })
           results.push({ item, kind: 'granted', grantId, sourceOrderId: verifiedSource })
         }
 

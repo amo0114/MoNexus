@@ -21,7 +21,12 @@ import {
   mergeNotificationFirstPage,
   pruneSupportNotifications,
 } from '../utils/notificationMerge'
-import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
+import {
+  groupNotificationsByOrder,
+  isBenefitNotification,
+  markGroupRead,
+  type NotificationGroup,
+} from '../utils/notificationGroups'
 import {
   DEFAULT_PRESALES_RETURN,
   DEFAULT_TICKET_RETURN,
@@ -414,6 +419,30 @@ export default function NotificationsPage() {
     }
   }
 
+  async function handleQuickMarkRead(group: NotificationGroup) {
+    if (group.unreadIds.length === 0) return
+    const item = group.latest
+    const originSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    setWorkingId(item.id)
+    try {
+      await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
+      if (getAuthSessionScopeKey(useAuthStore.getState()) !== originSessionKey) return
+      if (mountedRef.current) {
+        setItems((prev) => markGroupRead(prev, group.unreadIds))
+      }
+      void refreshNotificationUnread()
+      broadcastReadInvalidation()
+    } catch (err) {
+      if (getAuthSessionScopeKey(useAuthStore.getState()) === originSessionKey && mountedRef.current) {
+        showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setWorkingId((current) => (current === item.id ? null : current))
+      }
+    }
+  }
+
   async function handleMarkAll() {
     setMarkingAll(true)
     try {
@@ -499,12 +528,17 @@ export default function NotificationsPage() {
           <EmptyState icon={Inbox} spotIcon="empty-notifications" title="暂无消息" description="订单进度与系统通知会第一时间出现在这里" />
         </div>
       ) : (
-        <ul className="space-y-3" data-testid="notifications-list">
+        <ul
+          className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden divide-y divide-[var(--color-border)]"
+          data-testid="notifications-list"
+        >
           {groupNotificationsByOrder(items).map((group) => (
-            <li key={group.key}>
+            <li key={group.key} className={isBenefitNotification(group.latest) ? 'p-3' : undefined}>
               <NotificationCard
                 group={group}
+                variant={isBenefitNotification(group.latest) ? 'pinned-benefit' : 'stream'}
                 onOpen={(selected) => void handleMarkRead(selected)}
+                onQuickMarkRead={(selected) => void handleQuickMarkRead(selected)}
                 disabled={workingId === group.latest.id}
                 testId={`notification-item-${group.latest.id}`}
               />
