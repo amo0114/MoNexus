@@ -438,9 +438,14 @@ const TARGET_ONLY_LEGACY_TABLES = [
   { name: 'BrowsingHistoryState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryState"?(?:\s|$)/im },
   { name: 'AuthNetworkSnapshot', pattern: AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN },
   { name: 'PendingRegistration', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?PendingRegistration"?(?:\s|$)/im },
+  { name: 'TrafficResetGrantMail', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?TrafficResetGrantMail"?(?:\s|$)/im },
   { name: 'AiModelChannelRegistry', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AiModelChannelRegistry"?(?:\s|$)/im },
   { name: 'ConversationReceiptState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?ConversationReceiptState"?(?:\s|$)/im },
 ] as const
+
+const NEWYEAR_2027_RESET_TARGET_ONLY_PREAMBLE = [
+  'ALTER TABLE IF EXISTS public."TrafficResetBenefitGrant" DROP CONSTRAINT IF EXISTS "TrafficResetBenefitGrant_targetAccountLinkId_fkey";',
+].join('\n') + '\n'
 
 const MULTI_CS_P1_TARGET_ONLY_PREAMBLE = [
   // Break Multi-CS P1 triggers, functions, and reverse FKs on pre-P1 / M1 / pre-M1 archives
@@ -505,9 +510,11 @@ export function legacyTargetOnlyDropPrefix(toc: string): string {
   const p1Names = new Set<string>(MULTI_CS_P1_TABLES)
   const csNames = new Set<string>(CUSTOMER_SERVICE_V1_TABLES)
   const missingTables = TARGET_ONLY_LEGACY_TABLES.filter(table => !table.pattern.test(toc))
+  const needsNewYearResetPreamble = missingTables.some(table => table.name === 'TrafficResetGrantMail')
   const needsP1Preamble = missingTables.some(table => p1Names.has(table.name))
   const needsCsPreamble = missingTables.some(table => csNames.has(table.name))
-  const preamble = (needsP1Preamble ? MULTI_CS_P1_TARGET_ONLY_PREAMBLE : '')
+  const preamble = (needsNewYearResetPreamble ? NEWYEAR_2027_RESET_TARGET_ONLY_PREAMBLE : '')
+    + (needsP1Preamble ? MULTI_CS_P1_TARGET_ONLY_PREAMBLE : '')
     + (needsCsPreamble ? CS_V1_TARGET_ONLY_PREAMBLE : '')
   const drops = missingTables
     .map(table => `DROP TABLE IF EXISTS public."${table.name}";\n`)
