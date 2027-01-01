@@ -76,16 +76,22 @@ describe('2027 Festival schedule, route guards, and asset resolution', () => {
   it('blocks ALL support, pre-sales, merchant, merchant-support, and admin routes on both mobile and desktop', () => {
     for (const blocked of [
       '/support',
+      '/SUPPORT',
+      '/s%75pport',
       '/support/new',
       '/support/T-100',
       '/pre-sales/new',
+      '/PRE-SALES/new',
       '/pre-sales/C-100',
       '/merchant-support',
       '/merchant-support/join',
+      '/Merchant-Support/join',
+      '/merchant-%73upport/join',
       '/merchant',
       '/merchant/orders',
       '/merchant/dashboard',
       '/admin',
+      '/ADMIN',
       '/admin/products/new',
     ]) {
       expect(isNewYear2027BenefitAllowedRoute(blocked), blocked).toBe(false)
@@ -225,6 +231,63 @@ describe('useNewYear2027Reset identity & route isolation', () => {
       await retryPromise
     })
     // MUST NOT have submitted user A's confirmation token under user B's session!
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts recovery retry cleanly if hook unmounts and authStore switches accounts while intent-status rejects', async () => {
+    useAuthStore.setState({
+      user: { id: 101, role: 'user' } as never,
+      isLoggedIn: true,
+      authEpoch: 1,
+      sessionId: 'sess-a',
+    })
+    vi.spyOn(festivalResetApi, 'getNewYear2027ResetStatus').mockResolvedValue(baseStatus)
+    vi.spyOn(festivalResetApi, 'createNewYear2027ResetIntent').mockResolvedValue({
+      intentId: '00000000-0000-4000-8000-0000000000bb',
+      accountLinkId: '00000000-0000-4000-8000-000000000001',
+      confirmationToken: 'b'.repeat(32),
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      expired: false,
+      consumes: 1,
+    })
+    const confirmSpy = vi.spyOn(festivalResetApi, 'confirmNewYear2027Reset')
+      .mockRejectedValueOnce(new Error('network_timeout'))
+
+    let rejectIntentStatus!: (err: Error) => void
+    vi.spyOn(festivalResetApi, 'getNewYear2027ResetIntentStatus').mockImplementation(
+      () => new Promise((_, reject) => { rejectIntentStatus = reject }),
+    )
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter initialEntries={['/']}>{children}</MemoryRouter>
+    )
+    const { result, unmount } = renderHook(
+      () => useNewYear2027Reset({ enabled: true, identityKey: '1:101:sess-a' }),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.showEntry).toBe(true))
+
+    await act(async () => { await result.current.executeReset() })
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+
+    let retryPromise!: Promise<void>
+    act(() => { retryPromise = result.current.executeReset() })
+
+    // Unmount hook AND switch account in authStore while intent-status is still pending
+    unmount()
+    act(() => {
+      useAuthStore.setState({
+        user: { id: 202, role: 'user' } as never,
+        isLoggedIn: true,
+        authEpoch: 2,
+        sessionId: 'sess-b',
+      })
+    })
+
+    await act(async () => {
+      rejectIntentStatus(new Error('transient_err'))
+      await retryPromise
+    })
     expect(confirmSpy).toHaveBeenCalledTimes(1)
   })
 

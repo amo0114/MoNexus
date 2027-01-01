@@ -90,11 +90,34 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
   const [pollingOp, setPollingOp] = useState<{ identityKey: string; opId: string } | null>(null)
 
   const autoOpenedFromQueryRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
   const activeIdentityRef = useRef<string | null>(identityKey)
   activeIdentityRef.current = identityKey
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
   const pendingAttemptRef = useRef<PendingConfirmAttempt | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const isSameLiveSession = useCallback(
+    (startIdentity: string, startUserId: number | null, startAuthEpoch: number) => {
+      if (!mountedRef.current || !enabledRef.current || activeIdentityRef.current !== startIdentity) {
+        return false
+      }
+      const live = useAuthStore.getState()
+      return Boolean(
+        live.isLoggedIn
+        && live.user?.id === startUserId
+        && live.authEpoch === startAuthEpoch,
+      )
+    },
+    [],
+  )
 
   // Synchronously isolate rendered state to the active identity & allowed route.
   const status = enabled && identityKey && scopedStatus?.identityKey === identityKey
@@ -268,7 +291,10 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
 
   const executeReset = useCallback(async () => {
     const startIdentity = activeIdentityRef.current
-    if (submitting || !startIdentity || !enabledRef.current) return
+    const startAuth = useAuthStore.getState()
+    const startUserId = startAuth.user?.id ?? null
+    const startAuthEpoch = startAuth.authEpoch
+    if (submitting || !startIdentity || !startUserId || !isSameLiveSession(startIdentity, startUserId, startAuthEpoch)) return
     setSubmitting(true)
     setErrorMessage(null)
     try {
@@ -281,7 +307,7 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
         // Recover an accepted confirmation whose HTTP response may have been lost.
         try {
           const observed = await getNewYear2027ResetIntentStatus(attempt.intentId)
-          if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
+          if (!isSameLiveSession(startIdentity, startUserId, startAuthEpoch)) return
           if (observed.operation) {
             pendingAttemptRef.current = null
             if (!TERMINAL_OP_STATUSES.has(observed.operation.status)) {
@@ -292,12 +318,12 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
           }
         } catch {
           // Proceed with safe idempotent replay using the preserved confirmRequestId,
-          // but only if the original session and route are still active.
+          // but only if this hook is still mounted and the original session is still active.
         }
-        if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
+        if (!isSameLiveSession(startIdentity, startUserId, startAuthEpoch)) return
       } else {
         const intent = await createNewYear2027ResetIntent(generateUuidV4())
-        if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
+        if (!isSameLiveSession(startIdentity, startUserId, startAuthEpoch)) return
         attempt = {
           identityKey: startIdentity,
           intentId: intent.intentId,
@@ -308,18 +334,18 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
         pendingAttemptRef.current = attempt
       }
 
-      if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
+      if (!isSameLiveSession(startIdentity, startUserId, startAuthEpoch)) return
       const confirmed = await confirmNewYear2027Reset({
         intentId: attempt.intentId,
         confirmationToken: attempt.confirmationToken,
         requestId: attempt.confirmRequestId,
       })
-      if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
+      if (!isSameLiveSession(startIdentity, startUserId, startAuthEpoch)) return
       pendingAttemptRef.current = null
       setPollingOp({ identityKey: startIdentity, opId: confirmed.operationId })
       await refresh()
     } catch (err: unknown) {
-      if (activeIdentityRef.current !== startIdentity) return
+      if (!isSameLiveSession(startIdentity, startUserId, startAuthEpoch)) return
       const errCode = readApiErrorCode(err)
       if (
         errCode === 'TRAFFIC_RESET_INTENT_EXPIRED'
@@ -332,11 +358,11 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
       setErrorMessage(readApiErrorMessage(err) || '发起流量重置失败，请稍后刷新重试')
       await refresh()
     } finally {
-      if (activeIdentityRef.current === startIdentity) {
+      if (mountedRef.current && activeIdentityRef.current === startIdentity) {
         setSubmitting(false)
       }
     }
-  }, [submitting, refresh])
+  }, [submitting, refresh, isSameLiveSession])
 
   const showEntry = Boolean(
     enabled

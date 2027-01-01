@@ -485,6 +485,29 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
       allowedXboardUserIds: ['422'],
       now: TEST_CAMPAIGN_NOW,
     })).rejects.toThrow('ALLOWLIST_EXACT_MATCH_FAILED')
+
+    // Mixed batch (A already granted, B pending): if A's order is refunded during B's preview,
+    // Phase 2 single tx MUST reject and roll back B's grant & mail too!
+    const u3 = await createLinkedPlan4User('423')
+    onPreviewHook = async (xboardId) => {
+      if (xboardId === '423') {
+        await prisma.order.update({ where: { id: u1.order.id }, data: { status: 'refunded' } })
+        await prisma.trafficResetBenefitGrant.update({
+          where: { userId_benefitCode: { userId: u1.user.id, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
+          data: { status: 'revoked', revokedReason: 'NO_QUALIFYING_PURCHASE' },
+        })
+      }
+    }
+    await expect(grantNewYear2027Snapshot({
+      dryRun: false,
+      allowedXboardUserIds: ['420', '423'],
+      now: TEST_CAMPAIGN_NOW,
+    })).rejects.toThrow('ALLOWLIST_SOURCE_CHANGED')
+    onPreviewHook = null
+    expect(await prisma.trafficResetBenefitGrant.findUnique({
+      where: { userId_benefitCode: { userId: u3.user.id, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
+    })).toBeNull()
+    expect(await prisma.trafficResetGrantMail.count({ where: { userId: u3.user.id } })).toBe(0)
   })
 
   it('scopes mail dispatch strictly to allowedGrantIds, marks SMTP errors uncertain, and recovers stale sending leases to uncertain without resending', async () => {

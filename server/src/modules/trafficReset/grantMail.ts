@@ -168,16 +168,17 @@ export async function grantNewYear2027Snapshot(options: {
     linksByXboardId.set(link.xboardUserId, bucket)
   }
 
-  interface PendingGrantCandidate {
+  interface BatchGrantItem {
     link: (typeof links)[number]
     sourceOrderId: number
     expiresAtUnix: number
     usedBytes: string
     hasVerifiedEmail: boolean
+    existingGrantId: string | null
   }
 
   const candidates: GrantSnapshotCandidate[] = []
-  const pendingWrites: PendingGrantCandidate[] = []
+  const batchItems: BatchGrantItem[] = []
   const skipped: GrantSnapshotSkipped[] = []
   const seenUsers = new Set<number>()
   let alreadyGranted = 0
@@ -216,6 +217,15 @@ export async function grantNewYear2027Snapshot(options: {
         })
         continue
       }
+      if (existing.status === 'revoked') {
+        skipped.push({
+          userId: link.userId,
+          accountLinkId: link.id,
+          xboardUserId: link.xboardUserId,
+          reason: 'GRANT_REVOKED',
+        })
+        continue
+      }
       const verifiedExistingSource = await prisma.$transaction(tx =>
         eligibleSourceForAccountLink(tx, link.userId, link.id, requiredProductId),
       )
@@ -229,17 +239,13 @@ export async function grantNewYear2027Snapshot(options: {
         continue
       }
       seenUsers.add(link.userId)
-      alreadyGranted++
-      candidates.push({
-        grantId: existing.id,
-        userId: link.userId,
-        accountLinkId: link.id,
-        xboardUserId: link.xboardUserId,
+      batchItems.push({
+        link,
         sourceOrderId: existing.sourceOrderId,
         expiresAtUnix: 0,
         usedBytes: '0',
         hasVerifiedEmail: Boolean(link.user.email && link.user.emailVerified),
-        outcome: 'already_granted',
+        existingGrantId: existing.id,
       })
       continue
     }
@@ -273,19 +279,21 @@ export async function grantNewYear2027Snapshot(options: {
     }
 
     seenUsers.add(link.userId)
-    pendingWrites.push({
+    batchItems.push({
       link,
       sourceOrderId,
       expiresAtUnix: Number(snap.expired_at),
       usedBytes: (BigInt(snap.u) + BigInt(snap.d)).toString(),
       hasVerifiedEmail: Boolean(link.user.email && link.user.emailVerified),
+      existingGrantId: null,
     })
   }
 
   if (dryRun) {
-    for (const item of pendingWrites) {
+    for (const item of batchItems) {
+      if (item.existingGrantId) alreadyGranted++
       candidates.push({
-        grantId: null,
+        grantId: item.existingGrantId,
         userId: item.link.userId,
         accountLinkId: item.link.id,
         xboardUserId: item.link.xboardUserId,
@@ -293,7 +301,7 @@ export async function grantNewYear2027Snapshot(options: {
         expiresAtUnix: item.expiresAtUnix,
         usedBytes: item.usedBytes,
         hasVerifiedEmail: item.hasVerifiedEmail,
-        outcome: 'would_grant',
+        outcome: item.existingGrantId ? 'already_granted' : 'would_grant',
       })
     }
     return {
@@ -312,17 +320,18 @@ export async function grantNewYear2027Snapshot(options: {
     }
   }
 
-  if (requireExactMatch && (skipped.length > 0 || (candidates.length + pendingWrites.length) !== allowedIds.length)) {
+  if (requireExactMatch && (skipped.length > 0 || batchItems.length !== allowedIds.length)) {
     throw new GrantBatchError('ALLOWLIST_EXACT_MATCH_FAILED')
   }
 
-  // Phase 2: SINGLE atomic PostgreSQL transaction for the entire approved batch.
-  // Any source change, target account mismatch, or Faka config drift rolls back
-  // ALL grants and mail rows in this batch so partial commits are impossible.
-  const orderedPending = [...pendingWrites].sort((a, b) => a.link.userId - b.link.userId)
+  // Phase 2: SINGLE atomic PostgreSQL transaction across the ENTIRE allowlist
+  // (BOTH existing-grant AND new-grant members), sorted by userId ASC.
+  // Any source loss (even on an already-granted member), revoked grant, target
+  // link mismatch, or Faka config drift rolls back ALL grants and mail rows.
+  const orderedBatch = [...batchItems].sort((a, b) => a.link.userId - b.link.userId)
   let grantedNow = 0
 
-  if (orderedPending.length > 0) {
+  if (orderedBatch.length > 0) {
     try {
       const txOutcomes = await prisma.$transaction(async tx => {
         if (!await fakaMountedInTx(tx)) throw new GrantBatchError('FAKA_PLUGIN_NOT_MOUNTED')
@@ -337,14 +346,24 @@ export async function grantNewYear2027Snapshot(options: {
         }
 
         const results: Array<{
-          item: PendingGrantCandidate
+          item: BatchGrantItem
           kind: 'granted' | 'already_granted'
           grantId: string
           sourceOrderId: number
         }> = []
 
-        for (const item of orderedPending) {
+        for (const item of orderedBatch) {
           await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${item.link.userId} FOR UPDATE`
+          const currentUser = await tx.user.findUnique({ where: { id: item.link.userId }, select: { status: true } })
+          if (!currentUser || currentUser.status !== 'active' || await isAccountBanned(item.link.userId, tx)) {
+            throw new GrantBatchError('ALLOWLIST_USER_UNAVAILABLE')
+          }
+
+          const verifiedSource = await eligibleSourceForAccountLink(tx, item.link.userId, item.link.id, requiredProductId)
+          if (!verifiedSource) {
+            throw new GrantBatchError('ALLOWLIST_SOURCE_CHANGED')
+          }
+
           const dup = await tx.trafficResetBenefitGrant.findUnique({
             where: { userId_benefitCode: { userId: item.link.userId, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
           })
@@ -352,17 +371,11 @@ export async function grantNewYear2027Snapshot(options: {
             if (dup.channel !== 'web' || dup.targetAccountLinkId !== item.link.id) {
               throw new GrantBatchError('TARGET_ACCOUNT_LINK_MISMATCH')
             }
-            const verifiedDupSource = await eligibleSourceForAccountLink(tx, item.link.userId, item.link.id, requiredProductId)
-            if (!verifiedDupSource) {
-              throw new GrantBatchError('ALLOWLIST_SOURCE_CHANGED')
+            if (dup.status === 'revoked') {
+              throw new GrantBatchError('ALLOWLIST_GRANT_REVOKED')
             }
             results.push({ item, kind: 'already_granted', grantId: dup.id, sourceOrderId: dup.sourceOrderId })
             continue
-          }
-
-          const verifiedSource = await eligibleSourceForAccountLink(tx, item.link.userId, item.link.id, requiredProductId)
-          if (!verifiedSource) {
-            throw new GrantBatchError('ALLOWLIST_SOURCE_CHANGED')
           }
 
           const grantId = randomUUID()
