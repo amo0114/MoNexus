@@ -15,6 +15,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import type { UserOrderDetail, UserOrderListItem } from '../types/order'
 import BuyerOrderCard from '../components/orders/BuyerOrderCard'
+import NewYearResetCompactCard from '../components/festival/NewYearResetCompactCard'
 import OrdersPagination from '../components/orders/OrdersPagination'
 import OrderDetailModal from '../components/OrderDetailModal'
 import EmptyState from '../components/ui/EmptyState'
@@ -339,6 +340,8 @@ export default function OrdersPage() {
           去商城
         </button>
       </div>
+
+      <NewYearResetCompactCard variant="strip" />
 
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-4">
         <div

@@ -34,6 +34,7 @@ import ProfileOrdersPanel, { ORDER_PREVIEW_PAGE_SIZE, type OrderFilter } from '.
 import MerchantProfileCard from '../components/profile/MerchantProfileCard'
 import ChatBindCard from '../components/ChatBindCard'
 import CheckinCard from '../components/checkin/CheckinCard'
+import NewYearResetCompactCard from '../components/festival/NewYearResetCompactCard'
 import PushToggle from '../components/PushToggle'
 import { disablePush, isPushSupported } from '../lib/webPush'
 import { useCheckin } from '../hooks/useCheckin'
@@ -596,6 +597,8 @@ export default function ProfilePage() {
           <ChevronRight className="text-[var(--color-text-muted)]" size={16} aria-hidden="true" />
         </Link>
       )}
+
+      <NewYearResetCompactCard variant="tile" />
 
       <CheckinCard state={checkinState} retrying={checkinRetrying} onRetry={() => void retryCheckinStatus()} />
 

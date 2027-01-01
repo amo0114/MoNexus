@@ -89,7 +89,6 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [pollingOp, setPollingOp] = useState<{ identityKey: string; opId: string } | null>(null)
 
-  const autoOpenedFromQueryRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
   const activeIdentityRef = useRef<string | null>(identityKey)
   activeIdentityRef.current = identityKey
@@ -145,7 +144,6 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
     setErrorMessage(null)
     setSubmitting(false)
     pendingAttemptRef.current = null
-    autoOpenedFromQueryRef.current = null
 
     if (!identityKey || !user?.id) {
       setBannerCollapsed(false)
@@ -190,13 +188,12 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
     void refresh()
   }, [identityKey, enabled, refresh])
 
-  // Email deep link (`/?newyearReset=1`) opens the informational drawer ONLY on storefront `/` — never auto-resets.
+  // Email / in-app notification deep link (`/?newyearReset=1`) opens the informational
+  // drawer on storefront `/` every time it is visited, then strips the param via replace.
   useEffect(() => {
     if (!enabled || !identityKey || !status?.eligible || location.pathname !== '/') return
-    if (autoOpenedFromQueryRef.current === identityKey) return
     const params = new URLSearchParams(location.search)
     if (params.get('newyearReset') === '1') {
-      autoOpenedFromQueryRef.current = identityKey
       setDrawerOpenState({ identityKey, open: true })
       params.delete('newyearReset')
       const nextSearch = params.toString()

@@ -14,6 +14,7 @@ import { FestivalContext } from './FestivalContext'
 import FestivalMobileHeader from './FestivalMobileHeader'
 import NewYearResetBanner from './NewYearResetBanner'
 import NewYearResetDrawer from './NewYearResetDrawer'
+import NewYearResetCompactCard from './NewYearResetCompactCard'
 import LayoutFooter from '../layout/LayoutFooter'
 import { ThemeProvider } from '../../lib/ThemeProvider'
 import type { NewYear2027ResetStatusResponse } from '../../api/festivalReset'
@@ -512,5 +513,71 @@ describe('NewYearResetDrawer states', () => {
     expect(onExecute).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('newyear-reset-confirm-final-btn'))
     expect(onExecute).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('NewYearResetCompactCard persistent entries', () => {
+  it('renders strip and tile entries for eligible holders and opens the reset drawer', () => {
+    const openDrawer = vi.fn()
+    const ctxValue = {
+      phase: 'yuandan' as const,
+      rawPhase: 'yuandan' as const,
+      featureActive: true,
+      decorHidden: false,
+      toggleDecorHidden: vi.fn(),
+      desktopMode: 'full' as const,
+      newYearReset: {
+        status: baseStatus,
+        showEntry: true,
+        bannerCollapsed: false,
+        openDrawer,
+        collapseBanner: vi.fn(),
+      },
+    }
+
+    const { rerender } = render(
+      <FestivalContext.Provider value={ctxValue}>
+        <NewYearResetCompactCard variant="strip" />
+      </FestivalContext.Provider>,
+    )
+    expect(screen.getByTestId('orders-newyear-reset-entry')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /查看权益/ }))
+    expect(openDrawer).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <FestivalContext.Provider value={ctxValue}>
+        <NewYearResetCompactCard variant="tile" />
+      </FestivalContext.Provider>,
+    )
+    fireEvent.click(screen.getByTestId('profile-newyear-reset-entry'))
+    expect(openDrawer).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders nothing for non-recipients', () => {
+    const { container } = render(
+      <FestivalContext.Provider
+        value={{
+          phase: 'yuandan',
+          rawPhase: 'yuandan',
+          featureActive: true,
+          decorHidden: false,
+          toggleDecorHidden: vi.fn(),
+          sideMarginPx: 220,
+          desktopMode: 'full',
+          isPreview: false,
+          newYearReset: {
+            status: null,
+            showEntry: false,
+            bannerCollapsed: false,
+            openDrawer: vi.fn(),
+            collapseBanner: vi.fn(),
+          },
+        }}
+      >
+        <NewYearResetCompactCard variant="strip" />
+        <NewYearResetCompactCard variant="tile" />
+      </FestivalContext.Provider>,
+    )
+    expect(container.firstChild).toBeNull()
   })
 })
