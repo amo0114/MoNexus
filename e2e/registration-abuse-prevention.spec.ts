@@ -89,6 +89,18 @@ test('prepares a one-time in-memory Turnstile proof before registration submissi
     })
   })
   await page.route(apiRoute('/auth/me'), route => route.fulfill({ json: profile }))
+  await page.route(apiRoute('/faka-bridge/newyear-2027/traffic-reset'), route => route.fulfill({
+    json: {
+      enabled: false,
+      eligible: false,
+      campaignCode: 'newyear_2027_web_reset_v1',
+      state: 'disabled',
+      grant: null,
+      account: null,
+      subscription: null,
+      latestOperation: null,
+    },
+  }))
 
   await page.goto('/login')
   await page.getByRole('tab', { name: '注册' }).click()
@@ -153,6 +165,18 @@ test('asks for a login proof only after the server requires one, even with regis
     await route.fulfill({ json: { user: profile, accessToken: userAccessToken } })
   })
   await page.route(apiRoute('/auth/me'), route => route.fulfill({ json: profile }))
+  await page.route(apiRoute('/faka-bridge/newyear-2027/traffic-reset'), route => route.fulfill({
+    json: {
+      enabled: false,
+      eligible: false,
+      campaignCode: 'newyear_2027_web_reset_v1',
+      state: 'disabled',
+      grant: null,
+      account: null,
+      subscription: null,
+      latestOperation: null,
+    },
+  }))
 
   await page.goto('/login')
   await page.getByLabel('邮箱地址').fill(profile.email)
@@ -257,6 +281,18 @@ test('strips a fragment token and claims it once through the authenticated POST'
   })
   await page.route(apiRoute('/auth/me'), route => route.fulfill({
     json: { ...profile, emailVerified: '2026-08-01T00:00:00.000Z' },
+  }))
+  await page.route(apiRoute('/faka-bridge/newyear-2027/traffic-reset'), route => route.fulfill({
+    json: {
+      enabled: false,
+      eligible: false,
+      campaignCode: 'newyear_2027_web_reset_v1',
+      state: 'disabled',
+      grant: null,
+      account: null,
+      subscription: null,
+      latestOperation: null,
+    },
   }))
 
   await page.goto(`/verify-email#token=${verificationToken}`)
