@@ -354,6 +354,11 @@ export async function grantNewYear2027Snapshot(options: {
 
         for (const item of orderedBatch) {
           await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${item.link.userId} FOR UPDATE`
+          await tx.$queryRaw`
+            SELECT "id" FROM "TrafficResetBenefitGrant"
+            WHERE "userId" = ${item.link.userId} AND "benefitCode" = ${NEWYEAR_2027_BENEFIT_CODE}
+            FOR UPDATE
+          `
           const currentUser = await tx.user.findUnique({ where: { id: item.link.userId }, select: { status: true } })
           if (!currentUser || currentUser.status !== 'active' || await isAccountBanned(item.link.userId, tx)) {
             throw new GrantBatchError('ALLOWLIST_USER_UNAVAILABLE')
