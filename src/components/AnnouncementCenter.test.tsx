@@ -486,7 +486,7 @@ describe('AnnouncementCenter Tab Prioritization (NTF-11)', () => {
     expect(screen.getByTestId('notification-center-message-702')).toBeInTheDocument()
 
     // Quick mark-read button marks both collapsed support rows read in-place
-    fireEvent.click(screen.getByTestId('notification-center-message-702-quick-read'))
+    fireEvent.click(screen.getByTestId('notification-quick-read-702'))
     await waitFor(() => {
       expect(markAsRead).toHaveBeenCalledWith(702)
       expect(markAsRead).toHaveBeenCalledWith(703)
