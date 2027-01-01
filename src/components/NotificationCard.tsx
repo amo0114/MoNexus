@@ -78,6 +78,7 @@ export default function NotificationCard({
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="sr-only">{unread ? '未读' : '已读'}</span>
                 {unread && (
                   <span
                     className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -218,6 +219,7 @@ export default function NotificationCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="sr-only">{unread ? '未读' : '已读'}</span>
               <h3
                 className={`text-[13.5px] leading-snug break-words ${
                   unread ? 'font-semibold text-[var(--color-text)]' : 'font-normal text-[var(--color-text-muted)]'
