@@ -89,6 +89,20 @@ router.get(
   listBoundEmails
 )
 
+const newYearResetReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipInTests,
+  message: {
+    error: {
+      code: 'RATE_LIMITED',
+      message: '请求过于频繁，请稍后再试',
+    },
+  },
+})
+
 const newYearResetWriteLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 12,
@@ -105,6 +119,7 @@ const newYearResetWriteLimiter = rateLimit({
 
 router.get(
   '/newyear-2027/traffic-reset',
+  newYearResetReadLimiter,
   authenticate,
   requireActiveUser,
   getNewYear2027ResetStatus
@@ -127,6 +142,7 @@ router.post(
 )
 router.get(
   '/newyear-2027/traffic-reset/operations/:operationId',
+  newYearResetReadLimiter,
   authenticate,
   requireActiveUser,
   validate({ params: webNewYearOperationParamSchema }),
@@ -134,6 +150,7 @@ router.get(
 )
 router.get(
   '/newyear-2027/traffic-reset/intents/:intentId',
+  newYearResetReadLimiter,
   authenticate,
   requireActiveUser,
   validate({ params: webNewYearIntentParamSchema }),
