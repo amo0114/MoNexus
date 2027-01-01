@@ -29,6 +29,12 @@ export async function afterOrderRefunded(orderId: number): Promise<void> {
   }
 }
 
+export async function afterOrderDelivered(orderId: number): Promise<void> {
+  for (const id of await orderProviderIds(prisma, orderId)) {
+    await getFulfillmentProvider(id)?.afterOrderDelivered?.(orderId)
+  }
+}
+
 /** Owners without a verdict are handled conservatively by the caller. */
 export async function assessProviderCancellationsInTx(
   tx: Tx,

@@ -10,6 +10,7 @@ import { config } from '../../config/index.js'
 import { badRequest, HttpError } from '../../lib/httpError.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
+import { publishWorkerWakeup, registerWorkerWakeupHandler } from '../../lib/workerWakeup.js'
 import { HTTP_PROVIDER_PATTERN, isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
 import { deliveryFieldsSchema } from '../../lib/deliveryFields.js'
 import { observeHttpFulfillment } from './http/protocol.js'
@@ -241,6 +242,13 @@ export async function processFulfillmentJob(jobId: number): Promise<string> {
   if (!claimed) return 'skipped'
   const result = await observe(claimed)
   const outcome = await applyObservation(claimed, result)
+  if (outcome === 'delivered') {
+    try {
+      await getFulfillmentProvider(claimed.providerId)?.afterOrderDelivered?.(claimed.orderId)
+    } catch (err) {
+      logger.warn({ err, jobId: claimed.id, orderId: claimed.orderId }, 'afterOrderDelivered hook failed')
+    }
+  }
   recordLifecycle('fulfillment', result === LOCAL_CONFIG_UNAVAILABLE ? 'config_unavailable' : outcome)
   return outcome
 }
@@ -270,6 +278,7 @@ export async function runFulfillmentJobBatch(now: Date = new Date(), mayClaim: (
 let timer: NodeJS.Timeout | null = null
 let running: Promise<void> | null = null
 let queued = false
+let unregisterWakeup: (() => void) | null = null
 
 export function kickFulfillmentJobs(): void {
   if (!timer) return
@@ -289,8 +298,15 @@ export function kickFulfillmentJobs(): void {
     })
 }
 
+/** Post-commit hint safe to call from both `api` and `worker` processes. */
+export function notifyFulfillmentWorkers(): void {
+  kickFulfillmentJobs()
+  publishWorkerWakeup('fulfillment')
+}
+
 export function startFulfillmentJobEngine(): void {
   if (timer || config.nodeEnv === 'test' || config.processRole === 'api') return
+  unregisterWakeup = registerWorkerWakeupHandler('fulfillment', kickFulfillmentJobs)
   timer = setInterval(kickFulfillmentJobs, INTERVAL_MS)
   timer.unref?.()
   kickFulfillmentJobs()
@@ -298,6 +314,8 @@ export function startFulfillmentJobEngine(): void {
 }
 
 export async function stopFulfillmentJobEngine(): Promise<void> {
+  unregisterWakeup?.()
+  unregisterWakeup = null
   if (timer) clearInterval(timer)
   timer = null
   queued = false
@@ -345,7 +363,7 @@ export function createJobFulfillmentProvider(adapter: ExternalFulfillmentAdapter
             maxAttempts: DEFAULT_MAX_ATTEMPTS,
           },
         })
-        return kickFulfillmentJobs
+        return notifyFulfillmentWorkers
       },
     },
   }
@@ -396,11 +414,11 @@ export function createFulfillmentJobHooks(providerId: string): Pick<FulfillmentP
     },
     async afterCancellationAssessed(orderId) {
       const job = await prisma.fulfillmentJob.findUnique({ where: { orderId }, select: { id: true, providerId: true, status: true } })
-      if (job?.providerId === providerId && job.status === 'needs_reconcile') kickFulfillmentJobs()
+      if (job?.providerId === providerId && job.status === 'needs_reconcile') notifyFulfillmentWorkers()
     },
     async afterOrderRefunded(orderId) {
       const job = await prisma.fulfillmentJob.findUnique({ where: { orderId }, select: { id: true, providerId: true, status: true } })
-      if (job?.providerId === providerId && job.status === 'needs_reconcile') kickFulfillmentJobs()
+      if (job?.providerId === providerId && job.status === 'needs_reconcile') notifyFulfillmentWorkers()
     },
     async isProvisionPending(orderId) {
       const job = await prisma.fulfillmentJob.findUnique({ where: { orderId }, select: { providerId: true, status: true } })

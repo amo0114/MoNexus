@@ -4,6 +4,10 @@ import {
 } from '../../lib/csPresenceSync.js'
 import { prisma } from '../../lib/prisma.js'
 import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
+import {
+  runAccountGovernancePostCommitHooks,
+  runAccountGovernanceTxHooks,
+} from '../../lib/accountGovernanceHooks.js'
 import { badRequest, notFound } from '../../lib/httpError.js'
 import { invalidate } from '../../lib/userStatusCache.js'
 import {
@@ -63,6 +67,7 @@ export async function createBan(
         },
       })
       await tx.user.update({ where: { id: userId }, data: { status: 'banned' } })
+      await runAccountGovernanceTxHooks(tx, userId, 'account_banned')
       const revoked = await revokeAllUserRefreshTokensInTx(userId, tx, 'revoke_all', metadata)
       await writeGovernanceAudit(tx, actor, 'account.ban.created', 'user', userId, {
         reasonCode: input.reasonCode,
@@ -115,6 +120,7 @@ export async function createBan(
     })
   })
   invalidate(userId)
+  await runAccountGovernancePostCommitHooks(userId, 'account_banned')
   if (postCommit) {
     const info = postCommit as {
       revokedSessionIds: string[]
@@ -180,6 +186,7 @@ export async function releaseBan(
           },
         })
         await tx.user.update({ where: { id: userId }, data: { status: 'active' } })
+        await runAccountGovernanceTxHooks(tx, userId, 'ban_released')
         const revoked = await revokeAllUserRefreshTokensInTx(userId, tx, 'revoke_all', metadata)
         await writeGovernanceAudit(tx, actor, 'account.ban.released', 'user', userId, {
           reason: input.reason,
@@ -203,6 +210,7 @@ export async function releaseBan(
     )
   })
   invalidate(userId)
+  await runAccountGovernancePostCommitHooks(userId, 'ban_released')
   if (postCommit) {
     const info = postCommit as { revokedSessionIds: string[]; affectedMerchantIds: number[] }
     const clearOutcomes =
@@ -244,6 +252,7 @@ export async function releaseExpiredBans() {
         !(await tx.accountBan.findFirst({ where: { userId: item.userId, ...effectiveBanWhere() } }))
       ) {
         await tx.user.update({ where: { id: item.userId }, data: { status: 'active' } })
+        await runAccountGovernanceTxHooks(tx, item.userId, 'ban_expired')
         const [ownedShop, activeStaffMembership] = await Promise.all([
           tx.merchant.findUnique({ where: { userId: item.userId }, select: { id: true } }),
           tx.merchantStaff.findFirst({ where: { userId: item.userId, status: 'active' }, select: { merchantId: true } }),
@@ -258,6 +267,7 @@ export async function releaseExpiredBans() {
       return [] as number[]
     })
     invalidate(item.userId)
+    await runAccountGovernancePostCommitHooks(item.userId, 'ban_expired')
     for (const merchantId of affectedMerchantIds) {
       await syncPresenceAfterShopGovernanceChange({
         merchantId,

@@ -3,7 +3,7 @@ import type { FulfillmentProvider } from '../../../extension-contracts/fulfillme
 import { badRequest, HttpError } from '../../../lib/httpError.js'
 import { httpFulfillmentConfigKey } from '../../../lib/httpFulfillment.js'
 import { prisma } from '../../../lib/prisma.js'
-import { createFulfillmentJobHooks, kickFulfillmentJobs } from '../jobProvider.js'
+import { createFulfillmentJobHooks, notifyFulfillmentWorkers } from '../jobProvider.js'
 import { httpOfferIsAvailable, loadHttpFulfillmentActive, lockHttpFulfillmentConfig } from './runtime.js'
 
 function checkoutChanged() {
@@ -67,7 +67,7 @@ export function createHttpFulfillmentProvider(providerId: string): FulfillmentPr
           orderId, providerId, operationKey: randomUUID(), skuSnapshot: sku, inputSnapshot: input,
           configRevisionId: revisionId, protocolVersion: 1,
         } })
-        return kickFulfillmentJobs
+        return notifyFulfillmentWorkers
       },
     },
   }

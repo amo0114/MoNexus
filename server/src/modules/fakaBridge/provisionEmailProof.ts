@@ -21,15 +21,22 @@ export const PROVISION_EMAIL_USER_SEND_WINDOW_MS = 24 * 60 * 60 * 1000
 const MAX_CONFIRM_ATTEMPTS = 8
 const MIN_RESEND_INTERVAL_MS = 60 * 1000
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
 function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase()
 }
 
+function isValidEmailShape(e: string): boolean {
+  if (!e || e.length > 255 || /\s/.test(e)) return false
+  const at = e.indexOf('@')
+  if (at <= 0 || at !== e.lastIndexOf('@')) return false
+  const domain = e.slice(at + 1)
+  const dot = domain.indexOf('.')
+  return dot > 0 && dot < domain.length - 1
+}
+
 function assertEmailShape(email: string): string {
   const e = normalizeEmail(email)
-  if (!e || !EMAIL_RE.test(e) || e.length > 255) {
+  if (!isValidEmailShape(e)) {
     throw badRequest('Xboard 邮箱格式无效')
   }
   return e

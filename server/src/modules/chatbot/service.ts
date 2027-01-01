@@ -1,7 +1,7 @@
 import { isAccountBanned, activeUserWhere } from '../accountGovernance/status.js'
 import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 import { prisma } from '../../lib/prisma.js'
-import { badRequest, conflict, notFound, HttpError } from '../../lib/httpError.js'
+import { badRequest, conflict, forbidden, notFound, HttpError } from '../../lib/httpError.js'
 import { getMailer } from '../../lib/mailer/index.js'
 import { renderMail } from '../../lib/mailer/templates/render.js'
 import { config } from '../../config/index.js'
@@ -37,21 +37,34 @@ function generateBindCode(): string {
   return String(randomInt(0, 1_000_000)).padStart(6, '0')
 }
 
-export function normalizePlatform(platform: string): string {
-  const p = String(platform || '').trim().toLowerCase()
+export function normalizePlatform(platform: unknown): string {
+  if (typeof platform !== 'string') throw badRequest('平台标识必须为字符串')
+  const p = platform.trim().toLowerCase()
   if (!p || p.length > 32) throw badRequest('平台标识不合法')
   return p
 }
 
 export function normalizePlatformId(platformId: unknown): string {
-  const id = String(platformId ?? '').trim()
+  if (typeof platformId !== 'string' && typeof platformId !== 'number') {
+    throw badRequest('平台账号标识不合法')
+  }
+  const id = String(platformId).trim()
   if (!id || id.length > 64) throw badRequest('平台账号标识不合法')
   return id
 }
 
+function isValidEmailShape(e: string): boolean {
+  if (!e || e.length > 254 || /\s/.test(e)) return false
+  const at = e.indexOf('@')
+  if (at <= 0 || at !== e.lastIndexOf('@')) return false
+  const domain = e.slice(at + 1)
+  const dot = domain.indexOf('.')
+  return dot > 0 && dot < domain.length - 1
+}
+
 function normalizeEmail(email: unknown): string {
   const e = String(email ?? '').trim().toLowerCase()
-  if (!e || e.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
+  if (!isValidEmailShape(e)) {
     throw badRequest('邮箱格式不正确')
   }
   return e
@@ -142,6 +155,8 @@ export async function requestBind(params: {
         to: user.email,
         code,
         expiresMinutes: Math.round(BIND_CODE_TTL_MS / 60000),
+        platform,
+        botUsername: platform === 'telegram' ? config.tgMediaBot.botUsername : undefined,
       })
     )
   } catch (err) {
@@ -152,7 +167,8 @@ export async function requestBind(params: {
     throw new HttpError(503, 'MAIL_DELIVERY_FAILED', '验证码邮件发送失败，请稍后重试')
   }
 
-  return { sent: true, ttlMs: BIND_CODE_TTL_MS, expiresAt }
+  // 与所有静默路径保持逐字节一致的结构（不返回真实 expiresAt，避免账号状态侧信道）。
+  return accepted
 }
 
 /**
@@ -184,6 +200,9 @@ export async function confirmBind(params: {
     where: { platform_platformId: { platform, platformId } },
   })
   if (already) {
+    if (await isAccountBanned(already.userId)) {
+      throw forbidden('该站内账号已被封禁，无法使用机器人绑定功能')
+    }
     const boundUser = await prisma.user.findUnique({
       where: { id: already.userId },
       select: { id: true, nickname: true, status: true },
@@ -194,6 +213,7 @@ export async function confirmBind(params: {
       status: boundUser?.status ?? null,
       platform,
       platformId: already.platformId,
+      freshlyVerified: false,
     }
   }
 
@@ -207,17 +227,24 @@ export async function confirmBind(params: {
     | { kind: 'expired' }
     | { kind: 'too_many' }
     | { kind: 'bad_code'; remaining: number }
+    | { kind: 'account_banned' }
+    | { kind: 'email_unverified' }
     | { kind: 'platform_taken' }
     | { kind: 'user_taken' }
     | { kind: 'consumed' }
     | { kind: 'ok'; payload: Record<string, unknown> }
 
   const outcome = await prisma.$transaction(async (tx): Promise<Outcome> => {
-    const row = await tx.chatBindCode.findFirst({
-      where: { platform, platformId, consumedAt: null },
-      orderBy: { createdAt: 'desc' },
-    })
-    if (!row) return { kind: 'no_challenge' }
+    const locked = await tx.$queryRaw<Array<{ id: number }>>`
+      SELECT "id" FROM "ChatBindCode"
+      WHERE "platform" = ${platform} AND "platformId" = ${platformId} AND "consumedAt" IS NULL
+      ORDER BY "createdAt" DESC
+      LIMIT 1
+      FOR UPDATE
+    `
+    if (locked.length === 0) return { kind: 'no_challenge' }
+    const row = await tx.chatBindCode.findUnique({ where: { id: locked[0].id } })
+    if (!row || row.consumedAt) return { kind: 'no_challenge' }
     if (row.expiresAt.getTime() < Date.now()) return { kind: 'expired' }
     if (row.failedAttempts >= BIND_CODE_MAX_ATTEMPTS) return { kind: 'too_many' }
 
@@ -238,6 +265,20 @@ export async function confirmBind(params: {
         },
       })
       return { kind: 'bad_code', remaining: BIND_CODE_MAX_ATTEMPTS - next }
+    }
+
+    // 复核发码到确认期间账号治理状态与邮箱验证状态未变化。
+    if (await isAccountBanned(row.userId, tx)) {
+      await tx.chatBindCode.update({ where: { id: row.id }, data: { consumedAt: new Date() } })
+      return { kind: 'account_banned' }
+    }
+    const targetUser = await tx.user.findUnique({
+      where: { id: row.userId },
+      select: { id: true, nickname: true, status: true, emailVerified: true },
+    })
+    if (!targetUser || !targetUser.emailVerified) {
+      await tx.chatBindCode.update({ where: { id: row.id }, data: { consumedAt: new Date() } })
+      return { kind: 'email_unverified' }
     }
 
     // 冲突检查放在验码成功之后：避免未验码者探测绑定关系。
@@ -261,33 +302,34 @@ export async function confirmBind(params: {
       ? byPlatform
       : await tx.chatBinding.create({ data: { platform, platformId, userId: row.userId } })
 
-    const user = await tx.user.findUnique({
-      where: { id: row.userId },
-      select: { id: true, nickname: true, status: true },
-    })
-
     return {
       kind: 'ok',
       payload: {
         userId: row.userId,
-        nickname: user?.nickname ?? null,
-        status: user?.status ?? null,
+        nickname: targetUser.nickname ?? null,
+        status: targetUser.status ?? null,
         platform,
         platformId: binding.platformId,
+        freshlyVerified: true,
       },
     }
   })
 
   // 事务已提交，失败计数已持久化，现在才翻译成 HTTP 错误。
+  const isTg = platform === 'telegram'
   switch (outcome.kind) {
     case 'ok':
       return outcome.payload
     case 'no_challenge':
-      throw notFound('请先在群里发送 /绑定 <邮箱> 获取验证码')
+      throw notFound(isTg ? '请先在机器人私聊中输入绑定邮箱获取验证码' : '请先在群里发送 /绑定 <邮箱> 获取验证码')
     case 'expired':
-      throw badRequest('验证码已过期，请重新发送 /绑定 <邮箱>')
+      throw badRequest(isTg ? '验证码已过期，请重新发送绑定邮箱' : '验证码已过期，请重新发送 /绑定 <邮箱>')
     case 'too_many':
       throw badRequest('尝试次数过多，请重新获取验证码')
+    case 'account_banned':
+      throw forbidden('该站内账号已被封禁，无法完成绑定')
+    case 'email_unverified':
+      throw badRequest('该站内账号邮箱尚未验证，无法完成绑定')
     case 'bad_code':
       throw badRequest(
         outcome.remaining > 0
@@ -295,9 +337,9 @@ export async function confirmBind(params: {
           : '尝试次数过多，请重新获取验证码'
       )
     case 'platform_taken':
-      throw conflict('该平台账号已绑定其他站内账号，请先 /解绑')
+      throw conflict('该平台账号已绑定其他站内账号，请先解绑')
     case 'user_taken':
-      throw conflict('该站内账号已绑定其他平台账号，请先 /解绑')
+      throw conflict('该站内账号已绑定其他平台账号，请先解绑')
     case 'consumed':
       throw badRequest('验证码已被使用')
   }
@@ -306,32 +348,87 @@ export async function confirmBind(params: {
 export async function getBinding(userId: number, platform = 'qq') {
   return prisma.chatBinding.findUnique({
     where: { platform_userId: { platform: normalizePlatform(platform), userId } },
-    select: { platform: true, platformId: true, createdAt: true },
+    select: { id: true, platform: true, platformId: true, createdAt: true },
   })
 }
 
-/** 解绑：已经绑定的 QQ 立刻失去签到与查询权限。 */
+export async function getAllBindings(userId: number) {
+  return prisma.chatBinding.findMany({
+    where: { userId },
+    select: { id: true, platform: true, platformId: true, createdAt: true },
+    orderBy: { platform: 'asc' },
+  })
+}
+
+/** 网站登录态解绑：按 (id, userId, platform) 条件原子删除。 */
 export async function unbind(userId: number, platform = 'qq') {
   const p = normalizePlatform(platform)
-  const existing = await prisma.chatBinding.findUnique({
-    where: { platform_userId: { platform: p, userId } },
+  return prisma.$transaction(async tx => {
+    const existing = await tx.chatBinding.findUnique({
+      where: { platform_userId: { platform: p, userId } },
+    })
+    if (!existing) throw notFound('尚未绑定')
+    const deleted = await tx.chatBinding.deleteMany({
+      where: { id: existing.id, userId, platform: p, platformId: existing.platformId },
+    })
+    if (deleted.count !== 1) throw notFound('尚未绑定')
+    return { platform: p, platformId: existing.platformId }
   })
-  if (!existing) throw notFound('尚未绑定')
-  await prisma.chatBinding.delete({ where: { id: existing.id } })
-  return { platform: p, platformId: existing.platformId }
 }
 
-/** 机器人每次请求都要做：platformId → userId。未绑定返回 null。 */
-export async function resolveUserByPlatformId(platform: string, platformId: unknown) {
-  const binding = await prisma.chatBinding.findUnique({
+/** 机器人通道解绑：按 (platform, platformId) 原位锁行原子删除，并在同一事务内校验 bindingId/userId 防止并发换绑误删新绑定。 */
+export async function unbindByPlatformId(
+  platform: string,
+  platformId: unknown,
+  expected?: { userId?: number; bindingId?: number },
+) {
+  const p = normalizePlatform(platform)
+  const pid = normalizePlatformId(platformId)
+  return prisma.$transaction(async tx => {
+    const existing = await tx.chatBinding.findUnique({
+      where: { platform_platformId: { platform: p, platformId: pid } },
+    })
+    if (!existing) {
+      if (expected?.bindingId !== undefined || expected?.userId !== undefined) {
+        throw conflict('当前绑定状态已变化，请刷新后重试')
+      }
+      return { unbound: false as const, reason: 'not_bound' as const }
+    }
+    if (
+      (expected?.bindingId !== undefined && existing.id !== expected.bindingId) ||
+      (expected?.userId !== undefined && existing.userId !== expected.userId)
+    ) {
+      throw conflict('当前绑定版本已变化，请刷新后重试')
+    }
+    const deleted = await tx.chatBinding.deleteMany({
+      where: { id: existing.id, userId: existing.userId, platform: p, platformId: pid },
+    })
+    if (deleted.count !== 1) {
+      if (expected?.bindingId !== undefined || expected?.userId !== undefined) {
+        throw conflict('当前绑定状态已变化，请刷新后重试')
+      }
+      return { unbound: false as const, reason: 'not_bound' as const }
+    }
+    return { unbound: true as const, platform: p, platformId: existing.platformId, userId: existing.userId, bindingId: existing.id }
+  })
+}
+
+/** 机器人每次请求都要做：platformId → { id, userId }。未绑定返回 null。 */
+export async function resolveBindingByPlatformId(platform: string, platformId: unknown) {
+  return prisma.chatBinding.findUnique({
     where: {
       platform_platformId: {
         platform: normalizePlatform(platform),
         platformId: normalizePlatformId(platformId),
       },
     },
-    select: { userId: true },
+    select: { id: true, userId: true },
   })
+}
+
+/** 机器人每次请求都要做：platformId → userId。未绑定返回 null。 */
+export async function resolveUserByPlatformId(platform: string, platformId: unknown) {
+  const binding = await resolveBindingByPlatformId(platform, platformId)
   return binding?.userId ?? null
 }
 

@@ -43,7 +43,26 @@ import {
  */
 export type CheckinSource = string
 
+async function isUserEffectivelyBannedInTx(userId: number, tx: Prisma.TransactionClient): Promise<boolean> {
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: {
+      status: true,
+      accountBans: { where: { releasedAt: null }, select: { expiresAt: true } },
+    },
+  })
+  if (!user) return true
+  if (user.accountBans.some(b => b.expiresAt === null || b.expiresAt.getTime() > Date.now())) return true
+  if (user.status === 'active' || user.status === '正常') return false
+  if (!['banned', '已封禁'].includes(user.status)) return true
+  if (user.accountBans.length > 0) return false
+  return (await tx.accountBan.count({ where: { userId } })) === 0
+}
+
 async function requireCheckinRewardsEligible(userId: number, tx: Prisma.TransactionClient) {
+  if (await isUserEffectivelyBannedInTx(userId, tx)) {
+    throw forbidden('账号已被封禁，无法参与签到或领取奖励')
+  }
   if (await currentAccountRole(userId, tx) === 'admin') {
     throw forbidden('平台管理员不参与签到、补签或签到奖励领取；历史记录仍可查看')
   }
