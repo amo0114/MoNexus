@@ -106,7 +106,7 @@ export async function refreshGrantByIdInTx(tx: Tx, grantId: string) {
   if (grant.benefitCode === BENEFIT_CODE) return refreshGrantInTx(tx, grant.userId)
   if (grant.consumed === 1 || grant.revokedReason === 'REMOTE_BENEFIT_ALREADY_CONSUMED') return grant
   const source = grant.targetAccountLinkId
-    ? await eligibleSourceForAccountLink(tx, grant.userId, grant.targetAccountLinkId)
+    ? await eligibleSourceForAccountLink(tx, grant.userId, grant.targetAccountLinkId, NEWYEAR_2027_PRODUCT_ID)
     : null
   const status = source ? 'active' : 'revoked'
   if (grant.status === status && (!source || grant.sourceOrderId === source)) return grant

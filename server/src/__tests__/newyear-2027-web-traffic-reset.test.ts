@@ -15,6 +15,7 @@ import {
   grantForOrderInTx,
   NEWYEAR_2027_BENEFIT_CODE,
   NEWYEAR_2027_EXPIRES_AT,
+  NEWYEAR_2027_PRODUCT_ID,
 } from '../modules/trafficReset/benefits.js'
 import {
   dispatchNewYear2027GrantMails,
@@ -31,7 +32,8 @@ import {
 } from '../modules/trafficReset/webNewYear.js'
 import { processResetOperation } from '../modules/trafficReset/worker.js'
 import { parseGrantCliArgs } from '../scripts/grantNewYear2027TrafficReset.js'
-import { enableAccountTests, linked } from './xboardAccountFixture.js'
+import { getActiveNetworkNodeCategoryId } from './catalogFixture.js'
+import { enableAccountTests, instanceId } from './xboardAccountFixture.js'
 
 let restore: () => void
 let oldTrafficReset: typeof config.trafficReset
@@ -60,6 +62,7 @@ let previewByUser: Map<string, {
   eligible?: boolean
   block_reason?: 'SUBSCRIPTION_INELIGIBLE' | 'SUBSCRIPTION_CHANGED' | 'NOTHING_TO_RESET' | 'ACCOUNT_NOT_FOUND' | 'BENEFIT_ALREADY_CONSUMED' | 'BENEFIT_EXPIRED' | 'CANCELLED' | null
 }>
+let onPreviewHook: ((userId: string) => Promise<void>) | null
 let remoteRows: Map<string, remote.ResetResult>
 let dispatchedBenefitCodes: string[]
 let sendMailSpy: ReturnType<typeof vi.fn<(msg: MailMessage) => Promise<void>>>
@@ -73,6 +76,7 @@ beforeEach(() => {
   oldTrafficReset = { ...config.trafficReset }
   supportsWebNewYearCap = true
   mailRuntimeKind = 'smtp'
+  onPreviewHook = null
   Object.assign(config.trafficReset, {
     grantsEnabled: true,
     requestsEnabled: true,
@@ -106,6 +110,7 @@ beforeEach(() => {
 
   previewByUser = new Map()
   vi.spyOn(remote, 'callResetPreview').mockImplementation(async (user_id) => {
+    if (onPreviewHook) await onPreviewHook(user_id)
     const snap = previewByUser.get(user_id) ?? {
       plan_id: '4',
       transfer_enable: String(100 * 1024 * 1024 * 1024),
@@ -222,24 +227,68 @@ afterEach(() => {
   restore()
 })
 
-async function createLinkedPlan4User(xboardUserId: string) {
-  const a = await linked(undefined, xboardUserId)
-  await prisma.user.update({
-    where: { id: a.user.id },
-    data: { emailVerified: new Date('2026-10-01T00:00:00Z') },
+async function ensureCampaignProduct3() {
+  const categoryId = await getActiveNetworkNodeCategoryId()
+  return prisma.product.upsert({
+    where: { id: NEWYEAR_2027_PRODUCT_ID },
+    create: { id: NEWYEAR_2027_PRODUCT_ID, name: '🐔 战斗老母鸡套餐', price: 1000, type: '网络节点', categoryId },
+    update: {},
+  })
+}
+
+async function createLinkedPlan4User(xboardUserId: string, existingUserId?: number, productIdOverride?: number) {
+  const product = productIdOverride !== undefined
+    ? await prisma.product.create({
+        data: { id: productIdOverride, name: `Other product ${productIdOverride}`, price: 100, type: '网络节点', categoryId: await getActiveNetworkNodeCategoryId() },
+      })
+    : await ensureCampaignProduct3()
+  const user = existingUserId
+    ? await prisma.user.findUniqueOrThrow({ where: { id: existingUserId } })
+    : await prisma.user.create({
+        data: { email: `${randomUUID()}@site.test`, password: 'unused', emailVerified: new Date('2026-10-01T00:00:00Z') },
+      })
+  const email = `panel-${user.id}-${xboardUserId}@example.com`
+  await prisma.fakaProvisionEmailProof.upsert({
+    where: { userId_email: { userId: user.id, email } },
+    create: { userId: user.id, email, verifiedAt: new Date('2026-10-01T00:00:00Z'), proofExpiresAt: null },
+    update: {},
+  })
+  const order = await prisma.order.create({
+    data: { userId: user.id, productId: product.id, price: 1000, status: 'delivered', createdAt: new Date('2026-11-01T00:00:00Z') },
+  })
+  const no = `MN-${order.id}`
+  const task = await prisma.fakaBridgeTask.create({
+    data: {
+      orderId: order.id, status: 'succeeded', completedAt: new Date('2026-11-01T00:05:00Z'),
+      requestOrderNo: no, xboardTradeNo: `TRADE-${no}`, emailSnapshot: email, skuSnapshot: 'plan4-monthly',
+    },
+  })
+  await prisma.deliveryRecord.create({
+    data: { orderId: order.id, userId: user.id, productId: product.id, deliveredAt: new Date('2026-11-01T00:05:00Z') },
+  })
+  await prisma.xboardInstance.upsert({
+    where: { id: instanceId },
+    create: { id: instanceId, origin: 'https://xboard.test' },
+    update: {},
+  })
+  const link = await prisma.xboardAccountLink.create({
+    data: {
+      userId: user.id, instanceId, xboardUserId,
+      currentEmail: email, emailSnapshot: email, sourceOrderId: order.id, sourceExternalOrderNo: no,
+    },
   })
   await prisma.xboardAccountEvidence.create({
     data: {
-      userId: a.user.id,
-      sourceOrderId: a.order.id,
-      accountLinkId: a.link.id,
-      externalOrderNo: a.task.requestOrderNo,
-      emailSnapshot: a.email,
-      proofKind: 'email_proof',
-      proofVerifiedAt: new Date('2026-10-01T00:00:00Z'),
+      userId: user.id, sourceOrderId: order.id, accountLinkId: link.id,
+      externalOrderNo: no, emailSnapshot: email, proofKind: 'email_proof', proofVerifiedAt: new Date('2026-10-01T00:00:00Z'),
     },
   })
-  return a
+  const binding = await prisma.chatBinding.upsert({
+    where: { platform_userId: { platform: 'qq', userId: user.id } },
+    create: { userId: user.id, platform: 'qq', platformId: String(100000 + user.id) },
+    update: {},
+  })
+  return { user, product, order, task, email, link, actor: { userId: user.id, bindingId: binding.id, platformId: binding.platformId } }
 }
 
 describe('festival 2027 Shanghai boundaries & CLI allowlist guard', () => {
@@ -334,14 +383,12 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
       dryRun: false,
       allowedXboardUserIds: ['401'],
       expectedCount: 1,
-      requiredProductId: zeroUsageUser.product.id,
       now: TEST_CAMPAIGN_NOW,
     })
     const second = await grantNewYear2027Snapshot({
       dryRun: false,
       allowedXboardUserIds: ['401'],
       expectedCount: 1,
-      requiredProductId: zeroUsageUser.product.id,
       now: TEST_CAMPAIGN_NOW,
     })
     expect(first.grantedNow).toBe(1)
@@ -393,6 +440,51 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
     expect(lifetimeNullExpiryUser.user.id).toBeTruthy()
     expect(otherPlanUser.user.id).toBeTruthy()
     expect(bannedRemoteUser.user.id).toBeTruthy()
+  })
+
+  it('rolls back the ENTIRE batch atomically on mid-batch source loss and rejects targetAccountLinkId mismatch on multi-link users', async () => {
+    const u1 = await createLinkedPlan4User('420')
+    const u2 = await createLinkedPlan4User('421')
+
+    // Mid-batch race: u2's order is refunded right after Phase 1 source check during preview -> Phase 2 single tx rolls back BOTH u1 and u2!
+    onPreviewHook = async (xboardId) => {
+      if (xboardId === '421') {
+        await prisma.order.update({ where: { id: u2.order.id }, data: { status: 'refunded' } })
+      }
+    }
+    await expect(grantNewYear2027Snapshot({
+      dryRun: false,
+      allowedXboardUserIds: ['420', '421'],
+      now: TEST_CAMPAIGN_NOW,
+    })).rejects.toThrow('ALLOWLIST_SOURCE_CHANGED')
+    onPreviewHook = null
+    expect(await prisma.trafficResetBenefitGrant.count({ where: { benefitCode: NEWYEAR_2027_BENEFIT_CODE } })).toBe(0)
+    expect(await prisma.trafficResetGrantMail.count({ where: { benefitCode: NEWYEAR_2027_BENEFIT_CODE } })).toBe(0)
+
+    // Multi-link user: grant belongs to link 420; requesting allowlist ['422'] on same MoNexus user MUST reject targetAccountLinkId mismatch!
+    const u1SecondLink = await createLinkedPlan4User('422', u1.user.id)
+    expect(u1SecondLink.user.id).toBe(u1.user.id)
+    const granted420 = await grantNewYear2027Snapshot({
+      dryRun: false,
+      allowedXboardUserIds: ['420'],
+      now: TEST_CAMPAIGN_NOW,
+    })
+    expect(granted420.grantedNow).toBe(1)
+
+    const dryMismatch = await grantNewYear2027Snapshot({
+      dryRun: true,
+      allowedXboardUserIds: ['422'],
+      now: TEST_CAMPAIGN_NOW,
+    })
+    expect(dryMismatch.grantIds).toEqual([])
+    expect(dryMismatch.skipped).toEqual([
+      { userId: u1.user.id, accountLinkId: u1SecondLink.link.id, xboardUserId: '422', reason: 'TARGET_ACCOUNT_LINK_MISMATCH' },
+    ])
+    await expect(grantNewYear2027Snapshot({
+      dryRun: false,
+      allowedXboardUserIds: ['422'],
+      now: TEST_CAMPAIGN_NOW,
+    })).rejects.toThrow('ALLOWLIST_EXACT_MATCH_FAILED')
   })
 
   it('scopes mail dispatch strictly to allowedGrantIds, marks SMTP errors uncertain, and recovers stale sending leases to uncertain without resending', async () => {
@@ -499,7 +591,6 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
   it('strictly isolates QQ bot channel and Web New Year campaign and preserves legacy QQ confirmation hash replay compatibility', async () => {
     const a = await createLinkedPlan4User('407')
     const other = await createLinkedPlan4User('408')
-    // Grant BOTH legacy QQ welcome reset and 2027 Web New Year reset to user `a`
     await prisma.$transaction(tx => grantForOrderInTx(tx, a.order.id))
     await grantNewYear2027Snapshot({
       dryRun: false,
@@ -507,7 +598,6 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
       now: TEST_CAMPAIGN_NOW,
     })
 
-    // Execute Web New Year reset
     const webIntent = await createWebNewYearResetIntent(a.user.id, { requestId: randomUUID() })
     await expect(resetIntentStatus(a.actor, webIntent.intentId)).rejects.toMatchObject({ status: 404 })
     await expect(confirmReset(a.actor, { intentId: webIntent.intentId, confirmationCode: 'AAAAAA', requestId: randomUUID() }))
@@ -520,17 +610,14 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
     })
     await processResetOperation(webOp.operationId)
 
-    // QQ bot MUST NOT see Web operation status or count it in QQ free reset summary!
     await expect(resetStatus(a.actor, webOp.operationId)).rejects.toMatchObject({ status: 404 })
     const qqSummary = await benefitSummary(a.user.id, a.link.id)
     expect(qqSummary.successful).toBe(0)
     expect(qqSummary.freeReset?.available).toBe(1)
 
-    // Cross-user Web read MUST return 404
     await expect(getWebNewYearResetOperation(other.user.id, webOp.operationId)).rejects.toMatchObject({ status: 404 })
     await expect(getWebNewYearResetIntentStatus(other.user.id, webIntent.intentId)).rejects.toMatchObject({ status: 404 })
 
-    // Create a QQ intent and verify Web endpoints MUST NOT read or confirm it
     const qqIntent = await createIntent(a.actor, { requestId: randomUUID() })
     await expect(getWebNewYearResetIntentStatus(a.user.id, qqIntent.intentId)).rejects.toMatchObject({ status: 404 })
     await expect(confirmWebNewYearReset(a.user.id, {
@@ -539,7 +626,6 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
       requestId: randomUUID(),
     })).rejects.toMatchObject({ status: 404 })
 
-    // Verify legacy QQ confirm requestHash format matches pre-upgrade rows (`[intentId, bindingId, 'confirm-reset']`)
     const qqConfirmReqId = randomUUID()
     const qqOp = await confirmReset(a.actor, {
       intentId: qqIntent.intentId,
@@ -560,8 +646,32 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
     await expect(getWebNewYearResetOperation(a.user.id, qqOp.operationId)).rejects.toMatchObject({ status: 404 })
   })
 
-  it('rejects redemption after benefit expiration, handles remote BENEFIT_EXPIRED cleanly, and revokes unused grant on order refund', async () => {
+  it('rejects redemption after benefit expiration, handles remote BENEFIT_EXPIRED, and revokes grant when product 3 is refunded even if another product order exists on the same link', async () => {
     const a = await createLinkedPlan4User('409')
+    // Attach a SECOND delivered order for a DIFFERENT product (id=999) to the exact same XBoard account link
+    const otherProd = await prisma.product.create({
+      data: { id: 999, name: 'Other Node Plan', price: 200, type: '网络节点', categoryId: await getActiveNetworkNodeCategoryId() },
+    })
+    const otherOrder = await prisma.order.create({
+      data: { userId: a.user.id, productId: otherProd.id, price: 200, status: 'delivered', createdAt: new Date('2026-12-01T00:00:00Z') },
+    })
+    const otherNo = `MN-${otherOrder.id}`
+    await prisma.fakaBridgeTask.create({
+      data: {
+        orderId: otherOrder.id, status: 'succeeded', completedAt: new Date('2026-12-01T00:05:00Z'),
+        requestOrderNo: otherNo, xboardTradeNo: `TRADE-${otherNo}`, emailSnapshot: a.email, skuSnapshot: 'other-monthly',
+      },
+    })
+    await prisma.deliveryRecord.create({
+      data: { orderId: otherOrder.id, userId: a.user.id, productId: otherProd.id, deliveredAt: new Date('2026-12-01T00:05:00Z') },
+    })
+    await prisma.xboardAccountEvidence.create({
+      data: {
+        userId: a.user.id, sourceOrderId: otherOrder.id, accountLinkId: a.link.id,
+        externalOrderNo: otherNo, emailSnapshot: a.email, proofKind: 'email_proof', proofVerifiedAt: new Date('2026-12-01T00:00:00Z'),
+      },
+    })
+
     await grantNewYear2027Snapshot({
       dryRun: false,
       allowedXboardUserIds: ['409'],
@@ -609,7 +719,7 @@ describe('2027 New Year web-only traffic reset & mail ledger', () => {
     await expect(createWebNewYearResetIntent(a.user.id, { requestId: randomUUID() }))
       .rejects.toMatchObject({ code: 'TRAFFIC_RESET_BENEFIT_EXPIRED' })
 
-    // Restore future expiry then refund source order -> grant becomes revoked
+    // Restore future expiry then refund product 3 order -> MUST revoke even though product 999 order is still delivered!
     await prisma.trafficResetBenefitGrant.update({
       where: { userId_benefitCode: { userId: a.user.id, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
       data: { expiresAt: NEWYEAR_2027_EXPIRES_AT },

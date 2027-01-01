@@ -291,8 +291,10 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
             return
           }
         } catch {
-          // Proceed with safe idempotent replay using the preserved confirmRequestId.
+          // Proceed with safe idempotent replay using the preserved confirmRequestId,
+          // but only if the original session and route are still active.
         }
+        if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
       } else {
         const intent = await createNewYear2027ResetIntent(generateUuidV4())
         if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
@@ -306,6 +308,7 @@ export function useNewYear2027Reset(options: UseNewYear2027ResetOptions = {}) {
         pendingAttemptRef.current = attempt
       }
 
+      if (activeIdentityRef.current !== startIdentity || !enabledRef.current) return
       const confirmed = await confirmNewYear2027Reset({
         intentId: attempt.intentId,
         confirmationToken: attempt.confirmationToken,

@@ -41,6 +41,7 @@ import {
   isAdminRoute,
   isConversationRoute,
   isMerchantSupportRoute,
+  isNewYear2027BenefitAllowedRoute,
   isPreSalesRoute,
   isProductDetailRoute,
   isSupportWorkspaceRoute,
@@ -121,7 +122,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const isDesktopFullScreenWorkspace = isDesktopSupportWorkspace || isDesktopMerchantWorkbench
   const isMobilePreSalesImmersive = isMobileViewport && isPreSalesPage
   const festival = useFestival2027(mainRef)
-  const allowNewYearBenefitRoute = !isAdminPage && !isPreSalesPage && !isConversationPage && !isDesktopFullScreenWorkspace && !isMobileMerchantThreadOpen && !isMerchantSupportPage
+  const allowNewYearBenefitRoute = isNewYear2027BenefitAllowedRoute(location.pathname)
+    && !isDesktopFullScreenWorkspace
+    && !isMobileMerchantThreadOpen
   const newYearIdentityKey = user?.id ? `${authEpoch}:${user.id}:${sessionId ?? ''}` : null
   const newYearReset = useNewYear2027Reset({
     enabled: allowNewYearBenefitRoute,
@@ -621,6 +624,23 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           充值页底栏在表单下方，随文档滚动，不叠在可点击金额上。
           宽度规范：页面默认占满 main（与 header/footer 同宽对齐）；阅读与表单页
           自行收窄到 max-w-3xl，认证卡片 max-w-md。页面不再各自设 max-w-6xl 等。 */}
+      <FestivalContext.Provider
+        value={{
+          phase: activeFestivalPhase,
+          rawPhase: showFestivalDecor ? festival.rawPhase : 'off',
+          featureActive: showFestivalDecor && festival.featureActive,
+          decorHidden: festival.decorHidden,
+          toggleDecorHidden: festival.toggleDecorHidden,
+          desktopMode: showFestivalDecor ? festival.desktopMode : 'hidden',
+          newYearReset: {
+            status: newYearReset.status,
+            showEntry: newYearReset.showEntry,
+            bannerCollapsed: newYearReset.bannerCollapsed,
+            openDrawer: newYearReset.openDrawer,
+            collapseBanner: newYearReset.collapseBanner,
+          },
+        }}
+      >
       <main ref={mainRef} className={`flex-grow ${
         isMobilePreSalesImmersive
           ? isMobilePreSalesViewportLocked
@@ -664,29 +684,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               ? 'max-md:pb-[calc(1rem+var(--safe-bottom))] md:pb-8'
               : 'max-md:pb-6 md:pb-8'
       } relative`}>
-        <FestivalContext.Provider
-          value={{
-            phase: activeFestivalPhase,
-            rawPhase: showFestivalDecor ? festival.rawPhase : 'off',
-            featureActive: showFestivalDecor && festival.featureActive,
-            decorHidden: festival.decorHidden,
-            toggleDecorHidden: festival.toggleDecorHidden,
-            desktopMode: showFestivalDecor ? festival.desktopMode : 'hidden',
-            newYearReset: {
-              status: newYearReset.status,
-              showEntry: newYearReset.showEntry,
-              bannerCollapsed: newYearReset.bannerCollapsed,
-              openDrawer: newYearReset.openDrawer,
-              collapseBanner: newYearReset.collapseBanner,
-            },
-          }}
-        >
-          {children}
-        </FestivalContext.Provider>
+        {children}
       </main>
 
       {bottomTabBarMode === 'inline' && <BottomTabBar inline />}
       {!isPreSalesPage && !isDesktopFullScreenWorkspace && !isMobileMerchantThreadOpen && <LayoutFooter />}
+      </FestivalContext.Provider>
     </div>
   )
 }

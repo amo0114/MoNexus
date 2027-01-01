@@ -6,11 +6,15 @@ import { resolveFestivalPhaseAt, useFestival2027 } from '../../hooks/useFestival
 import { useNewYear2027Reset } from '../../hooks/useNewYear2027Reset'
 import * as festivalResetApi from '../../api/festivalReset'
 import * as registryApi from '../../api/registry'
+import * as legalApi from '../../api/legal'
 import { useAuthStore } from '../../stores/authStore'
+import { isNewYear2027BenefitAllowedRoute } from '../../utils/routeMatch'
 import { resolveFestivalAssetUrl } from './festivalAssets'
+import { FestivalContext } from './FestivalContext'
 import FestivalMobileHeader from './FestivalMobileHeader'
 import NewYearResetBanner from './NewYearResetBanner'
 import NewYearResetDrawer from './NewYearResetDrawer'
+import LayoutFooter from '../layout/LayoutFooter'
 import { ThemeProvider } from '../../lib/ThemeProvider'
 import type { NewYear2027ResetStatusResponse } from '../../api/festivalReset'
 
@@ -51,7 +55,7 @@ afterEach(() => {
   useAuthStore.setState({ user: null, isLoggedIn: false, authEpoch: 1, sessionId: null })
 })
 
-describe('2027 Festival schedule and asset resolution', () => {
+describe('2027 Festival schedule, route guards, and asset resolution', () => {
   it('resolves exact Asia/Shanghai phase transitions', () => {
     expect(resolveFestivalPhaseAt(Date.parse('2026-12-31T23:59:59+08:00')).phase).toBe('off')
     expect(resolveFestivalPhaseAt(Date.parse('2027-01-01T00:00:00+08:00')).phase).toBe('yuandan')
@@ -67,6 +71,28 @@ describe('2027 Festival schedule and asset resolution', () => {
     expect(resolveFestivalAssetUrl('spring_prelude', 'ink', 'desktop')).toBe('/festival/suisijie-2027/spring-896.avif')
     expect(resolveFestivalAssetUrl('spring_festival', 'dark', 'desktop')).toBe('/festival/suisijie-2027/spring-night-896.avif')
     expect(resolveFestivalAssetUrl('spring_festival', 'dark', 'mobile')).toBe('/festival/suisijie-2027/spring-night-320.avif')
+  })
+
+  it('blocks ALL support, pre-sales, merchant, merchant-support, and admin routes on both mobile and desktop', () => {
+    for (const blocked of [
+      '/support',
+      '/support/new',
+      '/support/T-100',
+      '/pre-sales/new',
+      '/pre-sales/C-100',
+      '/merchant-support',
+      '/merchant-support/join',
+      '/merchant',
+      '/merchant/orders',
+      '/merchant/dashboard',
+      '/admin',
+      '/admin/products/new',
+    ]) {
+      expect(isNewYear2027BenefitAllowedRoute(blocked), blocked).toBe(false)
+    }
+    for (const allowed of ['/', '/product/3', '/orders', '/profile', '/leaderboard']) {
+      expect(isNewYear2027BenefitAllowedRoute(allowed), allowed).toBe(true)
+    }
   })
 
   it('re-arms bounded 1h timers across multiple hours and transitions automatically at 2027-01-04 00:00 CST', async () => {
@@ -91,7 +117,6 @@ describe('2027 Festival schedule and asset resolution', () => {
     await act(async () => { await Promise.resolve() })
     expect(result.current.phase).toBe('yuandan')
 
-    // Advance 5 hours across multiple 1h bounded timer ticks past 2027-01-04 00:00 CST
     for (let h = 0; h < 5; h += 1) {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
@@ -125,7 +150,6 @@ describe('useNewYear2027Reset identity & route isolation', () => {
     act(() => { result.current.setDrawerOpen(true) })
     expect(result.current.drawerOpen).toBe(true)
 
-    // Switch directly from account A to account B while B's status request fails
     act(() => {
       useAuthStore.setState({
         user: { id: 202, role: 'user' } as never,
@@ -143,6 +167,65 @@ describe('useNewYear2027Reset identity & route isolation', () => {
     expect(result.current.showEntry).toBe(false)
     expect(result.current.drawerOpen).toBe(false)
     expect(result.current.status).toBeNull()
+  })
+
+  it('aborts recovery retry cleanly without calling confirm if account switches while intent-status rejects', async () => {
+    useAuthStore.setState({
+      user: { id: 101, role: 'user' } as never,
+      isLoggedIn: true,
+      authEpoch: 1,
+      sessionId: 'sess-a',
+    })
+    vi.spyOn(festivalResetApi, 'getNewYear2027ResetStatus').mockResolvedValue(baseStatus)
+    vi.spyOn(festivalResetApi, 'createNewYear2027ResetIntent').mockResolvedValue({
+      intentId: '00000000-0000-4000-8000-0000000000aa',
+      accountLinkId: '00000000-0000-4000-8000-000000000001',
+      confirmationToken: 'a'.repeat(32),
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      expired: false,
+      consumes: 1,
+    })
+    const confirmSpy = vi.spyOn(festivalResetApi, 'confirmNewYear2027Reset')
+      .mockRejectedValueOnce(new Error('network_timeout'))
+
+    let rejectIntentStatus!: (err: Error) => void
+    vi.spyOn(festivalResetApi, 'getNewYear2027ResetIntentStatus').mockImplementation(
+      () => new Promise((_, reject) => { rejectIntentStatus = reject }),
+    )
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter initialEntries={['/']}>{children}</MemoryRouter>
+    )
+    const { result, rerender } = renderHook(
+      ({ identityKey }: { identityKey: string | null }) => useNewYear2027Reset({ enabled: true, identityKey }),
+      { wrapper, initialProps: { identityKey: '1:101:sess-a' as string | null } },
+    )
+    await waitFor(() => expect(result.current.showEntry).toBe(true))
+
+    // First attempt: intent created, confirm fails -> pending attempt kept for recovery
+    await act(async () => { await result.current.executeReset() })
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+
+    // Second attempt: recovery calls intent-status; before it rejects, user switches A -> B
+    let retryPromise!: Promise<void>
+    act(() => { retryPromise = result.current.executeReset() })
+
+    act(() => {
+      useAuthStore.setState({
+        user: { id: 202, role: 'user' } as never,
+        isLoggedIn: true,
+        authEpoch: 2,
+        sessionId: 'sess-b',
+      })
+    })
+    rerender({ identityKey: '2:202:sess-b' })
+
+    await act(async () => {
+      rejectIntentStatus(new Error('transient_err'))
+      await retryPromise
+    })
+    // MUST NOT have submitted user A's confirmation token under user B's session!
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
   })
 
   it('never fetches or opens deep-link drawer on blocked CS / admin routes', async () => {
@@ -169,7 +252,7 @@ describe('useNewYear2027Reset identity & route isolation', () => {
   })
 })
 
-describe('FestivalMobileHeader & NewYearResetBanner', () => {
+describe('FestivalMobileHeader, NewYearResetBanner & Footer Decor Restore', () => {
   it('hides personal benefit CTA for non-recipients and shows it for eligible users', () => {
     const onOpen = vi.fn()
     const { rerender } = render(
@@ -229,6 +312,38 @@ describe('FestivalMobileHeader & NewYearResetBanner', () => {
       />,
     )
     expect(screen.getByTestId('newyear-reset-collapsed-pill')).toBeInTheDocument()
+  })
+
+  it('exposes footer festival decor restore button inside FestivalContext.Provider', async () => {
+    vi.spyOn(legalApi, 'getLegalDocumentSummaries').mockResolvedValue(null)
+    const toggleDecorHidden = vi.fn()
+    render(
+      <MemoryRouter>
+        <FestivalContext.Provider
+          value={{
+            phase: 'off',
+            rawPhase: 'yuandan',
+            featureActive: true,
+            decorHidden: true,
+            toggleDecorHidden,
+            desktopMode: 'hidden',
+            newYearReset: {
+              status: null,
+              showEntry: false,
+              bannerCollapsed: false,
+              openDrawer: () => {},
+              collapseBanner: () => {},
+            },
+          }}
+        >
+          <LayoutFooter />
+        </FestivalContext.Provider>
+      </MemoryRouter>,
+    )
+    const btn = screen.getByTestId('footer-festival-decor-toggle')
+    expect(btn).toHaveTextContent('恢复节日装饰')
+    fireEvent.click(btn)
+    expect(toggleDecorHidden).toHaveBeenCalledTimes(1)
   })
 })
 

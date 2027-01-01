@@ -14,6 +14,7 @@ import {
   NEWYEAR_2027_BENEFIT_CODE,
   NEWYEAR_2027_EXPIRES_AT,
   NEWYEAR_2027_PLAN_ID,
+  NEWYEAR_2027_PRODUCT_ID,
 } from './benefits.js'
 
 const MAIL_LEASE_MS = 90_000
@@ -62,7 +63,7 @@ export interface GrantSnapshotCandidate {
   expiresAtUnix: number
   usedBytes: string
   hasVerifiedEmail: boolean
-  outcome: 'would_grant' | 'granted' | 'already_granted' | 'source_changed'
+  outcome: 'would_grant' | 'granted' | 'already_granted'
 }
 
 export interface GrantSnapshotSkipped {
@@ -81,7 +82,6 @@ export interface GrantSnapshotReport {
   eligibleCount: number
   grantedNow: number
   alreadyGranted: number
-  sourceChanged: number
   skippedCount: number
   grantIds: string[]
   candidates: GrantSnapshotCandidate[]
@@ -114,18 +114,16 @@ function isUniqueViolation(err: unknown): boolean {
 }
 
 /**
- * Controlled, strictly-allowlisted, idempotent snapshot granter for the
+ * Controlled, strictly-allowlisted, atomic & idempotent snapshot granter for the
  * 2027 New Year web-only traffic reset benefit (`newyear_2027_web_reset_v1`).
  *
  * - REQUIRES an explicit non-empty `allowedXboardUserIds` allowlist (never scans all users).
  * - Explicitly forbids XBoard #10 and refuses execution past `NEWYEAR_2027_EXPIRES_AT`.
- * - Two-phase validation: inspects every allowlisted user before writing any grant;
- *   when `requireExactMatch` is enabled (default for apply mode), aborts the entire
- *   batch if any allowlisted user is missing, ineligible, or skipped.
- * - Requires live XBoard `plan_id = 4`, `expired_at > now` (never null lifetime),
- *   and `block_reason` in `{ null, 'NOTHING_TO_RESET' }` (blocks banned/ineligible accounts
- *   while allowing zero-usage banked credits).
- * - Pins the active FakaBridge runtime config revision inside each write transaction.
+ * - Enforces `requiredProductId` (default `NEWYEAR_2027_PRODUCT_ID = 3`) and verifies
+ *   `targetAccountLinkId === link.id` across existing, in-tx duplicate, and conflict paths.
+ * - Executes Phase 2 writes inside a SINGLE atomic PostgreSQL transaction ordered by
+ *   `userId ASC` so any mid-batch source change, target mismatch, or FakaBridge config
+ *   change rolls back the entire batch with ZERO partial grants or mail rows.
  */
 export async function grantNewYear2027Snapshot(options: {
   dryRun?: boolean
@@ -137,6 +135,7 @@ export async function grantNewYear2027Snapshot(options: {
 }): Promise<GrantSnapshotReport> {
   const dryRun = options.dryRun !== false
   const requireExactMatch = options.requireExactMatch ?? !dryRun
+  const requiredProductId = options.requiredProductId ?? NEWYEAR_2027_PRODUCT_ID
   const now = options.now ?? new Date()
   if (now.getTime() >= NEWYEAR_2027_EXPIRES_AT.getTime()) {
     throw new GrantBatchError('CAMPAIGN_EXPIRED')
@@ -183,7 +182,7 @@ export async function grantNewYear2027Snapshot(options: {
   const seenUsers = new Set<number>()
   let alreadyGranted = 0
 
-  // Phase 1: validate every allowlisted XBoard ID before any write occurs.
+  // Phase 1: validate every allowlisted XBoard ID before opening the atomic write tx.
   for (const xboardId of allowedIds) {
     const matchedLinks = linksByXboardId.get(xboardId) ?? []
     if (matchedLinks.length === 0) {
@@ -208,12 +207,33 @@ export async function grantNewYear2027Snapshot(options: {
       where: { userId_benefitCode: { userId: link.userId, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
     })
     if (existing) {
+      if (existing.channel !== 'web' || existing.targetAccountLinkId !== link.id) {
+        skipped.push({
+          userId: link.userId,
+          accountLinkId: link.id,
+          xboardUserId: link.xboardUserId,
+          reason: 'TARGET_ACCOUNT_LINK_MISMATCH',
+        })
+        continue
+      }
+      const verifiedExistingSource = await prisma.$transaction(tx =>
+        eligibleSourceForAccountLink(tx, link.userId, link.id, requiredProductId),
+      )
+      if (!verifiedExistingSource) {
+        skipped.push({
+          userId: link.userId,
+          accountLinkId: link.id,
+          xboardUserId: link.xboardUserId,
+          reason: 'NO_QUALIFYING_ORDER_EVIDENCE',
+        })
+        continue
+      }
       seenUsers.add(link.userId)
       alreadyGranted++
       candidates.push({
         grantId: existing.id,
         userId: link.userId,
-        accountLinkId: existing.targetAccountLinkId ?? link.id,
+        accountLinkId: link.id,
         xboardUserId: link.xboardUserId,
         sourceOrderId: existing.sourceOrderId,
         expiresAtUnix: 0,
@@ -225,7 +245,7 @@ export async function grantNewYear2027Snapshot(options: {
     }
 
     const sourceOrderId = await prisma.$transaction(tx =>
-      eligibleSourceForAccountLink(tx, link.userId, link.id, options.requiredProductId),
+      eligibleSourceForAccountLink(tx, link.userId, link.id, requiredProductId),
     )
     if (!sourceOrderId) {
       skipped.push({ userId: link.userId, accountLinkId: link.id, xboardUserId: link.xboardUserId, reason: 'NO_QUALIFYING_ORDER_EVIDENCE' })
@@ -285,7 +305,6 @@ export async function grantNewYear2027Snapshot(options: {
       eligibleCount: candidates.length,
       grantedNow: 0,
       alreadyGranted,
-      sourceChanged: 0,
       skippedCount: skipped.length,
       grantIds: candidates.map(c => c.grantId).filter((id): id is string => Boolean(id)),
       candidates,
@@ -297,13 +316,15 @@ export async function grantNewYear2027Snapshot(options: {
     throw new GrantBatchError('ALLOWLIST_EXACT_MATCH_FAILED')
   }
 
-  // Phase 2: apply approved batch atomically per recipient while verifying active Faka snapshot.
+  // Phase 2: SINGLE atomic PostgreSQL transaction for the entire approved batch.
+  // Any source change, target account mismatch, or Faka config drift rolls back
+  // ALL grants and mail rows in this batch so partial commits are impossible.
+  const orderedPending = [...pendingWrites].sort((a, b) => a.link.userId - b.link.userId)
   let grantedNow = 0
-  let sourceChanged = 0
 
-  for (const item of pendingWrites) {
+  if (orderedPending.length > 0) {
     try {
-      const outcome = await prisma.$transaction(async tx => {
+      const txOutcomes = await prisma.$transaction(async tx => {
         if (!await fakaMountedInTx(tx)) throw new GrantBatchError('FAKA_PLUGIN_NOT_MOUNTED')
         const currentActive = await activeFakaSnapshot(tx)
         if (
@@ -314,102 +335,88 @@ export async function grantNewYear2027Snapshot(options: {
         ) {
           throw new GrantBatchError('FAKA_CONFIG_CHANGED')
         }
-        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${item.link.userId} FOR UPDATE`
-        const dup = await tx.trafficResetBenefitGrant.findUnique({
-          where: { userId_benefitCode: { userId: item.link.userId, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
-        })
-        if (dup) return { kind: 'already_granted' as const, grantId: dup.id, sourceOrderId: dup.sourceOrderId }
-        const verifiedSource = await eligibleSourceForAccountLink(tx, item.link.userId, item.link.id, options.requiredProductId)
-        if (!verifiedSource) return { kind: 'source_changed' as const, grantId: null, sourceOrderId: item.sourceOrderId }
-        const grantId = randomUUID()
-        await tx.trafficResetBenefitGrant.create({
-          data: {
-            id: grantId,
-            userId: item.link.userId,
-            benefitCode: NEWYEAR_2027_BENEFIT_CODE,
-            channel: 'web',
-            expiresAt: NEWYEAR_2027_EXPIRES_AT,
-            targetAccountLinkId: item.link.id,
-            granted: 1,
-            reserved: 0,
-            consumed: 0,
-            status: 'active',
-            sourceOrderId: verifiedSource,
-          },
-        })
-        await tx.trafficResetGrantMail.create({
-          data: {
-            id: randomUUID(),
-            grantId,
-            userId: item.link.userId,
-            benefitCode: NEWYEAR_2027_BENEFIT_CODE,
-            status: 'pending',
-          },
-        })
-        return { kind: 'granted' as const, grantId, sourceOrderId: verifiedSource }
+
+        const results: Array<{
+          item: PendingGrantCandidate
+          kind: 'granted' | 'already_granted'
+          grantId: string
+          sourceOrderId: number
+        }> = []
+
+        for (const item of orderedPending) {
+          await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${item.link.userId} FOR UPDATE`
+          const dup = await tx.trafficResetBenefitGrant.findUnique({
+            where: { userId_benefitCode: { userId: item.link.userId, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
+          })
+          if (dup) {
+            if (dup.channel !== 'web' || dup.targetAccountLinkId !== item.link.id) {
+              throw new GrantBatchError('TARGET_ACCOUNT_LINK_MISMATCH')
+            }
+            const verifiedDupSource = await eligibleSourceForAccountLink(tx, item.link.userId, item.link.id, requiredProductId)
+            if (!verifiedDupSource) {
+              throw new GrantBatchError('ALLOWLIST_SOURCE_CHANGED')
+            }
+            results.push({ item, kind: 'already_granted', grantId: dup.id, sourceOrderId: dup.sourceOrderId })
+            continue
+          }
+
+          const verifiedSource = await eligibleSourceForAccountLink(tx, item.link.userId, item.link.id, requiredProductId)
+          if (!verifiedSource) {
+            throw new GrantBatchError('ALLOWLIST_SOURCE_CHANGED')
+          }
+
+          const grantId = randomUUID()
+          await tx.trafficResetBenefitGrant.create({
+            data: {
+              id: grantId,
+              userId: item.link.userId,
+              benefitCode: NEWYEAR_2027_BENEFIT_CODE,
+              channel: 'web',
+              expiresAt: NEWYEAR_2027_EXPIRES_AT,
+              targetAccountLinkId: item.link.id,
+              granted: 1,
+              reserved: 0,
+              consumed: 0,
+              status: 'active',
+              sourceOrderId: verifiedSource,
+            },
+          })
+          await tx.trafficResetGrantMail.create({
+            data: {
+              id: randomUUID(),
+              grantId,
+              userId: item.link.userId,
+              benefitCode: NEWYEAR_2027_BENEFIT_CODE,
+              status: 'pending',
+              nextAttemptAt: now,
+            },
+          })
+          results.push({ item, kind: 'granted', grantId, sourceOrderId: verifiedSource })
+        }
+
+        return results
       })
 
-      if (outcome.kind === 'granted') {
-        grantedNow++
+      for (const outcome of txOutcomes) {
+        if (outcome.kind === 'granted') grantedNow++
+        else alreadyGranted++
         candidates.push({
           grantId: outcome.grantId,
-          userId: item.link.userId,
-          accountLinkId: item.link.id,
-          xboardUserId: item.link.xboardUserId,
+          userId: outcome.item.link.userId,
+          accountLinkId: outcome.item.link.id,
+          xboardUserId: outcome.item.link.xboardUserId,
           sourceOrderId: outcome.sourceOrderId,
-          expiresAtUnix: item.expiresAtUnix,
-          usedBytes: item.usedBytes,
-          hasVerifiedEmail: item.hasVerifiedEmail,
-          outcome: 'granted',
-        })
-      } else if (outcome.kind === 'already_granted') {
-        alreadyGranted++
-        candidates.push({
-          grantId: outcome.grantId,
-          userId: item.link.userId,
-          accountLinkId: item.link.id,
-          xboardUserId: item.link.xboardUserId,
-          sourceOrderId: outcome.sourceOrderId,
-          expiresAtUnix: item.expiresAtUnix,
-          usedBytes: item.usedBytes,
-          hasVerifiedEmail: item.hasVerifiedEmail,
-          outcome: 'already_granted',
-        })
-      } else {
-        sourceChanged++
-        candidates.push({
-          grantId: null,
-          userId: item.link.userId,
-          accountLinkId: item.link.id,
-          xboardUserId: item.link.xboardUserId,
-          sourceOrderId: item.sourceOrderId,
-          expiresAtUnix: item.expiresAtUnix,
-          usedBytes: item.usedBytes,
-          hasVerifiedEmail: item.hasVerifiedEmail,
-          outcome: 'source_changed',
+          expiresAtUnix: outcome.item.expiresAtUnix,
+          usedBytes: outcome.item.usedBytes,
+          hasVerifiedEmail: outcome.item.hasVerifiedEmail,
+          outcome: outcome.kind,
         })
       }
     } catch (err) {
       if (isUniqueViolation(err)) {
-        const persisted = await prisma.trafficResetBenefitGrant.findUnique({
-          where: { userId_benefitCode: { userId: item.link.userId, benefitCode: NEWYEAR_2027_BENEFIT_CODE } },
-        })
-        if (!persisted) throw new GrantBatchError('GRANT_UNIQUE_CONFLICT')
-        alreadyGranted++
-        candidates.push({
-          grantId: persisted.id,
-          userId: item.link.userId,
-          accountLinkId: persisted.targetAccountLinkId ?? item.link.id,
-          xboardUserId: item.link.xboardUserId,
-          sourceOrderId: persisted.sourceOrderId,
-          expiresAtUnix: item.expiresAtUnix,
-          usedBytes: item.usedBytes,
-          hasVerifiedEmail: item.hasVerifiedEmail,
-          outcome: 'already_granted',
-        })
-      } else {
-        throw err
+        throw new GrantBatchError('GRANT_UNIQUE_CONFLICT')
       }
+      throw err
     }
   }
 
@@ -419,10 +426,9 @@ export async function grantNewYear2027Snapshot(options: {
     configRevisionId: activeSnap.revisionId,
     requestedCount: allowedIds.length,
     scannedLinks: links.length,
-    eligibleCount: candidates.filter(c => c.outcome !== 'source_changed').length,
+    eligibleCount: candidates.length,
     grantedNow,
     alreadyGranted,
-    sourceChanged,
     skippedCount: skipped.length,
     grantIds: candidates.map(c => c.grantId).filter((id): id is string => Boolean(id)),
     candidates,
@@ -436,7 +442,7 @@ export async function grantNewYear2027Snapshot(options: {
  * - Recovers any expired `sending` lease to `uncertain` (NEVER auto-resends stale leases).
  * - Refuses live dispatch if runtime mail configuration resolves to `console` (prevents
  *   false `sent` ledger records when SMTP is unconfigured).
- * - Checks CAS `updateMany.count === 1` on writebacks so lost leases are marked `uncertain`.
+ * - Verifies CAS `updateMany.count === 1` on EVERY writeback branch (`sent`, `failed`, `uncertain`).
  */
 export async function dispatchNewYear2027GrantMails(options: {
   dryRun?: boolean
@@ -595,23 +601,23 @@ export async function dispatchNewYear2027GrantMails(options: {
       && (!fresh.grant.expiresAt || fresh.grant.expiresAt.getTime() > Date.now())
 
     if (!userValid || !grantValid) {
-      await prisma.trafficResetGrantMail.updateMany({
-        where: { id: row.id, leaseToken: token },
+      const reason = !userValid ? 'USER_OR_EMAIL_UNVERIFIED' : 'GRANT_NOT_ACTIVE'
+      const failedUpdate = await prisma.trafficResetGrantMail.updateMany({
+        where: { id: row.id, status: 'sending', leaseToken: token },
         data: {
           status: 'failed',
-          lastErrorCode: !userValid ? 'USER_OR_EMAIL_UNVERIFIED' : 'GRANT_NOT_ACTIVE',
+          lastErrorCode: reason,
           leaseToken: null,
           leaseUntil: null,
         },
       })
-      skipped++
-      items.push({
-        mailId: row.id,
-        grantId: row.grantId,
-        userId: row.userId,
-        status: 'skipped',
-        reason: !userValid ? 'USER_OR_EMAIL_UNVERIFIED' : 'GRANT_NOT_ACTIVE',
-      })
+      if (failedUpdate.count === 1) {
+        skipped++
+        items.push({ mailId: row.id, grantId: row.grantId, userId: row.userId, status: 'skipped', reason })
+      } else {
+        uncertain++
+        items.push({ mailId: row.id, grantId: row.grantId, userId: row.userId, status: 'uncertain', reason: 'CAS_WRITEBACK_LOST' })
+      }
       continue
     }
 
@@ -643,8 +649,8 @@ export async function dispatchNewYear2027GrantMails(options: {
       }
     } catch (err) {
       const code = err instanceof Error ? err.name.slice(0, 48) : 'MAIL_SEND_ERROR'
-      await prisma.trafficResetGrantMail.updateMany({
-        where: { id: row.id, leaseToken: token },
+      const errored = await prisma.trafficResetGrantMail.updateMany({
+        where: { id: row.id, status: 'sending', leaseToken: token },
         data: {
           status: 'uncertain',
           lastErrorCode: code,
@@ -653,7 +659,13 @@ export async function dispatchNewYear2027GrantMails(options: {
         },
       })
       uncertain++
-      items.push({ mailId: row.id, grantId: row.grantId, userId: row.userId, status: 'uncertain', reason: code })
+      items.push({
+        mailId: row.id,
+        grantId: row.grantId,
+        userId: row.userId,
+        status: 'uncertain',
+        reason: errored.count === 1 ? code : `${code}:CAS_WRITEBACK_LOST`,
+      })
     }
   }
 

@@ -140,6 +140,28 @@ export function isConversationRoute(pathname: string): boolean {
   return matchesAny(CONVERSATION_ROUTE_PATTERNS, pathname)
 }
 
+/**
+ * Single source of truth for routes where 2027 New Year festival decor and
+ * personal traffic-reset UI are strictly prohibited (all admin, pre-sales,
+ * support ticket, merchant workbench, and merchant-support routes across
+ * both mobile and desktop viewports).
+ */
+export function isNewYear2027BenefitAllowedRoute(pathname: string): boolean {
+  if (
+    isAdminRoute(pathname)
+    || isPreSalesRoute(pathname)
+    || isConversationRoute(pathname)
+    || isMerchantSupportRoute(pathname)
+    || isMerchantAreaRoute(pathname)
+  ) {
+    return false
+  }
+  const blockedPrefixes = ['/admin', '/pre-sales', '/support', '/merchant', '/merchant-support']
+  return !blockedPrefixes.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  )
+}
+
 export type MobileBottomTabBarMode = 'floating' | 'inline' | 'hidden'
 
 /**
