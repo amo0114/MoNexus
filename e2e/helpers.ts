@@ -175,9 +175,26 @@ export async function approveGuestEligibility(
   expect(approved.ok(), await approved.text()).toBeTruthy()
 }
 
+/** Clear any existing browser session before visiting `/login` so switching
+ * accounts on the same page does not trigger the authenticated auto-redirect
+ * from `/login` back to `/`. */
+async function clearBrowserSessionForLogin(page: Page) {
+  const currentUrl = page.url()
+  if (currentUrl.startsWith('http://') || currentUrl.startsWith('https://')) {
+    await page.evaluate(() => {
+      window.localStorage.removeItem('monexus-auth')
+      window.localStorage.removeItem('monexus-auth-pending-session')
+      window.localStorage.removeItem('monexus-auth-pending-refresh-v1')
+    }).catch(() => {})
+    await page.context().clearCookies()
+  }
+}
+
 async function loginAdminPage(page: Page, account: SeedAccount) {
-  // page.request shares the BrowserContext cookie jar. Open the same origin
-  // first, then use its relative Vite-proxied API path rather than API_BASE.
+  // page.request shares the BrowserContext cookie jar. Clear any prior user
+  // session, open the same origin first, then use its relative Vite-proxied
+  // API path rather than API_BASE.
+  await clearBrowserSessionForLogin(page)
   await page.goto('/login')
   const session = await verifySeededAdminMfa(page.request, account, '')
   await page.evaluate((authenticated: AuthenticatedSession) => {
@@ -201,22 +218,26 @@ export async function loginAs(page: Page, account: SeedAccount) {
     return
   }
 
+  await clearBrowserSessionForLogin(page)
   await page.goto('/login')
   await page.addStyleTag({
     content: '*, *::before, *::after { animation: none !important; transition: none !important; }',
   })
-  const emailInput = page.getByPlaceholder('邮箱地址')
+  const emailInput = page.getByLabel('邮箱地址')
   try {
     await emailInput.waitFor({ state: 'visible', timeout: 5000 })
   } catch {
-    await page.reload()
+    // Handle a fresh page opened inside an already-authenticated BrowserContext
+    // where localStorage carried an existing session and `/login` redirected away.
+    await clearBrowserSessionForLogin(page)
+    await page.goto('/login')
     await page.addStyleTag({
       content: '*, *::before, *::after { animation: none !important; transition: none !important; }',
     })
     await emailInput.waitFor({ state: 'visible', timeout: 10000 })
   }
   await emailInput.fill(account.email)
-  await page.getByPlaceholder('密码').fill(account.password)
+  await page.getByLabel('密码', { exact: true }).fill(account.password)
   const loginResponse = page.waitForResponse((response) =>
     response.url().includes('/api/auth/login') && response.request().method() === 'POST'
   )

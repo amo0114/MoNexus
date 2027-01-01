@@ -30,13 +30,17 @@ function databaseUrl() {
   }
 }
 
+const SMTP_PORT = 3110
+const CAPTURE_PORT = 3111
 const API_PORT = 3104
 const WEB_PORT = 5179
+const CAPTURE_ORIGIN = `http://127.0.0.1:${CAPTURE_PORT}`
 const API_ORIGIN = `http://127.0.0.1:${API_PORT}`
 const WEB_ORIGIN = `http://127.0.0.1:${WEB_PORT}`
 
-// helpers.ts 的 API_BASE 在模块加载时读取；config 先于 spec 加载。
+// helpers.ts 的 API_BASE 与 loopback SMTP 捕获地址在模块加载时读取；config 先于 spec 加载。
 process.env.E2E_API_URL = process.env.E2E_API_URL || API_ORIGIN
+process.env.E2E_SMTP_CAPTURE_URL = process.env.E2E_SMTP_CAPTURE_URL || CAPTURE_ORIGIN
 
 export default defineConfig({
   testDir: './e2e',
@@ -56,6 +60,17 @@ export default defineConfig({
   ],
   webServer: [
     {
+      command: 'node e2e/support/loopback-smtp.mjs',
+      url: `${CAPTURE_ORIGIN}/health`,
+      timeout: 30_000,
+      reuseExistingServer: false,
+      env: {
+        ...process.env,
+        E2E_SMTP_PORT: String(SMTP_PORT),
+        E2E_SMTP_CAPTURE_PORT: String(CAPTURE_PORT),
+      },
+    },
+    {
       command: 'npm run dev --prefix server',
       url: `${API_ORIGIN}/api/health`,
       timeout: 60_000,
@@ -66,6 +81,11 @@ export default defineConfig({
         PORT: String(API_PORT),
         DATABASE_URL: databaseUrl(),
         FRONTEND_ORIGIN: WEB_ORIGIN,
+        APP_BASE_URL: WEB_ORIGIN,
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(SMTP_PORT),
+        SMTP_SECURE: 'false',
+        SMTP_FROM: 'noreply@monexus.test',
         COOKIE_SECURE: 'false',
         API_RATE_LIMIT_MAX: '3000',
         JWT_SECRET: 'legal-e2e-jwt-secret-at-least-32-characters',

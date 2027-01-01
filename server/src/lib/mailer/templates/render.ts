@@ -20,6 +20,14 @@ import {
   type PasswordResetVars,
 } from './kinds/passwordReset.js'
 import {
+  renderRegistrationConfirm,
+  type RegistrationConfirmVars,
+} from './kinds/registrationConfirm.js'
+import {
+  renderRegistrationExistingAccount,
+  type RegistrationExistingAccountVars,
+} from './kinds/registrationExistingAccount.js'
+import {
   renderProvisionDegraded,
   type ProvisionDegradedVars,
 } from './kinds/provisionDegraded.js'
@@ -44,10 +52,16 @@ import {
   renderSubscriptionExpiring,
   type SubscriptionMailVars,
 } from './kinds/subscription.js'
+import {
+  renderNewYearTrafficResetGrant,
+  type NewYearTrafficResetGrantVars,
+} from './kinds/newYearTrafficResetGrant.js'
 
 export type MailTemplateKind =
   | 'email_verification'
   | 'password_reset'
+  | 'registration_confirm'
+  | 'registration_existing_account_notice'
   | 'provision_email_otp'
   | 'mail_delivery_test'
   | 'low_stock'
@@ -58,10 +72,13 @@ export type MailTemplateKind =
   | 'provision_degraded'
   | 'chat_bind_otp'
   | 'support_ban_appeal_update'
+  | 'newyear_2027_traffic_reset_grant'
 
 export type MailTemplateVarsMap = {
   email_verification: EmailVerificationVars
   password_reset: PasswordResetVars
+  registration_confirm: RegistrationConfirmVars
+  registration_existing_account_notice: RegistrationExistingAccountVars
   provision_email_otp: ProvisionOtpVars
   mail_delivery_test: MailTestVars
   low_stock: LowStockVars
@@ -72,6 +89,7 @@ export type MailTemplateVarsMap = {
   provision_degraded: ProvisionDegradedVars
   chat_bind_otp: ChatBindOtpVars
   support_ban_appeal_update: SupportBanAppealUpdateVars
+  newyear_2027_traffic_reset_grant: NewYearTrafficResetGrantVars
 }
 
 /**
@@ -87,6 +105,10 @@ export function renderMail<K extends MailTemplateKind>(
       return renderEmailVerification(vars as EmailVerificationVars)
     case 'password_reset':
       return renderPasswordReset(vars as PasswordResetVars)
+    case 'registration_confirm':
+      return renderRegistrationConfirm(vars as RegistrationConfirmVars)
+    case 'registration_existing_account_notice':
+      return renderRegistrationExistingAccount(vars as RegistrationExistingAccountVars)
     case 'provision_email_otp':
       return renderProvisionOtp(vars as ProvisionOtpVars)
     case 'mail_delivery_test':
@@ -107,6 +129,8 @@ export function renderMail<K extends MailTemplateKind>(
       return renderChatBindOtp(vars as ChatBindOtpVars)
     case 'support_ban_appeal_update':
       return renderSupportBanAppealUpdate(vars as SupportBanAppealUpdateVars)
+    case 'newyear_2027_traffic_reset_grant':
+      return renderNewYearTrafficResetGrant(vars as NewYearTrafficResetGrantVars)
     default: {
       const _exhaustive: never = kind
       throw new Error(`Unknown mail template kind: ${String(_exhaustive)}`)

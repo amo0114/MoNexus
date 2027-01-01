@@ -65,8 +65,8 @@
 | IV-10 | `User.inviteCode` 列删除;auth 响应/前端类型同步移除该字段。历史常驻码全部作废（当前生产 `InviteRelation` 0 行、无已生效邀请传播,作废零成本;`InviteRelation` 存量表结构不动）。 |
 | IV-11 | 码有效期 = 生成时刻 + `inviteCodeTtlDays`（默认 14,1–90）。展示与判定统一用 `expiresAt` 物理时刻。 |
 | IV-12 | 所有新配置走 SystemConfig 封闭 union（数值型）：`registrationInviteOnly`{0,1}、`inviteMinTierRank`{0=不限,1=银卡,2=金卡,3=铂金;默认 2}、`inviteQuotaUserMonthly`（默认 3）、`inviteQuotaMerchantMonthly`（默认 10）、`inviteCodeTtlDays`（默认 14,1–90）。变更经既有 `PUT /admin/config/:key`（MFA + AdminLog）。 |
-| IV-13 | 邀请链接 = `${origin}/i/<code>`（专用短前缀路由,不用裸 `域名/码`——裸路径与现有及未来顶级路由冲突且无自描述性）。`/i/:code` 为纯前端公开落地路由:码格式合法 → 跳转 `/login?invite=<code>` 自动进入注册态并预填邀请码;格式非法 → 跳转普通注册页不带参。**不提供公开的码状态预检接口**（防枚举探测）,码是否有效一律由注册提交时后端裁决。链接与手填码后端完全等价、无新增服务端面。 |
-| IV-14 | 码会出现在 URL（链接分享是明示行为）:可接受面已由一次性 + 短有效期收敛;前端不得把 `invite` 参数写入持久化存储或上报类日志,预填后应从地址栏 `replaceState` 清除参数。 |
+| IV-13 | 邀请链接 = `${origin}/i/<code>`（专用短前缀路由,不用裸 `域名/码`——裸路径与现有及未来顶级路由冲突且无自描述性）。`/i/:code` 为纯前端公开落地路由（2026-12-27 Owner 批准修订）：码格式合法 → 跳转 `/register?invite=<code>` 自动预填邀请码（若注册关闭则回落 `/login` 并显示暂停注册提示，不闪现注册表单）；格式非法 → 跳转 `/register` 不带参。**不提供公开的码状态预检接口**（防枚举探测），码是否有效一律由 `POST /api/auth/register/complete` 阶段原子领用裁决；第二阶段同时支持显式保留（`undefined`）、清除预填邀请码（`null`）或替换为新邀请码（`string`）。 |
+| IV-14 | 码会出现在 URL（链接分享是明示行为）:可接受面已由一次性 + 短有效期收敛;前端不得把 `invite` 参数写入持久化存储或上报类日志（Sentry 同时脱敏 `/i/:code` 路径与 `inviteCode` 请求体），预填后应从地址栏 `replaceState` 清除参数。 |
 
 ## 4. 数据模型
 

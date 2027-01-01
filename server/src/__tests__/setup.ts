@@ -131,6 +131,7 @@ beforeEach(async ({ task }) => {
     "RefreshToken",
     "PasswordResetToken",
     "EmailVerificationToken",
+    "PendingRegistration",
     "InviteCode",
     "ProductShareLink",
     "ProductAssuranceGrant",

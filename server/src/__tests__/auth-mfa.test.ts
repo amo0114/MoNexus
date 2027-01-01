@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { describe, expect, it } from 'vitest'
-import { api, authHeader, createTestUser } from './helpers.js'
+import { api, authHeader, createTestUser, registerTwoPhaseViaApi } from './helpers.js'
 import { prisma } from '../lib/prisma.js'
 import { createAuthChallenge, generateTotp, generateTotpSeed } from '../modules/auth/mfa.js'
 import { resetAdminMfaForBreakGlass } from '../modules/auth/service.js'
@@ -267,7 +267,7 @@ describe('administrator MFA enrollment and login', () => {
 
 describe('bcrypt 12 migration boundaries', () => {
   it('writes bcrypt 12 for registration, password change, and password reset', async () => {
-    await api.post('/api/auth/register').send({ email: 'bcrypt-register@test.local', password: 'Fresh#Cred-4471' }).expect(201)
+    await registerTwoPhaseViaApi({ email: 'bcrypt-register@test.local', password: 'Fresh#Cred-4471', expectStatus: 201 })
     const registered = await prisma.user.findUniqueOrThrow({ where: { email: 'bcrypt-register@test.local' } })
 
     const { user: changing } = await createTestUser('bcrypt-change@test.local', 'old-password')

@@ -200,8 +200,14 @@ test.describe('mobile 320px', () => {
       ready: page.getByTestId('mobile-search-island').getByRole('textbox', { name: '搜索商品' }),
       beforeTab: async () => {
         await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
+        // Wait for StorePage initial feed hydration to finish before scrolling;
+        // otherwise a late identity/registry hydration triggers StorePage's
+        // scroll-to-top reset and detaches the compact navbar search button.
+        await expect(page.locator('[data-testid^="store-product-card-"]').first()).toBeVisible({ timeout: 10_000 })
         await expect(page.getByRole('button', { name: '搜索', exact: true })).toBeHidden()
-        await page.evaluate(() => window.scrollTo(0, 60))
+        await page.evaluate(() => window.scrollTo(0, 120))
+        await expect(page.getByTestId('navbar-shell')).toHaveAttribute('data-chrome', 'compact')
+        await expect(page.getByRole('button', { name: '搜索', exact: true })).toBeVisible()
       },
     })
     // 商家后台：默认 dashboard tab + 商品/订单两个含行内操作的子 tab（移动端通过统一抽屉切换）

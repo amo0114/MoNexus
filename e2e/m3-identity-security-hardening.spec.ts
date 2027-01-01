@@ -102,6 +102,18 @@ async function mockAuthenticatedAppRequests(page: Page) {
   // Layout polls notification & support unread after login. Keep the
   // unsigned UI-only token off the real backend so refresh never terminal-logs out.
   await page.route(apiRoute('/notifications/unread-count'), route => route.fulfill({ json: { count: 0 } }))
+  await page.route(apiRoute('/faka-bridge/newyear-2027/traffic-reset'), route => route.fulfill({
+    json: {
+      enabled: false,
+      eligible: false,
+      campaignCode: 'newyear_2027_web_reset_v1',
+      state: 'disabled',
+      grant: null,
+      account: null,
+      subscription: null,
+      latestOperation: null,
+    },
+  }))
   await page.route(apiRoute('/support/unread-summary'), route => route.fulfill({
     json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
   }))

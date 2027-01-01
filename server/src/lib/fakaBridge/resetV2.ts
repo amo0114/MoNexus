@@ -8,13 +8,16 @@ const id = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => v.length < 19 || v
 const decimal = z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v => v.length < 19 || v <= '9223372036854775807')
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const base = z.object({ success: z.literal(true), protocol_version: z.literal(2), request_id: uuid, queried_at: utcDateTimeSchema })
-const reason = z.enum(['SUBSCRIPTION_INELIGIBLE','SUBSCRIPTION_CHANGED','NOTHING_TO_RESET','ACCOUNT_NOT_FOUND','BENEFIT_ALREADY_CONSUMED','CANCELLED'])
+const reason = z.enum(['SUBSCRIPTION_INELIGIBLE','SUBSCRIPTION_CHANGED','NOTHING_TO_RESET','ACCOUNT_NOT_FOUND','BENEFIT_ALREADY_CONSUMED','BENEFIT_EXPIRED','CANCELLED'])
 const snapshot = z.object({ plan_id: id.nullable(), transfer_enable: decimal, expired_at: decimal.nullable(),
   last_reset_at: decimal.nullable(), reset_count: decimal, next_reset_at: decimal.nullable(), u: decimal, d: decimal }).strict()
 const previewSchema = base.extend({ preview: z.object({ user_id: id, plan_id: id.nullable(), fingerprint: hash,
   eligible: z.boolean(), block_reason: reason.nullable(), snapshot }).strict() }).strict()
+export const TRAFFIC_RESET_BENEFIT_CODES = ['welcome_traffic_reset_v1', 'newyear_2027_web_reset_v1'] as const
+export type TrafficResetBenefitCode = (typeof TRAFFIC_RESET_BENEFIT_CODES)[number]
+
 export const resetPayloadSchema = z.object({ operation_id: uuid, actor_ref: id, user_id: id,
-  benefit_code: z.literal('welcome_traffic_reset_v1'), expected_plan_id: id, subscription_fingerprint: hash }).strict()
+  benefit_code: z.enum(TRAFFIC_RESET_BENEFIT_CODES), expected_plan_id: id, subscription_fingerprint: hash }).strict()
 export type ResetPayload = z.infer<typeof resetPayloadSchema>
 export const resetResultSchema = base.extend({ operation: z.object({ operation_id: uuid, payload_hash: hash,
   status: z.enum(['not_found','succeeded','failed','cancelled']), error_code: reason.nullable(), before: snapshot.nullable(), after: snapshot.nullable(),

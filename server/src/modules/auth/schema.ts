@@ -29,30 +29,66 @@ const newPasswordLengthSchema = z.string()
   .min(PASSWORD_MIN_LENGTH, `密码至少 ${PASSWORD_MIN_LENGTH} 位`)
   .max(PASSWORD_MAX_LENGTH, `密码不能超过 ${PASSWORD_MAX_LENGTH} 位`)
 
+const optionalInviteCodeSchema = z.preprocess(
+  value => {
+    if (typeof value !== 'string') return value
+    const trimmed = value.trim()
+    return trimmed === '' ? undefined : trimmed.toUpperCase()
+  },
+  z.string().regex(/^[A-Z0-9]{8}$/, '邀请码格式不正确').optional(),
+)
+
+const nullableInviteCodeSchema = z.preprocess(
+  value => {
+    if (value === null || value === undefined) return value
+    if (typeof value !== 'string') return value
+    const trimmed = value.trim()
+    return trimmed === '' ? undefined : trimmed.toUpperCase()
+  },
+  z.union([
+    z.null(),
+    z.string().regex(/^[A-Z0-9]{8}$/, '邀请码格式不正确'),
+  ]).optional(),
+)
+
+const registrationTokenSchema = z.string()
+  .trim()
+  .min(1, '注册确认令牌不能为空')
+  .max(4_096, '注册确认令牌无效')
+
+export const registerStartSchema = z.object({
+  email: normalizedEmailSchema,
+  inviteCode: optionalInviteCodeSchema,
+  humanVerification: humanVerificationSchema.optional(),
+  turnstileToken: z.string().trim().max(4_096, '安全验证令牌过长').optional(),
+}).strict()
+
+export const registerInspectSchema = z.object({
+  token: registrationTokenSchema,
+}).strict()
+
+export const registerCompleteSchema = z.object({
+  token: registrationTokenSchema,
+  // Full password policy (including email/nickname context) runs in registrationService.
+  password: z.string(),
+  inviteCode: nullableInviteCodeSchema,
+  // SPEC-LEGAL-001：协议确认 { document: version }。缺失/版本过期的判定
+  // 在 service 层按 enforcement 分级（REQUIRED/STALE）；这里只约束形状。
+  agreements: z.record(
+    z.string().trim().min(1).max(64),
+    z.string().trim().min(1).max(32),
+  ).refine(value => Object.keys(value).length <= 8, '协议确认条目过多').optional(),
+  nickname: z.string().trim().min(1).max(20, '昵称最多 20 字').optional(),
+}).strict()
+
 export const registerSchema = z.object({
   email: normalizedEmailSchema,
   // Length is part of passwordPolicyIssue below; repeating it here would
   // report the same issue twice.
   password: z.string(),
-  // SPEC-INVITE-001 IV-01：trim + 大写归一化后必须恰为 8 位短码；空串视同
-  // 未携带（invite-only 的缺码判定在 service 层，见 IV-08）。
-  inviteCode: z.preprocess(
-    value => {
-      if (typeof value !== 'string') return value
-      const trimmed = value.trim()
-      return trimmed === '' ? undefined : trimmed.toUpperCase()
-    },
-    z.string().regex(/^[A-Z0-9]{8}$/, '邀请码格式不正确').optional(),
-  ),
-  // The proof stays optional at schema level so an explicit local/test
-  // `ABUSE_PROTECTION_MODE=off` remains usable. Enforce mode maps an omitted
-  // or blank value to HUMAN_VERIFICATION_REQUIRED at the service boundary.
-  // `turnstileToken` is rolling-compat only while the configured provider is
-  // still turnstile; after switching to altcha it cannot bypass verification.
+  inviteCode: optionalInviteCodeSchema,
   humanVerification: humanVerificationSchema.optional(),
   turnstileToken: z.string().trim().max(4_096, '安全验证令牌过长').optional(),
-  // SPEC-LEGAL-001：协议确认 { document: version }。缺失/版本过期的判定
-  // 在 service 层按 enforcement 分级（REQUIRED/STALE）；这里只约束形状。
   agreements: z.record(
     z.string().trim().min(1).max(64),
     z.string().trim().min(1).max(32),

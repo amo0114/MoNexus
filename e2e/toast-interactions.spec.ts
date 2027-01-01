@@ -1,4 +1,12 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+// Imports are served only by the Vite test server; no production hook is added.
+async function emitToast(page: Page, message: string, type: 'error' | 'info' | 'success' = 'error') {
+  await page.evaluate(async ({ message, type, modulePath }) => {
+    const { useAppStore } = await import(modulePath)
+    useAppStore.getState().showToast(message, type)
+  }, { message, type, modulePath: '/src/stores/appStore.ts' })
+}
 
 /**
  * The swipe-to-dismiss gesture is mounted on the card. This regression test
@@ -12,17 +20,17 @@ test.describe('toast interactions', () => {
   })
 
   test('close control works with touch input', async ({ page }) => {
-    // App boot loads the public registry; the validation path below itself is
-    // fully client-side, so keep this test independent of the local API stack.
     await page.route('**/api/config/registry', (route) => route.fulfill({ json: {} }))
+    await page.route('**/api/auth/registration-status', (route) => route.fulfill({
+      json: { registrationEnabled: true, registrationAvailable: true, inviteRequired: false, challenge: null, legalRequirement: null },
+    }))
 
-    await page.goto('/reset-password/test-token')
-    await page.getByPlaceholder('新密码', { exact: true }).fill('abcdefgh')
-    await page.getByPlaceholder('再次输入新密码').fill('abcdefghi')
-    await page.getByRole('button', { name: '重置密码' }).click()
+    await page.goto('/login')
+    await expect(page.getByRole('main')).toBeVisible()
+    await emitToast(page, '操作失败，请稍后重试', 'error')
 
     const toast = page.locator('[data-toast-card]')
-    await expect(toast).toContainText('两次输入的密码不一致')
+    await expect(toast).toContainText('操作失败，请稍后重试')
     await toast.getByRole('button', { name: '关闭提示' }).click()
     await expect(toast).toBeHidden()
   })
@@ -33,19 +41,20 @@ test.describe('desktop toast timing', () => {
 
   test('auto-dismiss is not paused when a toast appears below a stationary mouse', async ({ page }) => {
     await page.route('**/api/config/registry', (route) => route.fulfill({ json: {} }))
+    await page.route('**/api/auth/registration-status', (route) => route.fulfill({
+      json: { registrationEnabled: true, registrationAvailable: true, inviteRequired: false, challenge: null, legalRequirement: null },
+    }))
 
-    await page.goto('/reset-password/test-token')
-    await page.getByPlaceholder('新密码', { exact: true }).fill('abcdefgh')
-    await page.getByPlaceholder('再次输入新密码').fill('abcdefghi')
+    await page.goto('/login')
+    await expect(page.getByRole('main')).toBeVisible()
 
-    // A DOM click deliberately keeps the pointer in the desktop toast lane.
-    // Browsers emit pointerenter when the card animates in beneath it; that must
-    // not freeze the dismissal timer.
+    // Keep the pointer inside the desktop toast lane before the toast mounts;
+    // pointerenter fired as the card animates in must not freeze auto-dismissal.
     await page.mouse.move(1100, 680)
-    await page.getByRole('button', { name: '重置密码' }).evaluate((button: HTMLButtonElement) => button.click())
+    await emitToast(page, '操作失败，请稍后重试', 'error')
 
     const toast = page.locator('[data-toast-card]')
-    await expect(toast).toContainText('两次输入的密码不一致')
+    await expect(toast).toContainText('操作失败，请稍后重试')
     await expect(toast).toBeHidden({ timeout: 6_000 })
   })
 })

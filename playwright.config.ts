@@ -16,6 +16,7 @@ export default defineConfig({
     '**/mobile-island-quality.spec.ts',
     '**/mobile-island-audit-core.spec.ts',
     '**/m3-identity-security-hardening.real.spec.ts',
+    '**/auth-registration.spec.ts',
     '**/legal-pages.spec.ts',
     '**/http-fulfillment.spec.ts',
     '**/notification-realtime-client.spec.ts',
@@ -50,6 +51,16 @@ export default defineConfig({
     ? undefined
     : [
         {
+          command: 'node e2e/support/loopback-smtp.mjs',
+          url: 'http://127.0.0.1:3109/health',
+          timeout: 30_000,
+          reuseExistingServer: true,
+          env: {
+            E2E_SMTP_PORT: '3108',
+            E2E_SMTP_CAPTURE_PORT: '3109',
+          },
+        },
+        {
           command: 'npm run dev --prefix server',
           url: 'http://localhost:3000/api/health',
           timeout: 60_000,
@@ -65,6 +76,11 @@ export default defineConfig({
             API_RATE_LIMIT_MAX: '10000',
             // SPEC-NOTIFY-001：E2E 需要站内通知 API 可用
             NOTIFICATION_ENABLED: 'true',
+            APP_BASE_URL: process.env.APP_BASE_URL || 'http://localhost:5173',
+            SMTP_HOST: '127.0.0.1',
+            SMTP_PORT: '3108',
+            SMTP_SECURE: 'false',
+            SMTP_FROM: 'noreply@monexus.test',
           },
         },
         {

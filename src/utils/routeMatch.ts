@@ -120,7 +120,7 @@ export function isRechargeRoute(pathname: string): boolean {
 }
 
 export function isLoginRoute(pathname: string): boolean {
-  return matchesAny(['/login'], pathname)
+  return matchesAny(['/login', '/register'], pathname)
 }
 
 export function isPreSalesRoute(pathname: string): boolean {
@@ -138,6 +138,30 @@ export function isMerchantSupportRoute(pathname: string): boolean {
 
 export function isConversationRoute(pathname: string): boolean {
   return matchesAny(CONVERSATION_ROUTE_PATTERNS, pathname)
+}
+
+const NEWYEAR_2027_BLOCKED_ROUTE_PATTERNS = [
+  '/admin',
+  '/admin/*',
+  '/pre-sales',
+  '/pre-sales/*',
+  '/support',
+  '/support/*',
+  '/merchant',
+  '/merchant/*',
+  '/merchant-support',
+  '/merchant-support/*',
+] as const
+
+/**
+ * Single source of truth for routes where 2027 New Year festival decor and
+ * personal traffic-reset UI are strictly prohibited (all admin, pre-sales,
+ * support ticket, merchant workbench, and merchant-support routes across
+ * both mobile and desktop viewports). Uses React Router's `matchRoutes` so
+ * case-insensitivity and percent-encoded segments match router semantics 1:1.
+ */
+export function isNewYear2027BenefitAllowedRoute(pathname: string): boolean {
+  return !matchesAny(NEWYEAR_2027_BLOCKED_ROUTE_PATTERNS, pathname)
 }
 
 export type MobileBottomTabBarMode = 'floating' | 'inline' | 'hidden'

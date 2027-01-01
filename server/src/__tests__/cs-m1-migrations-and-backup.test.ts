@@ -193,6 +193,9 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."CustomerServicePlan";')
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."AiModelChannelRegistry";')
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."ConversationReceiptState";')
+    expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."PendingRegistration";')
+    expect(emptyPrefix).toContain('DROP CONSTRAINT IF EXISTS "TrafficResetBenefitGrant_targetAccountLinkId_fkey"')
+    expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."TrafficResetGrantMail";')
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesContextSwitchReceipt";'))
       .toBeLessThan(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesMessage";'))
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."CustomerServiceQuotaLedger";'))
@@ -313,6 +316,26 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP TABLE public."MerchantCsPreviewPass";
         DROP TABLE public."CustomerServiceAiCircuitState";
         DROP TABLE public."AiModelChannelRegistry";
+        DROP TABLE IF EXISTS public."PendingRegistration";
+        DROP TABLE IF EXISTS public."TrafficResetGrantMail";
+        ALTER TABLE public."XboardTrafficResetOperation"
+          DROP CONSTRAINT IF EXISTS "traffic_reset_operation_channel_check",
+          DROP COLUMN IF EXISTS "channel";
+        ALTER TABLE public."TrafficResetIntent"
+          DROP CONSTRAINT IF EXISTS "traffic_reset_intent_channel_check",
+          DROP COLUMN IF EXISTS "channel",
+          DROP COLUMN IF EXISTS "benefitCode";
+        ALTER TABLE public."TrafficResetIntent"
+          ALTER COLUMN "chatBindingId" SET NOT NULL;
+        ALTER TABLE public."TrafficResetBenefitGrant"
+          DROP CONSTRAINT IF EXISTS "TrafficResetBenefitGrant_targetAccountLinkId_fkey",
+          DROP CONSTRAINT IF EXISTS "traffic_reset_balance_v2_check",
+          DROP COLUMN IF EXISTS "channel",
+          DROP COLUMN IF EXISTS "expiresAt",
+          DROP COLUMN IF EXISTS "targetAccountLinkId";
+        ALTER TABLE public."TrafficResetBenefitGrant"
+          ADD CONSTRAINT "traffic_reset_balance_check"
+          CHECK ("granted" = 1 AND "reserved" >= 0 AND "consumed" >= 0 AND "reserved" + "consumed" <= "granted" AND "version" >= 0);
         DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261219110000_paid_customer_service_v1';
         INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
         VALUES ('pre-m1-backup@test.local', 'hash-placeholder', 'PreM1User', 'admin', 'active', NOW(), NOW());
@@ -336,6 +359,8 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."MerchantCsPolicyAudit"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."MerchantCsDutyState"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."PendingRegistration"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."TrafficResetGrantMail"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_policy_audit_immutable()') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_presales_last_handled()') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_support_ticket_last_handled()') IS NOT NULL`)).toBe('t')
@@ -450,6 +475,26 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP INDEX IF EXISTS public."PreSalesConversation_buyerUserId_lastActivityAt_id_idx";
         DROP INDEX IF EXISTS public."PreSalesConversation_buyer_status_activity_id_idx";
         ALTER TABLE public."SupportTicket" DROP COLUMN IF EXISTS "lastVisibleActivityAt";
+        DROP TABLE IF EXISTS public."PendingRegistration";
+        DROP TABLE IF EXISTS public."TrafficResetGrantMail";
+        ALTER TABLE public."XboardTrafficResetOperation"
+          DROP CONSTRAINT IF EXISTS "traffic_reset_operation_channel_check",
+          DROP COLUMN IF EXISTS "channel";
+        ALTER TABLE public."TrafficResetIntent"
+          DROP CONSTRAINT IF EXISTS "traffic_reset_intent_channel_check",
+          DROP COLUMN IF EXISTS "channel",
+          DROP COLUMN IF EXISTS "benefitCode";
+        ALTER TABLE public."TrafficResetIntent"
+          ALTER COLUMN "chatBindingId" SET NOT NULL;
+        ALTER TABLE public."TrafficResetBenefitGrant"
+          DROP CONSTRAINT IF EXISTS "TrafficResetBenefitGrant_targetAccountLinkId_fkey",
+          DROP CONSTRAINT IF EXISTS "traffic_reset_balance_v2_check",
+          DROP COLUMN IF EXISTS "channel",
+          DROP COLUMN IF EXISTS "expiresAt",
+          DROP COLUMN IF EXISTS "targetAccountLinkId";
+        ALTER TABLE public."TrafficResetBenefitGrant"
+          ADD CONSTRAINT "traffic_reset_balance_check"
+          CHECK ("granted" = 1 AND "reserved" >= 0 AND "consumed" >= 0 AND "reserved" + "consumed" <= "granted" AND "version" >= 0);
         DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261223120000_add_conversation_receipt_state';
         INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
         VALUES ('m1-pre-receipt-backup@test.local', 'hash-placeholder', 'M1PreReceipt', 'admin', 'active', NOW(), NOW());
@@ -477,6 +522,8 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(prefix).toContain('DROP TABLE IF EXISTS public."ConversationReceiptState";')
       expect(prefix).toContain('DROP TABLE IF EXISTS public."MerchantCsPolicyAudit";')
       expect(prefix).toContain('DROP TABLE IF EXISTS public."MerchantCsDutyState";')
+      expect(prefix).toContain('DROP TABLE IF EXISTS public."PendingRegistration";')
+      expect(prefix).toContain('DROP TABLE IF EXISTS public."TrafficResetGrantMail";')
       expect(prefix).toContain('DROP FUNCTION IF EXISTS public.cs_policy_audit_immutable();')
       expect(prefix).toContain('DROP FUNCTION IF EXISTS public.cs_sync_presales_last_handled();')
       expect(prefix).toContain('DROP FUNCTION IF EXISTS public.cs_sync_support_ticket_last_handled();')
@@ -501,6 +548,8 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       ).toBe('0')
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."ConversationReceiptState"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."PendingRegistration"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."TrafficResetGrantMail"') IS NOT NULL`)).toBe('t')
       expect(
         await psqlScalar(
           dstUrlNoPass,
@@ -711,6 +760,26 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "staffSharedReadEnabled",
           DROP COLUMN IF EXISTS "staffSharedReadUpdatedAt",
           DROP COLUMN IF EXISTS "staffSharedReadUpdatedByUserId";
+        DROP TABLE IF EXISTS public."PendingRegistration";
+        DROP TABLE IF EXISTS public."TrafficResetGrantMail";
+        ALTER TABLE public."XboardTrafficResetOperation"
+          DROP CONSTRAINT IF EXISTS "traffic_reset_operation_channel_check",
+          DROP COLUMN IF EXISTS "channel";
+        ALTER TABLE public."TrafficResetIntent"
+          DROP CONSTRAINT IF EXISTS "traffic_reset_intent_channel_check",
+          DROP COLUMN IF EXISTS "channel",
+          DROP COLUMN IF EXISTS "benefitCode";
+        ALTER TABLE public."TrafficResetIntent"
+          ALTER COLUMN "chatBindingId" SET NOT NULL;
+        ALTER TABLE public."TrafficResetBenefitGrant"
+          DROP CONSTRAINT IF EXISTS "TrafficResetBenefitGrant_targetAccountLinkId_fkey",
+          DROP CONSTRAINT IF EXISTS "traffic_reset_balance_v2_check",
+          DROP COLUMN IF EXISTS "channel",
+          DROP COLUMN IF EXISTS "expiresAt",
+          DROP COLUMN IF EXISTS "targetAccountLinkId";
+        ALTER TABLE public."TrafficResetBenefitGrant"
+          ADD CONSTRAINT "traffic_reset_balance_check"
+          CHECK ("granted" = 1 AND "reserved" >= 0 AND "consumed" >= 0 AND "reserved" + "consumed" <= "granted" AND "version" >= 0);
         DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261226150000_multi_cs_p1_schema';
 
         INSERT INTO public."User" (id, email, password, nickname, role, status, "emailVerified", "updatedAt") VALUES
@@ -770,10 +839,14 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       expect(preP1Prefix).toContain('DROP FUNCTION IF EXISTS public.cs_sync_support_ticket_last_handled();')
       expect(preP1Prefix).toContain('DROP TABLE IF EXISTS public."MerchantCsPolicyAudit";')
       expect(preP1Prefix).toContain('DROP TABLE IF EXISTS public."MerchantCsDutyState";')
+      expect(preP1Prefix).toContain('DROP TABLE IF EXISTS public."PendingRegistration";')
+      expect(preP1Prefix).toContain('DROP TABLE IF EXISTS public."TrafficResetGrantMail";')
       expect(preP1Prefix).not.toContain('DROP TABLE IF EXISTS public."ConversationReceiptState";')
 
-      // Direct restore onto full P1 target -> ALL P1 functions/triggers/indexes removed BEFORE migrate deploy!
+      // Direct restore onto full P1 target -> ALL P1 functions/triggers/indexes and target-only PendingRegistration removed BEFORE migrate deploy!
       await restoreDatabase(preP1Dump, undefined, { databaseUrl: dstUrl })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."PendingRegistration"') IS NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."TrafficResetGrantMail"') IS NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_policy_audit_immutable()') IS NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_presales_last_handled()') IS NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regprocedure('public.cs_sync_support_ticket_last_handled()') IS NULL`)).toBe('t')
@@ -789,9 +862,11 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         ),
       ).toBe('0')
 
-      // Run REAL P1 migrations (1a + 1b + 4 concurrent indexes) on restored pre-P1 business data!
+      // Run REAL P1 migrations (1a + 1b + 4 concurrent indexes) + PendingRegistration migration on restored pre-P1 business data!
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
       await assertFullP1ObjectsIntact(dstUrlNoPass)
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."PendingRegistration"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."TrafficResetGrantMail"') IS NOT NULL`)).toBe('t')
 
       // Verify Migration 1b backfill results on authentic pre-P1 rows (P1-08):
       expect(

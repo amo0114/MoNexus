@@ -98,10 +98,10 @@ export default function VerifiedActionGate() {
             type="button"
             onClick={handleSend}
             disabled={sending || cooldownSeconds > 0}
-            className="btn-primary min-h-[40px] px-4 text-sm"
+            className="btn-primary min-h-[40px] px-4 text-sm inline-flex items-center justify-center gap-1.5"
           >
             {sending
-              ? <Loader2 className="h-4 w-4 animate-spin" />
+              ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />发送中…</>
               : cooldownSeconds > 0
                 ? `${cooldownSeconds} 秒后可重发`
                 : '发送验证邮件'}

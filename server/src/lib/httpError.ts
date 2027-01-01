@@ -103,11 +103,14 @@ export type ErrorCode =
   | 'BOT_REQUEST_REPLAYED'
   | 'TRAFFIC_RESET_UNAVAILABLE'
   | 'TRAFFIC_RESET_INELIGIBLE'
+  | 'TRAFFIC_RESET_BENEFIT_EXPIRED'
   | 'TRAFFIC_RESET_CONFIRMATION_INVALID'
   | 'TRAFFIC_RESET_INTENT_EXPIRED'
   // SPEC-OPS-REGMAIL-001：运营开关关闭了公开注册。与 FORBIDDEN 分开是因为
   // 前端要据此把注册表单切回登录态（而不是当成权限错误提示"需要管理员权限"）。
   | 'REGISTRATION_DISABLED'
+  // Two-phase email-proof registration replaced the legacy single-step POST /api/auth/register.
+  | 'REGISTRATION_FLOW_UPGRADED'
   // 同上：当前进程只有 console 兜底 mailer，测试发送必须明确拒绝而不是
   // 假装"已发送"（MAIL-03）。
   | 'MAILER_NOT_CONFIGURED'
@@ -309,11 +312,23 @@ export function registrationDisabled(message = '当前已关闭新用户注册')
   return new HttpError(403, 'REGISTRATION_DISABLED', message)
 }
 
+/** Legacy POST /api/auth/register retirement when public registration is open. */
+export function registrationFlowUpgraded(message = '注册流程已升级，请刷新页面后重新注册') {
+  return new HttpError(410, 'REGISTRATION_FLOW_UPGRADED', message)
+}
+
 /** MAIL-03：console 兜底 mailer 下的测试发送拒绝（不是权限问题，用 409）。 */
 export function mailerNotConfigured(
   message = '尚未配置真实 SMTP，无法发送测试邮件'
 ) {
   return new HttpError(409, 'MAILER_NOT_CONFIGURED', message)
+}
+
+/** Public registration fail-closed when production SMTP is unavailable/unconfigured. */
+export function registrationMailerUnavailable(
+  message = '注册邮件服务暂不可用，请稍后重试',
+) {
+  return new HttpError(503, 'MAILER_NOT_CONFIGURED', message)
 }
 
 /** SPEC-RAP-001：受限账户访问高价值写操作时的服务端资格拒绝。 */

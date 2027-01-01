@@ -347,6 +347,7 @@ async function refreshWithinCookieLock(
         if (
           claim.reason !== 'corrupted'
           && claim.reason !== 'storage_unavailable'
+          && claim.reason !== 'crypto_unavailable'
           && afterFailedClaim.status === 'adopt_token'
         ) {
           if (afterFailedClaim.lastCompletedRefreshAttemptId) {

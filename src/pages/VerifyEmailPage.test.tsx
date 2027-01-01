@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import VerifyEmailPage from './VerifyEmailPage'
 import { useAuthStore } from '../stores/authStore'
@@ -114,5 +114,58 @@ describe('VerifyEmailPage transient vs invalid token handling', () => {
     expect(await screen.findByTestId('verify-email-service-error')).toBeInTheDocument()
     expect(mocks.verifyEmail).toHaveBeenCalledTimes(1)
     expect(document.body.textContent).not.toContain('one-time-tok')
+  })
+
+  it('retires legacy ?token= query links: scrubs the URL without verifying and renders inside <main>', async () => {
+    window.history.replaceState({}, '', '/verify-email?token=legacy-query-tok')
+
+    render(
+      <MemoryRouter initialEntries={['/verify-email']}>
+        <VerifyEmailPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText(/链接无效或已过期/)).toBeInTheDocument()
+    expect(mocks.verifyEmail).not.toHaveBeenCalled()
+    expect(window.location.search).toBe('')
+    expect(screen.getByRole('main')).toBeInTheDocument()
+  })
+
+  it('discards the fragment token for anonymous visitors and navigates to /login with returnTo=/profile?tab=settings', async () => {
+    useAuthStore.setState({
+      user: null,
+      accessToken: null,
+      sessionId: null,
+      isLoggedIn: false,
+      authEpoch: 2,
+    })
+    localStorage.clear()
+    sessionStorage.clear()
+    window.history.replaceState({}, '', '/verify-email#token=anon-secret-tok')
+
+    function LoginStateProbe() {
+      const loc = useLocation()
+      return <pre data-testid="login-state">{JSON.stringify(loc.state)}</pre>
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/verify-email']}>
+        <Routes>
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
+          <Route path="/login" element={<LoginStateProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('请先登录')).toBeInTheDocument()
+    expect(mocks.verifyEmail).not.toHaveBeenCalled()
+    expect(window.location.hash).toBe('')
+    expect(JSON.stringify({ ...window.localStorage })).not.toContain('anon-secret-tok')
+    expect(JSON.stringify({ ...window.sessionStorage })).not.toContain('anon-secret-tok')
+
+    fireEvent.click(screen.getByRole('button', { name: '前往登录' }))
+    expect(JSON.parse(screen.getByTestId('login-state').textContent!)).toEqual({
+      returnTo: '/profile?tab=settings',
+    })
   })
 })

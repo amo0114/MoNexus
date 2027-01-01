@@ -93,7 +93,25 @@ echo "[INFO] Running Playwright E2E"
     JWT_SECRET="$JWT_SECRET" \
     FRONTEND_ORIGIN="$FRONTEND_ORIGIN" \
     COOKIE_SECURE=false \
+    E2E_SMTP_CAPTURE_URL="http://127.0.0.1:3109" \
     npm run e2e
+)
+
+echo "[INFO] Resetting test database for Auth Registration E2E"
+(cd "$BACKEND_DIR" && DATABASE_URL="$TEST_DATABASE_URL" npx prisma migrate reset --force --skip-seed)
+
+echo "[INFO] Seeding Auth Registration E2E fixtures"
+(cd "$BACKEND_DIR" && DATABASE_URL="$TEST_DATABASE_URL" npm run db:seed:force)
+
+echo "[INFO] Running Auth Registration E2E"
+(
+  cd "$ROOT_DIR"
+  AUTH_E2E_DATABASE_URL="$TEST_DATABASE_URL" \
+    DATABASE_URL="$TEST_DATABASE_URL" \
+    JWT_SECRET="$JWT_SECRET" \
+    FRONTEND_ORIGIN="$FRONTEND_ORIGIN" \
+    COOKIE_SECURE=false \
+    npm run e2e:auth-registration
 )
 
 # legal-pages.spec.ts owns an enabled + enforce server pair and is excluded

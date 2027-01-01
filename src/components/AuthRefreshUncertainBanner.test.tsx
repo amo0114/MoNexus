@@ -107,6 +107,36 @@ describe('AuthRefreshUncertainBanner', () => {
     expect(JSON.parse(screen.getByTestId('login-nav-state').textContent!)).toEqual({
       returnTo: '/support/TK-SECRET-1',
       returnToUserId: 808,
+      reauth: true,
+    })
+  })
+
+  it('always passes reauth: true when navigating to /login from non-protected pages', () => {
+    const token = createToken(809, 'sess-relogin-home', 't0')
+    const epoch = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 809, email: 'home-a@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      token,
+      epoch,
+      beginPendingAuthSessionCommit(token),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<AuthRefreshUncertainBanner />} />
+          <Route path="/login" element={<LoginStateInspector />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    act(() => {
+      notifyAuthRefreshUncertain({ userId: 809, sessionId: 'sess-relogin-home' })
+    })
+    fireEvent.click(screen.getByRole('button', { name: '重新登录' }))
+
+    expect(JSON.parse(screen.getByTestId('login-nav-state').textContent!)).toEqual({
+      reauth: true,
     })
   })
 

@@ -46,7 +46,24 @@ export const LOGIN_PROOF_IP_BUCKET = {
 export const REGISTRATION_ATTEMPT_BUCKETS = [
   { flow: 'registration', dimension: 'ip', limit: 5, windowMs: HOUR_MS },
   { flow: 'registration', dimension: 'ip', limit: 20, windowMs: DAY_MS },
+  { flow: 'registration', dimension: 'email', limit: 1, windowMs: MINUTE_MS },
   { flow: 'registration', dimension: 'email', limit: 2, windowMs: DAY_MS },
+] as const satisfies readonly AbuseLimiterBucket[]
+
+export const REGISTRATION_INSPECT_IP_BUCKETS = [
+  { flow: 'registration-inspect', dimension: 'ip', limit: 30, windowMs: 15 * MINUTE_MS },
+] as const satisfies readonly AbuseLimiterBucket[]
+
+export const REGISTRATION_INSPECT_TOKEN_BUCKETS = [
+  { flow: 'registration-inspect', dimension: 'token', limit: 10, windowMs: 15 * MINUTE_MS },
+] as const satisfies readonly AbuseLimiterBucket[]
+
+export const REGISTRATION_COMPLETE_IP_BUCKETS = [
+  { flow: 'registration-complete', dimension: 'ip', limit: 20, windowMs: 15 * MINUTE_MS },
+] as const satisfies readonly AbuseLimiterBucket[]
+
+export const REGISTRATION_COMPLETE_TOKEN_BUCKETS = [
+  { flow: 'registration-complete', dimension: 'token', limit: 5, windowMs: 15 * MINUTE_MS },
 ] as const satisfies readonly AbuseLimiterBucket[]
 
 export const VERIFICATION_EMAIL_USER_BUCKETS = [
@@ -111,7 +128,7 @@ export function consumeHumanChallengeIssue(action: HumanVerificationAction, ip: 
   return consumeAbusePolicy(withSubject(buckets, ip))
 }
 
-/** Call only after Turnstile succeeds and before bcrypt or any DB write. */
+/** Call only after human verification succeeds and before enqueueing PendingRegistration. */
 export function consumeRegistrationAttempt(
   input: { ip: string; email: string },
   limiter?: AbuseLimiter,
@@ -123,6 +140,27 @@ export function consumeRegistrationAttempt(
     ],
     limiter,
   )
+}
+
+export function consumeRegistrationInspect(
+  input: { ip: string; tokenHash: string },
+  limiter?: AbuseLimiter,
+) {
+  return consumeAbusePolicy(
+    [
+      ...withSubject(REGISTRATION_INSPECT_IP_BUCKETS, input.ip),
+      ...withSubject(REGISTRATION_INSPECT_TOKEN_BUCKETS, input.tokenHash),
+    ],
+    limiter,
+  )
+}
+
+export function consumeRegistrationCompleteIp(ip: string, limiter?: AbuseLimiter) {
+  return consumeAbusePolicy(withSubject(REGISTRATION_COMPLETE_IP_BUCKETS, ip), limiter)
+}
+
+export function consumeRegistrationCompleteToken(tokenHash: string, limiter?: AbuseLimiter) {
+  return consumeAbusePolicy(withSubject(REGISTRATION_COMPLETE_TOKEN_BUCKETS, tokenHash), limiter)
 }
 
 /** Call after an authenticated user is resolved, before token creation/SMTP. */

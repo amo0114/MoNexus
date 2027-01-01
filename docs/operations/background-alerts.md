@@ -35,3 +35,13 @@
 - MoNexusWalletIntegrityDifference：`max(monexus_governance_backlog{state="wallet_issue"}) > 0`。Wallet source conservation differs; investigate evidence without automatically adjusting balances.
 
 - MoNexusWalletIntegrityStale：`time() - max(monexus_wallet_integrity_last_success_timestamp_seconds) > 7200`。Wallet integrity scans have not completed for two scheduled rounds; inspect leases and checkpoints.
+
+- MoNexusRegistrationMailBacklog（governance-p1，持续 5m）：`max(monexus_registration_mail_backlog) >= 20 or max(monexus_registration_mail_oldest_due_age_seconds) > 120`。注册确认邮件积压或最老到期任务超过 2 分钟；积压与最老年龄直接由 `/api/metrics` 15 秒缓存采集共享 PostgreSQL，API 节点亦可观测。
+- MoNexusRegistrationMailFailures（governance-p1，持续 5m）：`sum(increase(monexus_registration_mail_jobs_total{outcome="failed"}[15m])) >= 5`。注册确认邮件出现连续终态失败；按固定错误分类（`EAUTH`/`ETIMEDOUT`/`ENOTFOUND`/`DEADLINE`/`MAILER_UNCONFIGURED`/`LEASE_EXPIRED`/`UNKNOWN`）排查 SMTP 连通性与凭据，日志绝不含明文邮箱或 token。
+- MoNexusRegistrationMailWorkerAbsent（governance-p1，持续 3m）：`(max(monexus_registration_mail_worker_expected) == 1) and (absent(monexus_registration_mail_worker_heartbeat_timestamp_seconds) or (time() - max(monexus_registration_mail_worker_heartbeat_timestamp_seconds)) > 120)`。公开注册已开启但超过 2 分钟未收到注册邮件 worker 心跳。
+
+### 注册邮件 Worker 人工处理步骤
+
+1. 检查 `PROCESS_ROLE=worker` 副本存活与日志，核对 `/api/admin/mail/status` 及 SMTP 供应商配额/连通性，必要时在管理后台发送测试邮件确认通道恢复。
+2. 若 SMTP 持续不可用，先在管理后台将 `registrationEnabled` 设为 `0` 暂停新注册（避免继续堆积无法投递的受理记录），待 SMTP 恢复后再重新开启。
+3. 不要手工读取、修改或重放 `PendingRegistration` 行（数据库仅存 `tokenHash` 摘要）；已终态失败或过期的记录会由 `authSessionRetention` 定时任务在到期 24 小时后自动清理，受影响访客重新发起注册即可获取新链接。

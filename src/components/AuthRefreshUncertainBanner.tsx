@@ -9,20 +9,12 @@ import {
   AUTH_REFRESH_STORAGE_CHANGED_EVENT,
   AUTH_REFRESH_UNCERTAIN_EVENT,
   AUTH_REFRESH_UNCERTAIN_MESSAGE,
+  hasBlockingPendingRefresh,
   isObservedReleasedAttempt,
-  isPendingAuthRefreshFor,
   PENDING_AUTH_REFRESH_KEY,
-  readPendingAuthRefreshStorageState,
   type AuthRefreshIdentity,
 } from '../auth/pendingAuthRefresh'
 import { buildProtectedReturnTo } from '../utils/returnTo'
-
-function hasBlockingPendingRefresh(identity: AuthRefreshIdentity): boolean {
-  return (
-    isPendingAuthRefreshFor(identity)
-    || readPendingAuthRefreshStorageState().status === 'unavailable'
-  )
-}
 
 interface UncertainNoticeState {
   sessionKey: string
@@ -213,8 +205,8 @@ export default function AuthRefreshUncertainBanner() {
     const returnTo = buildProtectedReturnTo(location)
     navigate('/login', {
       state: returnTo && sessionContext
-        ? { returnTo, returnToUserId: sessionContext.userId }
-        : undefined,
+        ? { returnTo, returnToUserId: sessionContext.userId, reauth: true }
+        : { reauth: true },
     })
   }
 

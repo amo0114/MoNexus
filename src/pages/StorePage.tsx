@@ -31,6 +31,9 @@ import {
   subscribeExpiry,
 } from '../hooks/usePartnerEntitlementActive'
 import CategorySlidingNav from '../components/catalog/CategorySlidingNav'
+import { useFestivalContext } from '../components/festival/FestivalContext'
+import FestivalMobileHeader from '../components/festival/FestivalMobileHeader'
+import NewYearResetBanner from '../components/festival/NewYearResetBanner'
 import FluidOrb from '../components/ui/FluidOrb'
 import BackToTop from '../components/BackToTop'
 import { useTheme } from '../lib/ThemeProvider'
@@ -145,6 +148,7 @@ function getColumnCount(width: number, isMobile: boolean) {
 
 export default function StorePage() {
   usePageView('/')
+  const festival = useFestivalContext()
   const showToast = useAppStore((s) => s.showToast)
   const registry = useAppStore((s) => s.registry)
   const registryStatus = useAppStore((s) => s.registryStatus)
@@ -1202,6 +1206,28 @@ export default function StorePage() {
 
   return (
     <div className="space-y-4 md:space-y-6">
+      {isMobile && festival.phase !== 'off' && (
+        <FestivalMobileHeader
+          phase={festival.phase}
+          resetStatus={festival.newYearReset.status}
+          showBenefitEntry={festival.newYearReset.showEntry}
+          onOpenBenefit={festival.newYearReset.openDrawer}
+        />
+      )}
+
+      {festival.newYearReset.showEntry && festival.newYearReset.status && (
+        !isMobile || festival.decorHidden || festival.phase === 'off'
+      ) && (
+        <NewYearResetBanner
+          status={festival.newYearReset.status}
+          collapsed={festival.newYearReset.bannerCollapsed}
+          decorHidden={festival.decorHidden}
+          festivalPhaseOff={festival.phase === 'off'}
+          onOpen={festival.newYearReset.openDrawer}
+          onCollapse={festival.newYearReset.collapseBanner}
+        />
+      )}
+
       {/* Guest welcome hero — signed-in users go straight to search & catalog; check-in lives in navbar / drawer */}
       {!isLoggedIn && (
         <div className="flex flex-col items-center justify-center text-center max-md:pt-0 max-md:pb-0 pt-2 pb-2 relative">

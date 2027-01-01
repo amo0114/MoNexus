@@ -81,14 +81,29 @@ test('prepares a one-time in-memory Turnstile proof before registration submissi
       challenge: { provider: 'turnstile', siteKey: 'public-test-site-key' },
     },
   }))
-  await page.route(apiRoute('/auth/register'), async route => {
+  await page.route(apiRoute('/auth/register/start'), async route => {
     registerPayload = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>
-    await route.fulfill({ json: { user: profile, accessToken: userAccessToken } })
+    await route.fulfill({
+      status: 202,
+      json: { message: '如果该邮箱可用，我们已发送注册确认邮件，请查收并按邮件指引完成注册。' },
+    })
   })
   await page.route(apiRoute('/auth/me'), route => route.fulfill({ json: profile }))
+  await page.route(apiRoute('/faka-bridge/newyear-2027/traffic-reset'), route => route.fulfill({
+    json: {
+      enabled: false,
+      eligible: false,
+      campaignCode: 'newyear_2027_web_reset_v1',
+      state: 'disabled',
+      grant: null,
+      account: null,
+      subscription: null,
+      latestOperation: null,
+    },
+  }))
 
   await page.goto('/login')
-  await page.getByRole('button', { name: '没有账号？立即注册' }).click()
+  await page.getByRole('tab', { name: '注册' }).click()
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { turnstileExecuteCalls?: number }
   ).turnstileExecuteCalls ?? 0)).toBeGreaterThan(0)
@@ -104,20 +119,18 @@ test('prepares a one-time in-memory Turnstile proof before registration submissi
   await expect(turnstileContainer).toHaveCSS('height', '1px')
   await expect(page.getByTestId('turnstile-status')).toHaveCount(0)
   await page.getByLabel('邮箱地址').fill(profile.email)
-  await page.getByLabel('密码', { exact: true }).fill('TestPass123!')
-  await expect(page.getByRole('button', { name: '创建账号' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '发送注册确认邮件' })).toBeEnabled()
   const executeCallsBeforeSubmit = await page.evaluate(() => (
     window as unknown as { turnstileExecuteCalls?: number }
   ).turnstileExecuteCalls)
-  await page.getByRole('button', { name: '创建账号' }).click()
+  await page.getByRole('button', { name: '发送注册确认邮件' }).click()
 
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page.getByTestId('register-start-submitted')).toBeVisible()
   expect(await page.evaluate(() => (
     window as unknown as { turnstileExecuteCalls?: number }
   ).turnstileExecuteCalls)).toBe(executeCallsBeforeSubmit)
   expect(registerPayload).toMatchObject({
     email: profile.email,
-    password: 'TestPass123!',
     humanVerification: { provider: 'turnstile', payload: proof },
   })
   const stored = await page.evaluate(() => localStorage.getItem('monexus-auth') ?? '')
@@ -152,6 +165,18 @@ test('asks for a login proof only after the server requires one, even with regis
     await route.fulfill({ json: { user: profile, accessToken: userAccessToken } })
   })
   await page.route(apiRoute('/auth/me'), route => route.fulfill({ json: profile }))
+  await page.route(apiRoute('/faka-bridge/newyear-2027/traffic-reset'), route => route.fulfill({
+    json: {
+      enabled: false,
+      eligible: false,
+      campaignCode: 'newyear_2027_web_reset_v1',
+      state: 'disabled',
+      grant: null,
+      account: null,
+      subscription: null,
+      latestOperation: null,
+    },
+  }))
 
   await page.goto('/login')
   await page.getByLabel('邮箱地址').fill(profile.email)
@@ -161,7 +186,7 @@ test('asks for a login proof only after the server requires one, even with regis
   expect(await page.evaluate(() => (window as unknown as { turnstileAction?: string }).turnstileAction)).toBeUndefined()
   await page.getByRole('button', { name: '登录', exact: true }).click()
 
-  await expect(page.locator('[data-toast-card]')).toContainText('请完成安全验证后继续登录')
+  await expect(page.getByRole('alert')).toContainText('请完成安全验证后继续登录')
   await expect.poll(() => page.evaluate(() => (window as unknown as { turnstileAction?: string }).turnstileAction)).toBe('login')
   await page.getByRole('button', { name: '登录', exact: true }).click()
 
@@ -181,13 +206,9 @@ test('binds password-reset proofs to the forgot_password action without persisti
 
   await mockTurnstile(page, proof)
   await mockRegistry(page)
-  await page.route(apiRoute('/auth/registration-status'), route => route.fulfill({
+  await page.route(apiRoute('/auth/forgot-password-verification'), route => route.fulfill({
     json: {
-      registrationEnabled: true,
-      registrationAvailable: true,
-      inviteRequired: false,
       challenge: { provider: 'turnstile', siteKey: 'public-test-site-key' },
-      legalRequirement: null,
     },
   }))
   await page.route(apiRoute('/auth/forgot-password'), async route => {
@@ -199,7 +220,7 @@ test('binds password-reset proofs to the forgot_password action without persisti
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { turnstileAction?: string }
   ).turnstileAction)).toBe('forgot_password')
-  await page.getByPlaceholder('邮箱地址').fill('reset-ui@test.local')
+  await page.getByLabel('邮箱地址').fill('reset-ui@test.local')
   await expect(page.getByRole('button', { name: '发送重置链接' })).toBeEnabled()
   await page.getByRole('button', { name: '发送重置链接' }).click()
 
@@ -224,7 +245,7 @@ test('keeps registration disabled distinct from a temporary unavailable state', 
 
   await page.goto('/login')
   await expect(page.getByText('当前暂停接受新用户注册')).toBeVisible()
-  await expect(page.getByRole('button', { name: '没有账号？立即注册' })).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '注册' })).toHaveCount(0)
 
   status = {
     registrationEnabled: true,
@@ -234,7 +255,7 @@ test('keeps registration disabled distinct from a temporary unavailable state', 
   await page.reload()
   await expect(page.getByText('注册服务暂不可用，请稍后重试')).toBeVisible()
   await expect(page.getByText('当前暂停接受新用户注册')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '没有账号？立即注册' })).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '注册' })).toHaveCount(0)
 })
 
 test('strips a fragment token and claims it once through the authenticated POST', async ({ page }) => {
@@ -261,6 +282,18 @@ test('strips a fragment token and claims it once through the authenticated POST'
   await page.route(apiRoute('/auth/me'), route => route.fulfill({
     json: { ...profile, emailVerified: '2026-08-01T00:00:00.000Z' },
   }))
+  await page.route(apiRoute('/faka-bridge/newyear-2027/traffic-reset'), route => route.fulfill({
+    json: {
+      enabled: false,
+      eligible: false,
+      campaignCode: 'newyear_2027_web_reset_v1',
+      state: 'disabled',
+      grant: null,
+      account: null,
+      subscription: null,
+      latestOperation: null,
+    },
+  }))
 
   await page.goto(`/verify-email#token=${verificationToken}`)
   await expect(page.getByText('邮箱已验证')).toBeVisible()
@@ -281,7 +314,7 @@ test('does not claim a fragment token without an authenticated session', async (
   })
 
   await page.goto('/verify-email#token=anonymous-token-must-not-be-claimed')
-  await expect(page.getByText('请先登录')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '请先登录' })).toBeVisible()
   await expect(page).not.toHaveURL(/anonymous-token-must-not-be-claimed/)
   expect(verifyRequests).toBe(0)
 })

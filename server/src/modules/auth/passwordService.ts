@@ -86,7 +86,7 @@ export async function requestPasswordReset(
     },
   })
 
-  const link = `${config.appBaseUrl}/reset-password/${rawToken}`
+  const link = `${config.appBaseUrl}/reset-password#token=${rawToken}`
   try {
     const mailer = await getMailer()
     await mailer.send(renderMail('password_reset', {

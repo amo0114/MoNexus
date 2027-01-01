@@ -5,6 +5,7 @@ import { refreshAccessToken } from './authRefresh'
 import type { LegalRequirement } from './legal'
 import { supportsCrossTabAuthLock, withAuthCookieMutationLock } from './authCookieLock'
 import { broadcastAuthSessionChange } from '../auth/sessionStorageSync'
+import { generateAuthCorrelationId } from '../auth/correlationId'
 import {
   beginPendingAuthSessionCommit,
   isPendingAuthSessionCommitCurrent,
@@ -55,6 +56,17 @@ export type RegistrationStatus = {
   inviteRequired: boolean
   /** SPEC-LEGAL-001：注册必须确认的协议版本（法律页面关闭 = null，隐藏勾选区）。 */
   legalRequirement: LegalRequirement | null
+}
+
+export type RegisterStartResponse = {
+  status: 'verification_required'
+  message: string
+}
+
+export type RegisterInspectResponse = {
+  maskedEmail: string
+  hasInviteCode: boolean
+  expiresAt: string
 }
 
 export type MfaLoginChallenge = {
@@ -120,12 +132,15 @@ export async function loginWithPassword(
 ): Promise<LoginResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
+    // Pre-generate before POST so missing Web Crypto fails closed before any
+    // server-side login/cookie mutation occurs, without writing shared markers early.
+    const transitionId = generateAuthCorrelationId('tx')
     const { data } = await api.post<LoginResponse>('/auth/login', payload, preAuthRequestConfig())
     assertAuthEpochCurrent(expectedAuthEpoch)
     if (!isMfaLoginChallenge(data)) {
       const identity = readAccessTokenIdentity(data.accessToken)
       if (!identity) throw new AuthSessionChangedError()
-      const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+      const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
       broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
       await onAuthenticated(data.accessToken, commitProof)
     }
@@ -135,6 +150,14 @@ export async function loginWithPassword(
 
 export async function getLoginVerification(): Promise<RegistrationChallenge | null> {
   const { data } = await api.get<{ challenge: RegistrationChallenge | null }>('/auth/login-verification', preAuthRequestConfig())
+  return data.challenge
+}
+
+export async function getForgotPasswordVerification(): Promise<RegistrationChallenge | null> {
+  const { data } = await api.get<{ challenge: RegistrationChallenge | null }>(
+    '/auth/forgot-password-verification',
+    preAuthRequestConfig(),
+  )
   return data.challenge
 }
 
@@ -151,22 +174,46 @@ export async function getHumanChallenge(action: 'register' | 'forgot_password' |
   return data
 }
 
-export async function registerAccount(payload: {
+export async function startRegistration(payload: {
   email: string
-  password: string
-  nickname?: string
   inviteCode?: string
   humanVerification?: HumanVerificationProof
   turnstileToken?: string
-  /** SPEC-LEGAL-001:协议确认 { document: version },来自 registration-status。 */
-  agreements?: Record<string, string>
-}, expectedAuthEpoch: number, onAuthenticated: AuthenticatedSessionHandler): Promise<AuthenticatedAuthResponse> {
+}): Promise<RegisterStartResponse> {
+  const { data } = await api.post<RegisterStartResponse>('/auth/register/start', payload, preAuthRequestConfig())
+  return data
+}
+
+export async function inspectRegistration(token: string): Promise<RegisterInspectResponse> {
+  const { data } = await api.post<RegisterInspectResponse>('/auth/register/inspect', { token }, preAuthRequestConfig())
+  return data
+}
+
+export async function completeRegistration(
+  payload: {
+    token: string
+    password: string
+    nickname?: string
+    inviteCode?: string | null
+    /** SPEC-LEGAL-001: 协议确认 { document: version }，来自 registration-status。 */
+    agreements?: Record<string, string>
+  },
+  expectedAuthEpoch: number,
+  onAuthenticated: AuthenticatedSessionHandler,
+  options?: { assertBeforeSubmit?: () => void },
+): Promise<AuthenticatedAuthResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
-    const { data } = await api.post<AuthenticatedAuthResponse>('/auth/register', payload, preAuthRequestConfig())
+    options?.assertBeforeSubmit?.()
+    const transitionId = generateAuthCorrelationId('tx')
+    const { data } = await api.post<AuthenticatedAuthResponse>(
+      '/auth/register/complete',
+      payload,
+      preAuthRequestConfig(),
+    )
     const identity = readAccessTokenIdentity(data.accessToken)
     if (!identity) throw new AuthSessionChangedError()
-    const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+    const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     await onAuthenticated(data.accessToken, commitProof)
     return data
@@ -196,6 +243,7 @@ export async function confirmMfaEnrollment(payload: {
 ) => void): Promise<MfaEnrollmentConfirmResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
+    const transitionId = generateAuthCorrelationId('tx')
     const { data } = await api.post<MfaEnrollmentConfirmResponse>(
       '/auth/mfa/enrollment/confirm',
       payload,
@@ -203,7 +251,7 @@ export async function confirmMfaEnrollment(payload: {
     )
     const identity = readAccessTokenIdentity(data.accessToken)
     if (!identity) throw new AuthSessionChangedError()
-    const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+    const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     onPendingSession(data, commitProof)
     return data
@@ -220,10 +268,11 @@ export async function verifyMfaLogin(payload: {
 ) => Promise<void>): Promise<MfaVerifyResponse> {
   return withAuthCookieMutationLock(async () => {
     assertAuthEpochCurrent(expectedAuthEpoch)
+    const transitionId = generateAuthCorrelationId('tx')
     const { data } = await api.post<MfaVerifyResponse>('/auth/mfa/verify', payload, preAuthRequestConfig())
     const identity = readAccessTokenIdentity(data.accessToken)
     if (!identity) throw new AuthSessionChangedError()
-    const commitProof = beginPendingAuthSessionCommit(data.accessToken)
+    const commitProof = beginPendingAuthSessionCommit(data.accessToken, transitionId)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     await onAuthenticated(data, commitProof)
     return data
@@ -421,12 +470,12 @@ export async function forgotPassword(payload: {
   humanVerification?: HumanVerificationProof
   turnstileToken?: string
 }): Promise<{ message: string }> {
-  const { data } = await api.post<{ message: string }>('/auth/forgot-password', payload)
+  const { data } = await api.post<{ message: string }>('/auth/forgot-password', payload, preAuthRequestConfig())
   return data
 }
 
 export async function resetPassword(token: string, password: string): Promise<void> {
-  await api.post('/auth/reset-password', { token, password })
+  await api.post('/auth/reset-password', { token, password }, preAuthRequestConfig())
 }
 
 export async function sendVerificationEmail(): Promise<{ ok: true }> {

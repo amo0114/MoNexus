@@ -217,6 +217,7 @@ model User {
   preSalesMessages        PreSalesMessage[]
   preSalesContextReceipts PreSalesContextSwitchReceipt[]
   conversationReadStates  ConversationReadState[]
+  trafficResetGrantMails  TrafficResetGrantMail[]
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -376,6 +377,30 @@ model EmailVerificationToken {
   createdAt DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id])
+}
+
+/// Two-phase email-proof registration candidate + async row-lease mail delivery state.
+/// Raw confirmation tokens are minted in worker memory only; the DB stores only SHA-256 digests.
+model PendingRegistration {
+  id                Int       @id @default(autoincrement())
+  email             String
+  inviteCode        String?
+  deliveryStatus    String    @default("pending") // pending | leased | delivered | suppressed | failed
+  deliveryAttempts  Int       @default(0)
+  nextAttemptAt     DateTime  @default(now()) @db.Timestamptz(3)
+  leaseToken        String?
+  leaseUntil        DateTime? @db.Timestamptz(3)
+  lastDeliveryError String?
+  deliveredAt       DateTime? @db.Timestamptz(3)
+  tokenHash         String?   @unique
+  active            Boolean   @default(false)
+  expiresAt         DateTime  @db.Timestamptz(3)
+  consumedAt        DateTime? @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([deliveryStatus, nextAttemptAt])
+  @@index([email, active])
+  @@index([expiresAt])
 }
 
 model Merchant {
@@ -1382,6 +1407,7 @@ model XboardAccountLink {
   evidence XboardAccountEvidence[]
   resetIntents TrafficResetIntent[]
   resetOperations XboardTrafficResetOperation[]
+  campaignTargetGrants TrafficResetBenefitGrant[] @relation("CampaignResetTargetLink")
   defaultedBy XboardAccountPreference[]
   selections XboardAccountSelection[]
 
@@ -1449,6 +1475,9 @@ model TrafficResetBenefitGrant {
   id String @id @default(uuid()) @db.Uuid
   userId Int
   benefitCode String @default("welcome_traffic_reset_v1")
+  channel String @default("qq")
+  expiresAt DateTime?
+  targetAccountLinkId String? @db.Uuid
   granted Int @default(1)
   reserved Int @default(0)
   consumed Int @default(0)
@@ -1460,16 +1489,41 @@ model TrafficResetBenefitGrant {
   updatedAt DateTime @default(now()) @updatedAt
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
   sourceOrder Order @relation(fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  targetAccountLink XboardAccountLink? @relation("CampaignResetTargetLink", fields: [targetAccountLinkId], references: [id], onDelete: Restrict)
   intents TrafficResetIntent[]
   operations XboardTrafficResetOperation[]
+  grantMail TrafficResetGrantMail?
 
   @@unique([userId, benefitCode])
+}
+
+model TrafficResetGrantMail {
+  id String @id @default(uuid()) @db.Uuid
+  grantId String @unique @db.Uuid
+  userId Int
+  benefitCode String
+  status String @default("pending")
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  leaseUntil DateTime?
+  leaseToken String? @db.Uuid
+  sentAt DateTime?
+  lastErrorCode String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  grant TrafficResetBenefitGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, benefitCode])
+  @@index([status, nextAttemptAt, leaseUntil])
 }
 
 model TrafficResetIntent {
   id String @id @default(uuid()) @db.Uuid
   userId Int
-  chatBindingId Int
+  channel String @default("qq")
+  benefitCode String @default("welcome_traffic_reset_v1")
+  chatBindingId Int?
   accountLinkId String @db.Uuid
   benefitGrantId String @db.Uuid
   instanceIdSnapshot String @db.VarChar(64)
@@ -1509,6 +1563,7 @@ model XboardTrafficResetOperation {
   configRevision IntegrationConfigRevision? @relation(fields: [configRevisionId], references: [id], onDelete: Restrict)
   id String @id @default(uuid()) @db.Uuid
   userId Int
+  channel String @default("qq")
   intentId String @unique @db.Uuid
   benefitGrantId String @db.Uuid
   accountLinkId String @db.Uuid
