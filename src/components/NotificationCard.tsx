@@ -131,7 +131,7 @@ export default function NotificationCard({
             }}
             disabled={disabled}
             aria-label="标为已读"
-            data-testid={testId ? `${testId}-quick-read` : undefined}
+            data-testid={`notification-quick-read-${latest.id}`}
             className="absolute right-3 bottom-3 inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:opacity-50"
           >
             <Check className="w-3 h-3" aria-hidden="true" />
@@ -291,7 +291,7 @@ export default function NotificationCard({
           }}
           disabled={disabled}
           aria-label="标为已读"
-          data-testid={testId ? `${testId}-quick-read` : undefined}
+          data-testid={`notification-quick-read-${latest.id}`}
           className="hidden sm:inline-flex items-center gap-1 absolute right-4 top-2.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] shadow-xs opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:opacity-50"
         >
           <Check className="w-3 h-3" aria-hidden="true" />

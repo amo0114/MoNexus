@@ -419,30 +419,6 @@ export default function NotificationsPage() {
     }
   }
 
-  async function handleQuickMarkRead(group: NotificationGroup) {
-    if (group.unreadIds.length === 0) return
-    const item = group.latest
-    const originSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
-    setWorkingId(item.id)
-    try {
-      await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
-      if (getAuthSessionScopeKey(useAuthStore.getState()) !== originSessionKey) return
-      if (mountedRef.current) {
-        setItems((prev) => markGroupRead(prev, group.unreadIds))
-      }
-      void refreshNotificationUnread()
-      broadcastReadInvalidation()
-    } catch (err) {
-      if (getAuthSessionScopeKey(useAuthStore.getState()) === originSessionKey && mountedRef.current) {
-        showToast(getApiErrorMessage(err, '标记已读失败'), 'error')
-      }
-    } finally {
-      if (mountedRef.current) {
-        setWorkingId((current) => (current === item.id ? null : current))
-      }
-    }
-  }
-
   async function handleMarkAll() {
     setMarkingAll(true)
     try {
@@ -538,7 +514,6 @@ export default function NotificationsPage() {
                 group={group}
                 variant={isBenefitNotification(group.latest) ? 'pinned-benefit' : 'stream'}
                 onOpen={(selected) => void handleMarkRead(selected)}
-                onQuickMarkRead={(selected) => void handleQuickMarkRead(selected)}
                 disabled={workingId === group.latest.id}
                 testId={`notification-item-${group.latest.id}`}
               />
