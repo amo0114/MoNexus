@@ -21,6 +21,15 @@ let cachedCaCert: Buffer | undefined | null = null
 
 function loadCaCert(): Buffer | undefined {
   if (cachedCaCert !== null) return cachedCaCert
+  const b64 = config.mediaPass.caCertB64
+  if (b64) {
+    const decoded = Buffer.from(b64.trim(), 'base64')
+    if (!decoded.toString('utf8').includes('-----BEGIN CERTIFICATE-----')) {
+      throw new MediaCoreTransportError('INVALID_CA_CERT', 'MEDIA_CORE_CA_CERT_B64 不是有效的 PEM 证书')
+    }
+    cachedCaCert = decoded
+    return cachedCaCert
+  }
   const path = config.mediaPass.caCertPath
   if (!path) {
     cachedCaCert = undefined
