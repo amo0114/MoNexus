@@ -53,9 +53,18 @@ export function normalizePlatformId(platformId: unknown): string {
   return id
 }
 
+function isValidEmailShape(e: string): boolean {
+  if (!e || e.length > 254 || /\s/.test(e)) return false
+  const at = e.indexOf('@')
+  if (at <= 0 || at !== e.lastIndexOf('@')) return false
+  const domain = e.slice(at + 1)
+  const dot = domain.indexOf('.')
+  return dot > 0 && dot < domain.length - 1
+}
+
 function normalizeEmail(email: unknown): string {
   const e = String(email ?? '').trim().toLowerCase()
-  if (!e || e.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
+  if (!isValidEmailShape(e)) {
     throw badRequest('邮箱格式不正确')
   }
   return e

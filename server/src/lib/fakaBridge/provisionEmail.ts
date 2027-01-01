@@ -7,7 +7,14 @@ import { badRequest } from '../httpError.js'
  */
 export const FAKA_PROVISION_EMAIL_KEYS = ['xboardEmail', 'xboard_email', 'email'] as const
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+function isValidEmailShape(e: string): boolean {
+  if (!e || e.length > 255 || /\s/.test(e)) return false
+  const at = e.indexOf('@')
+  if (at <= 0 || at !== e.lastIndexOf('@')) return false
+  const domain = e.slice(at + 1)
+  const dot = domain.indexOf('.')
+  return dot > 0 && dot < domain.length - 1
+}
 
 /**
  * Resolve the email sent to Xboard FakaBridge.
@@ -23,7 +30,7 @@ export function resolveFakaProvisionEmail(
       if (raw == null) continue
       const email = String(raw).trim().toLowerCase()
       if (!email) continue
-      if (!EMAIL_RE.test(email) || email.length > 255) {
+      if (!isValidEmailShape(email)) {
         throw badRequest('Xboard 邮箱格式无效')
       }
       return email
@@ -31,7 +38,7 @@ export function resolveFakaProvisionEmail(
   }
 
   const fallback = accountEmail.trim().toLowerCase()
-  if (!fallback || !EMAIL_RE.test(fallback)) {
+  if (!isValidEmailShape(fallback)) {
     throw badRequest('账号邮箱无效，请填写要开通的 Xboard 邮箱')
   }
   return fallback
