@@ -576,6 +576,21 @@ const envSchema = z.object({
   // Optional: when unset, /api/bot/* answers 503 and the site keeps working.
   // The bot signs requests with HMAC-SHA256 instead of holding a user JWT.
   BOT_SHARED_SECRET: optionalStringEnvSchema,
+  // Dedicated Telegram media bot secret (isolated from QQ BOT_SHARED_SECRET).
+  TG_MEDIA_BOT_SECRET: optionalStringEnvSchema,
+  // --- Media Pass (Emby + PikPak fulfillment & entitlement lifecycle) -------
+  MEDIA_CORE_URL: optionalUrlEnvSchema,
+  MEDIA_CORE_SECRET: optionalStringEnvSchema,
+  MEDIA_CORE_KEY_ID: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).default('v1'),
+  MEDIA_CORE_TIMEOUT_MS: z.coerce.number().int().positive().default(8_000),
+  MEDIA_CORE_CA_CERT_PATH: optionalStringEnvSchema,
+  MEDIA_CORE_ALLOW_HTTP: booleanEnvSchema.default(false),
+  MEDIA_SERVICE_NAMESPACE: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).default('monexus-prod'),
+  MEDIA_EMBY_PUBLIC_URL: optionalUrlEnvSchema,
+  MEDIA_TG_BOT_USERNAME: optionalStringEnvSchema,
+  MEDIA_BASE_QUOTA_BYTES: z.coerce.bigint().positive().default(536_870_912_000n),
+  MEDIA_GRACE_DAYS: z.coerce.number().int().min(1).max(90).default(14),
+  MEDIA_REMINDER_HOURS: z.coerce.number().int().min(1).max(168).default(72),
   TRAFFIC_RESET_GRANT_ENABLED: realtimeBooleanEnvSchema(),
   TRAFFIC_RESET_REQUESTS_ENABLED: realtimeBooleanEnvSchema(),
   TRAFFIC_RESET_DISPATCH_ENABLED: realtimeBooleanEnvSchema(),
@@ -980,6 +995,42 @@ if (env.WEB_PUSH_ENABLED && (!env.WEB_PUSH_VAPID_PUBLIC_KEY || !env.WEB_PUSH_VAP
 // FakaBridge: URL and SECRET are all-or-nothing. Status URL is optional.
 const fakaUrl = env.FAKA_BRIDGE_URL
 const fakaSecret = env.FAKA_BRIDGE_SECRET
+const mediaCoreUrl = env.MEDIA_CORE_URL
+const mediaCoreSecret = env.MEDIA_CORE_SECRET
+if ((mediaCoreUrl && !mediaCoreSecret) || (!mediaCoreUrl && mediaCoreSecret)) {
+  console.error('[Config] MEDIA_CORE_URL and MEDIA_CORE_SECRET must both be set or both be unset')
+  process.exit(1)
+}
+const mediaPassEnabled = Boolean(mediaCoreUrl && mediaCoreSecret)
+if (env.NODE_ENV === 'production' && env.MEDIA_CORE_ALLOW_HTTP) {
+  console.error('[Config] MEDIA_CORE_ALLOW_HTTP must not be enabled in production: Emby passwords and internal RPCs require TLS')
+  process.exit(1)
+}
+if (mediaPassEnabled && env.NODE_ENV === 'production' && !mediaCoreUrl!.startsWith('https://')) {
+  console.error('[Config] MEDIA_CORE_URL must use https:// in production')
+  process.exit(1)
+}
+if (env.TG_MEDIA_BOT_SECRET && env.NODE_ENV === 'production' && !env.REDIS_ENABLED) {
+  console.error('[Config] TG_MEDIA_BOT_SECRET requires REDIS_ENABLED=true in production for shared nonce replay protection')
+  process.exit(1)
+}
+const distinctMediaSecrets = [
+  ['BOT_SHARED_SECRET', env.BOT_SHARED_SECRET],
+  ['TG_MEDIA_BOT_SECRET', env.TG_MEDIA_BOT_SECRET],
+  ['MEDIA_CORE_SECRET', mediaCoreSecret],
+].filter((pair): pair is [string, string] => Boolean(pair[1]))
+for (let i = 0; i < distinctMediaSecrets.length; i += 1) {
+  if (env.NODE_ENV === 'production' && distinctMediaSecrets[i][1].length < 32) {
+    console.error(`[Config] ${distinctMediaSecrets[i][0]} must be at least 32 characters in production`)
+    process.exit(1)
+  }
+  for (let j = i + 1; j < distinctMediaSecrets.length; j += 1) {
+    if (distinctMediaSecrets[i][1] === distinctMediaSecrets[j][1]) {
+      console.error(`[Config] ${distinctMediaSecrets[i][0]} and ${distinctMediaSecrets[j][0]} must not reuse the same secret`)
+      process.exit(1)
+    }
+  }
+}
 if (env.XBOARD_PAID_RESET_TARGET_V2_ENABLED && (!env.XBOARD_INSTANCE_ID || !fakaUrl || !fakaSecret)) {
   console.error('[Config] paid reset checkout requires stable instance and bridge credentials')
   process.exit(1)
@@ -1399,6 +1450,44 @@ export const config = {
         reminderEnabled: env.BOT_REMINDER_ENABLED,
       }
     : ({ enabled: false as const, reminderEnabled: false } as const),
+  tgMediaBot: env.TG_MEDIA_BOT_SECRET
+    ? {
+        enabled: true as const,
+        secret: env.TG_MEDIA_BOT_SECRET,
+        botUsername: env.MEDIA_TG_BOT_USERNAME ?? 'moyuan_media_bot',
+      }
+    : ({ enabled: false as const, secret: undefined, botUsername: env.MEDIA_TG_BOT_USERNAME ?? 'moyuan_media_bot' } as const),
+  mediaPass: mediaPassEnabled
+    ? {
+        enabled: true as const,
+        coreUrl: mediaCoreUrl!.replace(/\/+$/, ''),
+        coreSecret: mediaCoreSecret!,
+        coreKeyId: env.MEDIA_CORE_KEY_ID,
+        timeoutMs: env.MEDIA_CORE_TIMEOUT_MS,
+        caCertPath: env.MEDIA_CORE_CA_CERT_PATH,
+        allowHttp: env.MEDIA_CORE_ALLOW_HTTP,
+        namespace: env.MEDIA_SERVICE_NAMESPACE,
+        embyPublicUrl: env.MEDIA_EMBY_PUBLIC_URL ?? 'https://sg-emby.moyuan1.dpdns.org',
+        tgBotUsername: env.MEDIA_TG_BOT_USERNAME ?? 'moyuan_media_bot',
+        baseQuotaBytes: env.MEDIA_BASE_QUOTA_BYTES,
+        graceDays: env.MEDIA_GRACE_DAYS,
+        reminderHours: env.MEDIA_REMINDER_HOURS,
+      }
+    : {
+        enabled: false as const,
+        coreUrl: undefined,
+        coreSecret: undefined,
+        coreKeyId: env.MEDIA_CORE_KEY_ID,
+        timeoutMs: env.MEDIA_CORE_TIMEOUT_MS,
+        caCertPath: env.MEDIA_CORE_CA_CERT_PATH,
+        allowHttp: env.MEDIA_CORE_ALLOW_HTTP,
+        namespace: env.MEDIA_SERVICE_NAMESPACE,
+        embyPublicUrl: env.MEDIA_EMBY_PUBLIC_URL ?? 'https://sg-emby.moyuan1.dpdns.org',
+        tgBotUsername: env.MEDIA_TG_BOT_USERNAME ?? 'moyuan_media_bot',
+        baseQuotaBytes: env.MEDIA_BASE_QUOTA_BYTES,
+        graceDays: env.MEDIA_GRACE_DAYS,
+        reminderHours: env.MEDIA_REMINDER_HOURS,
+      },
   authNetwork: initialAuthNetworkConfig,
   fakaBridge: fakaBridgeEnabled
     ? {

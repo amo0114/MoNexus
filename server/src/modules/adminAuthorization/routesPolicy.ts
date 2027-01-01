@@ -33,6 +33,8 @@ export function permissionForAdminRoute(
     return 'orders.delivery.read'
   if (/^\/api\/uploads\/(delivery-file|image)$/.test(path)) return 'files.manage'
   if (path === '/api/uploads/product-video') return 'videos.manage'
+  if (method === 'POST' && /^\/api\/media\/admin\/(legacy-grant|reconcile)$/.test(path)) return 'settings.manage'
+  if (method === 'POST' && path === '/api/media/admin/defer-purge') return 'orders.resolve'
   if (!path.startsWith('/api/admin/')) return null
   const p = path.slice('/api/admin/'.length)
   if (/^authorizations(\/|$)/.test(p)) {

@@ -7,6 +7,7 @@ import { clearCacheProcessState } from './lib/cache.js'
 import { logger } from './lib/logger.js'
 import { prisma } from './lib/prisma.js'
 import { quitRedis } from './lib/redis.js'
+import { startWorkerWakeupSubscriber, stopWorkerWakeupSubscriber } from './lib/workerWakeup.js'
 import { startOrderCron, stopOrderCron } from './modules/orders/cron.js'
 import { startFileCleanupCron, stopFileCleanupCron } from './lib/fileCleanup.js'
 import { startLowStockNotifyCron, stopLowStockNotifyCron } from './lib/lowStockNotify.js'
@@ -81,6 +82,7 @@ const server = app.listen(config.port, () => {
     startDisputeTimerCron()
     startFulfillmentJobEngine()
     startFulfillmentBackgroundJobs()
+    startWorkerWakeupSubscriber()
     startOptionalFulfillmentWorkers()
     startGrowthRewardCron()
     startRegistrationMailWorker()
@@ -170,6 +172,7 @@ async function shutdown(signal: NodeJS.Signals) {
   stopPaymentWorkers()
   stopPaymentPayloadRetentionCron()
   const videoStopPromise = stopVideoWorker()
+  const workerWakeupStopPromise = stopWorkerWakeupSubscriber()
   const fulfillmentEngineStop = stopFulfillmentJobEngine()
   const fulfillmentStopPromise = Promise.all([fulfillmentEngineStop, stopOptionalFulfillmentWatcher().then(stopFulfillmentBackgroundJobs)])
   stopTrafficCron()
@@ -204,6 +207,7 @@ async function shutdown(signal: NodeJS.Signals) {
     await governanceStopPromise
     await registrationMailStopPromise
     await videoStopPromise
+    await workerWakeupStopPromise
     await fulfillmentStopPromise
     await csAiWorkerStopPromise
     await historyStopPromise

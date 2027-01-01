@@ -54,6 +54,8 @@ import { merchandisingAdminRouter } from './integrations/cmi/merchandisingAdminR
 import { paymentWebhookRoutes } from './modules/payment/webhooks/routes.js'
 import { productTemplateRoutes } from './modules/catalog/templates/routes.js'
 import { chatBotRoutes } from './modules/chatbot/routes.js'
+import { mediaBotV2Routes } from './modules/mediaEntitlements/botV2Routes.js'
+import { mediaWebRoutes } from './modules/mediaEntitlements/webRoutes.js'
 import { recommendationEventRoutes } from './modules/recommendationEvents/routes.js'
 import { shopRoutes } from './modules/shops/routes.js'
 import { storefrontRoutes } from './modules/storefront/routes.js'
@@ -139,6 +141,7 @@ app.use('/api/payment/webhooks', paymentWebhookLimiter, paymentWebhookRoutes)
 // bot signature middleware; its own host/user admission limits apply here.
 export const externalBotWebhook = optionalFulfillmentHandler('rawBotRoutes')
 app.use('/api/bot/v2/xboard', externalBotWebhook)
+app.use('/api/bot/v2/media', mediaBotV2Routes)
 
 const ADMIN_NETWORK_DETAIL_PATH_PATTERN =
   /^\/api\/admin\/users\/[^/]+\/(?:sessions|security-events)\/[^/]+\/network\/?$/i
@@ -234,6 +237,7 @@ app.use('/api/checkout', checkoutRoutes)
 app.use('/api/value-policy', valuePolicyRoutes)
 app.use('/api/recharge', rechargeRoutes)
 app.use('/api/faka-bridge', optionalFulfillmentHandler('buyerRoutes'))
+app.use('/api/media', mediaWebRoutes)
 // SPEC-CHAT-BOT-001: bot channel authenticates with HMAC, not user JWT, so it
 // mounts outside the authenticated user chain.
 app.use('/api/bot', chatBotRoutes)

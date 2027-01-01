@@ -33,6 +33,7 @@ import InviteCard from '../components/profile/InviteCard'
 import ProfileOrdersPanel, { ORDER_PREVIEW_PAGE_SIZE, type OrderFilter } from '../components/profile/ProfileOrdersPanel'
 import MerchantProfileCard from '../components/profile/MerchantProfileCard'
 import ChatBindCard from '../components/ChatBindCard'
+import MediaPassCard from '../components/MediaPassCard'
 import CheckinCard from '../components/checkin/CheckinCard'
 import NewYearResetCompactCard from '../components/festival/NewYearResetCompactCard'
 import PushToggle from '../components/PushToggle'
@@ -755,6 +756,8 @@ export default function ProfilePage() {
               </div>
             </div>
           </div>
+
+          <MediaPassCard />
 
           <MerchantProfileCard user={user} />
         </div>

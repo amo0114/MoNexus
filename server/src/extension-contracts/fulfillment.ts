@@ -127,6 +127,30 @@ export interface FulfillmentProvider {
   checkout?: CheckoutExtension
   /** Whether the buyer-visible order still waits for this provider (idempotent replay). */
   isProvisionPending?(orderId: number): Promise<boolean>
+  /**
+   * Optional in-transaction delivery preparation hook called by the common
+   * delivery entry (`modules/fulfillment/apply.ts`) under the Order lock before
+   * transitioning the order to `delivered`. Covers both automatic job
+   * writeback and operator manual confirmation (`fulfillmentReview`).
+   * Must perform local DB work only (never network, never wallet writes).
+   */
+  prepareDeliveryInTx?(
+    tx: Tx,
+    input: {
+      orderId: number
+      operationKey: string
+      sku: string
+      inputSnapshot: Record<string, unknown>
+      evidence: Record<string, unknown>
+    }
+  ): Promise<{ expiresAtOverride?: Date | null }>
+  /**
+   * When true, this provider owns aggregated expiry reminders across orders and
+   * generic per-order subscription reminder emails should skip its orders.
+   */
+  readonly ownsExpiryReminders?: boolean
+  /** Optional post-commit hook fired after an automatic delivery commits. */
+  afterOrderDelivered?(orderId: number): Promise<void> | void
   startBackgroundJobs?(): void
   /** Stop producing work; resolves once in-flight jobs finish (awaited before DB shutdown). */
   stopBackgroundJobs?(): void | Promise<void>

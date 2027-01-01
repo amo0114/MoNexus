@@ -218,6 +218,7 @@ model User {
   preSalesContextReceipts PreSalesContextSwitchReceipt[]
   conversationReadStates  ConversationReadState[]
   trafficResetGrantMails  TrafficResetGrantMail[]
+  mediaPass               MediaPass?
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -1346,6 +1347,7 @@ model Order {
   provisionTask   ProvisionTask?
   fakaBridgeTask  FakaBridgeTask?
   fulfillmentJob  FulfillmentJob?
+  mediaEntitlementGrant MediaEntitlementGrant?
   pricingSnapshot OrderPricingSnapshot?
   xboardAccountSources XboardAccountLink[]
   xboardAccountEvidence XboardAccountEvidence[]
@@ -4561,4 +4563,83 @@ model MerchantCsDutyState {
   @@id([merchantId, userId])
   @@index([merchantId, dutyStatus])
   @@index([userId])
+}
+
+/// MoNexus × Emby × PikPak media pass aggregate ledger (one per MoNexus user).
+model MediaPass {
+  id                    Int       @id @default(autoincrement())
+  userId                Int       @unique
+  serviceNamespace      String    @default("monexus-prod")
+  expiresAt             DateTime? @db.Timestamptz(3)
+  graceUntil            DateTime? @db.Timestamptz(3)
+  manualGraceUntil      DateTime? @db.Timestamptz(3)
+  nextQuotaExpiryAt     DateTime? @db.Timestamptz(3)
+  baseQuotaBytes        BigInt    @default(536870912000)
+  effectiveQuotaBytes   BigInt    @default(536870912000)
+  lifecycleState        String    @default("inactive") // inactive | active | expiring_soon | grace_expired | pending_purge | purging | purged
+  policyVersion         Int       @default(0)
+  lastGrantSequence     Int       @default(0)
+  purgeGeneration       Int       @default(0)
+  lastReminderExpiresAt DateTime? @db.Timestamptz(3)
+  createdAt             DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
+
+  user   User                    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  grants MediaEntitlementGrant[]
+  outbox MediaEntitlementOutbox[]
+
+  @@index([lifecycleState, expiresAt])
+  @@index([lifecycleState, nextQuotaExpiryAt])
+  @@index([graceUntil])
+}
+
+/// Immutable entitlement grants backing MediaPass recalculation & refund revocation.
+model MediaEntitlementGrant {
+  id                    Int       @id @default(autoincrement())
+  passId                Int
+  orderId               Int?      @unique
+  operationKey          String    @unique
+  kind                  String    // pass_days | quota | legacy_grant
+  skuSnapshot           String
+  policyVersionSnapshot Int       @default(1)
+  durationDays          Int       @default(0)
+  quotaBytes            BigInt    @default(0)
+  effectiveAt           DateTime  @db.Timestamptz(3)
+  startsAt              DateTime  @db.Timestamptz(3)
+  endsAt                DateTime? @db.Timestamptz(3)
+  grantSequence         Int
+  status                String    @default("active") // active | revoked
+  revokedAt             DateTime? @db.Timestamptz(3)
+  revocationReason      String?
+  source                String    @default("order") // order | legacy_migration | admin_grant
+  createdAt             DateTime  @default(now()) @db.Timestamptz(3)
+
+  pass  MediaPass @relation(fields: [passId], references: [id], onDelete: Restrict)
+  order Order?    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([passId, grantSequence])
+  @@index([passId, status, kind, endsAt])
+}
+
+/// Transactional outbox pushing monotonic policyVersion updates to media-core.
+model MediaEntitlementOutbox {
+  id            Int       @id @default(autoincrement())
+  eventId       String    @unique
+  passId        Int
+  policyVersion Int
+  eventType     String    // policy_sync | expiry_reminder | purge_pending | fulfillment_cancel
+  payload       Json
+  status        String    @default("pending") // pending | delivered | failed
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @db.Timestamptz(3)
+  leaseToken    String?
+  leaseUntil    DateTime? @db.Timestamptz(3)
+  lastError     String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  deliveredAt   DateTime? @db.Timestamptz(3)
+
+  pass MediaPass @relation(fields: [passId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt, id])
+  @@index([passId, policyVersion])
 }

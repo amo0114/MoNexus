@@ -3,6 +3,7 @@ import type { StructuredDeliveryContent } from '../../lib/deliveryFields.js'
 import { transitionOrderStatus } from '../orders/fulfillment.js'
 import { captureHeldOrder, releaseHeldOrder, type HeldOrder } from '../orders/accounting.js'
 import { applyRefundInventoryPolicy, type RefundInventoryOrder } from '../orders/refundInventory.js'
+import { getFulfillmentProvider } from './registry.js'
 
 type Tx = Prisma.TransactionClient
 
@@ -30,7 +31,7 @@ export type ExternalDeliveryInput = {
  * Returns null when the order is no longer deliverable (refunded/closed/delivered).
  */
 export async function deliverExternalResultInTx(tx: Tx, input: ExternalDeliveryInput): Promise<Order | null> {
-  const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { status: true } })
+  const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { status: true, userId: true } })
   if (!order || (order.status !== 'pending' && order.status !== 'processing')) return null
   if (order.status === 'pending') {
     await transitionOrderStatus({
@@ -41,6 +42,29 @@ export async function deliverExternalResultInTx(tx: Tx, input: ExternalDeliveryI
       publicNote: input.startNote,
     }, tx)
   }
+  let expiresAtOverride = input.expiresAtOverride
+  const job = await tx.fulfillmentJob.findUnique({
+    where: { orderId: input.orderId },
+    select: { providerId: true, operationKey: true, skuSnapshot: true, inputSnapshot: true, evidence: true },
+  })
+  if (job) {
+    const provider = getFulfillmentProvider(job.providerId)
+    if (provider?.prepareDeliveryInTx) {
+      // Canonical lock order matching dispute refund (Order -> PointAccount -> Governance -> MediaPass)
+      // to eliminate cross-order delivery vs refund deadlocks for the same user.
+      await tx.$queryRaw`SELECT "id" FROM "PointAccount" WHERE "userId" = ${order.userId} FOR UPDATE`
+      const prepared = await provider.prepareDeliveryInTx(tx, {
+        orderId: input.orderId,
+        operationKey: job.operationKey,
+        sku: job.skuSnapshot,
+        inputSnapshot: (job.inputSnapshot as Record<string, unknown> | null) ?? {},
+        evidence: (job.evidence as Record<string, unknown> | null) ?? {},
+      })
+      if (prepared.expiresAtOverride !== undefined) {
+        expiresAtOverride = prepared.expiresAtOverride
+      }
+    }
+  }
   const delivered = await transitionOrderStatus({
     orderId: input.orderId,
     toStatus: 'delivered',
@@ -50,7 +74,7 @@ export async function deliverExternalResultInTx(tx: Tx, input: ExternalDeliveryI
     deliveryStructuredContent: input.deliveryStructuredContent,
     publicNote: input.publicNote,
     internalNote: input.internalNote,
-    ...(input.expiresAtOverride !== undefined ? { expiresAtOverride: input.expiresAtOverride } : {}),
+    ...(expiresAtOverride !== undefined ? { expiresAtOverride } : {}),
   }, tx)
   // Capture only after authoritative success; the order stays delivered so the
   // dispute/refund flow remains available.

@@ -2,6 +2,8 @@ import { Router } from 'express'
 import { requireBotSignature } from './middleware.js'
 import * as botService from './service.js'
 import * as pointService from '../points/service.js'
+import { isAccountBanned } from '../accountGovernance/status.js'
+import { badRequest, forbidden } from '../../lib/httpError.js'
 import { checkinForBot } from './checkinBridge.js'
 import { searchProducts, productDetail } from './catalog.js'
 import { resolveBotProductAudience } from './audience.js'
@@ -22,6 +24,26 @@ import { businessDateString as shanghaiToday } from '../../lib/businessTime.js'
 const router = Router()
 
 router.use(requireBotSignature)
+
+// Legacy v1 channel (/api/bot/*) is strictly scoped to QQ only. Reject any
+// non-string or non-qq platform unconditionally so BOT_SHARED_SECRET can never
+// cross into Telegram identity regardless of TG_MEDIA_BOT_SECRET state.
+router.use((req, _res, next) => {
+  const body = req.body as Record<string, unknown> | undefined
+  if (body && body.platform !== undefined) {
+    if (typeof body.platform !== 'string') {
+      next(badRequest('platform 必须为字符串'))
+      return
+    }
+    const p = body.platform.trim().toLowerCase()
+    if (p !== 'qq') {
+      next(forbidden('旧机器人通道仅支持 QQ 平台，Telegram 请使用专用 v2 通道'))
+      return
+    }
+    body.platform = 'qq'
+  }
+  next()
+})
 
 /**
  * 绑定第一步：向指定邮箱发验证码。
@@ -48,17 +70,12 @@ router.post('/bind/confirm', async (req, res, next) => {
   }
 })
 
-/** 解绑 */
+/** 解绑（原子条件删除） */
 router.post('/unbind', async (req, res, next) => {
   try {
     const { platform = 'qq', platformId } = req.body ?? {}
-    const userId = await botService.resolveUserByPlatformId(platform, platformId)
-    if (!userId) {
-      res.json({ unbound: false, reason: 'not_bound' })
-      return
-    }
-    const result = await botService.unbind(userId, platform)
-    res.json({ unbound: true, ...result })
+    const result = await botService.unbindByPlatformId(platform, platformId)
+    res.json(result)
   } catch (err) {
     next(err)
   }
@@ -72,6 +89,9 @@ router.post('/checkin', async (req, res, next) => {
     if (!userId) {
       res.json({ bound: false })
       return
+    }
+    if (await isAccountBanned(userId)) {
+      throw forbidden('账号已被封禁，无法签到')
     }
     const result = await checkinForBot(userId, platform)
     res.json({ bound: true, ...result })
@@ -88,6 +108,9 @@ router.post('/profile', async (req, res, next) => {
     if (!userId) {
       res.json({ bound: false })
       return
+    }
+    if (await isAccountBanned(userId)) {
+      throw forbidden('账号已被封禁')
     }
 
     const [summary, checkedIn] = await Promise.all([
