@@ -2205,6 +2205,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     const tokenMarker = 'synth-r28-token'
     const userinfo = 'https://demo:' + urlMarker + '@proxy.example.test/v1'
     const encoded = encodeURIComponent(userinfo)
+    const countRange = 'Invalid token count: must be between 1 and 4096'
+    const excludedCredits = 'Invalid parameter: temperature. Insufficient credits are not the cause.'
     const cases = [
       {
         name: '401 auth with echoed API key',
@@ -2877,6 +2879,17 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         ...['Invalid token', 'Invalid access token', 'Invalid auth token', 'Invalid session token'].map(
           (label) => [label + ' ' + tokenMarker, 'unauthorized', 'auth', 'omit', label + ' [REDACTED]']),
         ['Token ' + tokenMarker + ' has expired', 'unauthorized', 'auth', 'omit', 'Token [REDACTED]'],
+        [countRange, 'invalid_parameters', 'parameters'],
+        [countRange, 'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid token range for max_tokens: must be between 1 and 4096', 'invalid_parameters', 'parameters'],
+        ['Invalid token count for max_tokens. Please reduce your request length.', 'invalid_parameters', 'parameters'],
+        ['Invalid token ' + tokenMarker + '. ' + countRange, 'unauthorized', 'auth', 'max_tokens', 'Invalid token [REDACTED]'],
+        ['Invalid token value in Authorization header. ' + countRange, 'unauthorized', 'auth', 'max_tokens', 'Invalid token value [REDACTED]'],
+        [countRange, 'unauthorized', 'auth', 'max_tokens', countRange, 'invalid_api_key'],
+        [excludedCredits, 'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid parameter: temperature. Insufficient balance is not the issue.', 'invalid_parameters', 'parameters', 'omit'],
+        ['Insufficient credits are not the issue, but your balance is too low.', 'insufficient_balance', 'balance', 'omit'],
+        [excludedCredits, 'insufficient_balance', 'balance', 'omit', excludedCredits, 'insufficient_quota'],
         ['The error is not due to insufficient balance. Unsupported parameter: max_tokens',
           'invalid_parameters', 'parameters', 'omit'],
         ['Invalid parameter: temperature. This is not caused by insufficient credits.',
@@ -2935,11 +2948,11 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         ['Invalid x-api-key: synth-r23-independent', 'unauthorized', 'auth', 'max_tokens', 'Invalid x-api-key: [REDACTED]'],
         ['Invalid request: Bearer%20synth-r23-independent', 'unauthorized', 'auth', 'omit', 'Invalid request: Bearer [REDACTED]'],
         ['Invalid request: Bearer synth-r23-independent', 'unauthorized', 'auth', 'omit', 'Invalid request: Bearer [REDACTED]'],
-      ].map(([message, code, category, paramMode, summary = message]) => ({
+      ].map(([message, code, category, paramMode, summary = message, upstreamCode]) => ({
         name: 'Token classification: ' + message,
         status: 400,
-        body: { error: { type: 'invalid_request_error', param: paramMode === 'omit' ? undefined : 'max_tokens', message } },
-        expected: { code, category, httpStatus: 400, upstreamCode: 'invalid_request_error', upstreamSummary: summary },
+        body: { error: { type: 'invalid_request_error', code: upstreamCode, param: paramMode === 'omit' ? undefined : 'max_tokens', message } },
+        expected: { code, category, httpStatus: 400, upstreamCode: upstreamCode ?? 'invalid_request_error', upstreamSummary: summary },
       })),
     ] as const
 
@@ -3043,6 +3056,8 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(JSON.stringify(failureLogs)).not.toContain('synth-r25-independent')
     expect(JSON.stringify(failureLogs)).not.toContain(urlMarker)
     expect(JSON.stringify(failureLogs)).not.toContain(tokenMarker)
+    expect(JSON.stringify(failureLogs)).not.toContain(countRange)
+    expect(JSON.stringify(failureLogs)).not.toContain(excludedCredits)
     expect(JSON.stringify(failureLogs)).not.toContain('not due to insufficient balance')
     expect(JSON.stringify(failureLogs)).not.toContain('并非余额不足')
     expect(JSON.stringify(failureLogs)).not.toContain('API key is invalid or expired')

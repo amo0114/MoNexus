@@ -537,6 +537,15 @@ describe('probeError scrubbing & upstream parsing', () => {
       'Invalid parameter: temperature. Unrelated to insufficient credits.',
       'Invalid parameter: temperature. This is not related to the insufficient balance.',
       'Invalid parameter: temperature. Insufficient balance is not the cause.',
+      'Invalid parameter: temperature. Insufficient credits are not the cause.',
+      'Invalid parameter: temperature. Insufficient balance is not the issue.',
+      'Invalid parameter: temperature. Insufficient funds were not the reason.',
+      'Invalid parameter: temperature. Insufficient quota was not the root cause.',
+      "Invalid parameter: temperature. Insufficient credits aren't the problem.",
+      'Invalid parameter: temperature. Not enough credits are unrelated.',
+      'Invalid parameter: temperature. Insufficient creditscore.',
+      'Invalid parameter: temperature. Insufficient balancesheet.',
+      'API key: synth-r29-hidden. Insufficient credits are not the cause. Invalid parameter: temperature.',
       'Your API key has not exceeded its quota. Unsupported parameter: max_tokens',
       'You have not exhausted your credits. Invalid parameter: temperature',
       "Your API key hasn't reached its quota, but max_tokens is invalid",
@@ -556,6 +565,9 @@ describe('probeError scrubbing & upstream parsing', () => {
     }
     for (const message of [
       'Not due to insufficient funds, but your balance is too low.',
+      'Insufficient credits are not the issue, but your balance is too low.',
+      'Insufficient balance is not the problem, however you have no credits.',
+      "Insufficient credits are not the issuer's responsibility.",
       '并非参数错误，但余额不足。',
       '并非余额不足，但额度已用尽。',
       'You have not exhausted your credits, but your balance is too low',
@@ -568,6 +580,30 @@ describe('probeError scrubbing & upstream parsing', () => {
     ]) {
       expect(classify(message), message).toMatchObject({ code: 'insufficient_balance', category: 'balance' })
       expect(classify(message, 'invalid_parameters').code, message).toBe('invalid_parameters')
+    }
+  })
+
+  it.each([
+    'Invalid token count: must be between 1 and 4096',
+    'Invalid token range for max_tokens: must be between 1 and 4096',
+    'Invalid token count for max_tokens. Please reduce your request length.',
+    'Invalid token count for max_output_tokens: should be between 0 and 8192.',
+    'Invalid token range: expected between 1 and 256. Please reduce your request length.',
+  ])('preserves closed token quantity diagnostics: %s', (message) => {
+    for (const param of [undefined, 'max_tokens']) {
+      const error = { type: 'invalid_request_error', message, param }
+      for (const upstream of [
+        extractUpstreamErrorFromBody(JSON.stringify({ error })),
+        extractUpstreamErrorFromSdkError({ error }),
+      ]) {
+        expect(classifyProbeError(new LlmError('bad_request', 400, undefined, upstream))).toMatchObject({
+          code: 'invalid_parameters', category: 'parameters', upstreamSummary: message,
+        })
+      }
+    }
+    const marker = 'synth-r29-tail'
+    for (const unsafe of [message + ' ' + marker, message + ' [' + marker + ']', message + ' token ' + marker]) {
+      expect(scrubProbeErrorText(unsafe) ?? '').not.toContain(marker)
     }
   })
 

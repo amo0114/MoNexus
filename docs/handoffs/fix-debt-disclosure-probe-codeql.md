@@ -31,8 +31,9 @@
   - **R27 (`053d897c..4e585f7e`)**: `REQUEST_CHANGES`（0 P0 / 2 P1 / 1 P2，R26 三项原发现已关闭，2,304 组商家已读对照零差异）— [Astra 代码 R27 独立复审（053d897c..4e585f7e）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af38d1fe4-9669-4815-965e-3e75c222c2c4%3Adelegate-task%3Aastra-code-review-r27-4e585f7e)
   - **R28 (`053d897c..f9cabef9`)**: `REQUEST_CHANGES`（2 P0 / 0 P1 / 2 P2，R27 三项原始复现已通过，13,824 组商家已读基线对照零差异）— [Astra 代码 R28 独立复审（053d897c..f9cabef9）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af38d1fe4-9669-4815-965e-3e75c222c2c4%3Adelegate-task%3Aastra-code-review-r28-f9cabef9)
   - **R29 (`053d897c..a60cd839`)**: 中途触发 Codex 额度上限中止；随后 Owner 明确指示停止修复–复审循环，直接 rebase 到 `origin/develop` 头、推送并创建带 `run-e2e` 标签的独立 PR，核对 CI/CodeQL 后停等合入批准 — [Astra 代码 R29 独立复审（053d897c..a60cd839）](t3-thread://v2/f68715a5-e123-4146-a0d6-ecd29e5b9dc2/thread:delegated-task:command%3Amcp%3Af38d1fe4-9669-4815-965e-3e75c222c2c4%3Adelegate-task%3Aastra-code-review-r29-a60cd839)
-- **当前状态**: **已 rebase 至 `origin/develop`（`011be16b`），推送并创建独立 PR（base `develop`，带 `run-e2e` 标签），核对 CI/CodeQL 全绿后停等 Owner 批准合入**
-- **写入负责人**: Antigravity（终态收口 / rebase / PR）/ Codex GPT-6.3-Astra（R18–R28 修复实现）（更新时间 2026-12-29）
+  - **R29（rebase 后 `011be16b..9363f5b4`）** 独立复审记录为 0 P0 / 0 P1 / 3 P2。Owner 指定修复探针 P2-01、P2-02，接受前端 P2-03，保留为后续项。
+- **当前状态** R29 两项后端修复仅作本地交付，本轮不推送、不操作 PR。原 PR 的检查结果不覆盖这次本地增量。
+- **写入负责人** Codex（R29 后端定向修复，2027-01-02）
 - **分支 / worktree**: `fix/debt-disclosure-probe-codeql` / `/root/projects/worktrees/fix-debt-disclosure-probe-codeql`
 - **Base**: 固定审查基线 `053d897cbb0c418acf355ea2edbb77e4278c86e7`；当前已 rebase 至 `origin/develop` `011be16b2f6849d47dd48bf01b22b0f844f8aed1`
 - **隔离资源**: 临时 PG16 容器 `monexus-test-debt-cleanup` 已在推送前清理
@@ -173,7 +174,7 @@
 
 ## 风险与阻断
 
-- 待 Astra R29 独立复审确认。URL 图片未读取像素。无法精确解析的渐变、非轴向渐变和非拉伸边框切片保留可能绘制范围。未知固有尺寸、无法解析的背景布局和无 DOM Range 的非空伪元素文本采用保守范围。非矩形外接框与文本行盒可能高估实际遮挡。探针遇到敏感赋值或无冒号凭据时可能省略后续诊断。
+- Owner 已接受 R29 P2-03 的前端可见性风险，本轮未修改前端。URL 图片未读取像素。无法精确解析的渐变、非轴向渐变和非拉伸边框切片保留可能绘制范围。未知固有尺寸、无法解析的背景布局和无 DOM Range 的非空伪元素文本采用保守范围。非矩形外接框与文本行盒可能高估实际遮挡。探针遇到敏感赋值或无冒号凭据时可能省略后续诊断。
 - CodeQL Alert #24 消除状态与全量 E2E 回归将在带 `run-e2e` 标签的 PR CI 中逐项核实。
 
 ## 验证记录（R28，2026-12-29）
@@ -219,6 +220,28 @@
   - R28 后的最后一笔增量修复（`f9cabef9..a60cd839` 对应 rebase 后顶提交 `4ecf6ee8`）已由 GPT 自测与本轮 rebase 后本地回归验证，但因 R29 撞额度且按 Owner 指令中止循环，该增量尚未经过独立审查者终审 `APPROVE`（需在 PR 审查阶段由人工/Owner 确认）。
   - 全量 6-shard 后端套件、全量 Playwright E2E、真实 Redis/MinIO 集成与 GitHub CodeQL Alert #24 消除状态由本 PR CI 流水线完整验证。
 
+## R29 定向修复与验证（2027-01-02）
+
+验证对象为 `9363f5b4c5bc2d6a2c0c317cbd492d974a69efb7` 加本次提交的三个后端文件。Node `v22.23.1`、npm `10.9.8`，通过 `TEST_DATABASE_URL` 串行使用临时 PostgreSQL 16.14 库 `monexus_test_r29`。
+
+- **P2-01** 在 `isTokenDiagnosticProse` 中校验完整数值范围和固定的缩短请求建议。未知尾值仍按凭据处理。保留原鉴权拒绝和显式协议码优先级。JSON、SDK 与真实 `/verify` 路径均检查计数参数分类及可读摘要。
+- **P2-02** 英文余额匹配覆盖完整单词，避免只消费 `credits` 中的 `credit`。按命中位置判断单复数、过去式及缩写形式的后置否定，保留转折后的真实余额不足。集成用例逐条核对响应、注册表和 `AdminLog` 元数据，并检查凭据及自由文本隔离。
+
+| 命令 | 退出码 | 实跑结果 |
+|---|---:|---|
+| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy` | 0 | 174 个迁移全部应用 |
+| `npm --prefix server test -- src/lib/ai/probeError.test.ts src/__tests__/ai-model-channel-registry.test.ts -t 'preserves closed token quantity\|scopes balance negation\|returns structured, key-scrubbed'` | 1 → 0 | 先补测试复现 7 例失败，再修复并重跑 7/7 通过。两次均按名称跳过其余 28 例 |
+| `node --experimental-strip-types --input-type=module`（内存矩阵） | 0 | 192 组计数参数与摘要，4,704 组余额否定、后续肯定子句与显式码，420 组凭据样本各核对直接脱敏、JSON、SDK 和两种分类结果，共 2,100 次无泄露断言 |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/lib/ai/{probeError,openaiProvider,compatibleProvider,endpoint}.test.ts src/lib/cookies.test.ts src/__tests__/{ai-model-channel-registry,admin-ai-settings,refresh-token-wiring,support-after-sales-ai}.test.ts` | 0 | 9/9 文件、139/139 用例，142.31s，无跳过 |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 0 | tsc 与 check:build 均通过 |
+| `npm run lint` | 0 | 0 errors，64 warnings |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 | 架构 23/23，Compose、模块边界及 OpenAPI 引用通过，迁移 2/2 及历史安全检查通过 |
+| `node --experimental-strip-types --input-type=module`（长输入） | 0 | 105 个长度递增至 4,000 个重复字符的近似匹配样本，52ms，未见异常回溯 |
+| `git diff --check` 及 `git diff --name-only 011be16b2f6849d47dd48bf01b22b0f844f8aed1..HEAD` 与契约 §3 路径集合比对 | 0 | 已提交基线差异和含本次增量的工作树均精确匹配 35 个路径。本轮仅 3 个后端文件及本交接文件 |
+| `docker stop` 与 `docker ps -a` 按容器名核对 | 0 | 已停止临时容器 `monexus-test-probe-r29-105131`。首次立即检查时自动删除尚未结束（退出 1），复查退出 0，容器和临时库均已清理 |
+
+本轮未运行 GitHub CI 或 CodeQL。本机未找到 CodeQL CLI，本次交付禁止推送及 PR 操作。已人工核对正则边界并执行长输入测试。未改前端或跨端流程，未重跑前端、E2E、全量后端分片和外部服务集成。
+
 ## 下一步
 
-- 推送 `fix/debt-disclosure-probe-codeql`，创建独立 PR（`base: develop`，创建即带 `run-e2e` 标签），监控并逐项核对 GitHub Actions CI 与 CodeQL 全绿后停等 Owner 批准合入。
+由主线程接收本地提交并安排独立复核。后续推送和 PR 操作按 Owner 授权执行。

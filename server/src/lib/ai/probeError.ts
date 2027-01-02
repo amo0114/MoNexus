@@ -231,7 +231,8 @@ const BALANCE_STATUS = [
   /(?:exceeded|exhausted|depleted|reached|used up|consumed) (?:(?:its|their|this|that|your|the) )?(?:(?:current|monthly|hard) )?(?:quota|credits?|balance|funds|(?:spending|billing|usage) limit)/.source,
 ].join('|')
 const BALANCE_SIGNAL_RE = new RegExp([
-  /(?:insufficient[_\s-]?(?:(?:account|user|credit|credits|billing|wallet|remaining|available|current|api|token)[_\s-]+)?(?:quota|balance|credit|credits|funds)|quota[_\s-]?(?:exceeded|exhausted|depleted|not[_\s-]?enough|insufficient|limit[_\s-]?reached|used[_\s-]?up)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|inactive|suspended|disabled|required|issue|error)|payment[_\s-]?required|(?:credit|account|wallet|user|remaining|available)?[_\s-]?balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|low|exhausted|depleted|empty|zero|not[_\s-]?enough)|(?:credit|credits|funds|quota)[_\s-]?(?:is|are|has|have)?[_\s-]?(?:insufficient|too[_\s-]?low|exhausted|depleted|used[_\s-]?up|run[_\s-]?out|zero)|out[_\s-]?of[_\s-]?(?:credit|credits|quota|balance|funds)|(?:exceeded|reached)[_\s]+(?:your[_\s]+|the[_\s]+)?(?:current[_\s]+|monthly[_\s]+|spending[_\s]+|usage[_\s]+|hard[_\s]+|billing[_\s]+)?(?:quota|credits?|spending[_\s-]+limit|billing[_\s-]+limit|usage[_\s-]+limit)|not[_\s]+enough[_\s]+(?:(?:account|user|remaining|available)[_\s]+)?(?:credit|credits|balance|quota|funds)|no[_\s]+(?:remaining[_\s]+)?(?:credits?|quota|balance|funds)|account[_\s]+(?:has[_\s]+)?(?:insufficient|no|zero)[_\s]+(?:balance|credits?|funds?|quota)|please[_\s]+(?:top[_\s-]*up|recharge|add[_\s]+(?:credits?|funds?|balance))|余额不足|账户余额不足|可用余额不足|额度不足|额度已用尽|额度耗尽|配额不足|欠费|请充值|积分不足)/.source,
+  /(?<![a-z0-9])(?:insufficient[_\s-]?(?:(?:account|user|credit|credits|billing|wallet|remaining|available|current|api|token)[_\s-]+)?(?:quota|balance|credits?|funds)|quota[_\s-]?(?:exceeded|exhausted|depleted|not[_\s-]?enough|insufficient|limit[_\s-]?reached|used[_\s-]?up)|billing[_\s-]?(?:hard[_\s-]?limit|not[_\s-]?active|inactive|suspended|disabled|required|issue|error)|payment[_\s-]?required|(?:credit|account|wallet|user|remaining|available)?[_\s-]?balance[_\s-]?(?:is[_\s-]?)?(?:insufficient|too[_\s-]?low|low|exhausted|depleted|empty|zero|not[_\s-]?enough)|(?:credit|credits|funds|quota)[_\s-]?(?:is|are|has|have)?[_\s-]?(?:insufficient|too[_\s-]?low|exhausted|depleted|used[_\s-]?up|run[_\s-]?out|zero)|out[_\s-]?of[_\s-]?(?:credits?|quota|balance|funds)|(?:exceeded|reached)[_\s]+(?:your[_\s]+|the[_\s]+)?(?:current[_\s]+|monthly[_\s]+|spending[_\s]+|usage[_\s]+|hard[_\s]+|billing[_\s]+)?(?:quota|credits?|spending[_\s-]+limit|billing[_\s-]+limit|usage[_\s-]+limit)|not[_\s]+enough[_\s]+(?:(?:account|user|remaining|available)[_\s]+)?(?:credits?|balance|quota|funds)|no[_\s]+(?:remaining[_\s]+)?(?:credits?|quota|balance|funds)|account[_\s]+(?:has[_\s]+)?(?:insufficient|no|zero)[_\s]+(?:balance|credits?|funds?|quota)|please[_\s]+(?:top[_\s-]*up|recharge|add[_\s]+(?:credits?|funds?|balance)))(?![a-z0-9])/.source,
+  /余额不足|账户余额不足|可用余额不足|额度不足|额度已用尽|额度耗尽|配额不足|欠费|请充值|积分不足/.source,
   /\b(?:do(?:es)? not|do(?:es)?n['’]t) have enough (?:quota|credits?|balance|funds)\b/.source,
   String.raw`\b(?:${BALANCE_STATUS.replaceAll(' ', String.raw`\s+`)})\b`,
 ].join('|'), 'gi')
@@ -250,7 +251,8 @@ function hasBalanceDiagnosticSignal(text: string): boolean {
       const suffix = clause.slice(match.index + match[0].length).trimStart()
       if (excluded.test(prefix) || negated.test(prefix.replace(cause, '').trimEnd())) continue
       if (/^(?:无关|没有关系|并非原因|不是原因|并不存在|未发生|并未发生|不是问题)/.test(suffix)) continue
-      if (/^(?:(?:is|was) )?(?:not (?:the )?(?:cause|reason|problem)|unrelated)\b/i.test(suffix)) continue
+      if (/^(?:(?:(?:is|are|was|were)\s+)?not|(?:is|are|was|were)n['’]t)\s+(?:(?:the|an?)\s+)?(?:root cause|cause|reason|issue|problem)\b/i.test(suffix)) continue
+      if (/^(?:(?:is|are|was|were)\s+)?unrelated\b/i.test(suffix)) continue
       return true
     }
   }
@@ -750,7 +752,11 @@ function isTokenDiagnosticProse(rest: string): boolean {
   if (/^(?:exceeded|reached|supplied by caller|(?:is )?(?:invalid|too (?:high|low|large|small)))?[.!?]?$/i.test(tail)) return true
   const param = /^for\s+([\w-]+)(.*)$/i.exec(tail)
   if (param && !LLM_TOKEN_COUNT_PARAM_RE.test(param[1].replace(/[-_]/g, ''))) return false
-  return /^(?: with this API key|[:=]?\s*(?:(?:expected|must be|should be|maximum|minimum|between)\s+)?(?:an? (?:positive )?integer|\d+(?: (?:to|and) \d+)?))?[.!?]?$/i.test(param ? param[2] : tail)
+  // Validate the entire constraint and any follow-up advice. An arbitrary
+  // suffix could still be a credential, even after a known parameter name.
+  const constraint = (param ? param[2] : tail).replace(/[.!?]\s+please reduce your request length[.!?]?$/i, '')
+  if (/^[:=]?\s*(?:expected|must be|should be)\s+between\s+\d{1,10}\s+(?:to|and)\s+\d{1,10}[.!?]?$/i.test(constraint)) return true
+  return /^(?: with this API key|[:=]?\s*(?:(?:expected|must be|should be|maximum|minimum|between)\s+)?(?:an? (?:positive )?integer|\d+(?: (?:to|and) \d+)?))?[.!?]?$/i.test(constraint)
 }
 
 // Return the last safe prefix position. Both redaction and the residual
