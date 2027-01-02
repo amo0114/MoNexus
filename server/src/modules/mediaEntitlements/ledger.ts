@@ -315,17 +315,18 @@ export async function grantMediaEntitlementInTx(
     endsAt = new Date(now.getTime() + spec.durationDays * DAY_MS)
   }
 
-  const nextProvisioningState =
-    pass.provisioningState === 'awaiting_username' ? 'ready' : pass.provisioningState
+  const shouldEnterProvisioning =
+    pass.lastGrantSequence === 0 || pass.provisioningState !== 'ready'
+  const nextProvisioningState = shouldEnterProvisioning ? 'provisioning' : 'ready'
 
   await tx.mediaPass.update({
     where: { id: pass.id },
     data: {
       lastGrantSequence: seq,
-      ...(pass.provisioningState === 'awaiting_username'
+      ...(shouldEnterProvisioning
         ? {
-            provisioningState: 'ready',
-            readyAt: pass.readyAt ?? now,
+            provisioningState: 'provisioning',
+            provisioningStartedAt: pass.provisioningStartedAt ?? now,
             provisioningErrorCode: null,
           }
         : {}),
@@ -460,7 +461,13 @@ export async function grantLegacyPassInTx(
 
   await tx.mediaPass.update({
     where: { id: pass.id },
-    data: { baseQuotaBytes, lastGrantSequence: seq },
+    data: {
+      baseQuotaBytes,
+      lastGrantSequence: seq,
+      provisioningState: 'ready',
+      readyAt: pass.readyAt ?? now,
+      provisioningErrorCode: null,
+    },
   })
 
   const grant = await tx.mediaEntitlementGrant.create({

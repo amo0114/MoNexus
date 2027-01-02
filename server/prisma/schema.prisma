@@ -4581,6 +4581,10 @@ model MediaPass {
   lifecycleState           String    @default("inactive") // inactive | active | expiring_soon | grace_expired | pending_purge | purging | purged
   provisioningState        String    @default("ready") @db.VarChar(32) // awaiting_username | provisioning | retrying | ready | needs_manual
   embyUsername             String?   @db.VarChar(32)
+  pendingRenameUsername    String?   @db.VarChar(32)
+  pendingRenameStartedAt   DateTime? @db.Timestamptz(3)
+  renameGeneration         Int       @default(0)
+  provisioningGeneration   Int       @default(0)
   readyAt                  DateTime? @db.Timestamptz(3)
   lastAppliedPolicyVersion Int       @default(0)
   provisioningErrorCode    String?   @db.VarChar(64)

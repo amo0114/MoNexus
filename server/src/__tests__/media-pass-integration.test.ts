@@ -18,7 +18,7 @@ import {
   grantLegacyPassInTx,
   grantMediaEntitlementInTx,
 } from '../modules/mediaEntitlements/ledger.js'
-import { runMediaLifecycleSweep } from '../modules/mediaEntitlements/lifecycleCron.js'
+import { reconcileMediaPasses, runMediaLifecycleSweep } from '../modules/mediaEntitlements/lifecycleCron.js'
 import { runMediaEntitlementOutboxOnce } from '../modules/mediaEntitlements/outboxWorker.js'
 import { DAY_MS, GIB_BYTES, MEDIA_PASS_PROVIDER_ID, resolveMediaSku } from '../modules/mediaEntitlements/skuPolicy.js'
 import { prepareSignedJsonV2, signProtocolV2, verifyProtocolV2 } from '../lib/signedProtocolV2.js'
@@ -198,18 +198,20 @@ async function createSessionToken(userId: number, role: string, mfaVerified = fa
   )
 }
 
-async function startStubMediaCore(handler: (path: string, body: Record<string, unknown>) => { status: number; body: Record<string, unknown> }) {
+async function startStubMediaCore(handler: (path: string, body: Record<string, unknown>) => { status: number; body: Record<string, unknown> } | Promise<{ status: number; body: Record<string, unknown> }>) {
   const calls: Array<{ path: string; body: Record<string, unknown> }> = []
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', c => chunks.push(c as Buffer))
     req.on('end', () => {
-      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
-      calls.push({ path: req.url ?? '', body: parsed })
-      const out = handler(req.url ?? '', parsed)
-      const raw = JSON.stringify(out.body)
-      res.writeHead(out.status, { 'content-type': 'application/json' })
-      res.end(raw)
+      void (async () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+        calls.push({ path: req.url ?? '', body: parsed })
+        const out = await handler(req.url ?? '', parsed)
+        const raw = JSON.stringify(out.body)
+        res.writeHead(out.status, { 'content-type': 'application/json' })
+        res.end(raw)
+      })()
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -1042,11 +1044,18 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
     let firstExecTransient = true
     let autoCheckRejectsRemaining = 0
     let autoExecTakenOnce = false
+    let customExecTakenOnce = false
     let renameFailTaken = false
+    let renameAmbiguousDropOnce = false
+    let incompleteReadinessOnce = false
     let manualErrorUserId = -1
+    let onFulfillmentExecHook: ((uid: number) => Promise<void> | void) | null = null
+    let onPolicyApplyHook: ((uid: number, ver: number) => Promise<void> | void) | null = null
     const takenEmbyNames = new Set<string>(['existing_emby'])
+    const liveEmbyNamesByUid = new Map<number, string>()
+    const seenOpKeys = new Map<string, string>()
 
-    const stubCore = await startStubMediaCore((path, body) => {
+    const stubCore = await startStubMediaCore(async (path, body) => {
       if (path === '/internal/username/check') {
         const uname = String(body.username ?? '').trim().toLowerCase()
         if (autoCheckRejectsRemaining > 0 && uname.startsWith('mv_')) {
@@ -1058,19 +1067,62 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         }
         return { status: 200, body: { available: true } }
       }
+      if (path === '/internal/principal/status') {
+        const uid = Number(body.userId ?? 0)
+        const live = liveEmbyNamesByUid.get(uid)
+        return {
+          status: 200,
+          body: live
+            ? { provisioned: true, embyUsername: live, appliedPolicyVersion: 2, desiredPolicyVersion: 2 }
+            : { provisioned: false },
+        }
+      }
       if (path === '/internal/principal/rename') {
+        const uid = Number(body.userId ?? 0)
         if (renameFailTaken) {
           return { status: 409, body: { ok: false, code: 'USERNAME_TAKEN' } }
         }
         const nextName = String(body.newUsername ?? '')
         takenEmbyNames.add(nextName.toLowerCase())
+        liveEmbyNamesByUid.set(uid, nextName)
+        if (renameAmbiguousDropOnce) {
+          renameAmbiguousDropOnce = false
+          // Emby already committed `nextName`, then HTTP gateway drops response with 502!
+          return { status: 502, body: { code: 'BAD_GATEWAY' } }
+        }
         return { status: 200, body: { ok: true, embyUsername: nextName } }
+      }
+      if (path === '/internal/password/reset') {
+        const uid = Number(body.userId ?? 0)
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            embyUsername: liveEmbyNamesByUid.get(uid) ?? `mn_${uid}`,
+            password: 'Ab3k9xP2mQ7n',
+            sessionsRevoked: true,
+          },
+        }
+      }
+      if (path === '/internal/fulfillment/recover') {
+        return { status: 200, body: { ok: true, recovered: true } }
       }
       if (path === '/internal/fulfillment/execute') {
         const uid = Number((body.subject as { userId: number }).userId)
+        const opKey = String(body.operationKey ?? '')
+        const desired = typeof body.desiredEmbyUsername === 'string' && body.desiredEmbyUsername
+          ? body.desiredEmbyUsername
+          : `mn_${uid}`
+        // Enforce media-core's real digest-conflict invariant: same opKey + different username -> 409!
+        const prevDesired = seenOpKeys.get(opKey)
+        if (prevDesired !== undefined && prevDesired !== desired) {
+          return { status: 409, body: { code: 'OPERATION_CONFLICT' } }
+        }
+        seenOpKeys.set(opKey, desired)
+
         if (uid === manualErrorUserId) {
           return {
-            status: 202,
+            status: 200,
             body: {
               kind: 'processing',
               state: 'needs_manual',
@@ -1081,7 +1133,8 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
             },
           }
         }
-        if (autoExecTakenOnce) {
+        if (customExecTakenOnce || autoExecTakenOnce) {
+          customExecTakenOnce = false
           autoExecTakenOnce = false
           return {
             status: 200,
@@ -1095,10 +1148,11 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           firstExecTransient = false
           return { status: 202, body: { kind: 'processing', state: 'processing', retryable: true, retryAfterMs: 5000 } }
         }
-        const desired = typeof body.desiredEmbyUsername === 'string' && body.desiredEmbyUsername
-          ? body.desiredEmbyUsername
-          : `mn_${uid}`
         takenEmbyNames.add(desired.toLowerCase())
+        liveEmbyNamesByUid.set(uid, desired)
+        if (onFulfillmentExecHook) {
+          await onFulfillmentExecHook(uid)
+        }
         return {
           status: 200,
           body: {
@@ -1109,13 +1163,32 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         }
       }
       if (path === '/internal/policy/apply') {
+        const uid = Number(body.userId ?? 0)
+        const ver = Number(body.policyVersion ?? 0)
+        if (onPolicyApplyHook) {
+          await onPolicyApplyHook(uid, ver)
+        }
+        if (incompleteReadinessOnce) {
+          incompleteReadinessOnce = false
+          // P1-2 test: omit appliedPolicyDigest -> MUST NOT be marked ready or consumed!
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              skipped: false,
+              appliedPolicyVersion: ver,
+              desiredPolicyVersion: ver,
+              observedDisabled: false,
+            },
+          }
+        }
         return {
           status: 200,
           body: {
             ok: true,
             skipped: false,
-            appliedPolicyVersion: Number(body.policyVersion),
-            desiredPolicyVersion: Number(body.policyVersion),
+            appliedPolicyVersion: ver,
+            desiredPolicyVersion: ver,
             appliedPolicyDigest: String(body.policyDigest ?? ''),
             observedDisabled: !body.allowed,
           },
@@ -1328,7 +1401,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         extensionInput: {},
         purchaseForm: [],
       })
-      expect(previewAwaitBlocked.unpurchasableReason).toContain('首次开通')
+      expect(previewAwaitBlocked.unpurchasableReason).toContain('首次用户名设置')
 
       // 2) Scheme A username validation & custom selection (`moyuan0115`)
       const badDigit = await sendBotV2('/api/bot/v2/media/username/set', {
@@ -1375,8 +1448,20 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(passRetrying.provisioningState).toBe('retrying')
       expect(stubCore.calls.map(c => c.path)).toEqual(['/internal/fulfillment/execute'])
 
-      // Attempt 2 succeeds `/internal/fulfillment/execute` (with desiredEmbyUsername) THEN `/internal/policy/apply`
-      // Strict readiness contract marks pass `ready` AND enqueues `provision_ready`!
+      // P1-2: Incomplete readiness ack (missing appliedPolicyDigest) MUST retry instead of marking ready or consuming outbox!
+      incompleteReadinessOnce = true
+      await prisma.mediaEntitlementOutbox.update({
+        where: { id: outbox1.id },
+        data: { nextAttemptAt: new Date(Date.now() - 1000) },
+      })
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      const outboxAfterIncomplete = await prisma.mediaEntitlementOutbox.findUniqueOrThrow({ where: { id: outbox1.id } })
+      expect(outboxAfterIncomplete.status).toBe('pending')
+      expect(outboxAfterIncomplete.lastError).toBe('INCOMPLETE_READINESS_ACK')
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: claim1.passId } })).provisioningState).toBe('retrying')
+
+      // Attempt 3 succeeds with full readiness ack (version + digest + observedDisabled=false) -> `ready` + `provision_ready`!
+      stubCore.calls.length = 0
       await prisma.mediaEntitlementOutbox.update({
         where: { id: outbox1.id },
         data: { nextAttemptAt: new Date(Date.now() - 1000) },
@@ -1386,15 +1471,14 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(outbox1After2.status).toBe('delivered')
       expect(stubCore.calls.map(c => c.path)).toEqual([
         '/internal/fulfillment/execute',
-        '/internal/fulfillment/execute',
         '/internal/policy/apply',
       ])
-      expect(stubCore.calls[1].body).toMatchObject({
-        operationKey: `tg_bind_gift:u${uXboard.id}`,
+      expect(stubCore.calls[0].body).toMatchObject({
+        operationKey: `tg_bind_gift:u${uXboard.id}:g1`,
         sku: 'media_pass_30d',
         desiredEmbyUsername: 'moyuan0115',
       })
-      expect(stubCore.calls[2].body).toMatchObject({
+      expect(stubCore.calls[1].body).toMatchObject({
         userId: uXboard.id,
         allowed: true,
         policyVersion: 2,
@@ -1418,7 +1502,16 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         },
       })
 
-      // Live rename on `ready` pass: same name (case-insensitive) -> unchanged; new name -> renamed; core conflict -> rollback!
+      // P0-2: MoNexus-authorized TG password reset endpoint verifies live binding + ready pass -> proxies to /internal/password/reset
+      const pwResetRes = await sendBotV2('/api/bot/v2/media/password/reset', {
+        platform: 'telegram',
+        platformId: '91000001',
+      })
+      expect(pwResetRes.status).toBe(200)
+      expect(pwResetRes.body).toMatchObject({ ok: true, embyUsername: 'moyuan0115', password: 'Ab3k9xP2mQ7n', sessionsRevoked: true })
+
+      // Live rename on `ready` pass: same name -> unchanged; new name -> renamed; definite conflict -> clear pending;
+      // P1-4 ambiguous 502 after Emby committed -> reconciles live name cleanly WITHOUT rolling back!
       const unchangedRes = await sendBotV2('/api/bot/v2/media/username/set', {
         platform: 'telegram',
         platformId: '91000001',
@@ -1447,7 +1540,22 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       })
       renameFailTaken = false
       expect(renameRollback.status).toBe(409)
-      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uXboard.id } })).embyUsername).toBe('moyuan_vip')
+      const passAfterFailRename = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uXboard.id } })
+      expect(passAfterFailRename.embyUsername).toBe('moyuan_vip')
+      expect(passAfterFailRename.pendingRenameUsername).toBeNull()
+
+      renameAmbiguousDropOnce = true
+      const renameAmbigRecovered = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000001',
+        mode: 'custom',
+        username: 'moyuan_reconciled',
+      })
+      expect(renameAmbigRecovered.status).toBe(200)
+      expect(renameAmbigRecovered.body).toMatchObject({ action: 'renamed', embyUsername: 'moyuan_reconciled' })
+      const passAfterAmbigRename = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uXboard.id } })
+      expect(passAfterAmbigRename.embyUsername).toBe('moyuan_reconciled')
+      expect(passAfterAmbigRename.pendingRenameUsername).toBeNull()
 
       // 3) Anti-abuse: unbind uXboard & rebind same user to NEW TG ID -> NO second gift!
       await prisma.chatBinding.deleteMany({ where: { userId: uXboard.id } })
@@ -1455,7 +1563,8 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(resRebindUser.status).toBe(200)
       expect(resRebindUser.body.eligibilityChecking).toBe(false)
 
-      // Anti-abuse: DIFFERENT active subscriber binds SAME used TG ID ('91000001') -> NO gift!
+      // Anti-abuse + P2-1: DIFFERENT active subscriber binds SAME used TG ID ('91000001') -> `skipped_tg_claimed`,
+      // then unbinds and binds a FRESH TG ID ('91000099') -> eligibility re-opens cleanly and grants pass!
       const uSecond = await prisma.user.create({
         data: { email: `tg-reuse-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
@@ -1464,7 +1573,42 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(resReuseTg.status).toBe(200)
       expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
       expect(await prisma.mediaPass.findUnique({ where: { userId: uSecond.id } })).toBeNull()
-      expect((await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uSecond.id } })).status).toBe('skipped_claimed')
+      expect((await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uSecond.id } })).status).toBe('skipped_tg_claimed')
+
+      await prisma.chatBinding.deleteMany({ where: { userId: uSecond.id } })
+      const resFreshTg = await bindUserViaOtp(uSecond.id, '91000099', '345679')
+      expect(resFreshTg.status).toBe(200)
+      expect(resFreshTg.body.eligibilityChecking).toBe(true)
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uSecond.id } })).provisioningState).toBe('awaiting_username')
+      // P1-3: Custom username hits USERNAME_TAKEN in background -> repicks NEW custom username with `g2` (NO 409 OPERATION_CONFLICT!)
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true) // welcome_pick_username
+      const firstCustomPick = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000099',
+        mode: 'custom',
+        username: 'raced_custom',
+      })
+      expect(firstCustomPick.status).toBe(200)
+      customExecTakenOnce = true
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uSecond.id } })).provisioningState).toBe('awaiting_username')
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true) // welcome_repick
+      const secondCustomPick = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000099',
+        mode: 'custom',
+        username: 'repicked_ok',
+      })
+      expect(secondCustomPick.status).toBe(200)
+      stubCore.calls.length = 0
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect(stubCore.calls[0].body).toMatchObject({
+        operationKey: `tg_bind_gift:u${uSecond.id}:g2`,
+        desiredEmbyUsername: 'repicked_ok',
+      })
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uSecond.id } })).provisioningState).toBe('ready')
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true) // provision_ready
 
       // 4) Local active faka_bridge fallback (Xboard down) + non-blocking /entitlements fallback +
       //    case-insensitive PG duplicate rejection + collision-free auto-gen + background USERNAME_TAKEN rotation!
@@ -1490,12 +1634,12 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       const claimFallback = await prisma.mediaTgBindGiftClaim.findUniqueOrThrow({ where: { userId: uAlreadyBound.id } })
       expect(claimFallback.qualifyingSource).toBe('local_order')
 
-      // Duplicate of uXboard's `moyuan_vip` (different case) MUST be rejected with 409!
+      // Duplicate of uXboard's `moyuan_reconciled` (different case) MUST be rejected with 409!
       const dupCustom = await sendBotV2('/api/bot/v2/media/username/set', {
         platform: 'telegram',
         platformId: '91000003',
         mode: 'custom',
-        username: 'MOYUAN_VIP',
+        username: 'MOYUAN_RECONCILED',
       })
       expect(dupCustom.status).toBe(409)
 
@@ -1555,6 +1699,17 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         body: { eventType: 'provision_failed', userId: uManual.id, code: 'OWNER_MARKER_CONFLICT', needsManual: true },
       })
       manualErrorUserId = -1
+
+      // P1-6: Operator recovery (`reconcileMediaPasses` with redriveFailedOutbox) calls `/internal/fulfillment/recover`,
+      // resets `needs_manual` -> `retrying`, and converges pass to `ready` cleanly!
+      stubCore.calls.length = 0
+      const recManual = await reconcileMediaPasses({ userId: uManual.id, redriveFailedOutbox: true })
+      expect(recManual.redrivenOutbox).toBeGreaterThanOrEqual(1)
+      expect(stubCore.calls.some(c => c.path === '/internal/fulfillment/recover')).toBe(true)
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uManual.id } })).provisioningState).toBe('retrying')
+      // Drain redriven provision_and_sync + reconcile policy_sync + provision_ready
+      while (await runMediaEntitlementOutboxOnce()) { /* drain */ }
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uManual.id } })).provisioningState).toBe('ready')
 
       // 6) Existing MediaPass holder (e.g. legacy pass) is SKIPPED (no +30d stacking)
       const uExistingPass = await prisma.user.create({
@@ -1667,6 +1822,74 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       })
       const bannedPass = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uBannedRace.id } })
       expect(bannedPass.provisioningState).not.toBe('ready')
+
+      // P0-3 deterministic mid-flight ban race A: ban commits AFTER `/internal/fulfillment/execute` succeeds
+      // and BEFORE `/internal/policy/apply` is dispatched -> authoritative preflight MUST skip v2 allowed=true!
+      const uMidBanA = await prisma.user.create({
+        data: { email: `mid-ban-a-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      await createSubOrder(uMidBanA.id, new Date(Date.now() + 20 * DAY_MS))
+      await bindUserViaOtp(uMidBanA.id, '91000012', '121212')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true) // welcome_pick_username
+      await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000012',
+        mode: 'custom',
+        username: 'mid_ban_a_user',
+      })
+      stubCore.calls.length = 0
+      onFulfillmentExecHook = async uid => {
+        if (uid === uMidBanA.id) {
+          await createBan(admin.id, uMidBanA.id, randomUUID(), {
+            reasonCode: 'abuse',
+            reason: 'mid-flight ban right before policy_apply',
+            expiresAt: null,
+          })
+        }
+      }
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      onFulfillmentExecHook = null
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      const midACalls = stubCore.calls.filter(c => c.path === '/internal/policy/apply' && Number(c.body.userId) === uMidBanA.id)
+      expect(midACalls.length).toBe(1)
+      expect(midACalls[0].body).toMatchObject({ allowed: false, accountBanned: true, policyVersion: 3 })
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uMidBanA.id } })).provisioningState).not.toBe('ready')
+
+      // P0-3 deterministic mid-flight ban race B: ban commits DURING `/internal/policy/apply` HTTP round-trip ->
+      // completion tx MUST NOT mark `ready` or emit `provision_ready`, and immediately dispatches v3 allowed=false!
+      const uMidBanB = await prisma.user.create({
+        data: { email: `mid-ban-b-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      await createSubOrder(uMidBanB.id, new Date(Date.now() + 20 * DAY_MS))
+      await bindUserViaOtp(uMidBanB.id, '91000013', '131313')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true) // welcome_pick_username
+      await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000013',
+        mode: 'custom',
+        username: 'mid_ban_b_user',
+      })
+      stubCore.calls.length = 0
+      let injectedBanB = false
+      onPolicyApplyHook = async (uid, ver) => {
+        if (uid === uMidBanB.id && ver === 2 && !injectedBanB) {
+          injectedBanB = true
+          await createBan(admin.id, uMidBanB.id, randomUUID(), {
+            reasonCode: 'abuse',
+            reason: 'in-flight ban during policy_apply HTTP',
+            expiresAt: null,
+          })
+        }
+      }
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      onPolicyApplyHook = null
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uMidBanB.id } })).provisioningState).not.toBe('ready')
+      expect(await prisma.mediaEntitlementOutbox.count({ where: { pass: { userId: uMidBanB.id }, eventType: 'provision_ready' } })).toBe(0)
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      const midBLast = stubCore.calls.filter(c => c.path === '/internal/policy/apply' && Number(c.body.userId) === uMidBanB.id).at(-1)
+      expect(midBLast?.body).toMatchObject({ allowed: false, accountBanned: true, policyVersion: 3 })
 
       // 9) Ban while still `awaiting_username` MUST NOT enqueue a spurious `policy_sync` (no Emby principal exists!)
       const uBanAwait = await prisma.user.create({

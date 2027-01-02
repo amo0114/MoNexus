@@ -1,6 +1,8 @@
--- Media Pass V2: durable event-driven gift eligibility queue, explicit provisioning readiness
--- state machine, customizable Emby username column, and proactive onboarding/alert outbox events.
--- Safe additive migration in canonical lock order (User -> MediaPass -> MediaEntitlementOutbox).
+-- Media Pass V2 (Stage 1 — Additive DDL + NOT VALID constraints only).
+-- Canonical lock order: User -> MediaPass -> MediaEntitlementOutbox.
+-- Constraint validation and existing-row classification run in committed Stage 2
+-- (`20270102180050_media_pass_v2_validate`) so ACCESS EXCLUSIVE locks from ADD COLUMN /
+-- ADD CONSTRAINT NOT VALID are released BEFORE table validation scans run.
 
 CREATE TABLE "MediaGiftEligibilityCheck" (
     "id" SERIAL NOT NULL,
@@ -19,7 +21,14 @@ CREATE TABLE "MediaGiftEligibilityCheck" (
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "MediaGiftEligibilityCheck_pkey" PRIMARY KEY ("id"),
-    CONSTRAINT "MediaGiftEligibilityCheck_status_chk" CHECK ("status" IN ('pending', 'cooldown', 'granted', 'skipped_existing_pass', 'skipped_claimed')),
+    CONSTRAINT "MediaGiftEligibilityCheck_status_chk" CHECK ("status" IN (
+        'pending',
+        'cooldown',
+        'granted',
+        'skipped_existing_pass',
+        'skipped_user_claimed',
+        'skipped_tg_claimed'
+    )),
     CONSTRAINT "MediaGiftEligibilityCheck_trigger_chk" CHECK ("trigger" IN ('tg_bind', 'faka_delivery', 'bot_fallback')),
     CONSTRAINT "MediaGiftEligibilityCheck_nonneg_chk" CHECK ("generation" >= 1 AND "attempts" >= 0)
 );
@@ -32,6 +41,10 @@ ALTER TABLE "MediaGiftEligibilityCheck" ADD CONSTRAINT "MediaGiftEligibilityChec
 ALTER TABLE "MediaPass"
     ADD COLUMN "provisioningState" VARCHAR(32) NOT NULL DEFAULT 'ready',
     ADD COLUMN "embyUsername" VARCHAR(32),
+    ADD COLUMN "pendingRenameUsername" VARCHAR(32),
+    ADD COLUMN "pendingRenameStartedAt" TIMESTAMPTZ(3),
+    ADD COLUMN "renameGeneration" INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN "provisioningGeneration" INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN "readyAt" TIMESTAMPTZ(3),
     ADD COLUMN "lastAppliedPolicyVersion" INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN "provisioningErrorCode" VARCHAR(64),
@@ -41,11 +54,9 @@ ALTER TABLE "MediaPass"
 
 ALTER TABLE "MediaPass" ADD CONSTRAINT "MediaPass_provisioningState_chk"
     CHECK ("provisioningState" IN ('awaiting_username', 'provisioning', 'retrying', 'ready', 'needs_manual')) NOT VALID;
-ALTER TABLE "MediaPass" VALIDATE CONSTRAINT "MediaPass_provisioningState_chk";
 
 ALTER TABLE "MediaPass" ADD CONSTRAINT "MediaPass_appliedVersion_nonneg_chk"
-    CHECK ("lastAppliedPolicyVersion" >= 0) NOT VALID;
-ALTER TABLE "MediaPass" VALIDATE CONSTRAINT "MediaPass_appliedVersion_nonneg_chk";
+    CHECK ("lastAppliedPolicyVersion" >= 0 AND "provisioningGeneration" >= 0 AND "renameGeneration" >= 0) NOT VALID;
 
 ALTER TABLE "MediaEntitlementOutbox" DROP CONSTRAINT "MediaEntitlementOutbox_eventType_chk";
 ALTER TABLE "MediaEntitlementOutbox" ADD CONSTRAINT "MediaEntitlementOutbox_eventType_chk"
@@ -60,4 +71,3 @@ ALTER TABLE "MediaEntitlementOutbox" ADD CONSTRAINT "MediaEntitlementOutbox_even
         'purge_pending',
         'fulfillment_cancel'
     )) NOT VALID;
-ALTER TABLE "MediaEntitlementOutbox" VALIDATE CONSTRAINT "MediaEntitlementOutbox_eventType_chk";

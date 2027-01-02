@@ -9,6 +9,9 @@ import { MEDIA_PASS_PROVIDER_ID, resolveMediaSku } from '../../modules/mediaEnti
 
 interface CoreFulfillmentResponse {
   kind?: string
+  state?: string
+  stage?: string
+  retryable?: boolean
   reference?: string
   embyUsername?: string
   retryAfterMs?: number
@@ -56,6 +59,9 @@ function mapCoreResponse(sku: string, res: CoreFulfillmentResponse): RemoteObser
     }
   }
   if (kind === 'processing') {
+    if (res.state === 'needs_manual' || res.retryable === false) {
+      return { kind: 'unknown', code, needsReconcile: true }
+    }
     const retryAfterMs = typeof res.retryAfterMs === 'number' && res.retryAfterMs >= 5_000 && res.retryAfterMs <= 300_000
       ? Math.trunc(res.retryAfterMs)
       : undefined

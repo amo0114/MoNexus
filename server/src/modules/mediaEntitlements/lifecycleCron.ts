@@ -454,16 +454,46 @@ export async function reconcileMediaPasses(options: {
     if (options.userId) {
       where.pass = { userId: options.userId }
     }
-    const res = await prisma.mediaEntitlementOutbox.updateMany({
+    const failedRows = await prisma.mediaEntitlementOutbox.findMany({
       where,
-      data: {
-        status: 'pending',
-        attempts: 0,
-        leaseToken: null,
-        leaseUntil: null,
-        nextAttemptAt: now,
-        lastError: null,
-      },
+      select: { id: true, passId: true, eventType: true, payload: true },
+    })
+    if (config.mediaPass.enabled) {
+      for (const row of failedRows) {
+        if (row.eventType !== 'provision_and_sync') continue
+        const p = (row.payload ?? {}) as Record<string, unknown>
+        const opKey = typeof p.operationKey === 'string' ? p.operationKey.trim() : ''
+        if (!opKey) continue
+        try {
+          await callMediaCore('/internal/fulfillment/recover', { operationKey: opKey })
+        } catch (err) {
+          logger.warn({ err, outboxId: row.id, opKey }, 'media-core manual operation recovery call failed')
+        }
+      }
+    }
+    const failedPassIds = Array.from(new Set(failedRows.map(r => r.passId)))
+    const res = await prisma.$transaction(async tx => {
+      if (failedPassIds.length > 0) {
+        await tx.mediaPass.updateMany({
+          where: { id: { in: failedPassIds }, provisioningState: 'needs_manual' },
+          data: {
+            provisioningState: 'retrying',
+            provisioningErrorCode: null,
+            adminAlertedAt: null,
+          },
+        })
+      }
+      return tx.mediaEntitlementOutbox.updateMany({
+        where,
+        data: {
+          status: 'pending',
+          attempts: 0,
+          leaseToken: null,
+          leaseUntil: null,
+          nextAttemptAt: now,
+          lastError: null,
+        },
+      })
     })
     redrivenOutbox = res.count
   }

@@ -51,13 +51,18 @@ export function createMediaPassProvider(): FulfillmentProvider {
         if (pass?.lifecycleState === 'purging') {
           return { unpurchasableReason: '您的媒体空间正在清理锁定中，请稍后再试或联系管理员' }
         }
+        if (pass && pass.provisioningState !== 'ready') {
+          return {
+            unpurchasableReason:
+              pass.provisioningState === 'awaiting_username'
+                ? '媒体账号尚未完成首次用户名设置，请先在 Telegram 完成设置后再下单'
+                : '媒体账号正在首次开通处理中或待核验，请完成初始化后再下单',
+          }
+        }
         const now = new Date()
         const passActive = Boolean(pass?.expiresAt && pass.expiresAt.getTime() > now.getTime())
         if (spec.kind === 'quota' && !passActive) {
           return { unpurchasableReason: '请先开通或续费有效的媒体通行证，再购买云盘扩容包' }
-        }
-        if (spec.kind === 'quota' && pass && pass.provisioningState !== 'ready') {
-          return { unpurchasableReason: '媒体账号尚未完成首次开通，请先在 Telegram 完成用户名设置或等待初始化完成后再购买扩容包' }
         }
         return {
           fields: {
@@ -110,13 +115,17 @@ export function createMediaPassProvider(): FulfillmentProvider {
         if (pass?.lifecycleState === 'purging') {
           throw conflict('您的媒体空间正在清理锁定中，暂无法下单')
         }
+        if (pass && pass.provisioningState !== 'ready') {
+          throw conflict(
+            pass.provisioningState === 'awaiting_username'
+              ? '请先在 Telegram 完成 Emby 用户名设置后再下单'
+              : '媒体账号尚未完成首次开通初始化，请稍候完成后再下单',
+          )
+        }
         if (spec.kind === 'quota') {
           const now = new Date()
           if (!pass?.expiresAt || pass.expiresAt.getTime() <= now.getTime()) {
             throw conflict('购买扩容包需要先持有有效的媒体通行证')
-          }
-          if (pass.provisioningState !== 'ready') {
-            throw conflict('媒体账号尚未完成首次开通，请先完成开通初始化后再购买云盘扩容包')
           }
         }
         return target
@@ -141,18 +150,16 @@ export function createMediaPassProvider(): FulfillmentProvider {
         operationKey,
         sku,
       })
+      // Reconcile the actual Emby username returned by media-core without bypassing
+      // the strict readiness contract (`outboxWorker` marks `ready` only after policy_sync
+      // read-back confirms `observedDisabled === false`).
       const embyUsername = typeof evidence.embyUsername === 'string' && evidence.embyUsername.trim()
         ? evidence.embyUsername.trim()
         : undefined
-      if (res.pass.provisioningState !== 'ready' || (embyUsername && !res.pass.embyUsername)) {
+      if (embyUsername && embyUsername !== res.pass.embyUsername) {
         await tx.mediaPass.update({
           where: { id: res.pass.id },
-          data: {
-            provisioningState: 'ready',
-            readyAt: res.pass.readyAt ?? new Date(),
-            provisioningErrorCode: null,
-            ...(embyUsername && !res.pass.embyUsername ? { embyUsername } : {}),
-          },
+          data: { embyUsername },
         })
       }
       return { expiresAtOverride: res.expiresAtOverride }

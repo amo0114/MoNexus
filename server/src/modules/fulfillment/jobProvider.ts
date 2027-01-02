@@ -217,7 +217,8 @@ async function applyObservation(claimed: Claimed, result: Awaited<ReturnType<typ
       && (observation.kind !== 'processing'
         || now.getTime() - job.remoteAcceptedAt.getTime() >= HTTP_ACCEPTED_PROCESSING_LIMIT_MS)
     const attemptLimitReached = job.remoteAcceptedAt === null && !newlyAccepted && attempts >= job.maxAttempts
-    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attemptLimitReached || acceptedNeedsReview
+    const immediateReconcile = observation.kind === 'unknown' && observation.needsReconcile === true
+    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attemptLimitReached || acceptedNeedsReview || immediateReconcile
     const cooldown = configurationUnavailable || (exhausted && http)
       ? RECONCILE_COOLDOWN_MS
       : observation.kind === 'processing' ? observation.retryAfterMs : undefined

@@ -174,7 +174,7 @@ export type RemoteObservation =
       evidence?: Record<string, unknown>
     }
   | { kind: 'processing'; retryAfterMs?: number }
-  | { kind: 'unknown'; code: string }
+  | { kind: 'unknown'; code: string; needsReconcile?: boolean }
   | { kind: 'not_found' }
   /** The provider guarantees the effect neither happened nor can happen later. */
   | { kind: 'failed_without_effect'; code: string; evidence?: Record<string, unknown> }

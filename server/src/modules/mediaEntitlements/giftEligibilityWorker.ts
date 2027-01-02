@@ -56,7 +56,7 @@ async function claimNextEligibilityCheck(): Promise<MediaGiftEligibilityCheck | 
 async function finalizeFencedCheck(
   item: MediaGiftEligibilityCheck,
   data: {
-    status: 'pending' | 'cooldown' | 'skipped_existing_pass' | 'skipped_claimed'
+    status: 'pending' | 'cooldown' | 'skipped_existing_pass' | 'skipped_user_claimed' | 'skipped_tg_claimed'
     nextAttemptAt?: Date
     lastError?: string | null
     checkedAt: Date
@@ -112,11 +112,11 @@ async function processEligibilityCheck(item: MediaGiftEligibilityCheck): Promise
 
     const existingClaim = await prisma.mediaTgBindGiftClaim.findFirst({
       where: { OR: [{ userId }, { telegramId: binding.platformId }] },
-      select: { id: true },
+      select: { userId: true, telegramId: true },
     })
     if (existingClaim) {
       await finalizeFencedCheck(item, {
-        status: 'skipped_claimed',
+        status: existingClaim.userId === userId ? 'skipped_user_claimed' : 'skipped_tg_claimed',
         lastError: null,
         checkedAt: now,
       })
@@ -150,11 +150,13 @@ async function processEligibilityCheck(item: MediaGiftEligibilityCheck): Promise
       })
       if (!granted.granted && granted.reason !== 'generation_stale') {
         const nextStatus =
-          granted.reason === 'already_claimed'
-            ? 'skipped_claimed'
-            : granted.reason === 'already_has_pass'
-              ? 'skipped_existing_pass'
-              : 'cooldown'
+          granted.reason === 'already_claimed_user'
+            ? 'skipped_user_claimed'
+            : granted.reason === 'already_claimed_tg'
+              ? 'skipped_tg_claimed'
+              : granted.reason === 'already_has_pass'
+                ? 'skipped_existing_pass'
+                : 'cooldown'
         await finalizeFencedCheck(item, {
           status: nextStatus,
           ...(nextStatus === 'cooldown'

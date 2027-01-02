@@ -5,6 +5,7 @@ import { config } from '../../config/index.js'
 import {
   abuseProtectionUnavailable,
   badRequest,
+  conflict,
   forbidden,
   HttpError,
   unauthenticated,
@@ -23,6 +24,7 @@ import { checkinForBot } from '../chatbot/checkinBridge.js'
 import * as botService from '../chatbot/service.js'
 import { commandInTx, parseRequestKey, writeGovernanceAudit } from '../governance/common.js'
 import * as pointService from '../points/service.js'
+import { callMediaCore, MediaCoreTransportError } from './coreClient.js'
 import { deferPurgeGraceInTx } from './ledger.js'
 import { notifyMediaEntitlementWorkers } from './outboxWorker.js'
 import { MEDIA_PASS_PROVIDER_ID } from './skuPolicy.js'
@@ -408,6 +410,110 @@ router.post('/username/set', async (req, res, next) => {
       username: typeof body.username === 'string' ? body.username : undefined,
     })
     res.json({ ok: true, ...result })
+  } catch (err) {
+    next(err)
+  }
+})
+
+const TG_PW_RESET_WINDOW_MS = 15 * 60 * 1000
+const TG_PW_RESET_MAX = 6
+const TG_PW_RESET_LUA = `
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return {current, redis.call('PTTL', KEYS[1])}
+`
+const tgPwResetMemBuckets = new Map<number, number[]>()
+
+async function checkTgPasswordResetRateLimit(userId: number): Promise<void> {
+  if (isRedisConfigured() && getRedis()) {
+    const key = `${config.cacheKeyPrefix}:media:tg_pw_reset:${userId}`
+    try {
+      const res = await runRedisCommandWithTimeout('media_tg_pw_reset_rl', client =>
+        client.eval(TG_PW_RESET_LUA, 1, key, String(TG_PW_RESET_WINDOW_MS)),
+      )
+      const count = Array.isArray(res) ? Number(res[0]) : Number(res)
+      if (Number.isFinite(count) && count > TG_PW_RESET_MAX) {
+        throw new HttpError(429, 'RATE_LIMITED', '重置 Emby 密码过于频繁，请 15 分钟后再试')
+      }
+      return
+    } catch (err) {
+      if (err instanceof HttpError) throw err
+      // Fall through to in-memory limiter if Redis transiently unavailable; media-core also enforces its own rate limit.
+    }
+  }
+  const now = Date.now()
+  const cutoff = now - TG_PW_RESET_WINDOW_MS
+  const stamps = (tgPwResetMemBuckets.get(userId) ?? []).filter(t => t > cutoff)
+  if (stamps.length >= TG_PW_RESET_MAX) {
+    tgPwResetMemBuckets.set(userId, stamps)
+    throw new HttpError(429, 'RATE_LIMITED', '重置 Emby 密码过于频繁，请 15 分钟后再试')
+  }
+  stamps.push(now)
+  tgPwResetMemBuckets.set(userId, stamps)
+}
+
+router.post('/password/reset', async (req, res, next) => {
+  try {
+    if (!config.mediaPass.enabled) {
+      throw new HttpError(503, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务暂未配置')
+    }
+    const body = req.body as Record<string, unknown>
+    const platformId = parseTelegramIdentity(body)
+    const binding = await botService.resolveBindingByPlatformId('telegram', platformId)
+    if (!binding) {
+      throw forbidden('请先绑定你的 MoNexus 账号')
+    }
+    const userId = binding.userId
+    if (await isAccountBanned(userId)) {
+      throw forbidden('账号已被封禁，无法重置 Emby 密码')
+    }
+    const pass = await prisma.mediaPass.findUnique({ where: { userId } })
+    const now = new Date()
+    if (
+      !pass ||
+      !pass.expiresAt ||
+      pass.expiresAt.getTime() <= now.getTime() ||
+      ['purging', 'purged'].includes(pass.lifecycleState)
+    ) {
+      throw conflict('仅有效的媒体通行证可重置 Emby 密码')
+    }
+    if (pass.provisioningState !== 'ready') {
+      throw conflict('媒体账号尚未完成首次开通，暂无法重置密码')
+    }
+    await checkTgPasswordResetRateLimit(userId)
+    try {
+      const reply = await callMediaCore<{
+        ok?: boolean
+        embyUsername?: string | null
+        password?: string
+        sessionsRevoked?: boolean
+      }>('/internal/password/reset', {
+        serviceNamespace: pass.serviceNamespace,
+        userId,
+      })
+      if (reply.ok !== true || typeof reply.password !== 'string' || !reply.password) {
+        throw new HttpError(502, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务生成密码失败，请稍后重试')
+      }
+      res.json({
+        ok: true,
+        embyUsername: typeof reply.embyUsername === 'string' ? reply.embyUsername : pass.embyUsername,
+        password: reply.password,
+        sessionsRevoked: reply.sessionsRevoked !== false,
+      })
+    } catch (err) {
+      if (err instanceof MediaCoreTransportError) {
+        if (err.code === 'RATE_LIMITED') {
+          throw new HttpError(429, 'RATE_LIMITED', '重置 Emby 密码过于频繁，请 15 分钟后再试')
+        }
+        if (err.code === 'PROTECTED_PRINCIPAL') {
+          throw forbidden('该受保护账号不支持通过机器人自助重置密码')
+        }
+        throw new HttpError(502, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务更新密码失败，请稍后重试')
+      }
+      throw err
+    }
   } catch (err) {
     next(err)
   }
