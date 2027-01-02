@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomInt } from 'node:crypto'
 
 export const EMBY_USERNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,23}$/
 const HAS_ASCII_LETTER_RE = /[a-zA-Z]/
@@ -56,10 +56,9 @@ export function validateCustomEmbyUsername(raw: unknown): UsernameValidationResu
 }
 
 export function generateAutoEmbyUsername(): string {
-  const bytes = randomBytes(6)
   let suffix = ''
   for (let i = 0; i < 6; i += 1) {
-    suffix += AUTO_ALPHABET[bytes[i] % AUTO_ALPHABET.length]
+    suffix += AUTO_ALPHABET[randomInt(0, AUTO_ALPHABET.length)]
   }
   return `mv_${suffix}`
 }
