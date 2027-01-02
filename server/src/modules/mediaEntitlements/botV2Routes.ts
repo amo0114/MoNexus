@@ -9,6 +9,7 @@ import {
   HttpError,
   unauthenticated,
 } from '../../lib/httpError.js'
+import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { getRedis, isRedisConfigured, runRedisCommandWithTimeout } from '../../lib/redis.js'
 import { verifyProtocolV2 } from '../../lib/signedProtocolV2.js'
@@ -21,6 +22,7 @@ import * as pointService from '../points/service.js'
 import { deferPurgeGraceInTx } from './ledger.js'
 import { notifyMediaEntitlementWorkers } from './outboxWorker.js'
 import { MEDIA_PASS_PROVIDER_ID } from './skuPolicy.js'
+import { maybeGrantTgBindWelcomePass } from './tgBindGift.js'
 
 const TG_ID_RE = /^[1-9][0-9]{4,19}$/
 
@@ -144,7 +146,39 @@ router.post('/bind/confirm', async (req, res, next) => {
     const body = req.body as Record<string, unknown>
     const platformId = parseTelegramIdentity(body)
     const result = await botService.confirmBind({ platform: 'telegram', platformId, code: body.code })
-    res.json(result)
+    let welcomeGift: {
+      granted: true
+      durationDays: number
+      quotaBytes: string
+      expiresAt: string
+      webMediaUrl: string
+    } | null = null
+    const boundUserId = Number(result.userId)
+    if (Number.isInteger(boundUserId) && boundUserId > 0) {
+      try {
+        const gift = await maybeGrantTgBindWelcomePass({
+          userId: boundUserId,
+          telegramId: platformId,
+          trigger: 'bind_confirm',
+        })
+        if (gift.granted) {
+          const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
+          welcomeGift = {
+            granted: true,
+            durationDays: gift.durationDays,
+            quotaBytes: gift.quotaBytes,
+            expiresAt: gift.expiresAt,
+            webMediaUrl: `${baseWeb}/profile?tab=assets`,
+          }
+        }
+      } catch (giftErr) {
+        logger.warn({ err: giftErr, userId: boundUserId }, 'tg bind welcome media pass check failed; bind succeeded')
+      }
+    }
+    res.json({
+      ...result,
+      ...(welcomeGift ? { welcomeGift } : {}),
+    })
   } catch (err) {
     next(err)
   }
@@ -244,6 +278,35 @@ router.post('/entitlements', async (req, res, next) => {
     const userId = binding.userId
     const bindingId = binding.id
     const banned = await isAccountBanned(userId)
+    const skipWelcomeGift = body.skipWelcomeGift === true
+    const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
+    let welcomeGift: {
+      granted: true
+      durationDays: number
+      quotaBytes: string
+      expiresAt: string
+      webMediaUrl: string
+    } | null = null
+    if (!banned && !skipWelcomeGift) {
+      try {
+        const gift = await maybeGrantTgBindWelcomePass({
+          userId,
+          telegramId: platformId,
+          trigger: 'entitlements',
+        })
+        if (gift.granted) {
+          welcomeGift = {
+            granted: true,
+            durationDays: gift.durationDays,
+            quotaBytes: gift.quotaBytes,
+            expiresAt: gift.expiresAt,
+            webMediaUrl: `${baseWeb}/profile?tab=assets`,
+          }
+        }
+      } catch (giftErr) {
+        logger.warn({ err: giftErr, userId }, 'tg entitlements welcome media pass check failed')
+      }
+    }
     const now = new Date()
     const [userRow, pass, offers] = await Promise.all([
       prisma.user.findUnique({ where: { id: userId }, select: { role: true, nickname: true } }),
@@ -285,7 +348,6 @@ router.post('/entitlements', async (req, res, next) => {
       pass?.lifecycleState !== 'purging' &&
       pass?.lifecycleState !== 'purged'
 
-    const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
     res.json({
       bound: true,
       banned,
@@ -295,6 +357,7 @@ router.post('/entitlements', async (req, res, next) => {
       nickname: userRow?.nickname ?? null,
       embyPublicUrl: config.mediaPass.embyPublicUrl,
       webMediaUrl: `${baseWeb}/profile?tab=assets`,
+      ...(welcomeGift ? { welcomeGift } : {}),
       pass: pass
         ? {
             lifecycleState: pass.lifecycleState,

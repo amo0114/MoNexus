@@ -6,6 +6,23 @@ export type AiReasoningMode = 'none' | 'default'
 export type AiModelSourceKind = 'channel_models' | 'builtin_ref' | 'manual'
 export type AiModelRegistryStatus = 'pending' | 'enabled' | 'disabled'
 export type AiModelProbeStatus = 'idle' | 'running' | 'passed' | 'failed'
+export type AiModelProbeErrorCategory =
+  | 'auth'
+  | 'balance'
+  | 'parameters'
+  | 'model'
+  | 'rate_limit'
+  | 'output'
+  | 'network'
+  | 'policy'
+
+export type AdminAiModelProbeError = {
+  code: string
+  category: AiModelProbeErrorCategory
+  httpStatus: number | null
+  upstreamCode: string | null
+  upstreamSummary: string | null
+}
 
 export type AiModelCapabilityDeficit =
   | 'context_window_below_cs_minimum'
@@ -89,6 +106,8 @@ export type AdminAiTestResult = {
   ok: boolean
   code: string
   message: string
+  httpStatus?: number | null
+  category?: AiModelProbeErrorCategory | null
   testedVersion: number
   latencyMs: number
 }
@@ -252,6 +271,7 @@ export type VerifyAdminAiModelRegistryResponse = {
   ok: boolean
   promoted: boolean
   probeErrorCode: string | null
+  probeError?: AdminAiModelProbeError | null
   latencyMs: number
   item: AdminAiModelRegistryItem
   currentResolution: AdminAiModelResolution

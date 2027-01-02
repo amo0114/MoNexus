@@ -219,6 +219,7 @@ model User {
   conversationReadStates  ConversationReadState[]
   trafficResetGrantMails  TrafficResetGrantMail[]
   mediaPass               MediaPass?
+  mediaTgBindGiftClaim    MediaTgBindGiftClaim?
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -4584,9 +4585,10 @@ model MediaPass {
   createdAt             DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
 
-  user   User                    @relation(fields: [userId], references: [id], onDelete: Restrict)
-  grants MediaEntitlementGrant[]
-  outbox MediaEntitlementOutbox[]
+  user            User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  grants          MediaEntitlementGrant[]
+  outbox          MediaEntitlementOutbox[]
+  tgBindGiftClaim MediaTgBindGiftClaim?
 
   @@index([lifecycleState, expiresAt])
   @@index([lifecycleState, nextQuotaExpiryAt])
@@ -4611,11 +4613,12 @@ model MediaEntitlementGrant {
   status                String    @default("active") // active | revoked
   revokedAt             DateTime? @db.Timestamptz(3)
   revocationReason      String?
-  source                String    @default("order") // order | legacy_migration | admin_grant
+  source                String    @default("order") // order | legacy_migration | admin_grant | tg_bind_gift
   createdAt             DateTime  @default(now()) @db.Timestamptz(3)
 
-  pass  MediaPass @relation(fields: [passId], references: [id], onDelete: Restrict)
-  order Order?    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  pass            MediaPass             @relation(fields: [passId], references: [id], onDelete: Restrict)
+  order           Order?                @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  tgBindGiftClaim MediaTgBindGiftClaim?
 
   @@unique([passId, grantSequence])
   @@index([passId, status, kind, endsAt])
@@ -4627,7 +4630,7 @@ model MediaEntitlementOutbox {
   eventId       String    @unique
   passId        Int
   policyVersion Int
-  eventType     String    // policy_sync | expiry_reminder | purge_pending | fulfillment_cancel
+  eventType     String    // policy_sync | provision_and_sync | expiry_reminder | purge_pending | fulfillment_cancel
   payload       Json
   status        String    @default("pending") // pending | delivered | failed
   attempts      Int       @default(0)
@@ -4642,4 +4645,21 @@ model MediaEntitlementOutbox {
 
   @@index([status, nextAttemptAt, id])
   @@index([passId, policyVersion])
+}
+
+/// Lifetime anti-abuse ledger ensuring each MoNexus account and each Telegram ID
+/// receives the active-subscriber TG-bind welcome media pass at most once.
+model MediaTgBindGiftClaim {
+  id               Int      @id @default(autoincrement())
+  userId           Int      @unique
+  telegramId       String   @unique @db.VarChar(32)
+  passId           Int      @unique
+  grantId          Int      @unique
+  operationKey     String   @unique
+  qualifyingSource String   @db.VarChar(32) // xboard_live | local_order
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+
+  user  User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  pass  MediaPass             @relation(fields: [passId], references: [id], onDelete: Restrict)
+  grant MediaEntitlementGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
 }

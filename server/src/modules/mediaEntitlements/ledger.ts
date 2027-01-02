@@ -156,6 +156,10 @@ export async function recalculateAndEnqueuePolicyInTx(
   now = new Date(),
   overrideManualGraceUntil?: Date | null,
   policyVersionFloor?: number,
+  outboxOptions?: {
+    eventType?: 'policy_sync' | 'provision_and_sync'
+    extraPayload?: Record<string, unknown>
+  },
 ): Promise<{ pass: MediaPass; payload: MediaPolicyPayload }> {
   const grants = await tx.mediaEntitlementGrant.findMany({
     where: { passId: pass.id },
@@ -227,13 +231,18 @@ export async function recalculateAndEnqueuePolicyInTx(
     reason,
   }
 
+  const outboxEventType = outboxOptions?.eventType ?? 'policy_sync'
+  const outboxPayload = outboxOptions?.extraPayload
+    ? { ...payload, ...outboxOptions.extraPayload }
+    : payload
+
   await tx.mediaEntitlementOutbox.create({
     data: {
       eventId: randomUUID(),
       passId: updated.id,
       policyVersion: updated.policyVersion,
-      eventType: 'policy_sync',
-      payload: payload as unknown as Prisma.InputJsonValue,
+      eventType: outboxEventType,
+      payload: outboxPayload as unknown as Prisma.InputJsonValue,
     },
   })
 

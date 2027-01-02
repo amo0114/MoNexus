@@ -6,7 +6,7 @@ import { validate } from '../../middlewares/validate.js'
 import { authenticate, requireActiveUser } from '../../middlewares/auth.js'
 import { config } from '../../config/index.js'
 import { clientIpRateLimitKey } from '../../lib/clientIp.js'
-import { refreshTokenCookieName } from '../../lib/cookies.js'
+import { readRefreshTokenCookie } from '../../lib/cookies.js'
 import './registrationMailMetrics.js'
 import {
   registerStartSchema,
@@ -99,8 +99,8 @@ const refreshLimiter = rateLimit({
   legacyHeaders: false,
   skip: skipInTests,
   keyGenerator: (req) => {
-    const refreshToken = req.cookies?.[refreshTokenCookieName]
-    if (typeof refreshToken === 'string' && refreshToken.length > 0) {
+    const refreshToken = readRefreshTokenCookie(req)
+    if (refreshToken) {
       return `refresh:${crypto.createHash('sha256').update(refreshToken).digest('hex')}`
     }
     return `ip:${ipKeyGenerator(req.ip ?? 'unknown')}`

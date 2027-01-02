@@ -392,7 +392,7 @@ export async function runMediaLifecycleSweep(now = new Date()): Promise<{
       LEFT JOIN LATERAL (
         SELECT o."payload"
         FROM "MediaEntitlementOutbox" o
-        WHERE o."passId" = mp."id" AND o."eventType" = 'policy_sync'
+        WHERE o."passId" = mp."id" AND o."eventType" IN ('policy_sync', 'provision_and_sync')
         ORDER BY o."policyVersion" DESC, o."id" DESC
         LIMIT 1
       ) latest ON TRUE

@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express'
 import { extractRequestNetworkMetadata } from '../../lib/authNetworkMetadata.js'
-import { refreshTokenCookieName, setRefreshTokenCookie, clearRefreshTokenCookie } from '../../lib/cookies.js'
+import { readRefreshTokenCookie, setRefreshTokenCookie, clearRefreshTokenCookie } from '../../lib/cookies.js'
 import { HttpError, registrationFlowUpgraded, sessionChanged, unauthenticated } from '../../lib/httpError.js'
 import { logger } from '../../lib/logger.js'
 import * as authService from './service.js'
@@ -29,8 +29,7 @@ function isPasswordResetProtectionError(error: unknown): error is HttpError {
 }
 
 function presentedRefreshToken(req: Request): string | undefined {
-  const value = req.cookies?.[refreshTokenCookieName]
-  return typeof value === 'string' && value.length > 0 ? value : undefined
+  return readRefreshTokenCookie(req)
 }
 
 export async function register(_req: Request, _res: Response, next: NextFunction) {
@@ -228,7 +227,7 @@ export async function verifyMfa(req: Request, res: Response, next: NextFunction)
 
 export async function refresh(req: Request, res: Response, next: NextFunction) {
   try {
-    const refreshToken = req.cookies?.[refreshTokenCookieName]
+    const refreshToken = readRefreshTokenCookie(req)
     if (!refreshToken) throw unauthenticated('Refresh Token 缺失')
 
     const result = await authService.refreshAccessToken(
@@ -247,7 +246,7 @@ export async function refresh(req: Request, res: Response, next: NextFunction) {
 
 export async function logout(req: Request, res: Response, next: NextFunction) {
   try {
-    const refreshToken = req.cookies?.[refreshTokenCookieName]
+    const refreshToken = readRefreshTokenCookie(req)
     const expectedSessionId = req.body?.expectedSessionId
     if (typeof expectedSessionId !== 'string') {
       throw sessionChanged('请刷新页面后再退出登录')

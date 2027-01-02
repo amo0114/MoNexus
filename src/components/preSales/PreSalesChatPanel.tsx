@@ -56,7 +56,10 @@ import { useNotificationInvalidation } from '../../hooks/useNotificationInvalida
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
-import { hasPositive2DViewportIntersection, isElementCssVisible } from '../../utils/viewportVisibility'
+import {
+  hasPositive2DViewportIntersection,
+  isDisclosureBannerActuallyVisible,
+} from '../../utils/viewportVisibility'
 import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiDisclosureBanner'
 import ConversationAvatar from '../support/ConversationAvatar'
 import ProductContextCard, { ProductSwitchTimelineEvent } from '../support/ProductContextCard'
@@ -132,22 +135,6 @@ function closeReasonCopy(closeReason: string | null | undefined): string {
   if (closeReason === 'merchant_closed') return '店铺已结束本次咨询，仅可查看记录。'
   if (closeReason === 'service_grace_ended') return '服务收尾期已结束，会话已自动关闭，仅可查看记录。'
   return '本次咨询已关闭，仅可查看记录。'
-}
-
-/**
- * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
- * not CSS-hidden, and visibly intersects `visualViewport` as well as every
- * clipping/scrollable ancestor in 2D before submitting `aiDisclosureVersion` (`R3` / P1-01).
- */
-function isDisclosureBannerActuallyVisible(el: HTMLDivElement | null): boolean {
-  if (!isElementCssVisible(el)) return false
-  if (typeof window === 'undefined' || !el) return true
-  const rootRect = document.documentElement.getBoundingClientRect()
-  const rect = el.getBoundingClientRect()
-  const hasRealLayout =
-    rootRect.width > 0 || rootRect.height > 0 || rect.width > 0 || rect.height > 0
-  if (!hasRealLayout) return true
-  return hasPositive2DViewportIntersection(el, rect)
 }
 
 /**
@@ -2109,7 +2096,10 @@ export default function PreSalesChatPanel({
     // guard unknown-outcome retries against silent Idempotency-Key rotation, false delivery
     // attribution, or AI-disabled deadlocks.
     const currentVisibleDisclosure =
-      candidateDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
+      candidateDisclosureVersion
+      && isDisclosureBannerActuallyVisible(disclosureBannerRef.current, {
+        occludedByModal: useAppStore.getState().modalDepth > 0,
+      })
         ? candidateDisclosureVersion
         : undefined
 
@@ -2474,7 +2464,10 @@ export default function PreSalesChatPanel({
           // If the banner was NOT visible on click (offscreen or AI just re-enabled mid-flight),
           // NEVER auto-submit — prompt the buyer to view the disclosure and retry (`P1-R5-02`).
           const visibleAfterReconcile =
-            candidateDisclosureRef.current && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
+            candidateDisclosureRef.current
+            && isDisclosureBannerActuallyVisible(disclosureBannerRef.current, {
+              occludedByModal: useAppStore.getState().modalDepth > 0,
+            })
               ? candidateDisclosureRef.current
               : undefined
           if (targetNo) {

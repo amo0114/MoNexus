@@ -441,7 +441,8 @@ const TARGET_ONLY_LEGACY_TABLES = [
   { name: 'TrafficResetGrantMail', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?TrafficResetGrantMail"?(?:\s|$)/im },
   { name: 'AiModelChannelRegistry', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AiModelChannelRegistry"?(?:\s|$)/im },
   { name: 'ConversationReceiptState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?ConversationReceiptState"?(?:\s|$)/im },
-  // Media Pass Phase 1 tables (child-first drop order for legacy restore compatibility).
+  // Media Pass Phase 1 + TG-bind gift tables (child-first drop order for legacy restore compatibility).
+  { name: 'MediaTgBindGiftClaim', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?MediaTgBindGiftClaim"?(?:\s|$)/im },
   { name: 'MediaEntitlementOutbox', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?MediaEntitlementOutbox"?(?:\s|$)/im },
   { name: 'MediaEntitlementGrant', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?MediaEntitlementGrant"?(?:\s|$)/im },
   { name: 'MediaPass', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?MediaPass"?(?:\s|$)/im },

@@ -40,7 +40,14 @@ import {
 } from '../../lib/ai/modelRegistry.js'
 import { lookupBuiltinOfficialModel } from '../../lib/ai/modelWindows.js'
 import { AI_PROTOCOLS, type AiProtocol } from '../../lib/ai/protocol.js'
-import { getLlmProvider, LlmError } from '../../lib/ai/provider.js'
+import {
+  classifyProbeError,
+  makeStructuredProbeError,
+  sanitizeAuditUpstreamCode,
+  type ModelProbeErrorCode,
+  type StructuredProbeError,
+} from '../../lib/ai/probeError.js'
+import { getLlmProvider } from '../../lib/ai/provider.js'
 import {
   aiCustomerServiceConfigReady,
   aiCustomerServiceDraftReady,
@@ -65,16 +72,7 @@ const PROBE_TIMEOUT_MS = 15_000
 const PROBE_LEASE_MS = 30_000
 const PROBE_MAX_OUTPUT_TOKENS_CAP = 1_024
 
-export type ModelProbeErrorCode =
-  | 'unauthorized'
-  | 'model_unavailable'
-  | 'rate_limited'
-  | 'timeout'
-  | 'output_unparseable'
-  | 'refused'
-  | 'bad_request'
-  | 'unavailable'
-  | 'hard_disabled'
+export type { ModelProbeErrorCode, StructuredProbeError }
 
 interface StoredPendingCapabilities {
   contextWindowTokens: number
@@ -318,20 +316,6 @@ function matchesActiveRuntime(
     && id.baseUrlNormalized === row.baseUrlNormalized
     && id.modelId === row.modelId
   )
-}
-
-function mapProbeError(err: unknown): ModelProbeErrorCode {
-  if (err instanceof LlmError) {
-    if (err.providerStatus === 401) return 'unauthorized'
-    if (err.providerStatus === 403 || err.providerStatus === 404) return 'model_unavailable'
-    if (err.code === 'rate_limited') return 'rate_limited'
-    if (err.code === 'timeout') return 'timeout'
-    if (err.code === 'output_unparseable') return 'output_unparseable'
-    if (err.code === 'refused') return 'refused'
-    if (err.code === 'bad_request') return 'bad_request'
-    return 'unavailable'
-  }
-  return 'unavailable'
 }
 
 const DISCOVERY_AUTH_ACTION = '自动识别 AI 模型能力'
@@ -1108,14 +1092,14 @@ export async function verifyAiModelRegistryEntry(
 
   // Outside transaction: perform ONE controlled minimal structured generation (no retries, no business data).
   let probeOk = false
-  let probeErrorCode: ModelProbeErrorCode | null = null
+  let probeError: StructuredProbeError | null = null
   let probeInputTokens: number | null = null
   let probeOutputTokens: number | null = null
   const startedMs = Date.now()
 
   if (isAiOutboundHardDisabled()) {
     probeOk = false
-    probeErrorCode = 'hard_disabled'
+    probeError = makeStructuredProbeError('hard_disabled')
   } else {
     const controller = new AbortController()
     const deadlineMs = startedMs + PROBE_TIMEOUT_MS
@@ -1129,6 +1113,7 @@ export async function verifyAiModelRegistryEntry(
         reasoningMode: claim.reasoningMode,
         chatTokenParameter: claim.chatTokenParameter,
         chatSendStoreFalse: claim.chatSendStoreFalse,
+        captureUpstreamError: true,
       })
       const result = await provider.generateStructured({
         model: claim.model,
@@ -1145,22 +1130,30 @@ export async function verifyAiModelRegistryEntry(
       // P1-05: Reject any late/aborted completion even if the provider resolved after abort or deadline!
       if (controller.signal.aborted || Date.now() >= deadlineMs) {
         probeOk = false
-        probeErrorCode = 'timeout'
+        probeError = makeStructuredProbeError('timeout')
       } else if (result.outputCompat !== undefined || !isValidStrictProbeOutput(result.output)) {
-        // P1-04: Reject non-strict outputs (extra keys or compat-repaired repeated JSON).
+        // P1-04 & R16 P2-03: Reject non-strict outputs and report the actual upstream HTTP status
+        // returned by the probe (e.g. 200 or 201) rather than hardcoding 200.
         probeOk = false
-        probeErrorCode = 'output_unparseable'
+        probeError = makeStructuredProbeError(
+          'output_unparseable',
+          typeof result.probeHttpStatus === 'number' ? result.probeHttpStatus : null,
+        )
       } else {
         probeOk = true
       }
     } catch (err) {
       probeOk = false
-      probeErrorCode = controller.signal.aborted || Date.now() >= deadlineMs ? 'timeout' : mapProbeError(err)
+      probeError =
+        controller.signal.aborted || Date.now() >= deadlineMs
+          ? makeStructuredProbeError('timeout')
+          : classifyProbeError(err, { apiKey: claim.apiKey })
     } finally {
       clearTimeout(timer)
     }
   }
 
+  const probeErrorCode: ModelProbeErrorCode | null = probeError?.code ?? null
   const latencyMs = Date.now() - startedMs
 
   // Transaction B: re-verify invariants under Slot 2 EX -> admin-authorizations SH before committing probe result.
@@ -1254,6 +1247,9 @@ export async function verifyAiModelRegistryEntry(
             claimedProbeRevision: claim.claimedProbeRevision,
             probeOk,
             probeErrorCode,
+            probeErrorCategory: probeError?.category ?? null,
+            probeHttpStatus: probeError?.httpStatus ?? null,
+            probeUpstreamCode: sanitizeAuditUpstreamCode(probeError?.upstreamCode),
             actorValid,
             runtimeUnchanged,
             rowUnchanged,
@@ -1271,13 +1267,14 @@ export async function verifyAiModelRegistryEntry(
 
     // Probe FAILED: keep `pending` (never open commercial eligibility!) or preserve existing status on edit/health check (R22).
     if (!probeOk) {
+      const effectiveProbeError = probeError ?? makeStructuredProbeError('unavailable')
       const failedRow = await tx.aiModelChannelRegistry.update({
         where: { id: activeRow.id },
         data: {
           probeStatus: 'failed',
           probeLeaseUntil: null,
           probeFinishedAt: dbNow,
-          probeErrorCode: probeErrorCode ?? 'unavailable',
+          probeErrorCode: effectiveProbeError.code,
           probeInputTokens,
           probeOutputTokens,
           version: { increment: 1 },
@@ -1297,6 +1294,9 @@ export async function verifyAiModelRegistryEntry(
             status: failedRow.status,
             probeRevision: claim.claimedProbeRevision,
             probeErrorCode: failedRow.probeErrorCode,
+            probeErrorCategory: effectiveProbeError.category,
+            probeHttpStatus: effectiveProbeError.httpStatus,
+            probeUpstreamCode: sanitizeAuditUpstreamCode(effectiveProbeError.upstreamCode),
             probeInputTokens,
             probeOutputTokens,
             latencyMs,
@@ -1310,6 +1310,7 @@ export async function verifyAiModelRegistryEntry(
           ok: false,
           promoted: false,
           probeErrorCode: failedRow.probeErrorCode,
+          probeError: effectiveProbeError,
           latencyMs,
           item: serializeRegistryRow(failedRow),
           currentResolution: serializeModelResolution(refreshedRuntime.modelResolution),
@@ -1422,6 +1423,7 @@ export async function verifyAiModelRegistryEntry(
         ok: true,
         promoted: effectiveCapabilityChanged,
         probeErrorCode: null,
+        probeError: null,
         latencyMs,
         item: serializeRegistryRow(savedRow),
         currentResolution: serializeModelResolution(nextRuntime.modelResolution),

@@ -42,7 +42,7 @@ export function createMediaPassProvider(): FulfillmentProvider {
         }
         const pass = await prisma.mediaPass.findUnique({
           where: { userId },
-          select: { lifecycleState: true, expiresAt: true, effectiveQuotaBytes: true },
+          select: { id: true, lifecycleState: true, expiresAt: true, effectiveQuotaBytes: true },
         })
         if (pass?.lifecycleState === 'purging') {
           return { unpurchasableReason: '您的媒体空间正在清理锁定中，请稍后再试或联系管理员' }
@@ -51,6 +51,19 @@ export function createMediaPassProvider(): FulfillmentProvider {
         const passActive = Boolean(pass?.expiresAt && pass.expiresAt.getTime() > now.getTime())
         if (spec.kind === 'quota' && !passActive) {
           return { unpurchasableReason: '请先开通或续费有效的媒体通行证，再购买云盘扩容包' }
+        }
+        if (spec.kind === 'quota' && pass) {
+          const pendingProvision = await prisma.mediaEntitlementOutbox.findFirst({
+            where: {
+              passId: pass.id,
+              eventType: 'provision_and_sync',
+              status: { in: ['pending', 'failed'] },
+            },
+            select: { id: true },
+          })
+          if (pendingProvision) {
+            return { unpurchasableReason: '媒体账号正在首次初始化中，请稍候数秒后再购买云盘扩容包' }
+          }
         }
         return {
           fields: {
@@ -98,7 +111,7 @@ export function createMediaPassProvider(): FulfillmentProvider {
 
         const pass = await tx.mediaPass.findUnique({
           where: { userId: args.userId },
-          select: { lifecycleState: true, expiresAt: true },
+          select: { id: true, lifecycleState: true, expiresAt: true },
         })
         if (pass?.lifecycleState === 'purging') {
           throw conflict('您的媒体空间正在清理锁定中，暂无法下单')
@@ -107,6 +120,17 @@ export function createMediaPassProvider(): FulfillmentProvider {
           const now = new Date()
           if (!pass?.expiresAt || pass.expiresAt.getTime() <= now.getTime()) {
             throw conflict('购买扩容包需要先持有有效的媒体通行证')
+          }
+          const pendingProvision = await tx.mediaEntitlementOutbox.findFirst({
+            where: {
+              passId: pass.id,
+              eventType: 'provision_and_sync',
+              status: { in: ['pending', 'failed'] },
+            },
+            select: { id: true },
+          })
+          if (pendingProvision) {
+            throw conflict('媒体账号正在首次初始化中，请稍候数秒后再购买云盘扩容包')
           }
         }
         return target

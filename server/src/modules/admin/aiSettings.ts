@@ -14,6 +14,7 @@ import {
   type AiRuntimeSettings,
 } from '../../lib/ai/runtimeConfig.js'
 import { LlmError } from '../../lib/ai/provider.js'
+import { classifyProbeError } from '../../lib/ai/probeError.js'
 import { AI_PROTOCOLS, AI_OUTPUT_MODES, AI_REASONING_MODES, AI_CHAT_TOKEN_PARAMETERS } from '../../lib/ai/protocol.js'
 import { probeAnthropicConnection } from '../../lib/ai/compatibleProvider.js'
 import { probeOpenAiConnection } from '../../lib/ai/openaiProvider.js'
@@ -183,15 +184,86 @@ export async function updateAiSettings(adminUserId: number, input: z.infer<typeo
   })
 }
 
-function probeResult(err?: unknown) {
-  if (!err) return { ok: true, code: 'ok', message: '连接成功，服务商已返回所选模型的信息。生成权限、效果和账户余额仍需单独验证。' }
-  if (err instanceof LlmError) {
-    if (err.providerStatus === 401) return { ok: false, code: 'unauthorized', message: 'API Key 无效或已失效，请更换密钥。' }
-    if (err.providerStatus === 403 || err.providerStatus === 404) return { ok: false, code: 'model_unavailable', message: '未能确认所选模型可用，请检查模型名称、密钥权限及服务商的模型信息接口。' }
-    if (err.code === 'timeout') return { ok: false, code: 'timeout', message: '连接超时，请检查服务器网络后重试。' }
-    if (err.code === 'rate_limited') return { ok: false, code: 'rate_limited', message: 'AI 服务暂时限制请求，请稍后重试。' }
+function probeResult(err?: unknown, apiKey?: string | null) {
+  if (!err) {
+    return {
+      ok: true,
+      code: 'ok',
+      message: '连接成功，服务商已返回所选模型的信息。生成权限、效果和账户余额仍需单独验证。',
+      httpStatus: null as number | null,
+      category: null as string | null,
+    }
   }
-  return { ok: false, code: 'unavailable', message: '连接失败，请检查服务器网络、API 地址和服务状态。' }
+  if (err instanceof LlmError) {
+    const classified = classifyProbeError(err, { apiKey })
+    const statusSuffix = classified.httpStatus !== null ? `（HTTP ${classified.httpStatus}）` : ''
+    switch (classified.code) {
+      case 'unauthorized':
+        return {
+          ok: false,
+          code: 'unauthorized',
+          message: `API Key 无效或已失效${statusSuffix}，请更换密钥。`,
+          httpStatus: classified.httpStatus,
+          category: classified.category,
+        }
+      case 'insufficient_balance':
+        return {
+          ok: false,
+          code: 'insufficient_balance',
+          message: `上游账户余额或额度不足${statusSuffix}，请检查服务商账单与配额。`,
+          httpStatus: classified.httpStatus,
+          category: classified.category,
+        }
+      case 'model_unavailable':
+        return {
+          ok: false,
+          code: 'model_unavailable',
+          message: `未能确认所选模型可用${statusSuffix}，请检查模型名称、密钥权限及服务商的模型信息接口。`,
+          httpStatus: classified.httpStatus,
+          category: classified.category,
+        }
+      case 'invalid_parameters':
+      case 'bad_request':
+        return {
+          ok: false,
+          code: classified.code,
+          message: `上游拒绝了连接请求${statusSuffix}，请检查协议、地址或模型名称。`,
+          httpStatus: classified.httpStatus,
+          category: classified.category,
+        }
+      case 'timeout':
+        return {
+          ok: false,
+          code: 'timeout',
+          message: '连接超时，请检查服务器网络后重试。',
+          httpStatus: null,
+          category: classified.category,
+        }
+      case 'rate_limited':
+        return {
+          ok: false,
+          code: 'rate_limited',
+          message: 'AI 服务暂时限制请求，请稍后重试。',
+          httpStatus: classified.httpStatus,
+          category: classified.category,
+        }
+      default:
+        return {
+          ok: false,
+          code: 'unavailable',
+          message: `连接失败${statusSuffix}，请检查服务器网络、API 地址和服务状态。`,
+          httpStatus: classified.httpStatus,
+          category: classified.category,
+        }
+    }
+  }
+  return {
+    ok: false,
+    code: 'unavailable',
+    message: '连接失败，请检查服务器网络、API 地址和服务状态。',
+    httpStatus: null,
+    category: 'network',
+  }
 }
 
 export async function testAiConnection(adminUserId: number, expectedVersion: number) {
@@ -203,6 +275,8 @@ export async function testAiConnection(adminUserId: number, expectedVersion: num
       ok: false,
       code: 'unavailable',
       message: 'AI 外呼已由进程级硬熔断开关（AI_OUTBOUND_HARD_DISABLED）禁用，暂不发起连接测试。',
+      httpStatus: null,
+      category: 'policy',
     }
     await prisma.adminLog.create({ data: {
       adminUserId, action: '测试 AI 连接', targetType: 'aiRuntimeConfig', targetId: 1,
@@ -217,12 +291,12 @@ export async function testAiConnection(adminUserId: number, expectedVersion: num
     else await probeOpenAiConnection(settings.apiKey, settings.model, settings.baseUrl)
     result = probeResult()
   } catch (err) {
-    result = probeResult(err)
+    result = probeResult(err, settings.apiKey)
   }
   const latencyMs = Date.now() - started
   await prisma.adminLog.create({ data: {
     adminUserId, action: '测试 AI 连接', targetType: 'aiRuntimeConfig', targetId: 1,
-    detail: JSON.stringify({ version: settings.version, code: result.code, latencyMs }),
+    detail: JSON.stringify({ version: settings.version, code: result.code, httpStatus: result.httpStatus, category: result.category, latencyMs }),
   } })
   return { ...result, testedVersion: settings.version, latencyMs }
 }
