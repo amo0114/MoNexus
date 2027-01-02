@@ -9,6 +9,10 @@ import {
   HttpError,
   unauthenticated,
 } from '../../lib/httpError.js'
+import {
+  notifyMediaGiftEligibilityWorker,
+  scheduleMediaGiftEligibilityCheckInTx,
+} from '../../lib/mediaGiftEligibilityHook.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { getRedis, isRedisConfigured, runRedisCommandWithTimeout } from '../../lib/redis.js'
@@ -22,7 +26,7 @@ import * as pointService from '../points/service.js'
 import { deferPurgeGraceInTx } from './ledger.js'
 import { notifyMediaEntitlementWorkers } from './outboxWorker.js'
 import { MEDIA_PASS_PROVIDER_ID } from './skuPolicy.js'
-import { maybeGrantTgBindWelcomePass } from './tgBindGift.js'
+import { setOrRenameEmbyUsername } from './tgBindGift.js'
 
 const TG_ID_RE = /^[1-9][0-9]{4,19}$/
 
@@ -146,38 +150,27 @@ router.post('/bind/confirm', async (req, res, next) => {
     const body = req.body as Record<string, unknown>
     const platformId = parseTelegramIdentity(body)
     const result = await botService.confirmBind({ platform: 'telegram', platformId, code: body.code })
-    let welcomeGift: {
-      granted: true
-      durationDays: number
-      quotaBytes: string
-      expiresAt: string
-      webMediaUrl: string
-    } | null = null
     const boundUserId = Number(result.userId)
-    if (Number.isInteger(boundUserId) && boundUserId > 0) {
-      try {
-        const gift = await maybeGrantTgBindWelcomePass({
-          userId: boundUserId,
-          telegramId: platformId,
-          trigger: 'bind_confirm',
-        })
-        if (gift.granted) {
-          const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
-          welcomeGift = {
-            granted: true,
-            durationDays: gift.durationDays,
-            quotaBytes: gift.quotaBytes,
-            expiresAt: gift.expiresAt,
-            webMediaUrl: `${baseWeb}/profile?tab=assets`,
-          }
-        }
-      } catch (giftErr) {
-        logger.warn({ err: giftErr, userId: boundUserId }, 'tg bind welcome media pass check failed; bind succeeded')
-      }
+    let eligibilityChecking = false
+    let awaitingUsername = false
+    if (Number.isInteger(boundUserId) && boundUserId > 0 && config.mediaPass.enabled) {
+      const [check, pass] = await Promise.all([
+        prisma.mediaGiftEligibilityCheck.findUnique({
+          where: { userId: boundUserId },
+          select: { status: true },
+        }),
+        prisma.mediaPass.findUnique({
+          where: { userId: boundUserId },
+          select: { provisioningState: true },
+        }),
+      ])
+      awaitingUsername = pass?.provisioningState === 'awaiting_username'
+      eligibilityChecking = !pass && check?.status === 'pending'
     }
     res.json({
       ...result,
-      ...(welcomeGift ? { welcomeGift } : {}),
+      eligibilityChecking,
+      awaitingUsername,
     })
   } catch (err) {
     next(err)
@@ -280,35 +273,8 @@ router.post('/entitlements', async (req, res, next) => {
     const banned = await isAccountBanned(userId)
     const skipWelcomeGift = body.skipWelcomeGift === true
     const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
-    let welcomeGift: {
-      granted: true
-      durationDays: number
-      quotaBytes: string
-      expiresAt: string
-      webMediaUrl: string
-    } | null = null
-    if (!banned && !skipWelcomeGift) {
-      try {
-        const gift = await maybeGrantTgBindWelcomePass({
-          userId,
-          telegramId: platformId,
-          trigger: 'entitlements',
-        })
-        if (gift.granted) {
-          welcomeGift = {
-            granted: true,
-            durationDays: gift.durationDays,
-            quotaBytes: gift.quotaBytes,
-            expiresAt: gift.expiresAt,
-            webMediaUrl: `${baseWeb}/profile?tab=assets`,
-          }
-        }
-      } catch (giftErr) {
-        logger.warn({ err: giftErr, userId }, 'tg entitlements welcome media pass check failed')
-      }
-    }
     const now = new Date()
-    const [userRow, pass, offers] = await Promise.all([
+    const [userRow, pass, offers, existingClaim, existingCheck] = await Promise.all([
       prisma.user.findUnique({ where: { id: userId }, select: { role: true, nickname: true } }),
       prisma.mediaPass.findUnique({
         where: { userId },
@@ -337,7 +303,38 @@ router.post('/entitlements', async (req, res, next) => {
         orderBy: [{ price: 'asc' }, { id: 'asc' }],
         take: 10,
       }),
+      prisma.mediaTgBindGiftClaim.findFirst({
+        where: { OR: [{ userId }, { telegramId: platformId }] },
+        select: { id: true },
+      }),
+      prisma.mediaGiftEligibilityCheck.findUnique({
+        where: { userId },
+        select: { status: true, nextAttemptAt: true },
+      }),
     ])
+
+    // Non-blocking fallback trigger: NEVER block /entitlements on synchronous Xboard HTTP!
+    let eligibilityChecking = false
+    if (!banned && !skipWelcomeGift && config.mediaPass.enabled && !pass && !existingClaim) {
+      const shouldSchedule =
+        !existingCheck ||
+        (existingCheck.status === 'cooldown' && existingCheck.nextAttemptAt.getTime() <= now.getTime())
+      if (shouldSchedule) {
+        try {
+          const scheduled = await prisma.$transaction(tx =>
+            scheduleMediaGiftEligibilityCheckInTx(tx, { userId, trigger: 'bot_fallback' }),
+          )
+          if (scheduled) {
+            notifyMediaGiftEligibilityWorker()
+            eligibilityChecking = true
+          }
+        } catch (schedErr) {
+          logger.warn({ err: schedErr, userId }, 'failed to schedule fallback media gift eligibility check')
+        }
+      } else if (existingCheck.status === 'pending') {
+        eligibilityChecking = true
+      }
+    }
 
     const activeQuotaBytes = (pass?.grants ?? []).reduce((acc, g) => acc + g.quotaBytes, 0n)
     const baseQuotaBytes = pass?.baseQuotaBytes ?? config.mediaPass.baseQuotaBytes
@@ -357,10 +354,14 @@ router.post('/entitlements', async (req, res, next) => {
       nickname: userRow?.nickname ?? null,
       embyPublicUrl: config.mediaPass.embyPublicUrl,
       webMediaUrl: `${baseWeb}/profile?tab=assets`,
-      ...(welcomeGift ? { welcomeGift } : {}),
+      eligibilityChecking,
       pass: pass
         ? {
             lifecycleState: pass.lifecycleState,
+            provisioningState: pass.provisioningState,
+            embyUsername: pass.embyUsername,
+            readyAt: pass.readyAt ? pass.readyAt.toISOString() : null,
+            provisioningErrorCode: pass.provisioningErrorCode,
             allowed,
             policyVersion: pass.policyVersion,
             expiresAt: pass.expiresAt ? pass.expiresAt.toISOString() : null,
@@ -384,6 +385,29 @@ router.post('/entitlements', async (req, res, next) => {
         url: `${baseWeb}/product/${o.productId}?offerId=${o.id}`,
       })),
     })
+  } catch (err) {
+    next(err)
+  }
+})
+
+router.post('/username/set', async (req, res, next) => {
+  try {
+    const body = req.body as Record<string, unknown>
+    const platformId = parseTelegramIdentity(body)
+    const userId = await botService.resolveUserByPlatformId('telegram', platformId)
+    if (!userId) {
+      throw forbidden('请先绑定你的 MoNexus 账号')
+    }
+    const modeRaw = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : 'custom'
+    if (modeRaw !== 'custom' && modeRaw !== 'auto') {
+      throw badRequest('mode 必须为 custom 或 auto')
+    }
+    const result = await setOrRenameEmbyUsername({
+      userId,
+      mode: modeRaw,
+      username: typeof body.username === 'string' ? body.username : undefined,
+    })
+    res.json({ ok: true, ...result })
   } catch (err) {
     next(err)
   }

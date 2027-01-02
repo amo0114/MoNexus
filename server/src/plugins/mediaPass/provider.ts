@@ -9,6 +9,10 @@ import {
   revokeMediaGrantForOrderInTx,
 } from '../../modules/mediaEntitlements/ledger.js'
 import {
+  startMediaGiftEligibilityWorker,
+  stopMediaGiftEligibilityWorker,
+} from '../../modules/mediaEntitlements/giftEligibilityWorker.js'
+import {
   startMediaLifecycleCron,
   stopMediaLifecycleCron,
 } from '../../modules/mediaEntitlements/lifecycleCron.js'
@@ -42,7 +46,7 @@ export function createMediaPassProvider(): FulfillmentProvider {
         }
         const pass = await prisma.mediaPass.findUnique({
           where: { userId },
-          select: { id: true, lifecycleState: true, expiresAt: true, effectiveQuotaBytes: true },
+          select: { id: true, lifecycleState: true, provisioningState: true, expiresAt: true, effectiveQuotaBytes: true },
         })
         if (pass?.lifecycleState === 'purging') {
           return { unpurchasableReason: '您的媒体空间正在清理锁定中，请稍后再试或联系管理员' }
@@ -52,18 +56,8 @@ export function createMediaPassProvider(): FulfillmentProvider {
         if (spec.kind === 'quota' && !passActive) {
           return { unpurchasableReason: '请先开通或续费有效的媒体通行证，再购买云盘扩容包' }
         }
-        if (spec.kind === 'quota' && pass) {
-          const pendingProvision = await prisma.mediaEntitlementOutbox.findFirst({
-            where: {
-              passId: pass.id,
-              eventType: 'provision_and_sync',
-              status: { in: ['pending', 'failed'] },
-            },
-            select: { id: true },
-          })
-          if (pendingProvision) {
-            return { unpurchasableReason: '媒体账号正在首次初始化中，请稍候数秒后再购买云盘扩容包' }
-          }
+        if (spec.kind === 'quota' && pass && pass.provisioningState !== 'ready') {
+          return { unpurchasableReason: '媒体账号尚未完成首次开通，请先在 Telegram 完成用户名设置或等待初始化完成后再购买扩容包' }
         }
         return {
           fields: {
@@ -111,7 +105,7 @@ export function createMediaPassProvider(): FulfillmentProvider {
 
         const pass = await tx.mediaPass.findUnique({
           where: { userId: args.userId },
-          select: { id: true, lifecycleState: true, expiresAt: true },
+          select: { id: true, lifecycleState: true, provisioningState: true, expiresAt: true },
         })
         if (pass?.lifecycleState === 'purging') {
           throw conflict('您的媒体空间正在清理锁定中，暂无法下单')
@@ -121,16 +115,8 @@ export function createMediaPassProvider(): FulfillmentProvider {
           if (!pass?.expiresAt || pass.expiresAt.getTime() <= now.getTime()) {
             throw conflict('购买扩容包需要先持有有效的媒体通行证')
           }
-          const pendingProvision = await tx.mediaEntitlementOutbox.findFirst({
-            where: {
-              passId: pass.id,
-              eventType: 'provision_and_sync',
-              status: { in: ['pending', 'failed'] },
-            },
-            select: { id: true },
-          })
-          if (pendingProvision) {
-            throw conflict('媒体账号正在首次初始化中，请稍候数秒后再购买云盘扩容包')
+          if (pass.provisioningState !== 'ready') {
+            throw conflict('媒体账号尚未完成首次开通，请先完成开通初始化后再购买云盘扩容包')
           }
         }
         return target
@@ -155,6 +141,20 @@ export function createMediaPassProvider(): FulfillmentProvider {
         operationKey,
         sku,
       })
+      const embyUsername = typeof evidence.embyUsername === 'string' && evidence.embyUsername.trim()
+        ? evidence.embyUsername.trim()
+        : undefined
+      if (res.pass.provisioningState !== 'ready' || (embyUsername && !res.pass.embyUsername)) {
+        await tx.mediaPass.update({
+          where: { id: res.pass.id },
+          data: {
+            provisioningState: 'ready',
+            readyAt: res.pass.readyAt ?? new Date(),
+            provisioningErrorCode: null,
+            ...(embyUsername && !res.pass.embyUsername ? { embyUsername } : {}),
+          },
+        })
+      }
       return { expiresAtOverride: res.expiresAtOverride }
     },
 
@@ -224,11 +224,13 @@ export function createMediaPassProvider(): FulfillmentProvider {
 
     startBackgroundJobs() {
       startMediaEntitlementOutboxWorker()
+      startMediaGiftEligibilityWorker()
       startMediaLifecycleCron()
     },
 
     async stopBackgroundJobs() {
       stopMediaLifecycleCron()
+      await stopMediaGiftEligibilityWorker()
       await stopMediaEntitlementOutboxWorker()
     },
   }

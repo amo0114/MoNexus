@@ -14,9 +14,9 @@ import { getRedis, sanitizeRedisUrl } from './redis.js'
  *   transiently unavailable.
  */
 
-export type WorkerWakeupKind = 'fulfillment' | 'media_entitlement'
+export type WorkerWakeupKind = 'fulfillment' | 'media_entitlement' | 'media_gift_eligibility'
 
-const VALID_KINDS = new Set<WorkerWakeupKind>(['fulfillment', 'media_entitlement'])
+const VALID_KINDS = new Set<WorkerWakeupKind>(['fulfillment', 'media_entitlement', 'media_gift_eligibility'])
 const handlers = new Map<WorkerWakeupKind, Set<() => void>>()
 let subscriber: Redis | null = null
 let starting = false

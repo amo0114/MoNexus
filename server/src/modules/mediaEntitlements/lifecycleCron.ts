@@ -275,6 +275,7 @@ export async function runMediaLifecycleSweep(now = new Date()): Promise<{
           SELECT mp."id", mp."userId", mp."graceUntil"
           FROM "MediaPass" mp
           WHERE mp."lifecycleState" IN ('grace_expired', 'pending_purge')
+            AND mp."provisioningState" <> 'awaiting_username'
             AND mp."graceUntil" IS NOT NULL
             AND mp."graceUntil" <= ${now}
             AND NOT EXISTS (
@@ -291,6 +292,7 @@ export async function runMediaLifecycleSweep(now = new Date()): Promise<{
           SELECT mp."id", mp."userId", mp."graceUntil"
           FROM "MediaPass" mp
           WHERE mp."lifecycleState" IN ('grace_expired', 'pending_purge')
+            AND mp."provisioningState" <> 'awaiting_username'
             AND mp."graceUntil" IS NOT NULL
             AND mp."graceUntil" <= ${now}
             AND NOT EXISTS (
@@ -397,6 +399,7 @@ export async function runMediaLifecycleSweep(now = new Date()): Promise<{
         LIMIT 1
       ) latest ON TRUE
       WHERE mp."policyVersion" > 0
+        AND mp."provisioningState" <> 'awaiting_username'
     )
     SELECT "id", "userId"
     FROM eval

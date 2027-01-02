@@ -32,6 +32,7 @@ beforeEach(async ({ task }) => {
     "CustomerServiceAiCircuitState",
     "MerchantCsPolicyAudit",
     "MerchantCsDutyState",
+    "MediaGiftEligibilityCheck",
     "MediaTgBindGiftClaim",
     "MediaEntitlementOutbox",
     "MediaEntitlementGrant",

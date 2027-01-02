@@ -318,6 +318,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP TABLE public."AiModelChannelRegistry";
         DROP TABLE IF EXISTS public."PendingRegistration";
         DROP TABLE IF EXISTS public."TrafficResetGrantMail";
+        DROP TABLE IF EXISTS public."MediaGiftEligibilityCheck";
         DROP TABLE IF EXISTS public."MediaTgBindGiftClaim";
         DROP TABLE IF EXISTS public."MediaEntitlementOutbox";
         DROP TABLE IF EXISTS public."MediaEntitlementGrant";
@@ -481,6 +482,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         ALTER TABLE public."SupportTicket" DROP COLUMN IF EXISTS "lastVisibleActivityAt";
         DROP TABLE IF EXISTS public."PendingRegistration";
         DROP TABLE IF EXISTS public."TrafficResetGrantMail";
+        DROP TABLE IF EXISTS public."MediaGiftEligibilityCheck";
         DROP TABLE IF EXISTS public."MediaTgBindGiftClaim";
         DROP TABLE IF EXISTS public."MediaEntitlementOutbox";
         DROP TABLE IF EXISTS public."MediaEntitlementGrant";
@@ -770,6 +772,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
           DROP COLUMN IF EXISTS "staffSharedReadUpdatedByUserId";
         DROP TABLE IF EXISTS public."PendingRegistration";
         DROP TABLE IF EXISTS public."TrafficResetGrantMail";
+        DROP TABLE IF EXISTS public."MediaGiftEligibilityCheck";
         DROP TABLE IF EXISTS public."MediaTgBindGiftClaim";
         DROP TABLE IF EXISTS public."MediaEntitlementOutbox";
         DROP TABLE IF EXISTS public."MediaEntitlementGrant";

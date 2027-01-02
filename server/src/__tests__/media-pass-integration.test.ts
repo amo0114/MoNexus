@@ -25,7 +25,8 @@ import { prepareSignedJsonV2, signProtocolV2, verifyProtocolV2 } from '../lib/si
 import { renderChatBindOtp } from '../lib/mailer/templates/kinds/chatBindOtp.js'
 import { buildBotSignPayload } from '../modules/chatbot/service.js'
 import { clearAccountQueryCachesForTests } from '../modules/xboardAccounts/bridgeQueries.js'
-import { clearTgBindGiftNegativeCacheForTests } from '../modules/mediaEntitlements/tgBindGift.js'
+import { runMediaGiftEligibilityCheckOnce } from '../modules/mediaEntitlements/giftEligibilityWorker.js'
+import { scheduleMediaGiftCheckIfTelegramBoundInTx } from '../lib/mediaGiftEligibilityHook.js'
 import { createMediaPassProvider } from '../plugins/mediaPass/provider.js'
 
 const TG_SECRET = 'tg-media-test-secret-0123456789abcdef0123456789abcdef'
@@ -230,7 +231,6 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
 
   beforeEach(() => {
     clearAccountQueryCachesForTests()
-    clearTgBindGiftNegativeCacheForTests()
     __setRedisForTests(new InMemoryAtomicRedis())
     ;(config as unknown as Record<string, unknown>).abuseHashKey = Buffer.alloc(32, 9)
     ;(config as unknown as Record<string, unknown>).chatBot = {
@@ -260,7 +260,6 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
     ;(config as unknown as Record<string, unknown>).xboardAccounts = origXboardAccounts
     ;(config as unknown as Record<string, unknown>).abuseHashKey = origAbuseHashKey
     clearAccountQueryCachesForTests()
-    clearTgBindGiftNegativeCacheForTests()
     __resetRedisForTests()
   })
 
@@ -963,90 +962,149 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
     expect(rSweep2.reminders).toBe(0)
   })
 
-  it('auto-grants 30d/500GB pass on TG bind for live Xboard subscribers, provisions via outbox, falls back to local orders, and blocks anti-abuse & existing passes', async () => {
+  it('supports V2 event-driven gift eligibility (cooldown bypass + generation fence), Scheme A custom/auto username, live rename, strict readiness, needs_manual, and anti-abuse guards', async () => {
     const fakaSecret = 'faka-v2-test-secret-0123456789abcdef0123456789abcdef'
     const instanceId = randomUUID()
     const xboardStatusByUser = new Map<string, 'active' | 'expired' | 'no_plan' | 'blocked'>()
     let failXboard = false
+    let onXboardSubscriptionQuery: ((xboardUserId: string) => Promise<void> | void) | null = null
 
     const stubFaka: Server = createServer((req, res) => {
       const chunks: Buffer[] = []
       req.on('data', c => chunks.push(c as Buffer))
       req.on('end', () => {
-        if (failXboard) {
-          res.writeHead(503, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ success: false, protocol_version: 2, request_id: null, error_code: 'BRIDGE_UNAVAILABLE' }))
-          return
-        }
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, string>
-        const nowIso = new Date().toISOString()
-        if (req.url === '/plugin/faka-bridge/v2/capabilities') {
-          res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({
-            success: true,
-            protocol_version: 2,
-            request_id: parsed.request_id,
-            queried_at: nowIso,
-            plugin_version: '1.0.0',
-            build_id: 'a'.repeat(64),
-            core_adapter: 'xboard-eloquent-read-v1',
-            capabilities: {
-              resolve_by_order: true,
-              subscription_by_user_id: true,
-              reset_idempotency: false,
-              reset_status: false,
-              cancel_tombstone: false,
-              paid_reset_by_user_id: false,
-            },
-          }))
-          return
-        }
-        if (req.url === '/plugin/faka-bridge/v2/user-subscription') {
-          const st = xboardStatusByUser.get(parsed.user_id) ?? 'no_plan'
-          res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({
-            success: true,
-            protocol_version: 2,
-            request_id: parsed.request_id,
-            queried_at: nowIso,
-            account: { user_id: parsed.user_id, email: `xb-${parsed.user_id}@example.com` },
-            subscription: {
-              status: st,
-              plan_id: st === 'no_plan' ? null : '3',
-              plan_name: st === 'no_plan' ? null : '战斗老母鸡套餐',
-              total_bytes: '1000',
-              upload_bytes: '100',
-              download_bytes: '200',
-              used_bytes: '300',
-              remaining_bytes: '700',
-              expires_at: null,
-              next_reset_at: null,
-              reset_count: '0',
-            },
-          }))
-          return
-        }
-        res.writeHead(404)
-        res.end()
+        void (async () => {
+          if (failXboard) {
+            res.writeHead(503, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ success: false, protocol_version: 2, request_id: null, error_code: 'BRIDGE_UNAVAILABLE' }))
+            return
+          }
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, string>
+          const nowIso = new Date().toISOString()
+          if (req.url === '/plugin/faka-bridge/v2/capabilities') {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({
+              success: true,
+              protocol_version: 2,
+              request_id: parsed.request_id,
+              queried_at: nowIso,
+              plugin_version: '1.0.0',
+              build_id: 'a'.repeat(64),
+              core_adapter: 'xboard-eloquent-read-v1',
+              capabilities: {
+                resolve_by_order: true,
+                subscription_by_user_id: true,
+                reset_idempotency: false,
+                reset_status: false,
+                cancel_tombstone: false,
+                paid_reset_by_user_id: false,
+              },
+            }))
+            return
+          }
+          if (req.url === '/plugin/faka-bridge/v2/user-subscription') {
+            if (onXboardSubscriptionQuery) {
+              await onXboardSubscriptionQuery(parsed.user_id)
+            }
+            const st = xboardStatusByUser.get(parsed.user_id) ?? 'no_plan'
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({
+              success: true,
+              protocol_version: 2,
+              request_id: parsed.request_id,
+              queried_at: nowIso,
+              account: { user_id: parsed.user_id, email: `xb-${parsed.user_id}@example.com` },
+              subscription: {
+                status: st,
+                plan_id: st === 'no_plan' ? null : '3',
+                plan_name: st === 'no_plan' ? null : '战斗老母鸡套餐',
+                total_bytes: '1000',
+                upload_bytes: '100',
+                download_bytes: '200',
+                used_bytes: '300',
+                remaining_bytes: '700',
+                expires_at: null,
+                next_reset_at: null,
+                reset_count: '0',
+              },
+            }))
+            return
+          }
+          res.writeHead(404)
+          res.end()
+        })()
       })
     })
     await new Promise<void>(resolve => stubFaka.listen(0, '127.0.0.1', resolve))
     const fakaPort = (stubFaka.address() as AddressInfo).port
     const fakaOrigin = `http://127.0.0.1:${fakaPort}`
 
-    let coreExecuteAttempts = 0
+    let firstExecTransient = true
+    let autoCheckRejectsRemaining = 0
+    let autoExecTakenOnce = false
+    let renameFailTaken = false
+    let manualErrorUserId = -1
+    const takenEmbyNames = new Set<string>(['existing_emby'])
+
     const stubCore = await startStubMediaCore((path, body) => {
-      if (path === '/internal/fulfillment/execute') {
-        coreExecuteAttempts += 1
-        if (coreExecuteAttempts === 1) {
-          return { status: 202, body: { kind: 'processing', retryAfterMs: 5000 } }
+      if (path === '/internal/username/check') {
+        const uname = String(body.username ?? '').trim().toLowerCase()
+        if (autoCheckRejectsRemaining > 0 && uname.startsWith('mv_')) {
+          autoCheckRejectsRemaining -= 1
+          return { status: 200, body: { available: false, reason: 'taken_emby' } }
         }
+        if (takenEmbyNames.has(uname)) {
+          return { status: 200, body: { available: false, reason: 'taken_emby' } }
+        }
+        return { status: 200, body: { available: true } }
+      }
+      if (path === '/internal/principal/rename') {
+        if (renameFailTaken) {
+          return { status: 409, body: { ok: false, code: 'USERNAME_TAKEN' } }
+        }
+        const nextName = String(body.newUsername ?? '')
+        takenEmbyNames.add(nextName.toLowerCase())
+        return { status: 200, body: { ok: true, embyUsername: nextName } }
+      }
+      if (path === '/internal/fulfillment/execute') {
+        const uid = Number((body.subject as { userId: number }).userId)
+        if (uid === manualErrorUserId) {
+          return {
+            status: 202,
+            body: {
+              kind: 'processing',
+              state: 'needs_manual',
+              stage: 'pikpak_marker',
+              code: 'OWNER_MARKER_CONFLICT',
+              retryable: false,
+              retryAfterMs: 30000,
+            },
+          }
+        }
+        if (autoExecTakenOnce) {
+          autoExecTakenOnce = false
+          return {
+            status: 200,
+            body: {
+              kind: 'failed_without_effect',
+              code: 'USERNAME_TAKEN',
+            },
+          }
+        }
+        if (firstExecTransient) {
+          firstExecTransient = false
+          return { status: 202, body: { kind: 'processing', state: 'processing', retryable: true, retryAfterMs: 5000 } }
+        }
+        const desired = typeof body.desiredEmbyUsername === 'string' && body.desiredEmbyUsername
+          ? body.desiredEmbyUsername
+          : `mn_${uid}`
+        takenEmbyNames.add(desired.toLowerCase())
         return {
           status: 200,
           body: {
             kind: 'succeeded',
-            reference: `mc:monexus-prod:${(body.subject as { userId: number }).userId}:${body.operationKey}`,
-            embyUsername: `mn_${(body.subject as { userId: number }).userId}`,
+            reference: `mc:monexus-prod:${uid}:${body.operationKey}`,
+            embyUsername: desired,
           },
         }
       }
@@ -1062,6 +1120,9 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
             observedDisabled: !body.allowed,
           },
         }
+      }
+      if (path === '/internal/notifications/enqueue') {
+        return { status: 200, body: { ok: true, id: 1 } }
       }
       return { status: 404, body: { code: 'NOT_FOUND' } }
     })
@@ -1134,6 +1195,18 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           validityDays: 30,
         },
       })
+      const quotaOffer = await prisma.offer.create({
+        data: {
+          productId: product.id,
+          name: '扩容 +500GB',
+          price: 50,
+          status: 'active',
+          deliveryMode: 'instant_inventory',
+          externalIntegration: MEDIA_PASS_PROVIDER_ID,
+          externalSku: 'media_quota_500g_30d',
+          validityDays: 30,
+        },
+      })
 
       const createSubOrder = async (userId: number, expiresAt: Date, status: 'closed' | 'delivered' = 'closed') => {
         const order = await prisma.order.create({
@@ -1158,7 +1231,10 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         return order
       }
 
-      // 1) Live Xboard active subscriber (even with expired local order, e.g. Xboard-side renewal / one-time pack)
+      // 1) Reproduces the UID-7 (`moyuan0115`) incident:
+      // User binds TG BEFORE buying subscription -> negative check puts row in 5m cooldown ->
+      // 2s later FakaBridge delivers subscription (inside cooldown & inside 15s Xboard snapshot cache!) ->
+      // event-driven hook bumps generation, bypasses snapshot cache, grants pass in `awaiting_username`!
       const uXboard = await prisma.user.create({
         data: { email: `xb-live-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
@@ -1175,32 +1251,132 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           status: 'active',
         },
       })
-      xboardStatusByUser.set('10001', 'active')
+      xboardStatusByUser.set('10001', 'no_plan')
 
       const res1 = await bindUserViaOtp(uXboard.id, '91000001', '123456')
       expect(res1.status).toBe(200)
-      expect(res1.body.welcomeGift).toMatchObject({
-        granted: true,
-        durationDays: 30,
-        quotaBytes: BASE_QUOTA.toString(),
+      expect(res1.body.eligibilityChecking).toBe(true)
+      expect(res1.body.awaitingUsername).toBe(false)
+
+      // Eligibility check #1 (generation 1): confirms ineligible -> cooldown
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      const checkAfterNeg = await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uXboard.id } })
+      expect(checkAfterNeg.status).toBe('cooldown')
+      expect(checkAfterNeg.generation).toBe(1)
+
+      // Generation fencing + 15s snapshot cache bypass test:
+      // Clear cache once so gen=2 makes a real HTTP probe (populating the 15s `no_plan` cache),
+      // and DURING that HTTP call inject `faka_delivery` (gen=3) + flip Xboard to `active`!
+      // Gen=2 MUST NOT overwrite gen=3 with `cooldown`, and gen=3 MUST bypass gen=2's fresh 15s cache!
+      clearAccountQueryCachesForTests()
+      let injectedFenceBump = false
+      onXboardSubscriptionQuery = async xbUid => {
+        if (xbUid === '10001' && !injectedFenceBump) {
+          injectedFenceBump = true
+          await prisma.$transaction(tx =>
+            scheduleMediaGiftCheckIfTelegramBoundInTx(tx, uXboard.id, expiredOrder.id),
+          )
+        }
+      }
+      await prisma.mediaGiftEligibilityCheck.update({
+        where: { userId: uXboard.id },
+        data: { status: 'pending', generation: 2, nextAttemptAt: new Date(Date.now() - 1000) },
       })
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      onXboardSubscriptionQuery = null
+      xboardStatusByUser.set('10001', 'active')
+
+      const checkAfterFence = await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uXboard.id } })
+      expect(checkAfterFence.generation).toBe(3)
+      expect(checkAfterFence.status).toBe('pending')
+      expect(checkAfterFence.trigger).toBe('faka_delivery')
+
+      // Now generation 3 runs -> bypasses 15s snapshot cache -> sees `active` -> grants `awaiting_username`!
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      const checkGranted = await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uXboard.id } })
+      expect(checkGranted.status).toBe('granted')
 
       const claim1 = await prisma.mediaTgBindGiftClaim.findUniqueOrThrow({ where: { userId: uXboard.id } })
       expect(claim1.telegramId).toBe('91000001')
       expect(claim1.qualifyingSource).toBe('xboard_live')
+
+      const passAwait = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uXboard.id } })
+      expect(passAwait.provisioningState).toBe('awaiting_username')
+      expect(passAwait.embyUsername).toBeNull()
+
+      // Deliver proactive `welcome_pick_username` notification
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect(stubCore.calls.at(-1)).toMatchObject({
+        path: '/internal/notifications/enqueue',
+        body: { eventType: 'welcome_pick_username', userId: uXboard.id, telegramId: '91000001' },
+      })
+
+      // While `awaiting_username`, quota checkout preview is cleanly blocked
+      const mediaProvider = createMediaPassProvider()
+      const previewAwaitBlocked = await mediaProvider.checkout!.preview!({
+        userId: uXboard.id,
+        offer: {
+          id: quotaOffer.id,
+          productId: product.id,
+          name: quotaOffer.name,
+          price: quotaOffer.price,
+          deliveryMode: quotaOffer.deliveryMode,
+          externalIntegration: quotaOffer.externalIntegration,
+          externalSku: quotaOffer.externalSku,
+          validityDays: quotaOffer.validityDays,
+        } as never,
+        extensionInput: {},
+        purchaseForm: [],
+      })
+      expect(previewAwaitBlocked.unpurchasableReason).toContain('首次开通')
+
+      // 2) Scheme A username validation & custom selection (`moyuan0115`)
+      const badDigit = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000001',
+        mode: 'custom',
+        username: '12345678',
+      })
+      expect(badDigit.status).toBe(400)
+
+      const badReserved = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000001',
+        mode: 'custom',
+        username: 'mn_7',
+      })
+      expect(badReserved.status).toBe(400)
+
+      const setCustom = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000001',
+        mode: 'custom',
+        username: 'moyuan0115',
+      })
+      expect(setCustom.status).toBe(200)
+      expect(setCustom.body).toMatchObject({
+        ok: true,
+        action: 'provisioning_started',
+        embyUsername: 'moyuan0115',
+        provisioningState: 'provisioning',
+      })
 
       const outbox1 = await prisma.mediaEntitlementOutbox.findFirstOrThrow({
         where: { passId: claim1.passId, eventType: 'provision_and_sync' },
       })
       expect(outbox1.status).toBe('pending')
 
-      // Attempt 1 hits `processing` -> stays pending for retry
+      stubCore.calls.length = 0
+      // Attempt 1 hits transient `processing` -> transitions to `retrying` and stays pending
       expect(await runMediaEntitlementOutboxOnce()).toBe(true)
       const outbox1After1 = await prisma.mediaEntitlementOutbox.findUniqueOrThrow({ where: { id: outbox1.id } })
       expect(outbox1After1.status).toBe('pending')
+      const passRetrying = await prisma.mediaPass.findUniqueOrThrow({ where: { id: claim1.passId } })
+      expect(passRetrying.provisioningState).toBe('retrying')
       expect(stubCore.calls.map(c => c.path)).toEqual(['/internal/fulfillment/execute'])
 
-      // Attempt 2 succeeds: executes `/internal/fulfillment/execute` THEN `/internal/policy/apply`
+      // Attempt 2 succeeds `/internal/fulfillment/execute` (with desiredEmbyUsername) THEN `/internal/policy/apply`
+      // Strict readiness contract marks pass `ready` AND enqueues `provision_ready`!
       await prisma.mediaEntitlementOutbox.update({
         where: { id: outbox1.id },
         data: { nextAttemptAt: new Date(Date.now() - 1000) },
@@ -1216,30 +1392,82 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(stubCore.calls[1].body).toMatchObject({
         operationKey: `tg_bind_gift:u${uXboard.id}`,
         sku: 'media_pass_30d',
+        desiredEmbyUsername: 'moyuan0115',
       })
       expect(stubCore.calls[2].body).toMatchObject({
         userId: uXboard.id,
         allowed: true,
-        policyVersion: 1,
+        policyVersion: 2,
       })
 
-      // 2) Anti-abuse: unbind uXboard & rebind same user to NEW TG ID -> NO second gift!
+      const passReady = await prisma.mediaPass.findUniqueOrThrow({ where: { id: claim1.passId } })
+      expect(passReady.provisioningState).toBe('ready')
+      expect(passReady.embyUsername).toBe('moyuan0115')
+      expect(passReady.readyAt).not.toBeNull()
+      expect(passReady.lastAppliedPolicyVersion).toBe(2)
+
+      // Deliver `provision_ready` card (triggers hidden initial password on media-bot side)
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect(stubCore.calls.at(-1)).toMatchObject({
+        path: '/internal/notifications/enqueue',
+        body: {
+          eventType: 'provision_ready',
+          userId: uXboard.id,
+          embyUsername: 'moyuan0115',
+          needsInitialPassword: true,
+        },
+      })
+
+      // Live rename on `ready` pass: same name (case-insensitive) -> unchanged; new name -> renamed; core conflict -> rollback!
+      const unchangedRes = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000001',
+        mode: 'custom',
+        username: 'MOYUAN0115',
+      })
+      expect(unchangedRes.status).toBe(200)
+      expect(unchangedRes.body).toMatchObject({ action: 'unchanged', embyUsername: 'moyuan0115' })
+
+      const renameOk = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000001',
+        mode: 'custom',
+        username: 'moyuan_vip',
+      })
+      expect(renameOk.status).toBe(200)
+      expect(renameOk.body).toMatchObject({ action: 'renamed', embyUsername: 'moyuan_vip' })
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uXboard.id } })).embyUsername).toBe('moyuan_vip')
+
+      renameFailTaken = true
+      const renameRollback = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000001',
+        mode: 'custom',
+        username: 'someone_else',
+      })
+      renameFailTaken = false
+      expect(renameRollback.status).toBe(409)
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uXboard.id } })).embyUsername).toBe('moyuan_vip')
+
+      // 3) Anti-abuse: unbind uXboard & rebind same user to NEW TG ID -> NO second gift!
       await prisma.chatBinding.deleteMany({ where: { userId: uXboard.id } })
       const resRebindUser = await bindUserViaOtp(uXboard.id, '91000002', '234567')
       expect(resRebindUser.status).toBe(200)
-      expect(resRebindUser.body.welcomeGift).toBeUndefined()
+      expect(resRebindUser.body.eligibilityChecking).toBe(false)
 
-      // 3) Anti-abuse: DIFFERENT active subscriber binds SAME used TG ID ('91000001') -> NO gift!
+      // Anti-abuse: DIFFERENT active subscriber binds SAME used TG ID ('91000001') -> NO gift!
       const uSecond = await prisma.user.create({
         data: { email: `tg-reuse-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
       await createSubOrder(uSecond.id, new Date(Date.now() + 20 * DAY_MS))
       const resReuseTg = await bindUserViaOtp(uSecond.id, '91000001', '345678')
       expect(resReuseTg.status).toBe(200)
-      expect(resReuseTg.body.welcomeGift).toBeUndefined()
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
       expect(await prisma.mediaPass.findUnique({ where: { userId: uSecond.id } })).toBeNull()
+      expect((await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uSecond.id } })).status).toBe('skipped_claimed')
 
-      // 4) Local active faka_bridge order fallback (when Xboard bridge is down) + already-bound auto-backfill via /entitlements
+      // 4) Local active faka_bridge fallback (Xboard down) + non-blocking /entitlements fallback +
+      //    case-insensitive PG duplicate rejection + collision-free auto-gen + background USERNAME_TAKEN rotation!
       failXboard = true
       clearAccountQueryCachesForTests()
       const uAlreadyBound = await prisma.user.create({
@@ -1255,58 +1483,80 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         platformId: '91000003',
       })
       expect(ent1.status).toBe(200)
-      expect(ent1.body.welcomeGift).toMatchObject({
-        granted: true,
-        durationDays: 30,
-        quotaBytes: BASE_QUOTA.toString(),
-        webMediaUrl: expect.stringContaining('/profile?tab=assets'),
-      })
-      expect(ent1.body.pass).toMatchObject({ lifecycleState: 'active', allowed: true })
+      expect(ent1.body.eligibilityChecking).toBe(true)
+      expect(ent1.body.pass).toBeNull()
 
-      // P2 #5: While provision_and_sync is still pending, quota add-on checkout preview is blocked cleanly
-      const quotaOffer = await prisma.offer.create({
-        data: {
-          productId: product.id,
-          name: '扩容 +500GB',
-          price: 50,
-          status: 'active',
-          deliveryMode: 'instant_inventory',
-          externalIntegration: MEDIA_PASS_PROVIDER_ID,
-          externalSku: 'media_quota_500g_30d',
-          validityDays: 30,
-        },
-      })
-      const mediaProvider = createMediaPassProvider()
-      const previewBlocked = await mediaProvider.checkout!.preview!({
-        userId: uAlreadyBound.id,
-        offer: {
-          id: quotaOffer.id,
-          productId: product.id,
-          name: quotaOffer.name,
-          price: quotaOffer.price,
-          deliveryMode: quotaOffer.deliveryMode,
-          externalIntegration: quotaOffer.externalIntegration,
-          externalSku: quotaOffer.externalSku,
-          validityDays: quotaOffer.validityDays,
-        } as never,
-        extensionInput: {},
-        purchaseForm: [],
-      })
-      expect(previewBlocked.unpurchasableReason).toContain('首次初始化中')
-
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
       const claimFallback = await prisma.mediaTgBindGiftClaim.findUniqueOrThrow({ where: { userId: uAlreadyBound.id } })
       expect(claimFallback.qualifyingSource).toBe('local_order')
 
-      // Repeat /entitlements is idempotent and does NOT re-emit welcomeGift
-      const ent2 = await sendBotV2('/api/bot/v2/media/entitlements', {
+      // Duplicate of uXboard's `moyuan_vip` (different case) MUST be rejected with 409!
+      const dupCustom = await sendBotV2('/api/bot/v2/media/username/set', {
         platform: 'telegram',
         platformId: '91000003',
+        mode: 'custom',
+        username: 'MOYUAN_VIP',
       })
-      expect(ent2.status).toBe(200)
-      expect(ent2.body.welcomeGift).toBeUndefined()
-      expect(ent2.body.pass.policyVersion).toBe(1)
+      expect(dupCustom.status).toBe(409)
 
-      // 5) Existing MediaPass holder (e.g. legacy pass) is SKIPPED (no +30d stacking)
+      // One-tap auto-generate with 2 pre-check collisions -> rotates cleanly to a guaranteed-unique `mv_xxxxxx`
+      autoCheckRejectsRemaining = 2
+      const autoSet = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000003',
+        mode: 'auto',
+      })
+      expect(autoSet.status).toBe(200)
+      const firstAutoName = String(autoSet.body.embyUsername)
+      expect(firstAutoName).toMatch(/^mv_[a-z2-9]{6}$/)
+      expect(autoCheckRejectsRemaining).toBe(0)
+
+      // Drain welcome_pick_username outbox first, then simulate background Emby USERNAME_TAKEN race on auto-gen!
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      autoExecTakenOnce = true
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      const rotatedPass = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uAlreadyBound.id } })
+      expect(rotatedPass.embyUsername).toMatch(/^mv_[a-z2-9]{6}$/)
+      expect(rotatedPass.embyUsername).not.toBe(firstAutoName)
+
+      // Next outbox step completes with the rotated username -> `ready`!
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      const autoReadyPass = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uAlreadyBound.id } })
+      expect(autoReadyPass.provisioningState).toBe('ready')
+      // Drain `provision_ready`
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+
+      // 5) Structured `needs_manual` immediate alert (no 20x silent retry!)
+      const uManual = await prisma.user.create({
+        data: { email: `manual-alert-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      await createSubOrder(uManual.id, new Date(Date.now() + 20 * DAY_MS))
+      await bindUserViaOtp(uManual.id, '91000010', '101010')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true) // welcome_pick_username
+      const setManual = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000010',
+        mode: 'custom',
+        username: 'manual_case',
+      })
+      expect(setManual.status).toBe(200)
+      manualErrorUserId = uManual.id
+      stubCore.calls.length = 0
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      const manualPass = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uManual.id } })
+      expect(manualPass.provisioningState).toBe('needs_manual')
+      expect(manualPass.provisioningErrorCode).toBe('OWNER_MARKER_CONFLICT')
+      expect(manualPass.adminAlertedAt).not.toBeNull()
+      // Drain `provision_failed` alert
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect(stubCore.calls.at(-1)).toMatchObject({
+        path: '/internal/notifications/enqueue',
+        body: { eventType: 'provision_failed', userId: uManual.id, code: 'OWNER_MARKER_CONFLICT', needsManual: true },
+      })
+      manualErrorUserId = -1
+
+      // 6) Existing MediaPass holder (e.g. legacy pass) is SKIPPED (no +30d stacking)
       const uExistingPass = await prisma.user.create({
         data: { email: `has-pass-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
@@ -1316,12 +1566,14 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       )
       const resHasPass = await bindUserViaOtp(uExistingPass.id, '91000004', '456789')
       expect(resHasPass.status).toBe(200)
-      expect(resHasPass.body.welcomeGift).toBeUndefined()
+      expect(resHasPass.body.eligibilityChecking).toBe(false)
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect((await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uExistingPass.id } })).status).toBe('skipped_existing_pass')
       const passAfter = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uExistingPass.id } })
       expect(passAfter.expiresAt?.toISOString()).toBe(origPass.expiresAt?.toISOString())
       expect(await prisma.mediaTgBindGiftClaim.findUnique({ where: { userId: uExistingPass.id } })).toBeNull()
 
-      // 6) Clean Xboard `expired` status on linked account -> NOT eligible (even if local order expiresAt not yet passed)
+      // 7) Clean Xboard `expired` status on linked account -> NOT eligible (even if local order expiresAt not yet passed)
       failXboard = false
       clearAccountQueryCachesForTests()
       const uExpiredXb = await prisma.user.create({
@@ -1341,12 +1593,12 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         },
       })
       xboardStatusByUser.set('10002', 'expired')
-      const resExpiredXb = await bindUserViaOtp(uExpiredXb.id, '91000005', '567890')
-      expect(resExpiredXb.status).toBe(200)
-      expect(resExpiredXb.body.welcomeGift).toBeUndefined()
+      await bindUserViaOtp(uExpiredXb.id, '91000005', '567890')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
       expect(await prisma.mediaPass.findUnique({ where: { userId: uExpiredXb.id } })).toBeNull()
+      expect((await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uExpiredXb.id } })).status).toBe('cooldown')
 
-      // 7) Security race: user banned BEFORE `provision_and_sync` (v1) delivers -> NEVER applies stale allowed=true!
+      // 8) Security race: user banned BEFORE `provision_and_sync` delivers -> NEVER applies stale allowed=true & NEVER marks `ready`!
       const uBannedRace = await prisma.user.create({
         data: { email: `ban-race-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
@@ -1355,33 +1607,44 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       })
       await prisma.adminAuthorization.create({ data: { userId: admin.id, tier: 'super', version: 1 } })
       await createSubOrder(uBannedRace.id, new Date(Date.now() + 20 * DAY_MS))
-      const resRace = await bindUserViaOtp(uBannedRace.id, '91000006', '678901')
-      expect(resRace.status).toBe(200)
-      expect(resRace.body.welcomeGift?.granted).toBe(true)
+      await bindUserViaOtp(uBannedRace.id, '91000006', '678901')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      const setRace = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '91000006',
+        mode: 'custom',
+        username: 'ban_race_user',
+      })
+      expect(setRace.status).toBe(200)
 
       // Clear earlier pending outbox rows so only uBannedRace's outbox items run next
       await prisma.mediaEntitlementOutbox.updateMany({
-        where: { pass: { userId: { not: uBannedRace.id } }, status: 'pending' },
+        where: {
+          OR: [
+            { pass: { userId: { not: uBannedRace.id } } },
+            { eventType: 'welcome_pick_username' },
+          ],
+          status: 'pending',
+        },
         data: { status: 'delivered' },
       })
       stubCore.calls.length = 0
 
-      // Ban user before v1 `provision_and_sync` executes (creates v2 `policy_sync` with accountBanned=true)
+      // Ban user before `provision_and_sync` (v2) executes -> creates v3 `policy_sync` with accountBanned=true
       await createBan(admin.id, uBannedRace.id, randomUUID(), {
         reasonCode: 'abuse',
         reason: 'security race test',
         expiresAt: null,
       })
 
-      // P1 #1: Even if v1 `provision_and_sync` is backed off while v2 `policy_sync` is due NOW,
-      // the worker barrier MUST NOT claim v2 before v1!
+      // Barrier: even if `provision_and_sync` is backed off while v3 `policy_sync` is due NOW, worker MUST NOT claim v3 before v2!
       await prisma.mediaEntitlementOutbox.updateMany({
         where: { pass: { userId: uBannedRace.id }, eventType: 'provision_and_sync' },
         data: { nextAttemptAt: new Date(Date.now() + 60_000) },
       })
       expect(await runMediaEntitlementOutboxOnce()).toBe(false)
 
-      // Once v1 becomes due, v1 provisions Emby (disabled), skips stale v1 policy, and resets v2 nextAttemptAt -> v2 runs next!
+      // Once v2 becomes due, v2 provisions Emby (disabled), skips stale v2 policy, and resets v3 nextAttemptAt -> v3 runs next!
       await prisma.mediaEntitlementOutbox.updateMany({
         where: { pass: { userId: uBannedRace.id }, eventType: 'provision_and_sync' },
         data: { nextAttemptAt: new Date(Date.now() - 1000) },
@@ -1400,10 +1663,29 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(policyCallsForBanned[0].body).toMatchObject({
         allowed: false,
         accountBanned: true,
-        policyVersion: 2,
+        policyVersion: 3,
       })
+      const bannedPass = await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uBannedRace.id } })
+      expect(bannedPass.provisioningState).not.toBe('ready')
 
-      // 8) P1 #2: Blocked Xboard link, revoked FakaBridgeTask, and skipWelcomeGift are excluded cleanly
+      // 9) Ban while still `awaiting_username` MUST NOT enqueue a spurious `policy_sync` (no Emby principal exists!)
+      const uBanAwait = await prisma.user.create({
+        data: { email: `ban-await-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      await createSubOrder(uBanAwait.id, new Date(Date.now() + 20 * DAY_MS))
+      await bindUserViaOtp(uBanAwait.id, '91000011', '111222')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      await createBan(admin.id, uBanAwait.id, randomUUID(), {
+        reasonCode: 'abuse',
+        reason: 'ban before username picked',
+        expiresAt: null,
+      })
+      const spuriousSync = await prisma.mediaEntitlementOutbox.count({
+        where: { pass: { userId: uBanAwait.id }, eventType: 'policy_sync' },
+      })
+      expect(spuriousSync).toBe(0)
+
+      // 10) Blocked Xboard link, revoked FakaBridgeTask, and skipWelcomeGift are excluded cleanly
       const uBlockedLink = await prisma.user.create({
         data: { email: `blocked-link-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
@@ -1421,9 +1703,9 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           blockReason: 'ownership_conflict',
         },
       })
-      const resBlocked = await bindUserViaOtp(uBlockedLink.id, '91000007', '789012')
-      expect(resBlocked.status).toBe(200)
-      expect(resBlocked.body.welcomeGift).toBeUndefined()
+      await bindUserViaOtp(uBlockedLink.id, '91000007', '789012')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect(await prisma.mediaPass.findUnique({ where: { userId: uBlockedLink.id } })).toBeNull()
 
       const uRevokedTask = await prisma.user.create({
         data: { email: `revoked-task-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
@@ -1440,11 +1722,11 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           revokedAt: new Date(),
         },
       })
-      const resRevoked = await bindUserViaOtp(uRevokedTask.id, '91000008', '890123')
-      expect(resRevoked.status).toBe(200)
-      expect(resRevoked.body.welcomeGift).toBeUndefined()
+      await bindUserViaOtp(uRevokedTask.id, '91000008', '890123')
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect(await prisma.mediaPass.findUnique({ where: { userId: uRevokedTask.id } })).toBeNull()
 
-      // skipWelcomeGift=true on /entitlements skips auto-grant even for an eligible user
+      // skipWelcomeGift=true on /entitlements skips fallback eligibility scheduling
       const uSkip = await prisma.user.create({
         data: { email: `skip-gift-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
@@ -1458,8 +1740,8 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         skipWelcomeGift: true,
       })
       expect(entSkipped.status).toBe(200)
-      expect(entSkipped.body.welcomeGift).toBeUndefined()
-      expect(await prisma.mediaPass.findUnique({ where: { userId: uSkip.id } })).toBeNull()
+      expect(entSkipped.body.eligibilityChecking).toBe(false)
+      expect(await prisma.mediaGiftEligibilityCheck.findUnique({ where: { userId: uSkip.id } })).toBeNull()
     } finally {
       await stubCore.close()
       await new Promise<void>(resolve => stubFaka.close(() => resolve()))

@@ -144,6 +144,10 @@ router.get('/me', async (req, res, next) => {
       pass: {
         hasPass: Boolean(pass),
         lifecycleState: pass?.lifecycleState ?? 'inactive',
+        provisioningState: pass?.provisioningState ?? 'ready',
+        embyUsername: pass?.embyUsername ?? null,
+        readyAt: pass?.readyAt ? pass.readyAt.toISOString() : null,
+        provisioningErrorCode: pass?.provisioningErrorCode ?? null,
         allowed,
         expiresAt: pass?.expiresAt ? pass.expiresAt.toISOString() : null,
         graceUntil: pass?.graceUntil ? pass.graceUntil.toISOString() : null,
@@ -214,6 +218,13 @@ router.post('/password', passwordRateLimiter, async (req, res, next) => {
     const now = new Date()
     if (!pass || !pass.expiresAt || pass.expiresAt.getTime() <= now.getTime() || ['purging', 'purged'].includes(pass.lifecycleState)) {
       throw conflict('仅有效的媒体通行证可设置或重置 Emby 密码')
+    }
+    if (pass.provisioningState !== 'ready') {
+      throw conflict(
+        pass.provisioningState === 'awaiting_username'
+          ? '请先在 Telegram 机器人完成 Emby 用户名选择后再设置密码'
+          : '媒体账号正在首次开通初始化中，请稍候数秒后再设置 Emby 密码',
+      )
     }
 
     try {

@@ -218,8 +218,9 @@ model User {
   preSalesContextReceipts PreSalesContextSwitchReceipt[]
   conversationReadStates  ConversationReadState[]
   trafficResetGrantMails  TrafficResetGrantMail[]
-  mediaPass               MediaPass?
-  mediaTgBindGiftClaim    MediaTgBindGiftClaim?
+  mediaPass                 MediaPass?
+  mediaTgBindGiftClaim      MediaTgBindGiftClaim?
+  mediaGiftEligibilityCheck MediaGiftEligibilityCheck?
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -4577,8 +4578,16 @@ model MediaPass {
   nextQuotaExpiryAt     DateTime? @db.Timestamptz(3)
   baseQuotaBytes        BigInt    @default(536870912000)
   effectiveQuotaBytes   BigInt    @default(536870912000)
-  lifecycleState        String    @default("inactive") // inactive | active | expiring_soon | grace_expired | pending_purge | purging | purged
-  policyVersion         Int       @default(0)
+  lifecycleState           String    @default("inactive") // inactive | active | expiring_soon | grace_expired | pending_purge | purging | purged
+  provisioningState        String    @default("ready") @db.VarChar(32) // awaiting_username | provisioning | retrying | ready | needs_manual
+  embyUsername             String?   @db.VarChar(32)
+  readyAt                  DateTime? @db.Timestamptz(3)
+  lastAppliedPolicyVersion Int       @default(0)
+  provisioningErrorCode    String?   @db.VarChar(64)
+  provisioningStartedAt    DateTime? @db.Timestamptz(3)
+  delayNotifiedAt          DateTime? @db.Timestamptz(3)
+  adminAlertedAt           DateTime? @db.Timestamptz(3)
+  policyVersion            Int       @default(0)
   lastGrantSequence     Int       @default(0)
   purgeGeneration       Int       @default(0)
   lastReminderExpiresAt DateTime? @db.Timestamptz(3)
@@ -4630,7 +4639,7 @@ model MediaEntitlementOutbox {
   eventId       String    @unique
   passId        Int
   policyVersion Int
-  eventType     String    // policy_sync | provision_and_sync | expiry_reminder | purge_pending | fulfillment_cancel
+  eventType     String    // policy_sync | provision_and_sync | welcome_pick_username | provision_ready | provision_delayed | provision_failed | expiry_reminder | purge_pending | fulfillment_cancel
   payload       Json
   status        String    @default("pending") // pending | delivered | failed
   attempts      Int       @default(0)
@@ -4662,4 +4671,27 @@ model MediaTgBindGiftClaim {
   user  User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
   pass  MediaPass             @relation(fields: [passId], references: [id], onDelete: Restrict)
   grant MediaEntitlementGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
+}
+
+/// Durable event-driven queue for evaluating active-subscriber welcome media pass eligibility.
+/// Generation fencing ensures newer binding/delivery events always supersede older in-flight checks.
+model MediaGiftEligibilityCheck {
+  id            Int       @id @default(autoincrement())
+  userId        Int       @unique
+  generation    Int       @default(1)
+  status        String    @default("pending") @db.VarChar(32) // pending | cooldown | granted | skipped_existing_pass | skipped_claimed
+  trigger       String    @db.VarChar(32) // tg_bind | faka_delivery | bot_fallback
+  sourceOrderId Int?
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @db.Timestamptz(3)
+  leaseToken    String?
+  leaseUntil    DateTime? @db.Timestamptz(3)
+  lastError     String?   @db.VarChar(64)
+  checkedAt     DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt, id])
 }
