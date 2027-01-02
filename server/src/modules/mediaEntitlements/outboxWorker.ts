@@ -81,28 +81,78 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
       return
     }
 
-    const targetPath =
-      item.eventType === 'policy_sync'
-        ? '/internal/policy/apply'
-        : '/internal/notifications/enqueue'
+    if (item.eventType === 'provision_and_sync') {
+      const operationKey = typeof payload.operationKey === 'string' ? payload.operationKey.trim() : ''
+      const sku = typeof payload.sku === 'string' && payload.sku.trim() ? payload.sku.trim() : 'media_pass_30d'
+      const userId = Number(payload.userId ?? 0)
+      const serviceNamespace = String(payload.serviceNamespace ?? config.mediaPass.namespace)
+      if (!operationKey || !Number.isInteger(userId) || userId <= 0) {
+        throw new MediaCoreTransportError('INVALID_PAYLOAD', '自动开通事件缺少有效的 operationKey 或 userId')
+      }
+      const execReply = await callMediaCore<{ kind?: string; code?: string }>('/internal/fulfillment/execute', {
+        operationKey,
+        orderId: 0,
+        subject: {
+          issuer: serviceNamespace,
+          userId,
+        },
+        sku,
+        policyVersion: 1,
+      })
+      if (execReply.kind === 'processing') {
+        throw new MediaCoreTransportError('FULFILLMENT_PROCESSING', '媒体账号正在开通处理中')
+      }
+      if (execReply.kind !== 'succeeded') {
+        throw new MediaCoreTransportError(
+          execReply.code ? `FULFILLMENT_${execReply.code}` : 'FULFILLMENT_FAILED',
+          '媒体账号自动开通未成功',
+        )
+      }
 
-    const expectedDigest =
-      item.eventType === 'policy_sync'
-        ? typeof payload.policyDigest === 'string' && payload.policyDigest
-          ? payload.policyDigest
-          : computeMediaPolicyDigest({
-              serviceNamespace: String(payload.serviceNamespace ?? config.mediaPass.namespace),
-              userId: Number(payload.userId ?? 0),
-              allowed: Boolean(payload.allowed),
-              accountBanned: Boolean(payload.accountBanned),
-              lifecycleState: String(payload.lifecycleState ?? ''),
-              expiresAt: typeof payload.expiresAt === 'string' ? payload.expiresAt : null,
-              graceUntil: typeof payload.graceUntil === 'string' ? payload.graceUntil : null,
-              baseQuotaBytes: String(payload.baseQuotaBytes ?? '0'),
-              effectiveQuotaBytes: String(payload.effectiveQuotaBytes ?? '0'),
-              purgeGeneration: Number(payload.purgeGeneration ?? 0),
-            })
-        : undefined
+      // If a newer policyVersion already exists (e.g. account was banned before first-time
+      // provisioning completed), keep the newly provisioned Emby user safely disabled and let
+      // the newer `policy_sync` outbox row apply the authoritative state instead of stale v1.
+      const currentPass = await prisma.mediaPass.findUnique({
+        where: { id: item.passId },
+        select: { policyVersion: true },
+      })
+      if (currentPass && currentPass.policyVersion > item.policyVersion) {
+        await prisma.mediaEntitlementOutbox.updateMany({
+          where: { id: item.id, leaseToken: item.leaseToken },
+          data: {
+            status: 'delivered',
+            leaseToken: null,
+            leaseUntil: null,
+            lastError: null,
+            deliveredAt: new Date(),
+          },
+        })
+        notifyMediaEntitlementWorkers()
+        return
+      }
+    }
+
+    const isPolicySync = item.eventType === 'policy_sync' || item.eventType === 'provision_and_sync'
+    const targetPath = isPolicySync
+      ? '/internal/policy/apply'
+      : '/internal/notifications/enqueue'
+
+    const expectedDigest = isPolicySync
+      ? typeof payload.policyDigest === 'string' && payload.policyDigest
+        ? payload.policyDigest
+        : computeMediaPolicyDigest({
+            serviceNamespace: String(payload.serviceNamespace ?? config.mediaPass.namespace),
+            userId: Number(payload.userId ?? 0),
+            allowed: Boolean(payload.allowed),
+            accountBanned: Boolean(payload.accountBanned),
+            lifecycleState: String(payload.lifecycleState ?? ''),
+            expiresAt: typeof payload.expiresAt === 'string' ? payload.expiresAt : null,
+            graceUntil: typeof payload.graceUntil === 'string' ? payload.graceUntil : null,
+            baseQuotaBytes: String(payload.baseQuotaBytes ?? '0'),
+            effectiveQuotaBytes: String(payload.effectiveQuotaBytes ?? '0'),
+            purgeGeneration: Number(payload.purgeGeneration ?? 0),
+          })
+      : undefined
 
     const reply = await callMediaCore<{
       ok?: boolean
@@ -113,7 +163,7 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
       observedDisabled?: boolean
     }>(targetPath, {
       eventId: item.eventId,
-      eventType: item.eventType,
+      eventType: isPolicySync ? 'policy_sync' : item.eventType,
       policyVersion: item.policyVersion,
       ...payload,
       ...(expectedDigest ? { policyDigest: expectedDigest } : {}),
@@ -123,7 +173,7 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
       throw new MediaCoreTransportError('INVALID_ACK', '媒体服务未确认处理成功')
     }
 
-    if (item.eventType === 'policy_sync') {
+    if (isPolicySync) {
       const remoteApplied = Number(reply.appliedPolicyVersion ?? -1)
       const remoteDesired = Number(reply.desiredPolicyVersion ?? remoteApplied)
       const remoteDigest = typeof reply.appliedPolicyDigest === 'string' ? reply.appliedPolicyDigest : ''
