@@ -153,6 +153,7 @@ router.post('/bind/confirm', async (req, res, next) => {
     const platformId = parseTelegramIdentity(body)
     const result = await botService.confirmBind({ platform: 'telegram', platformId, code: body.code })
     const boundUserId = Number(result.userId)
+    const liveBinding = await botService.resolveBindingByPlatformId('telegram', platformId)
     let eligibilityChecking = false
     let awaitingUsername = false
     let passQuotaBytes: string | null = null
@@ -189,6 +190,7 @@ router.post('/bind/confirm', async (req, res, next) => {
     }
     res.json({
       ...result,
+      bindingId: liveBinding?.id ?? null,
       eligibilityChecking,
       awaitingUsername,
       passQuotaBytes,
@@ -416,18 +418,30 @@ router.post('/username/set', async (req, res, next) => {
   try {
     const body = req.body as Record<string, unknown>
     const platformId = parseTelegramIdentity(body)
-    const userId = await botService.resolveUserByPlatformId('telegram', platformId)
-    if (!userId) {
+    const binding = await botService.resolveBindingByPlatformId('telegram', platformId)
+    if (!binding) {
       throw forbidden('请先绑定你的 MoNexus 账号')
+    }
+    if (body.expectedBindingId !== undefined && Number(body.expectedBindingId) !== binding.id) {
+      throw forbidden('绑定状态已变更，请重新打开菜单后再操作')
+    }
+    if (body.expectedUserId !== undefined && Number(body.expectedUserId) !== binding.userId) {
+      throw forbidden('账号归属已变更，请重新打开菜单后再操作')
     }
     const modeRaw = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : 'custom'
     if (modeRaw !== 'custom' && modeRaw !== 'auto') {
       throw badRequest('mode 必须为 custom 或 auto')
     }
+    const expectedActionRaw =
+      typeof body.expectedAction === 'string' ? body.expectedAction.trim().toLowerCase() : undefined
+    if (expectedActionRaw !== undefined && expectedActionRaw !== 'onboard' && expectedActionRaw !== 'rename') {
+      throw badRequest('expectedAction 必须为 onboard 或 rename')
+    }
     const result = await setOrRenameEmbyUsername({
-      userId,
+      userId: binding.userId,
       mode: modeRaw,
       username: typeof body.username === 'string' ? body.username : undefined,
+      expectedAction: expectedActionRaw,
     })
     res.json({ ok: true, ...result })
   } catch (err) {
@@ -624,6 +638,9 @@ router.post('/password/initial', async (req, res, next) => {
         telegramId: platformId,
         eventId,
       })
+      // R4 P1-1 + R5 P2-1: Revalidate exact bindingId, userId, non-banned & active/ready pass AFTER RPC
+      // BEFORE returning ANY response variant (password OR already-issued account metadata)!
+      await revalidateBindingAndPassBeforeCredentialRelease(platformId, bindingId, userId)
       if (reply.ok === false && reply.code === 'INITIAL_PASSWORD_ALREADY_ISSUED') {
         res.json({
           ok: false,
@@ -635,8 +652,6 @@ router.post('/password/initial', async (req, res, next) => {
       if (reply.ok !== true || typeof reply.password !== 'string' || !reply.password) {
         throw new HttpError(502, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务生成初始密码失败，请稍后重试')
       }
-      // R4 P1-1: Revalidate exact bindingId, userId, non-banned & active/ready pass AFTER RPC!
-      await revalidateBindingAndPassBeforeCredentialRelease(platformId, bindingId, userId)
       res.json({
         ok: true,
         embyUsername: typeof reply.embyUsername === 'string' ? reply.embyUsername : pass.embyUsername,

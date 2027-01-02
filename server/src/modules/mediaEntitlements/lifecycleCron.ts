@@ -818,6 +818,7 @@ export async function reconcileMediaPasses(options: {
                   sku: 'media_pass_30d',
                   ...(customDesired ? { desiredEmbyUsername: customDesired } : {}),
                   provisioningGeneration: nextProvGen,
+                  isReconcileRepair: true,
                 },
               },
             )

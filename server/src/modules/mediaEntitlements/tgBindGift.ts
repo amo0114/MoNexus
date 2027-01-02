@@ -614,6 +614,7 @@ export async function setOrRenameEmbyUsername(input: {
   userId: number
   mode: 'custom' | 'auto'
   username?: string
+  expectedAction?: 'onboard' | 'rename'
   now?: Date
 }): Promise<{
   action: 'provisioning_started' | 'renamed' | 'unchanged'
@@ -623,7 +624,7 @@ export async function setOrRenameEmbyUsername(input: {
   if (!config.mediaPass.enabled) {
     throw badRequest('媒体服务暂未启用')
   }
-  const { userId, mode } = input
+  const { userId, mode, expectedAction } = input
   const now = input.now ?? new Date()
 
   if (await isAccountBanned(userId)) {
@@ -657,6 +658,9 @@ export async function setOrRenameEmbyUsername(input: {
 
   // Case 1: Initial onboarding (`awaiting_username`)
   if (passSnapshot.provisioningState === 'awaiting_username') {
+    if (expectedAction === 'rename') {
+      throw conflict('媒体账号尚未完成首次开通，请先完成用户名初始化')
+    }
     if (mode === 'custom') {
       const validated = validateCustomEmbyUsername(input.username)
       if (!validated.ok) throw badRequest(validated.message)
@@ -708,6 +712,9 @@ export async function setOrRenameEmbyUsername(input: {
 
   // Case 2: Already provisioned (`ready`) -> single-flight live rename with pending reservation & recovery!
   if (passSnapshot.provisioningState === 'ready') {
+    if (expectedAction === 'onboard') {
+      throw conflict('账号已完成首次用户名设置，如需改名请点击「修改用户名」重新发起')
+    }
     if (mode !== 'custom') {
       throw badRequest('账号已开通，修改用户名请直接输入新的自定义名称')
     }

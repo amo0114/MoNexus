@@ -1987,6 +1987,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
     let loseLeaseExecUserId = -1
     let failPaidWithoutEffectUserId = -1
     let unbindDuringPasswordRpcUid = -1
+    let reconcileCollisionUserId = -1
     let paidManualFixed = false
     const liveNames = new Map<number, string>()
     let adminId = 0
@@ -2043,6 +2044,12 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           return {
             status: 200,
             body: { kind: 'failed_without_effect', code: 'REMOTE_REJECTED', reference: `fail:${body.operationKey}` },
+          }
+        }
+        if (uid === reconcileCollisionUserId) {
+          return {
+            status: 200,
+            body: { kind: 'failed_without_effect', code: 'USERNAME_TAKEN', reference: `fail:${body.operationKey}` },
           }
         }
         if (uid === loseLeaseExecUserId) {
@@ -2242,7 +2249,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(usedInit.status).toBe(200)
       expect(usedInit.body).toMatchObject({ ok: false, code: 'INITIAL_PASSWORD_ALREADY_ISSUED' })
 
-      // R4 P1-1: Unbind occurring DURING the media-core RPC MUST suppress credential release (403, no password)!
+      // R4 P1-1 + R5 P2-1: Unbind occurring DURING the media-core RPC MUST suppress BOTH password AND already-issued metadata (403)!
       unbindDuringPasswordRpcUid = uInit.id
       const unbindInitial = await sendBotV2('/api/bot/v2/media/password/initial', {
         platform: 'telegram',
@@ -2253,6 +2260,15 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(unbindInitial.body.password).toBeUndefined()
 
       await prisma.chatBinding.create({ data: { platform: 'telegram', platformId: '92000001', userId: uInit.id } })
+      const unbindAlreadyIssued = await sendBotV2('/api/bot/v2/media/password/initial', {
+        platform: 'telegram',
+        platformId: '92000001',
+        eventId: 'ev-already-used',
+      })
+      expect(unbindAlreadyIssued.status).toBe(403)
+      expect(unbindAlreadyIssued.body.embyUsername).toBeUndefined()
+
+      const rebindInit = await prisma.chatBinding.create({ data: { platform: 'telegram', platformId: '92000001', userId: uInit.id } })
       const unbindReset = await sendBotV2('/api/bot/v2/media/password/reset', {
         platform: 'telegram',
         platformId: '92000001',
@@ -2260,6 +2276,26 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       unbindDuringPasswordRpcUid = -1
       expect(unbindReset.status).toBe(403)
       expect(unbindReset.body.password).toBeUndefined()
+
+      // R5 P2-3: /username/set enforces expectedBindingId & expectedAction (old onboard flow cannot rename a ready pass!)
+      await prisma.chatBinding.create({ data: { platform: 'telegram', platformId: '92000001', userId: uInit.id } })
+      const wrongBindingSet = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '92000001',
+        mode: 'custom',
+        username: 'hijack_name',
+        expectedBindingId: rebindInit.id, // old deleted bindingId!
+        expectedAction: 'onboard',
+      })
+      expect(wrongBindingSet.status).toBe(403)
+      const wrongActionSet = await sendBotV2('/api/bot/v2/media/username/set', {
+        platform: 'telegram',
+        platformId: '92000001',
+        mode: 'custom',
+        username: 'hijack_name',
+        expectedAction: 'onboard',
+      })
+      expect(wrongActionSet.status).toBe(409)
 
       // B) P0-3 + R3 P2-3: Lost `/internal/policy/apply` response after mid-flight ban ->
       //    seed active grant so the initial apply genuinely sends `allowed: true` (v2),
@@ -2942,6 +2978,18 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           },
         },
       })
+      await prisma.chatBinding.create({ data: { platform: 'telegram', platformId: '92000088', userId: uStalePrep.id } })
+      // Seed historical g1 ready notification to verify R5 P2-2 generation-scoped ready dedup (`media-ready:<id>:g2`)!
+      await prisma.mediaEntitlementOutbox.create({
+        data: {
+          eventId: `media-ready:${stalePrepPass.id}:g1`,
+          passId: stalePrepPass.id,
+          policyVersion: 1,
+          eventType: 'provision_ready',
+          status: 'delivered',
+          payload: { userId: uStalePrep.id },
+        },
+      })
       await reconcileMediaPasses({ userId: uStalePrep.id, redriveFailedOutbox: false, syncRemoteVersions: true })
       const refreshedStalePass = await prisma.mediaPass.findUniqueOrThrow({ where: { id: stalePrepPass.id } })
       expect(refreshedStalePass.principalPreparedAt).toBeNull()
@@ -2951,6 +2999,55 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(await runMediaEntitlementOutboxOnce()).toBe(true)
       expect(stubCore.calls.map(c => c.path)).toEqual(['/internal/fulfillment/execute', '/internal/policy/apply'])
       expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: stalePrepPass.id } })).provisioningState).toBe('ready')
+      // R5 P2-2: Fresh `media-ready:<id>:g2` ready notification MUST be enqueued for the replacement principal!
+      const freshReadyNotif = await prisma.mediaEntitlementOutbox.findUnique({
+        where: { eventId: `media-ready:${stalePrepPass.id}:g2` },
+      })
+      expect(freshReadyNotif).not.toBeNull()
+
+      // L2) R5 P1-3: Reconcile repair hitting `USERNAME_TAKEN` MUST escalate to `needs_manual`
+      //     (`RECONCILE_USERNAME_COLLISION`), NEVER revert to `awaiting_username`!
+      const uRecColl = await prisma.user.create({
+        data: { email: `r5-reccoll-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      const recCollPass = await prisma.mediaPass.create({
+        data: {
+          userId: uRecColl.id,
+          lifecycleState: 'active',
+          provisioningState: 'ready',
+          provisioningGeneration: 1,
+          principalPreparedAt: new Date(Date.now() - 60_000),
+          readyAt: new Date(Date.now() - 60_000),
+          embyUsername: 'orphan_emby_user',
+          expiresAt: new Date(Date.now() + 20 * DAY_MS),
+          policyVersion: 2,
+          lastGrantSequence: 1,
+        },
+      })
+      await prisma.mediaEntitlementGrant.create({
+        data: {
+          passId: recCollPass.id,
+          operationKey: `rec-coll-g-${uRecColl.id}`,
+          kind: 'pass_days',
+          skuSnapshot: 'media_pass_30d',
+          durationDays: 30,
+          quotaBytes: 0n,
+          effectiveAt: new Date(),
+          startsAt: new Date(),
+          endsAt: new Date(Date.now() + 20 * DAY_MS),
+          grantSequence: 1,
+          status: 'active',
+          source: 'tg_bind_gift',
+        },
+      })
+      await prisma.mediaEntitlementOutbox.updateMany({ where: { status: 'pending' }, data: { status: 'delivered' } })
+      await reconcileMediaPasses({ userId: uRecColl.id, redriveFailedOutbox: false, syncRemoteVersions: true })
+      reconcileCollisionUserId = uRecColl.id
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      reconcileCollisionUserId = -1
+      const recCollAfter = await prisma.mediaPass.findUniqueOrThrow({ where: { id: recCollPass.id } })
+      expect(recCollAfter.provisioningState).toBe('needs_manual')
+      expect(recCollAfter.provisioningErrorCode).toBe('RECONCILE_USERNAME_COLLISION')
 
       // M) R4 P2-2: Unresolved leased paid job is accurately counted in `remainingPaidJobs` (NOT 0)!
       const leasedPaidOrder = await prisma.order.create({
