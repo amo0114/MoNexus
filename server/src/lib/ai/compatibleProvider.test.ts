@@ -108,6 +108,62 @@ describe('third-party protocol adapters', () => {
     expect(fetcher).toHaveBeenCalledOnce()
   })
 
+  it('captures bounded, key-scrubbed upstream error details ONLY when captureUpstreamError is enabled for probes', async () => {
+    const fetcher = mockFetch(
+      {
+        error: {
+          code: 'insufficient_balance',
+          type: 'billing_error',
+          message: `Insufficient credit for key ${key} (Bearer token-1234567890)`,
+        },
+      },
+      402,
+    )
+    const failure = await createCompatibleProvider(
+      'openai_chat',
+      key,
+      base,
+      settings,
+      fetcher,
+      { captureUpstreamError: true },
+    ).generateStructured(req).catch(err => err)
+
+    expect(failure).toBeInstanceOf(LlmError)
+    expect(failure.code).toBe('bad_request')
+    expect(failure.message).toBe('bad_request')
+    expect(failure.providerStatus).toBe(402)
+    expect(failure.upstreamError).toEqual({
+      code: 'insufficient_balance',
+      type: 'billing_error',
+      param: null,
+      summary: 'Insufficient credit for key [REDACTED] (Bearer [REDACTED])',
+    })
+    expect(JSON.stringify(failure)).not.toContain('SECRET_SENTINEL')
+    expect(JSON.stringify(failure)).not.toContain('token-1234567890')
+
+    const v422Fetcher = mockFetch(
+      { detail: [{ loc: ['body', 'response_format'], msg: 'json_schema unsupported', type: 'value_error' }] },
+      422,
+    )
+    const v422Err = await createCompatibleProvider(
+      'anthropic_messages',
+      key,
+      base,
+      settings,
+      v422Fetcher,
+      { captureUpstreamError: true },
+    ).generateStructured(req).catch(err => err)
+
+    expect(v422Err).toBeInstanceOf(LlmError)
+    expect(v422Err.providerStatus).toBe(422)
+    expect(v422Err.upstreamError).toEqual({
+      code: 'value_error',
+      type: 'value_error',
+      param: 'body.response_format',
+      summary: 'body.response_format: json_schema unsupported',
+    })
+  })
+
   it('aborts in-flight requests and maps a network failure without echoing secrets', async () => {
     const controller = new AbortController()
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => new Promise((_resolve, reject) => {
@@ -134,6 +190,25 @@ describe('third-party protocol adapters', () => {
     await probeAnthropicConnection(key, req.model, base, fetcher)
     expect(fetcher).toHaveBeenCalledWith(base + '/models/gateway%2Fmodel-alias', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(fetcher.mock.calls[0][1]).not.toHaveProperty('body')
+
+    // R1 P1: Anthropic 400 credit-balance-too-low connection probe classifies as insufficient_balance without leaking body
+    const lowBalanceFetcher = mockFetch(
+      { type: 'error', error: { type: 'invalid_request_error', message: `Your credit balance is too low (${key})` } },
+      400,
+    )
+    const lowBalanceErr = await probeAnthropicConnection(key, req.model, base, lowBalanceFetcher).catch(err => err)
+    expect(lowBalanceErr).toBeInstanceOf(LlmError)
+    expect(lowBalanceErr.providerStatus).toBe(400)
+    expect(lowBalanceErr.probeCode).toBe('insufficient_balance')
+    expect(lowBalanceErr.upstreamError).toBeUndefined()
+    expect(JSON.stringify(lowBalanceErr)).not.toContain('SECRET_SENTINEL')
+    expect(JSON.stringify(lowBalanceErr)).not.toContain('credit balance')
+
+    // R2 P2-02: HTTP 200 payload missing model id classifies as model_unavailable with NO synthetic HTTP 404
+    const missingIdErr = await probeAnthropicConnection(key, req.model, base, mockFetch({ object: 'model' }, 200)).catch(err => err)
+    expect(missingIdErr).toBeInstanceOf(LlmError)
+    expect(missingIdErr.probeCode).toBe('model_unavailable')
+    expect(missingIdErr.providerStatus).toBeUndefined()
   })
 })
 
@@ -178,6 +253,75 @@ describe('bounded structured-output compatibility (SPEC-AI-001 §6.4)', () => {
     expect(JSON.stringify(result)).not.toContain('LEAKED_SENTINEL')
     const plain = await createCompatibleProvider('openai_chat', key, base, settings, mockFetch(chat)).generateStructured(req)
     expect(plain).not.toHaveProperty('outputCompat')
+  })
+
+  it('classifies HTTP 400/422 "Insufficient account balance" with generic invalid_request_error + detail across openai_chat and anthropic_messages probes (R7 P1-02)', async () => {
+    const { classifyProbeError } = await import('./probeError.js')
+    const payload = JSON.stringify({
+      type: 'invalid_request_error',
+      message: 'Insufficient account balance',
+      detail: 'rejected by gateway',
+    })
+    for (const status of [400, 422] as const) {
+      for (const protocol of ['openai_chat', 'anthropic_messages'] as const) {
+        const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(payload, { status, headers: { 'content-type': 'application/json' } }),
+        )
+        const err = await createCompatibleProvider(protocol, key, base, settings, fetcher, {
+          captureUpstreamError: true,
+        }).generateStructured(req).catch(e => e)
+        expect(classifyProbeError(err, { apiKey: key }), `${protocol}@${status}`).toEqual({
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: status,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Insufficient account balance',
+        })
+      }
+
+      const connFetcher = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(payload, { status, headers: { 'content-type': 'application/json' } }),
+      )
+      const connErr = await probeAnthropicConnection(key, 'claude-sonnet-4-5', base, connFetcher).catch(e => e)
+      expect(connErr, `anthropic conn@${status}`).toBeInstanceOf(LlmError)
+      expect(connErr.providerStatus).toBe(status)
+      expect(connErr.probeCode).toBe('insufficient_balance')
+      expect(connErr.upstreamError).toBeUndefined()
+    }
+  })
+
+  it('preserves HTTP 200 status on structural output_unparseable errors ONLY for opt-in probes (R15 P2-02)', async () => {
+    const { classifyProbeError } = await import('./probeError.js')
+    const probeErr = await createCompatibleProvider(
+      'openai_chat',
+      key,
+      base,
+      settings,
+      mockFetch({ choices: [] }, 200),
+      { captureUpstreamError: true },
+    ).generateStructured(req).catch(e => e)
+    expect(probeErr).toBeInstanceOf(LlmError)
+    expect(probeErr.code).toBe('output_unparseable')
+    expect(probeErr.providerStatus).toBe(200)
+    expect(classifyProbeError(probeErr, { apiKey: key })).toEqual({
+      code: 'output_unparseable',
+      category: 'output',
+      httpStatus: 200,
+      upstreamCode: null,
+      upstreamSummary: null,
+    })
+
+    // Default business call (captureUpstreamError omitted) keeps providerStatus undefined
+    const bizErr = await createCompatibleProvider(
+      'openai_chat',
+      key,
+      base,
+      settings,
+      mockFetch({ choices: [] }, 200),
+    ).generateStructured(req).catch(e => e)
+    expect(bizErr).toBeInstanceOf(LlmError)
+    expect(bizErr.code).toBe('output_unparseable')
+    expect(bizErr.providerStatus).toBeUndefined()
   })
 })
 

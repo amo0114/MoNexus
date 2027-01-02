@@ -6,6 +6,7 @@ import {
 import { getApiErrorMessage } from '../../api/error'
 import { useAppStore } from '../../stores/appStore'
 import AdminAiModelRegistrySection from './AdminAiModelRegistrySection'
+import { inferProbeErrorCategoryFromCode, PROBE_ERROR_CATEGORY_LABELS } from './aiProbeErrorLabels'
 
 export default function AdminAiSettingsPanel() {
   const showToast = useAppStore(s => s.showToast)
@@ -382,9 +383,45 @@ export default function AdminAiSettingsPanel() {
           disabled={busy !== null || dirty || hasConcurrentVersionConflict || !settings.apiKeyConfigured || settings.credentialError}>{busy === 'test' ? '正在测试…' : '测试已保存的连接'}</button>
       </div>
       <p className="text-xs text-[var(--color-text-muted)]">连接测试检查连接、鉴权与模型信息，不发送商品内容、不扣每日配额。它不验证生成权限、质量和账户余额。</p>
-      {testResult && <p role="status" className={`text-sm ${testResult.ok ? 'text-[var(--color-text)]' : 'text-[var(--color-danger)]'}`}>
-        {testResult.message}（{testResult.latencyMs} 毫秒）
-      </p>}
+      {testResult && (() => {
+        const testCategory = !testResult.ok
+          ? (testResult.category ?? inferProbeErrorCategoryFromCode(testResult.code))
+          : null
+        const testHttpStatus = !testResult.ok && typeof testResult.httpStatus === 'number'
+          ? testResult.httpStatus
+          : null
+        return (
+          <div
+            role="status"
+            data-testid="admin-ai-test-result"
+            className={`text-sm space-y-1 ${testResult.ok ? 'text-[var(--color-text)]' : 'text-[var(--color-danger)]'}`}
+          >
+            {!testResult.ok && (testCategory || testHttpStatus !== null) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {testCategory && (
+                  <span
+                    data-testid="admin-ai-test-category"
+                    className="inline-flex items-center rounded border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-danger-text)]"
+                  >
+                    {PROBE_ERROR_CATEGORY_LABELS[testCategory]}
+                  </span>
+                )}
+                {testHttpStatus !== null && (
+                  <span
+                    data-testid="admin-ai-test-http-status"
+                    className="inline-flex items-center rounded border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--color-danger-text)]"
+                  >
+                    HTTP {testHttpStatus}
+                  </span>
+                )}
+              </div>
+            )}
+            <p>
+              {testResult.message}（{testResult.latencyMs} 毫秒）
+            </p>
+          </div>
+        )
+      })()}
     </form>
     <AdminAiModelRegistrySection
       runtimeSettings={settings}

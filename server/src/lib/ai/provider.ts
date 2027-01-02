@@ -3,6 +3,7 @@
 
 import type { AiSafe } from './safe.js'
 import type { AiWireSettings, AiProtocol } from './protocol.js'
+import type { LlmUpstreamErrorSummary, ModelProbeErrorCode } from './probeError.js'
 import { getAiRuntimeConfig, isAiOutboundHardDisabled } from './runtimeConfig.js'
 
 export interface LlmStructuredRequest {
@@ -26,6 +27,8 @@ export interface LlmStructuredResult {
   model: string
   /** Set only when the output did not follow the structured-output contract as returned. */
   outputCompat?: LlmOutputCompat
+  /** Probe-only HTTP status (populated strictly when `captureUpstreamError` is enabled for admin probes). */
+  probeHttpStatus?: number
 }
 
 export interface LlmProvider {
@@ -54,7 +57,18 @@ export type LlmErrorDetail =
 export class LlmError extends Error {
   // The message is the code on purpose: provider error bodies may echo the
   // prompt, and messages flow into logs and Sentry (SPEC-AI-001 §6.2).
-  constructor(readonly code: LlmErrorCode, readonly providerStatus?: number, readonly detail?: LlmErrorDetail) {
+  // `upstreamError` is populated ONLY when `captureUpstreamError: true` is
+  // explicitly opted into for zero-business-data admin probes, and is always
+  // sanitized before leaving the provider adapter.
+  // `probeCode` is a closed enum classification derived internally by connection
+  // probes without retaining raw upstream text on the thrown error.
+  constructor(
+    readonly code: LlmErrorCode,
+    readonly providerStatus?: number,
+    readonly detail?: LlmErrorDetail,
+    readonly upstreamError?: LlmUpstreamErrorSummary,
+    readonly probeCode?: ModelProbeErrorCode,
+  ) {
     super(code)
     this.name = 'LlmError'
   }
@@ -116,16 +130,29 @@ export function setLlmProviderForTests(provider: LlmProvider | null): void {
   providerOverride = provider
 }
 
-export async function getLlmProvider(settings?: { apiKey: string | null; baseUrl: string; protocol: AiProtocol } & AiWireSettings): Promise<LlmProvider> {
+export async function getLlmProvider(
+  settings?: {
+    apiKey: string | null
+    baseUrl: string
+    protocol: AiProtocol
+    /** Opt-in ONLY for zero-business-data admin probes to capture sanitized upstream error summaries. */
+    captureUpstreamError?: boolean
+  } & AiWireSettings,
+): Promise<LlmProvider> {
   if (isAiOutboundHardDisabled()) throw new LlmError('unavailable')
   if (providerOverride) return providerOverride
   const runtime = settings ?? await getAiRuntimeConfig()
   if (!runtime.apiKey) throw new LlmError('unavailable')
+  const captureUpstreamError = Boolean(settings?.captureUpstreamError)
   if (runtime.protocol === 'openai_chat' || runtime.protocol === 'anthropic_messages') {
     const { createCompatibleProvider } = await import('./compatibleProvider.js')
-    return createCompatibleProvider(runtime.protocol, runtime.apiKey, runtime.baseUrl, runtime)
+    return captureUpstreamError
+      ? createCompatibleProvider(runtime.protocol, runtime.apiKey, runtime.baseUrl, runtime, undefined, { captureUpstreamError: true })
+      : createCompatibleProvider(runtime.protocol, runtime.apiKey, runtime.baseUrl, runtime)
   }
   if (runtime.protocol !== 'openai_responses') throw new LlmError('unavailable')
   const { createOpenAiProvider } = await import('./openaiProvider.js')
-  return createOpenAiProvider(undefined, runtime.apiKey, runtime.baseUrl, { outputMode: runtime.outputMode, reasoningMode: runtime.reasoningMode })
+  return captureUpstreamError
+    ? createOpenAiProvider(undefined, runtime.apiKey, runtime.baseUrl, { outputMode: runtime.outputMode, reasoningMode: runtime.reasoningMode }, { captureUpstreamError: true })
+    : createOpenAiProvider(undefined, runtime.apiKey, runtime.baseUrl, { outputMode: runtime.outputMode, reasoningMode: runtime.reasoningMode })
 }

@@ -2166,4 +2166,1157 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       })
       .expect(400)
   })
+
+  it('returns structured, key-scrubbed probe errors distinguishing auth (401), balance (402/400), and parameters (422/400) with strict OpenAPI conformance', async () => {
+    const { adminToken } = await setupActors()
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-v4.1-flash',
+      customerServiceAiEnabled: false,
+    })
+    const rt = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+
+    const created = (
+      await api
+        .post('/api/admin/ai/model-registry')
+        .set(authHeader(adminToken))
+        .send({
+          expectedRuntimeVersion: rt.body.version,
+          protocol: 'openai_chat',
+          baseUrl: 'https://api.oai-o.com/v1',
+          modelId: 'deepseek-v4.1-flash',
+          contextWindowTokens: 65_536,
+          maxOutputTokens: 4_096,
+          sourceKind: 'manual',
+          evidenceNote: '结构化探针错误分类回归测试',
+          manualConfirmed: true,
+        })
+        .expect(201)
+    ).body.item
+
+    let currentVersion = created.version
+
+    const compoundFields = [
+      'accessToken', 'refreshToken', 'authToken', 'https://example.test/path?accessToken',
+      'clientSecret', 'apiSecret', 'secretKey', 'accesstoken', 'clientsecret',
+    ]
+    const urlMarker = 'synth-r28-url'
+    const tokenMarker = 'synth-r28-token'
+    const userinfo = 'https://demo:' + urlMarker + '@proxy.example.test/v1'
+    const encoded = encodeURIComponent(userinfo)
+    const countRange = 'Invalid token count: must be between 1 and 4096'
+    const excludedCredits = 'Invalid parameter: temperature. Insufficient credits are not the cause.'
+    const cases = [
+      {
+        name: '401 auth with echoed API key',
+        status: 401,
+        body: { error: { code: 'invalid_api_key', type: 'authentication_error', message: `Incorrect API key provided: ${TEST_AI_KEY}` } },
+        expected: {
+          code: 'unauthorized',
+          category: 'auth',
+          httpStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamSummary: 'Incorrect API key provided: [REDACTED]',
+        },
+      },
+      {
+        name: '402 payment required balance issue',
+        status: 402,
+        body: { error: { code: 'insufficient_balance', message: 'Account balance is insufficient, please top up.' } },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 402,
+          upstreamCode: 'insufficient_balance',
+          upstreamSummary: 'Account balance is insufficient, please top up.',
+        },
+      },
+      {
+        name: '422 unprocessable entity parameter error',
+        status: 422,
+        body: { detail: [{ loc: ['body', 'response_format'], msg: 'json_schema is not supported', type: 'extra_forbidden' }] },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 422,
+          upstreamCode: 'extra_forbidden',
+          upstreamSummary: 'body.response_format: json_schema is not supported',
+        },
+      },
+      {
+        name: '400 unsupported reasoning parameter',
+        status: 400,
+        body: { error: { code: 'unsupported_parameter', type: 'invalid_request_error', param: 'reasoning_effort', message: 'Unsupported parameter: reasoning_effort' } },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: 'unsupported_parameter',
+          upstreamSummary: 'Unsupported parameter: reasoning_effort',
+        },
+      },
+      {
+        name: '400 credit balance too low (Anthropic-style)',
+        status: 400,
+        body: { error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the API.' } },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Your credit balance is too low to access the API.',
+        },
+      },
+      {
+        name: '400 8-char odd-offset key middle fragment echoed in both code and message (R1 P0)',
+        status: 400,
+        body: {
+          error: {
+            code: `err_${TEST_AI_KEY.slice(9, 17)}`,
+            message: `rejected fragment ${TEST_AI_KEY.slice(9, 17)} and custom_gateway_err`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'rejected fragment [REDACTED] and custom_gateway_err',
+        },
+      },
+      {
+        name: '400 6-char odd-offset key middle fragment echoed in both code and message (R2 P0-01)',
+        status: 400,
+        body: {
+          error: {
+            code: `err_${TEST_AI_KEY.slice(7, 13)}`,
+            message: `gateway rejected 6-char slice ${TEST_AI_KEY.slice(7, 13)} from header`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected 6-char slice [REDACTED] from header',
+        },
+      },
+      {
+        name: '400 7-char even-offset key middle fragment echoed in both code and message (R2 P0-01)',
+        status: 400,
+        body: {
+          error: {
+            code: `err_${TEST_AI_KEY.slice(10, 17)}`,
+            message: `gateway rejected 7-char slice ${TEST_AI_KEY.slice(10, 17)} from header`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected 7-char slice [REDACTED] from header',
+        },
+      },
+      {
+        name: '401 masked 4-char prefix/suffix echoes with assignment punctuation and bullet mask (R4 P0-01)',
+        status: 401,
+        body: {
+          error: {
+            code: 'invalid_api_key',
+            message: `Rejected key=${TEST_AI_KEY.slice(0, 4)}****${TEST_AI_KEY.slice(-4)}. Also ${TEST_AI_KEY.slice(0, 4)}••••${TEST_AI_KEY.slice(-4)}.`,
+          },
+        },
+        expected: {
+          code: 'unauthorized',
+          category: 'auth',
+          httpStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamSummary: 'Rejected key=[REDACTED]. Also [REDACTED].',
+        },
+      },
+      {
+        name: '401 spaced single-sided masks and fullwidth asterisk mask (R5 P0-01)',
+        status: 401,
+        body: {
+          error: {
+            code: 'invalid_api_key',
+            message: `key=${TEST_AI_KEY.slice(0, 4)} ****. key=•••• ${TEST_AI_KEY.slice(-4)}. key=${TEST_AI_KEY.slice(0, 4)}＊＊＊＊${TEST_AI_KEY.slice(-4)}.`,
+          },
+        },
+        expected: {
+          code: 'unauthorized',
+          category: 'auth',
+          httpStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamSummary: 'key=[REDACTED]. key=[REDACTED]. key=[REDACTED].',
+        },
+      },
+      {
+        name: '400 byte-by-byte percent-encoded saved API key and spaced bullet mask (R6 P0-01)',
+        status: 400,
+        body: {
+          error: {
+            message: `Rejected ${Array.from(TEST_AI_KEY).map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`).join('')} and ${TEST_AI_KEY.slice(0, 4)} • • • •`,
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'Rejected [REDACTED] and [REDACTED]',
+        },
+      },
+      {
+        name: '400 unrecognized valid JSON with nested debug.x-api-key returns empty summary without leak (R6 P0-02)',
+        status: 400,
+        body: {
+          debug: {
+            'x-api-key': 'synth-gateway-secret-999',
+          },
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 generic type + balance message + boilerplate detail preserves balance diagnosis (R6 P1-02)',
+        status: 400,
+        body: {
+          type: 'invalid_request_error',
+          message: 'Your credit balance is too low to access the API.',
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Your credit balance is too low to access the API.',
+        },
+      },
+      {
+        name: '400 nested error.type + top-level balance message preserves balance diagnosis (R6 P1-02)',
+        status: 400,
+        body: {
+          error: { type: 'invalid_request_error' },
+          message: 'Your credit balance is too low to access the API.',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Your credit balance is too low to access the API.',
+        },
+      },
+      {
+        name: '400 generic type + Insufficient account balance + detail preserves balance diagnosis (R7 P1-02)',
+        status: 400,
+        body: {
+          type: 'invalid_request_error',
+          message: 'Insufficient account balance',
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Insufficient account balance',
+        },
+      },
+      {
+        name: '422 generic type + Insufficient account balance + detail preserves balance diagnosis (R7 P1-02)',
+        status: 422,
+        body: {
+          type: 'invalid_request_error',
+          message: 'Insufficient account balance',
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Insufficient account balance',
+        },
+      },
+      {
+        name: '400 model-parameter incompatibility (`max_tokens` not supported for model) classifies as invalid_parameters (R8 P1-02)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'max_tokens',
+            message: 'For this model, max_tokens is not supported; use max_completion_tokens instead.',
+          },
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'For this model, max_tokens is not supported; use max_completion_tokens instead.',
+        },
+      },
+      {
+        name: '422 model-parameter incompatibility (`temperature` not supported for model) classifies as invalid_parameters (R8 P1-02)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'temperature',
+            message: 'For this model, temperature is not supported; use default instead.',
+          },
+          detail: 'rejected by gateway',
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'For this model, temperature is not supported; use default instead.',
+        },
+      },
+      {
+        name: '400 genuine model unavailability (`The model is not supported.` with param=model) classifies as model_unavailable (R9 P1-02)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: 'The model is not supported.',
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'The model is not supported.',
+        },
+      },
+      {
+        name: '422 genuine model unavailability (`Model gpt-4o not found` with param=model) classifies as model_unavailable (R9 P1-02)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: 'Model gpt-4o not found',
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Model gpt-4o not found',
+        },
+      },
+      {
+        name: '400 quoted parameter name (`For this model "max_tokens" is not supported.`) without param classifies as invalid_parameters (R10 P1-02)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            message: 'For this model "max_tokens" is not supported.',
+          },
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'For this model "max_tokens" is not supported.',
+        },
+      },
+      {
+        name: '422 quoted parameter name (`For this model \'response_format\' is not supported.`) without param classifies as invalid_parameters (R10 P1-02)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            message: "For this model 'response_format' is not supported.",
+          },
+        },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: "For this model 'response_format' is not supported.",
+        },
+      },
+      {
+        name: '400 quoted real model ID starting with parameter word (`seed-1.6-flash`) classifies as model_unavailable (R11 P1-02)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: 'Model "seed-1.6-flash" does not exist.',
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Model "seed-1.6-flash" does not exist.',
+        },
+      },
+      {
+        name: '422 quoted real model ID starting with parameter word (`seed-1.6-flash`) classifies as model_unavailable (R11 P1-02)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: 'Model "seed-1.6-flash" does not exist.',
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Model "seed-1.6-flash" does not exist.',
+        },
+      },
+      {
+        name: '400 MODEL_ID_REGEX model ID with `@` (`claude-3-5-sonnet@20241022`) classifies as model_unavailable (R12 P1-02)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: 'Model "claude-3-5-sonnet@20241022" does not exist.',
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Model "claude-3-5-sonnet@20241022" does not exist.',
+        },
+      },
+      {
+        name: '422 MODEL_ID_REGEX model ID with `@` (`claude-3-5-sonnet@20241022`) classifies as model_unavailable (R12 P1-02)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: 'Model "claude-3-5-sonnet@20241022" does not exist.',
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+          upstreamSummary: 'Model "claude-3-5-sonnet@20241022" does not exist.',
+        },
+      },
+      {
+        name: '400 valid 200-char model ID with 251-char diagnostic message classifies as model_unavailable before 240-char display truncation (R13 P2-01)',
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: `The requested deployment model "${'org/relay-name-v2.3:'.repeat(10)}" is not available.`,
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 400,
+          upstreamCode: 'invalid_request_error',
+        },
+      },
+      {
+        name: '422 valid 200-char model ID with 251-char diagnostic message classifies as model_unavailable before 240-char display truncation (R13 P2-01)',
+        status: 422,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'model',
+            message: `The requested deployment model "${'org/relay-name-v2.3:'.repeat(10)}" is not available.`,
+          },
+        },
+        expected: {
+          code: 'model_unavailable',
+          category: 'model',
+          httpStatus: 422,
+          upstreamCode: 'invalid_request_error',
+        },
+      },
+      {
+        name: '400 oversized (>16 KiB) JSON truncated at read cap MUST NOT fall back to plain text or leak nested X-Api-Key array (R14 P0-01)',
+        status: 400,
+        body: {
+          debug: { headers: { 'X-Api-Key': ['synth-trunc-gateway-token-999'] } },
+          padding: 'x'.repeat(17_000),
+        },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 error.message containing serialized header tuple MUST NOT leak credential (R15 P0-01)',
+        status: 400,
+        body: { error: { message: '{"headers":[["X-Api-Key","synth-r15-tuple-111"]]}' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 error.message containing header name/value object MUST NOT leak credential (R15 P0-01)',
+        status: 400,
+        body: { error: { message: '{"headers":[{"name":"X-Api-Key","value":"synth-r15-nv-222"}]}' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 error.message containing escaped nested JSON header MUST NOT leak credential (R15 P0-01)',
+        status: 400,
+        body: { error: { message: '{"diagnostic":"{\\"X-Api-Key\\":\\"synth-r15-nested-333\\"}"}' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '200 invalid output structure (`{"choices":[]}`) preserves httpStatus 200 on probe error and AdminLog (R15 P2-02)',
+        status: 200,
+        body: { choices: [] },
+        expected: {
+          code: 'output_unparseable',
+          category: 'output',
+          httpStatus: 200,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 non-standard Authorization ApiKey scheme MUST NOT leak credential (R16 P0-01)',
+        status: 400,
+        body: { error: { message: 'Authorization: ApiKey synth-r16-apikey-777' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'Authorization: [REDACTED]',
+        },
+      },
+      {
+        name: '400 multi-item Cookie header MUST NOT leak subsequent cookie value (R16 P0-01)',
+        status: 400,
+        body: { error: { message: 'Cookie: locale=zh; session=synth-r16-cookie-888' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'Cookie: [REDACTED]',
+        },
+      },
+      {
+        name: '400 bracketed gateway prefix (`[gateway] Insufficient balance`) preserves balance classification (R16 P2-01)',
+        status: 400,
+        body: { error: { message: '[gateway] Insufficient balance' } },
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: '[gateway] Insufficient balance',
+        },
+      },
+      {
+        name: '201 strict probe output rejection (`{"ok":false}`) records actual httpStatus 201 instead of hardcoded 200 (R16 P2-03)',
+        status: 201,
+        body: {
+          id: 'chatcmpl-201',
+          model: 'deepseek-v4.1-flash',
+          choices: [{ finish_reason: 'stop', message: { content: '{"ok":false}' } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        },
+        expected: {
+          code: 'output_unparseable',
+          category: 'output',
+          httpStatus: 201,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      },
+      {
+        name: '400 inline Cookie with bracket delimiter MUST NOT leak session credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'gateway rejected Cookie: prefs=[en]; session=synth-r17-cookie-bracket-111' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected Cookie: [REDACTED]',
+        },
+      },
+      {
+        name: '400 inline Cookie with pipe delimiter MUST NOT leak session credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'gateway rejected Cookie: locale=zh|CN; session=synth-r17-cookie-pipe-222' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'gateway rejected Cookie: [REDACTED]',
+        },
+      },
+      {
+        name: '400 X-Auth header MUST NOT leak credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'X-Auth: synth-r17-xauth-333' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'X-Auth: [REDACTED]',
+        },
+      },
+      {
+        name: '400 unquoted token= assignment MUST NOT leak credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'invalid request: token=synth-r17-token-444' } },
+        expected: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'invalid request: token=[REDACTED]',
+        },
+      },
+      {
+        name: '400 bracketed header map headers[Cookie]=... MUST NOT leak credential (R17 P0-01)',
+        status: 400,
+        body: { error: { message: 'headers[Cookie]=prefs=[en]; foo=synth-r17-map-555' } },
+        expected: {
+          code: 'bad_request',
+          category: 'parameters',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: 'headers[Cookie]=[REDACTED]',
+        },
+      },
+      {
+        name: '400 top-level JSON string `[gateway] Insufficient balance` preserves balance classification (R17 P2-01)',
+        status: 400,
+        body: '[gateway] Insufficient balance',
+        expected: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 400,
+          upstreamCode: null,
+          upstreamSummary: '[gateway] Insufficient balance',
+        },
+      },
+      ...compoundFields.map((field) => ({
+        name: '400 compound credential ' + field + ' (R18 P0-01)',
+        status: 400,
+        body: { error: { message: field + '=synth-r18-value' } },
+        expected: {
+          code: 'bad_request', category: 'parameters', httpStatus: 400, upstreamCode: null,
+          // The configured synthetic key itself contains "secret", so mask that fragment too.
+          upstreamSummary: /secret/i.test(field) ? '[REDACTED]' : field + '=[REDACTED]',
+        },
+      })),
+      {
+        name: '400 maxTokens remains diagnostic while a following credential is removed',
+        status: 400,
+        body: { error: { message: 'invalid param maxTokens=8192 accessToken=synth-r18-value' } },
+        expected: {
+          code: 'invalid_parameters', category: 'parameters', httpStatus: 400, upstreamCode: null,
+          upstreamSummary: 'invalid param maxTokens=8192 accessToken=[REDACTED]',
+        },
+      },
+      ...[
+        ...[encoded, 'https://service.example.test/api?redirect=' + encoded,
+          userinfo.replaceAll('/', '\\/'), userinfo.replaceAll('/', '\\u002f'), encodeURIComponent(encoded),
+        ].map((url) => ['Invalid request to ' + url, 'invalid_parameters', 'parameters', 'omit', null]),
+        ['Invalid request to ' + userinfo, 'invalid_parameters', 'parameters', 'omit',
+          'Invalid request to https://[REDACTED]@proxy.example.test/v1'],
+        ['Invalid request to https://proxy.example.test/v1', 'invalid_parameters', 'parameters', 'omit'],
+        ...['Invalid token', 'Invalid access token', 'Invalid auth token', 'Invalid session token'].map(
+          (label) => [label + ' ' + tokenMarker, 'unauthorized', 'auth', 'omit', label + ' [REDACTED]']),
+        ['Token ' + tokenMarker + ' has expired', 'unauthorized', 'auth', 'omit', 'Token [REDACTED]'],
+        [countRange, 'invalid_parameters', 'parameters'],
+        [countRange, 'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid token range for max_tokens: must be between 1 and 4096', 'invalid_parameters', 'parameters'],
+        ['Invalid token count for max_tokens. Please reduce your request length.', 'invalid_parameters', 'parameters'],
+        ['Invalid token ' + tokenMarker + '. ' + countRange, 'unauthorized', 'auth', 'max_tokens', 'Invalid token [REDACTED]'],
+        ['Invalid token value in Authorization header. ' + countRange, 'unauthorized', 'auth', 'max_tokens', 'Invalid token value [REDACTED]'],
+        [countRange, 'unauthorized', 'auth', 'max_tokens', countRange, 'invalid_api_key'],
+        [excludedCredits, 'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid parameter: temperature. Insufficient balance is not the issue.', 'invalid_parameters', 'parameters', 'omit'],
+        ['Insufficient credits are not the issue, but your balance is too low.', 'insufficient_balance', 'balance', 'omit'],
+        [excludedCredits, 'insufficient_balance', 'balance', 'omit', excludedCredits, 'insufficient_quota'],
+        ['The error is not due to insufficient balance. Unsupported parameter: max_tokens',
+          'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid parameter: temperature. This is not caused by insufficient credits.',
+          'invalid_parameters', 'parameters', 'omit'],
+        ['Invalid parameter: temperature，并非余额不足。', 'invalid_parameters', 'parameters', 'omit',
+          'Invalid parameter: temperature,并非余额不足。'],
+        ['Not due to insufficient balance, but your balance is too low.', 'insufficient_balance', 'balance', 'omit'],
+        ['并非参数错误，但余额不足。', 'insufficient_balance', 'balance', 'omit', '并非参数错误,但余额不足。'],
+        ['API key is invalid or expired', 'unauthorized', 'auth', 'omit'],
+        ['API key is not valid for this project', 'unauthorized', 'auth', 'omit'],
+        ['Your API key has insufficient quota', 'insufficient_balance', 'balance', 'omit'],
+        ['Your API key has exceeded its quota', 'insufficient_balance', 'balance', 'omit'],
+        ['Your API key has exhausted its quota', 'insufficient_balance', 'balance', 'omit'],
+        ['API key has no available credits', 'insufficient_balance', 'balance', 'omit'],
+        ['Your API key has not exceeded its quota. Unsupported parameter: max_tokens',
+          'invalid_parameters', 'parameters', 'omit', 'Your API key [REDACTED]'],
+        ['You have not exhausted your credits. Invalid parameter: temperature', 'invalid_parameters', 'parameters', 'omit'],
+        ...[
+          ['Authentication failed', 'unauthorized', 'auth'],
+          ['Insufficient quota', 'insufficient_balance', 'balance'],
+          ['Model not found', 'model_unavailable', 'model'],
+          ['Unsupported parameter: max_tokens', 'invalid_parameters', 'parameters'],
+        ].map(([diagnosis, code, category]) =>
+          ['API key: synth-r25-independent. ' + diagnosis, code, category, 'omit', 'API key: [REDACTED]']),
+        ['access%54oken%3Dsynth-r25-independent. Insufficient quota', 'insufficient_balance', 'balance', 'omit', null],
+        ['Authentication succeeded, but max_tokens is not valid', 'invalid_parameters', 'parameters'],
+        ['API key is valid, but max_tokens is not valid', 'invalid_parameters', 'parameters'],
+        ['Authentication succeeded, but max_tokens is invalid', 'invalid_parameters', 'parameters'],
+        ['API key is valid, however max_tokens is not valid', 'invalid_parameters', 'parameters'],
+        ['API key does not have access to model gpt-x', 'invalid_parameters', 'parameters'],
+        ['Authentication succeeded. Invalid max_tokens: must be a positive integer', 'invalid_parameters', 'parameters'],
+        ['API key is valid. Unsupported parameter: max_tokens', 'invalid_parameters', 'parameters'],
+        ['Invalid token count for max_tokens', 'invalid_parameters', 'parameters'],
+        ['Invalid token range for max_tokens: expected 1 to 4096', 'invalid_parameters', 'parameters'],
+        ['Invalid token value for max_tokens: expected a positive integer', 'invalid_parameters', 'parameters'],
+        ['Invalid token', 'unauthorized', 'auth'],
+        ['Invalid access token', 'unauthorized', 'auth'],
+        ['Token expired', 'unauthorized', 'auth'],
+        ['Invalid API key', 'unauthorized', 'auth'],
+        ['Invalid token value in Authorization header', 'unauthorized', 'auth', 'omit'],
+        ['Missing token value in Authorization header', 'unauthorized', 'auth', 'omit'],
+        ['Invalid token signature', 'unauthorized', 'auth'],
+        ['Invalid token format in Authorization header', 'unauthorized', 'auth'],
+        ['Invalid token supplied in Authorization header', 'unauthorized', 'auth'],
+        ['Invalid token in HTTP Authorization header', 'unauthorized', 'auth'],
+        ['API key is not valid, and max_tokens is invalid', 'unauthorized', 'auth'],
+        ['invalid x-api-key', 'unauthorized', 'auth'],
+        ['API key revoked', 'unauthorized', 'auth'],
+        ['Missing Cookie header', 'unauthorized', 'auth'],
+        ['Authorization failed for account', 'unauthorized', 'auth'],
+        ...[
+          'Invalid x-api-key value', 'Invalid x-api-key header', 'Invalid x-api-key header value:',
+          'Invalid API key provided is', 'Invalid request: Bearer token is',
+        ].map((prefix) => [prefix + ' synth-r24-independent', 'unauthorized', 'auth', 'max_tokens', prefix + ' [REDACTED]']),
+        ['Invalid x-api-key synth-r23-independent', 'unauthorized', 'auth', 'max_tokens', 'Invalid x-api-key [REDACTED]'],
+        ['Invalid x-api-key: synth-r23-independent', 'unauthorized', 'auth', 'max_tokens', 'Invalid x-api-key: [REDACTED]'],
+        ['Invalid request: Bearer%20synth-r23-independent', 'unauthorized', 'auth', 'omit', 'Invalid request: Bearer [REDACTED]'],
+        ['Invalid request: Bearer synth-r23-independent', 'unauthorized', 'auth', 'omit', 'Invalid request: Bearer [REDACTED]'],
+      ].map(([message, code, category, paramMode, summary = message, upstreamCode]) => ({
+        name: 'Token classification: ' + message,
+        status: 400,
+        body: { error: { type: 'invalid_request_error', code: upstreamCode, param: paramMode === 'omit' ? undefined : 'max_tokens', message } },
+        expected: { code, category, httpStatus: 400, upstreamCode: upstreamCode ?? 'invalid_request_error', upstreamSummary: summary },
+      })),
+    ] as const
+
+    // Use real `compatibleProvider` path (clear provider override, mock global fetch).
+    setLlmProviderForTests(null)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+
+    for (const tc of cases) {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify(tc.body), {
+          status: tc.status,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      const res = await api
+        .post(`/api/admin/ai/model-registry/${created.id}/verify`)
+        .set(authHeader(adminToken))
+        .send({ expectedVersion: currentVersion, expectedRuntimeVersion: rt.body.version })
+        .expect(200)
+
+      expectStrictOpenApiResponse(res, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+      expect(res.body, tc.name).toMatchObject({
+        ok: false,
+        promoted: false,
+        probeErrorCode: tc.expected.code,
+        probeError: tc.expected,
+      })
+      expect(res.body.item.status).toBe('pending')
+      expect(res.body.item.probeStatus).toBe('failed')
+      expect(res.body.item.probeErrorCode).toBe(tc.expected.code)
+      if (tc.name.startsWith('Token classification:')) {
+        const stored = await prisma.aiModelChannelRegistry.findUniqueOrThrow({
+          where: { id: created.id },
+        })
+        for (const marker of [urlMarker, tokenMarker]) {
+          expect(JSON.stringify(stored).includes(marker)).toBe(false)
+          expect(JSON.stringify(res.body).includes(marker)).toBe(false)
+        }
+        expect(stored.probeErrorCode, tc.name).toBe(tc.expected.code)
+      }
+      const serialized = JSON.stringify(res.body)
+      const decodedSummary = typeof res.body.probeError?.upstreamSummary === 'string'
+        ? decodeURIComponent(res.body.probeError.upstreamSummary)
+        : ''
+      if (typeof res.body.probeError?.upstreamSummary === 'string') {
+        expect(res.body.probeError.upstreamSummary.length, tc.name).toBeLessThanOrEqual(240)
+      }
+      expect(serialized).not.toContain(TEST_AI_KEY)
+      expect(decodedSummary).not.toContain(TEST_AI_KEY)
+      expect(serialized).not.toContain('MODEL_REGISTRY_SECRET')
+      expect(serialized).not.toContain('synth-gateway-secret-999')
+      expect(serialized).not.toContain('synth-trunc-gateway-token-999')
+      expect(serialized).not.toContain('synth-r15-tuple-111')
+      expect(serialized).not.toContain('synth-r15-nv-222')
+      expect(serialized).not.toContain('synth-r15-nested-333')
+      expect(serialized).not.toContain('synth-r16-apikey-777')
+      expect(serialized).not.toContain('synth-r16-cookie-888')
+      expect(serialized).not.toContain('synth-r17-cookie-bracket-111')
+      expect(serialized).not.toContain('synth-r17-cookie-pipe-222')
+      expect(serialized).not.toContain('synth-r17-xauth-333')
+      expect(serialized).not.toContain('synth-r17-token-444')
+      expect(serialized).not.toContain('synth-r17-map-555')
+      expect(serialized).not.toContain('synth-r18-value')
+      expect(serialized).not.toContain('synth-r23-independent')
+      expect(decodedSummary).not.toContain('synth-r23-independent')
+      expect(serialized).not.toContain('synth-r24-independent')
+      expect(decodedSummary).not.toContain('synth-r24-independent')
+      expect(serialized).not.toContain('synth-r25-independent')
+      expect(decodedSummary).not.toContain('synth-r25-independent')
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(9, 17))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(7, 13))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(10, 17))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(0, 4))
+      expect(serialized).not.toContain(TEST_AI_KEY.slice(-4))
+      currentVersion = res.body.item.version
+    }
+
+    // AdminLog MUST record allowlisted code/category/httpStatus/upstreamCode without leaking keys or raw upstreamSummary free-text!
+    const failureLogs = await prisma.adminLog.findMany({
+      where: { targetType: 'aiModelChannelRegistry', targetId: created.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'asc' },
+    })
+    expect(failureLogs).toHaveLength(cases.length)
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY)
+    expect(JSON.stringify(failureLogs)).not.toContain('MODEL_REGISTRY_SECRET')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-gateway-secret-999')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-trunc-gateway-token-999')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-tuple-111')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-nv-222')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r15-nested-333')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r16-apikey-777')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r16-cookie-888')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-cookie-bracket-111')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-cookie-pipe-222')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-xauth-333')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-token-444')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r17-map-555')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r18-value')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r23-independent')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r24-independent')
+    expect(JSON.stringify(failureLogs)).not.toContain('synth-r25-independent')
+    expect(JSON.stringify(failureLogs)).not.toContain(urlMarker)
+    expect(JSON.stringify(failureLogs)).not.toContain(tokenMarker)
+    expect(JSON.stringify(failureLogs)).not.toContain(countRange)
+    expect(JSON.stringify(failureLogs)).not.toContain(excludedCredits)
+    expect(JSON.stringify(failureLogs)).not.toContain('not due to insufficient balance')
+    expect(JSON.stringify(failureLogs)).not.toContain('并非余额不足')
+    expect(JSON.stringify(failureLogs)).not.toContain('API key is invalid or expired')
+    expect(JSON.stringify(failureLogs)).not.toContain('API key is not valid for this project')
+    expect(JSON.stringify(failureLogs)).not.toContain('Your API key has insufficient quota')
+    expect(JSON.stringify(failureLogs)).not.toContain('Your API key has exceeded its quota')
+    expect(JSON.stringify(failureLogs)).not.toContain('Your API key has exhausted its quota')
+    expect(JSON.stringify(failureLogs)).not.toContain('API key has no available credits')
+    expect(JSON.stringify(failureLogs)).not.toContain('has not exceeded its quota')
+    expect(JSON.stringify(failureLogs)).not.toContain('have not exhausted your credits')
+    expect(JSON.stringify(failureLogs)).not.toContain('maxTokens=8192')
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(9, 17))
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(7, 13))
+    expect(JSON.stringify(failureLogs)).not.toContain(TEST_AI_KEY.slice(10, 17))
+    expect(JSON.stringify(failureLogs)).not.toContain('please top up')
+    const loggedDetails = failureLogs.map((l) => JSON.parse(l.detail ?? '{}'))
+    expect(loggedDetails.map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus, d.probeUpstreamCode])).toEqual([
+      ['unauthorized', 'auth', 401, 'invalid_api_key'],
+      ['insufficient_balance', 'balance', 402, 'insufficient_balance'],
+      ['invalid_parameters', 'parameters', 422, 'extra_forbidden'],
+      ['invalid_parameters', 'parameters', 400, 'unsupported_parameter'],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['unauthorized', 'auth', 401, 'invalid_api_key'],
+      ['unauthorized', 'auth', 401, 'invalid_api_key'],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['insufficient_balance', 'balance', 400, 'invalid_request_error'],
+      ['insufficient_balance', 'balance', 422, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 400, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 422, 'invalid_request_error'],
+      ['model_unavailable', 'model', 400, 'invalid_request_error'],
+      ['model_unavailable', 'model', 422, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 400, 'invalid_request_error'],
+      ['invalid_parameters', 'parameters', 422, 'invalid_request_error'],
+      ['model_unavailable', 'model', 400, 'invalid_request_error'],
+      ['model_unavailable', 'model', 422, 'invalid_request_error'],
+      ['model_unavailable', 'model', 400, 'invalid_request_error'],
+      ['model_unavailable', 'model', 422, 'invalid_request_error'],
+      ['model_unavailable', 'model', 400, 'invalid_request_error'],
+      ['model_unavailable', 'model', 422, 'invalid_request_error'],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['output_unparseable', 'output', 200, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['insufficient_balance', 'balance', 400, null],
+      ['output_unparseable', 'output', 201, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['invalid_parameters', 'parameters', 400, null],
+      ['bad_request', 'parameters', 400, null],
+      ['insufficient_balance', 'balance', 400, null],
+      ...compoundFields.map(() => ['bad_request', 'parameters', 400, null]),
+      ['invalid_parameters', 'parameters', 400, null],
+      ...cases.filter((tc) => tc.name.startsWith('Token classification:')).map(({ expected }) =>
+        [expected.code, expected.category, expected.httpStatus, expected.upstreamCode]),
+    ])
+
+    // R17 P2-01: verify `text/plain` upstream body `[gateway] Insufficient balance` produces the exact
+    // same `insufficient_balance` classification, summary, and AdminLog entry as JSON error.message & top-level JSON string.
+    fetchSpy.mockResolvedValueOnce(
+      new Response('[gateway] Insufficient balance', {
+        status: 400,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      }),
+    )
+    const plainBracketRes = await api
+      .post(`/api/admin/ai/model-registry/${created.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: currentVersion, expectedRuntimeVersion: rt.body.version })
+      .expect(200)
+    expectStrictOpenApiResponse(plainBracketRes, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+    expect(plainBracketRes.body).toMatchObject({
+      ok: false,
+      promoted: false,
+      probeErrorCode: 'insufficient_balance',
+      probeError: {
+        code: 'insufficient_balance',
+        category: 'balance',
+        httpStatus: 400,
+        upstreamCode: null,
+        upstreamSummary: '[gateway] Insufficient balance',
+      },
+    })
+    currentVersion = plainBracketRes.body.item.version
+    const plainBracketLog = await prisma.adminLog.findFirstOrThrow({
+      where: { targetType: 'aiModelChannelRegistry', targetId: created.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'desc' },
+    })
+    expect(JSON.parse(plainBracketLog.detail ?? '{}')).toMatchObject({
+      probeErrorCode: 'insufficient_balance',
+      probeErrorCategory: 'balance',
+      probeHttpStatus: 400,
+      probeUpstreamCode: null,
+    })
+
+    // R14 P2-01: verify FastAPI `loc: ["body", "model"]` vs `["model"]` vs `["body", "max_tokens"]`
+    // through real PG16 `/verify` + `AdminLog` using a synthetic non-word API key (so `body.model` is
+    // preserved as `upstream.param` rather than redacted against a key containing the word `MODEL`).
+    const synthNonWordKey = 'sk-proj-Z9xQ4kLmN2pR8vW7yT5bH3cJ6fD1gA0s'
+    await saveAiConfig(adminToken, {
+      apiKey: synthNonWordKey,
+      protocol: 'openai_chat',
+      customerServiceAiEnabled: false,
+    })
+    const rtFastApi = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    const fastApiCases = [
+      {
+        name: 'FastAPI loc=["body","model"] model_unavailable',
+        body: { detail: [{ loc: ['body', 'model'], msg: 'Model is not available', type: 'value_error.model_unavailable' }] },
+        expectedCode: 'model_unavailable',
+        expectedCategory: 'model',
+        expectedUpstreamCode: null,
+        expectedSummary: 'body.model: Model is not available',
+      },
+      {
+        name: 'FastAPI loc=["model"] model_unavailable',
+        body: { detail: [{ loc: ['model'], msg: 'Model is not available', type: 'value_error.model_unavailable' }] },
+        expectedCode: 'model_unavailable',
+        expectedCategory: 'model',
+        expectedUpstreamCode: null,
+        expectedSummary: 'model: Model is not available',
+      },
+      {
+        name: 'FastAPI loc=["body","model"] with generic type="value_error" and model unavailable msg classifies as model_unavailable (R15 P2-01)',
+        body: { detail: [{ loc: ['body', 'model'], msg: 'Value error, Model is not available', type: 'value_error' }] },
+        expectedCode: 'model_unavailable',
+        expectedCategory: 'model',
+        expectedUpstreamCode: 'value_error',
+        expectedSummary: 'body.model: Value error, Model is not available',
+      },
+      {
+        name: 'FastAPI loc=["body","max_tokens"] stays invalid_parameters',
+        body: { detail: [{ loc: ['body', 'max_tokens'], msg: 'For this model max_tokens is not supported', type: 'value_error' }] },
+        expectedCode: 'invalid_parameters',
+        expectedCategory: 'parameters',
+        expectedUpstreamCode: 'value_error',
+        expectedSummary: 'body.max_tokens: For this model max_tokens is not supported',
+      },
+    ] as const
+    for (const tc of fastApiCases) {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify(tc.body), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      const res = await api
+        .post(`/api/admin/ai/model-registry/${created.id}/verify`)
+        .set(authHeader(adminToken))
+        .send({ expectedVersion: currentVersion, expectedRuntimeVersion: rtFastApi.body.version })
+        .expect(200)
+      expectStrictOpenApiResponse(res, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+      expect(res.body, tc.name).toMatchObject({
+        ok: false,
+        promoted: false,
+        probeErrorCode: tc.expectedCode,
+        probeError: {
+          code: tc.expectedCode,
+          category: tc.expectedCategory,
+          httpStatus: 422,
+          upstreamCode: tc.expectedUpstreamCode,
+          upstreamSummary: tc.expectedSummary,
+        },
+      })
+      expect(JSON.stringify(res.body)).not.toContain(synthNonWordKey)
+      currentVersion = res.body.item.version
+    }
+    const fastApiLogs = await prisma.adminLog.findMany({
+      where: { targetType: 'aiModelChannelRegistry', targetId: created.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'desc' },
+      take: fastApiCases.length,
+    })
+    expect(
+      fastApiLogs
+        .reverse()
+        .map((l) => JSON.parse(l.detail ?? '{}'))
+        .map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus, d.probeUpstreamCode]),
+    ).toEqual([
+      ['model_unavailable', 'model', 422, null],
+      ['model_unavailable', 'model', 422, null],
+      ['model_unavailable', 'model', 422, 'value_error'],
+      ['invalid_parameters', 'parameters', 422, 'value_error'],
+    ])
+
+    // R16 P2-02: verify `openai_responses` protocol HTTP 200 invalid payloads (`{"choices":[]}`, `{}`, invalid JSON)
+    // classify as `output_unparseable` with `httpStatus: 200` in both API response and `AdminLog` (never `unavailable / null`).
+    await saveAiConfig(adminToken, {
+      apiKey: synthNonWordKey,
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'gpt-6-luna',
+      customerServiceAiEnabled: false,
+    })
+    const rtResp = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    const createdResp = (
+      await api
+        .post('/api/admin/ai/model-registry')
+        .set(authHeader(adminToken))
+        .send({
+          expectedRuntimeVersion: rtResp.body.version,
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.oai-o.com/v1',
+          modelId: 'gpt-6-luna',
+          contextWindowTokens: 65_536,
+          maxOutputTokens: 4_096,
+          sourceKind: 'manual',
+          evidenceNote: 'R16 Responses HTTP 200 无效输出回归',
+          manualConfirmed: true,
+        })
+        .expect(201)
+    ).body.item
+    let respVersion = createdResp.version
+    for (const [label, rawBody] of [
+      ['responses 200 {"choices":[]}', JSON.stringify({ choices: [] })],
+      ['responses 200 {}', JSON.stringify({})],
+      ['responses 200 invalid JSON', 'not-valid-json'],
+    ] as const) {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(rawBody, { status: 200, headers: { 'content-type': 'application/json' } }),
+      )
+      const res = await api
+        .post(`/api/admin/ai/model-registry/${createdResp.id}/verify`)
+        .set(authHeader(adminToken))
+        .send({ expectedVersion: respVersion, expectedRuntimeVersion: rtResp.body.version })
+        .expect(200)
+      expectStrictOpenApiResponse(res, 'POST', '/api/admin/ai/model-registry/{id}/verify')
+      expect(res.body, label).toMatchObject({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'output_unparseable',
+        probeError: {
+          code: 'output_unparseable',
+          category: 'output',
+          httpStatus: 200,
+          upstreamCode: null,
+          upstreamSummary: null,
+        },
+      })
+      respVersion = res.body.item.version
+    }
+    const respLogs = await prisma.adminLog.findMany({
+      where: { targetType: 'aiModelChannelRegistry', targetId: createdResp.id, action: '验证 AI 模型渠道失败' },
+      orderBy: { id: 'asc' },
+    })
+    expect(
+      respLogs.map((l) => JSON.parse(l.detail ?? '{}')).map((d) => [d.probeErrorCode, d.probeErrorCategory, d.probeHttpStatus, d.probeUpstreamCode]),
+    ).toEqual([
+      ['output_unparseable', 'output', 200, null],
+      ['output_unparseable', 'output', 200, null],
+      ['output_unparseable', 'output', 200, null],
+    ])
+  })
 })

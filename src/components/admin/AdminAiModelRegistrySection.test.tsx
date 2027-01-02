@@ -1265,4 +1265,173 @@ describe('AdminAiModelRegistrySection', () => {
     expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
     expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
   })
+
+  it('displays structured probe error category, HTTP status, and sanitized upstream detail distinguishing auth, balance, and parameters', async () => {
+    const pendingRow = makeRow({
+      id: 98,
+      status: 'pending',
+      contextWindowTokens: null,
+      maxOutputTokens: null,
+      verifiedAt: null,
+      pendingRevision: 1,
+      pendingCapabilities: { contextWindowTokens: 65536, maxInputTokens: null, maxOutputTokens: 4096 },
+      pendingEvidence: {
+        sourceKind: 'manual',
+        evidenceNote: '结构化探针前端测试',
+        discoveredAt: null,
+        declaredMinContextTokens: null,
+        truncationRule: null,
+        discoveredRuntimeVersion: null,
+      },
+      version: 1,
+    })
+    const pendingRes: api.AdminAiModelResolution = {
+      ...unknownResolution,
+      status: 'pending',
+      source: 'pending_registration',
+      registryId: 98,
+      hasPendingRevision: true,
+    }
+    vi.mocked(api.listAdminAiModelRegistry)
+      .mockResolvedValueOnce(
+        makeListResponse({
+          currentResolution: pendingRes,
+          currentRegistryItem: pendingRow,
+          items: [pendingRow],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeListResponse({
+          currentResolution: pendingRes,
+          currentRegistryItem: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'insufficient_balance', version: 2 },
+          items: [{ ...pendingRow, probeStatus: 'failed', probeErrorCode: 'insufficient_balance', version: 2 }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeListResponse({
+          currentResolution: pendingRes,
+          currentRegistryItem: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'invalid_parameters', version: 3 },
+          items: [{ ...pendingRow, probeStatus: 'failed', probeErrorCode: 'invalid_parameters', version: 3 }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeListResponse({
+          currentResolution: pendingRes,
+          currentRegistryItem: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'unauthorized', version: 4 },
+          items: [{ ...pendingRow, probeStatus: 'failed', probeErrorCode: 'unauthorized', version: 4 }],
+        }),
+      )
+
+    vi.mocked(api.verifyAdminAiModelRegistry)
+      .mockResolvedValueOnce({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'insufficient_balance',
+        probeError: {
+          code: 'insufficient_balance',
+          category: 'balance',
+          httpStatus: 402,
+          upstreamCode: 'insufficient_balance',
+          upstreamSummary: 'Account balance is insufficient.',
+        },
+        latencyMs: 210,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'insufficient_balance', version: 2 },
+        currentResolution: pendingRes,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'invalid_parameters',
+        probeError: {
+          code: 'invalid_parameters',
+          category: 'parameters',
+          httpStatus: 422,
+          upstreamCode: 'extra_forbidden',
+          upstreamSummary: 'body.response_format: json_schema is not supported',
+        },
+        latencyMs: 185,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'invalid_parameters', version: 3 },
+        currentResolution: pendingRes,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'unauthorized',
+        probeError: {
+          code: 'unauthorized',
+          category: 'auth',
+          httpStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamSummary: 'Incorrect API key provided: [REDACTED]',
+        },
+        latencyMs: 140,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'unauthorized', version: 4 },
+        currentResolution: pendingRes,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'rate_limited',
+        probeError: {
+          code: 'rate_limited',
+          category: 'rate_limit',
+          httpStatus: 400,
+          upstreamCode: 'rate_limit_exceeded',
+          upstreamSummary: 'Too many requests from gateway',
+        },
+        latencyMs: 120,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'rate_limited', version: 5 },
+        currentResolution: pendingRes,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
+
+    render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={baseSettings}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+
+    // 1. 402 Balance failure
+    fireEvent.click(await screen.findByTestId('btn-verify-row-98'))
+    expect(await screen.findByTestId('admin-ai-probe-error-category')).toHaveTextContent('余额/额度问题')
+    expect(screen.getByTestId('admin-ai-probe-http-status')).toHaveTextContent('HTTP 402')
+    expect(screen.getByTestId('admin-ai-probe-upstream-detail')).toHaveTextContent(
+      '[insufficient_balance] Account balance is insufficient.',
+    )
+    expect(screen.getByTestId('registry-row-98')).toHaveTextContent('余额/额度不足 (insufficient_balance)')
+
+    // 2. 422 Parameters failure
+    fireEvent.click(screen.getByTestId('btn-verify-row-98'))
+    await waitFor(() => expect(screen.getByTestId('admin-ai-probe-error-category')).toHaveTextContent('参数/协议问题'))
+    expect(screen.getByTestId('admin-ai-probe-http-status')).toHaveTextContent('HTTP 422')
+    expect(screen.getByTestId('admin-ai-probe-upstream-detail')).toHaveTextContent(
+      '[extra_forbidden] body.response_format: json_schema is not supported',
+    )
+    expect(screen.getByTestId('registry-row-98')).toHaveTextContent('参数/协议不兼容 (invalid_parameters)')
+
+    // 3. 401 Auth failure
+    fireEvent.click(screen.getByTestId('btn-verify-row-98'))
+    await waitFor(() => expect(screen.getByTestId('admin-ai-probe-error-category')).toHaveTextContent('鉴权问题'))
+    expect(screen.getByTestId('admin-ai-probe-http-status')).toHaveTextContent('HTTP 401')
+    expect(screen.getByTestId('admin-ai-probe-upstream-detail')).toHaveTextContent(
+      '[invalid_api_key] Incorrect API key provided: [REDACTED]',
+    )
+    expect(screen.getByTestId('registry-row-98')).toHaveTextContent('鉴权失败 (unauthorized)')
+
+    // 4. R4 P2-03: 400 rate_limit_exceeded MUST show HTTP 400 without conflicting hardcoded 429 copy
+    fireEvent.click(screen.getByTestId('btn-verify-row-98'))
+    await waitFor(() => expect(screen.getByTestId('admin-ai-probe-error-category')).toHaveTextContent('上游限流'))
+    expect(screen.getByTestId('admin-ai-probe-http-status')).toHaveTextContent('HTTP 400')
+    expect(screen.getByTestId('admin-ai-probe-feedback')).toHaveTextContent('上游触发限流，请稍后重试。')
+    expect(screen.getByTestId('admin-ai-probe-feedback')).not.toHaveTextContent('429')
+  })
 })

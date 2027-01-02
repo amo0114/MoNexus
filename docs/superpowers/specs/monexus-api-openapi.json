@@ -14447,6 +14447,61 @@
           }
         }
       },
+      "AdminAiModelProbeError": {
+        "type": "object",
+        "nullable": true,
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "category",
+          "httpStatus",
+          "upstreamCode",
+          "upstreamSummary"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "unauthorized",
+              "insufficient_balance",
+              "model_unavailable",
+              "invalid_parameters",
+              "rate_limited",
+              "timeout",
+              "output_unparseable",
+              "refused",
+              "bad_request",
+              "unavailable",
+              "hard_disabled"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "auth",
+              "balance",
+              "parameters",
+              "model",
+              "rate_limit",
+              "output",
+              "network",
+              "policy"
+            ]
+          },
+          "httpStatus": {
+            "type": "integer",
+            "nullable": true
+          },
+          "upstreamCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "upstreamSummary": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
       "AdminAiDiscoveryFieldEvidence": {
         "type": "object",
         "additionalProperties": false,
@@ -33004,6 +33059,126 @@
         }
       }
     },
+    "/api/admin/ai/test": {
+      "post": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "测试当前已保存的 AI 连接与模型信息可达性（零业务数据，返回固定脱敏分类与状态码）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedVersion"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "连接测试结果（固定脱敏文案 + 结构化分类与 HTTP 状态码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "code",
+                    "message",
+                    "httpStatus",
+                    "category",
+                    "testedVersion",
+                    "latencyMs"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "ok",
+                        "unauthorized",
+                        "insufficient_balance",
+                        "model_unavailable",
+                        "invalid_parameters",
+                        "bad_request",
+                        "rate_limited",
+                        "timeout",
+                        "unavailable"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "httpStatus": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "category": {
+                      "type": "string",
+                      "nullable": true,
+                      "enum": [
+                        "auth",
+                        "balance",
+                        "parameters",
+                        "model",
+                        "rate_limit",
+                        "output",
+                        "network",
+                        "policy",
+                        null
+                      ]
+                    },
+                    "testedVersion": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "latencyMs": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/api/admin/ai/model-registry": {
       "get": {
         "tags": [
@@ -33568,6 +33743,7 @@
                     "ok",
                     "promoted",
                     "probeErrorCode",
+                    "probeError",
                     "latencyMs",
                     "item",
                     "currentResolution",
@@ -33584,6 +33760,9 @@
                     "probeErrorCode": {
                       "type": "string",
                       "nullable": true
+                    },
+                    "probeError": {
+                      "$ref": "#/components/schemas/AdminAiModelProbeError"
                     },
                     "latencyMs": {
                       "type": "integer",

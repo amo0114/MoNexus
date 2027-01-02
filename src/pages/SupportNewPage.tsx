@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
-import { createConversation, createTicket, getOpenConversationContext } from '../api/support'
+import { createConversation, createTicket, getMyTicket, getOpenConversationContext } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -9,6 +9,7 @@ import { hasMerchantCapability } from '../auth/merchantAccess'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { resolveSubmittedAiDisclosureVersion } from '../hooks/useCsConversationSync'
 import { IntentKey } from '../utils/governance'
+import { isDisclosureBannerActuallyVisible } from '../utils/viewportVisibility'
 import {
   DEFAULT_TICKET_RETURN,
   buildForwardedSupportReturnState,
@@ -22,6 +23,25 @@ import { CATEGORIES_BY_ROLE, CATEGORY_LABELS, CONVERSATION_CATEGORIES } from '..
 import type { OpenOrderConversationContext, RequesterRole } from '../types/support'
 
 const SUBJECT_MAX = 80
+
+interface PendingUnknownOrderCreate {
+  visitGen: number
+  orderId: number
+  category: string
+  body: string
+  filesSig: string
+  attachmentCount: number
+  aiDisclosureVersion: string | undefined
+  idempotencyKey: string
+  requiresReconcileBeforeReplay?: boolean
+  /** Ticket numbers authoritatively proven via 409 NOT to belong to this `idempotencyKey` (R3 P1-03). */
+  confirmedConflictTicketNos?: string[]
+}
+
+function isUnknownSubmissionOutcome(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } } | undefined)?.response?.status
+  return status === undefined || status === 408 || status >= 500
+}
 
 export default function SupportNewPage() {
   const navigate = useNavigate()
@@ -57,12 +77,15 @@ export default function SupportNewPage() {
   const [body, setBody] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [conflictTicketNo, setConflictTicketNo] = useState<string | null>(null)
   const [orderContext, setOrderContext] = useState<{
     sessionKey: string | null
     orderId: number
     ctx: OpenOrderConversationContext
   } | null>(null)
   const intent = useRef(new IntentKey())
+  const pendingUnknownCreateRef = useRef<PendingUnknownOrderCreate | null>(null)
+  const disclosureBannerRef = useRef<HTMLDivElement>(null)
   const ctxReqRef = useRef(0)
   const visitGenRef = useRef(0)
   const mountedRef = useRef(true)
@@ -85,7 +108,9 @@ export default function SupportNewPage() {
     ctxReqRef.current += 1
     visitGenRef.current += 1
     intent.current.reset()
+    pendingUnknownCreateRef.current = null
     setSubmitting(false)
+    setConflictTicketNo(null)
     setSubject('')
     setBody('')
     setFiles([])
@@ -123,9 +148,6 @@ export default function SupportNewPage() {
     orderContext && orderContext.orderId === orderId && orderContext.sessionKey === currentSessionKey
       ? orderContext.ctx
       : null
-  const submittedAiDisclosureVersion = toMerchant
-    ? resolveSubmittedAiDisclosureVersion(activeOrderCtx?.aiEnabled, activeOrderCtx?.aiDisclosureVersion)
-    : undefined
 
   const valid = (toMerchant ? orderId : subject.trim()) && body.trim() && categories.includes(category)
 
@@ -143,15 +165,190 @@ export default function SupportNewPage() {
       && activeToMerchantRef.current === reqToMerchant
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
 
-    setSubmitting(true)
+    const readVisibleDisclosure = (ctx: OpenOrderConversationContext | null) => {
+      const candidate = reqToMerchant
+        ? resolveSubmittedAiDisclosureVersion(ctx?.aiEnabled, ctx?.aiDisclosureVersion)
+        : undefined
+      return candidate
+        && isDisclosureBannerActuallyVisible(disclosureBannerRef.current, {
+          occludedByModal: useAppStore.getState().modalDepth > 0,
+        })
+        ? candidate
+        : undefined
+    }
+
     const input = { requesterRole: role, category, subject: subject.trim(), body: body.trim(), orderId: reqOrderId }
+    const filesKey = files.map((f) => [f.name, f.size, f.lastModified] as const)
+    const filesSig = JSON.stringify(filesKey)
+    const currentVisibleDisclosure = readVisibleDisclosure(activeOrderCtx)
+    const pending = pendingUnknownCreateRef.current
+    const matchingPending =
+      reqToMerchant
+      && reqOrderId != null
+      && pending
+      && pending.visitGen === reqVisitGen
+      && pending.orderId === reqOrderId
+      && pending.category === category
+      && pending.body === input.body
+      && pending.filesSig === filesSig
+        ? pending
+        : null
+
+    let submittedAiDisclosureVersion = currentVisibleDisclosure
+    let key: string
+
+    setSubmitting(true)
     try {
-      const key = intent.current.for({
-        toMerchant: reqToMerchant,
-        ...input,
-        aiDisclosureVersion: submittedAiDisclosureVersion,
-        files: files.map((f) => [f.name, f.size, f.lastModified]),
-      })
+      if (matchingPending && reqToMerchant && reqOrderId != null) {
+        if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === currentVisibleDisclosure) {
+          submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+          key = matchingPending.idempotencyKey
+        } else if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === undefined) {
+          submittedAiDisclosureVersion = undefined
+          key = matchingPending.idempotencyKey
+        } else if (typeof getOpenConversationContext === 'function') {
+          let ctx: OpenOrderConversationContext
+          try {
+            ctx = await getOpenConversationContext(reqOrderId)
+          } catch {
+            if (!ownsSubmit()) return
+            matchingPending.requiresReconcileBeforeReplay = true
+            showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
+            return
+          }
+          if (!ownsSubmit()) return
+          if (ctx.ticketNo) {
+            const knownConflict = Boolean(matchingPending.confirmedConflictTicketNos?.includes(ctx.ticketNo))
+            // R2 P1-02 + R3 P1-03 + R4 P1-02 + R4 P2-01:
+            // 1. If the server already returned 409 for this K1 referencing `ctx.ticketNo`, it is
+            //    authoritatively another client's ticket — NEVER replay or flip it to "sent".
+            // 2. For text-only drafts (`attachmentCount === 0`), verify ONLY `detail.messages[0]`
+            //    (the backend always stores the creation body as the opening message, ordered ASC),
+            //    so a later reply in another client's conversation can never misattribute creation.
+            // 3. For attachment drafts (`attachmentCount > 0`) discovered only via GET (never 409),
+            //    GET lacks file SHA-256 digests: when disclosure conditions allow replay, replay exact
+            //    K1 + files so the server authoritatively returns 200 (ours) or 409 (other client);
+            //    otherwise retain draft/attachments and prompt the user to view disclosure before retry.
+            if (knownConflict) {
+              matchingPending.requiresReconcileBeforeReplay = true
+              setConflictTicketNo(ctx.ticketNo)
+              showToast('该订单已有其他进行中的售后会话，请先核对已有会话内容，当前草稿已为你保留', 'info')
+              return
+            }
+            if (matchingPending.attachmentCount === 0 && typeof getMyTicket === 'function') {
+              try {
+                const detail = await getMyTicket(ctx.ticketNo)
+                if (!ownsSubmit()) return
+                const firstMessage = detail.messages[0]
+                const committedOurDraft = Boolean(
+                  detail.category === matchingPending.category
+                  && firstMessage
+                  && firstMessage.kind === 'message'
+                  && firstMessage.author === 'requester'
+                  && firstMessage.senderType !== 'ai'
+                  && firstMessage.senderType !== 'system'
+                  && firstMessage.body.trim() === matchingPending.body.trim()
+                  && firstMessage.attachments.length === 0
+                  && (firstMessage.aiDisclosureVersion ?? undefined) === matchingPending.aiDisclosureVersion,
+                )
+                if (committedOurDraft) {
+                  pendingUnknownCreateRef.current = null
+                  intent.current.reset()
+                  setConflictTicketNo(null)
+                  showToast('上一条消息已发送', 'info')
+                  navigate(`/support/${ctx.ticketNo}`, {
+                    replace: true,
+                    state: forwardedReturnStateRef.current,
+                  })
+                  return
+                }
+              } catch {
+                if (!ownsSubmit()) return
+                matchingPending.requiresReconcileBeforeReplay = true
+                showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
+                return
+              }
+              matchingPending.requiresReconcileBeforeReplay = true
+              if (!matchingPending.confirmedConflictTicketNos?.includes(ctx.ticketNo)) {
+                matchingPending.confirmedConflictTicketNos = [
+                  ...(matchingPending.confirmedConflictTicketNos ?? []),
+                  ctx.ticketNo,
+                ]
+              }
+              setConflictTicketNo(ctx.ticketNo)
+              showToast('该订单已有其他进行中的售后会话，请先核对已有会话内容，当前草稿已为你保留', 'info')
+              return
+            }
+
+            // Attachment draft with a GET-discovered ticket (not yet 409-confirmed):
+            // allow authoritative K1 + files replay once original disclosure conditions are satisfied.
+            setOrderContext({ sessionKey: reqSessionKey, orderId: reqOrderId, ctx })
+            const latestDisclosureForReplay = resolveSubmittedAiDisclosureVersion(ctx.aiEnabled, ctx.aiDisclosureVersion)
+            const visibleAfterReconcileForReplay = readVisibleDisclosure(ctx)
+            const canAuthoritativelyReplayK1 =
+              !latestDisclosureForReplay
+              || matchingPending.aiDisclosureVersion === undefined
+              || (
+                currentVisibleDisclosure === matchingPending.aiDisclosureVersion
+                && visibleAfterReconcileForReplay === matchingPending.aiDisclosureVersion
+              )
+            if (canAuthoritativelyReplayK1) {
+              submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+              key = matchingPending.idempotencyKey
+            } else {
+              matchingPending.requiresReconcileBeforeReplay = true
+              setConflictTicketNo(ctx.ticketNo)
+              disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+              showToast('该订单已有进行中的售后会话，请先核对已有会话或查看顶部 AI 告知后再重试，当前草稿已为你保留', 'info')
+              return
+            }
+          } else {
+            setConflictTicketNo(null)
+            setOrderContext({ sessionKey: reqSessionKey, orderId: reqOrderId, ctx })
+            const latestDisclosure = resolveSubmittedAiDisclosureVersion(ctx.aiEnabled, ctx.aiDisclosureVersion)
+            if (latestDisclosure) {
+              const visibleAfterReconcile = readVisibleDisclosure(ctx)
+              if (
+                matchingPending.requiresReconcileBeforeReplay
+                && matchingPending.aiDisclosureVersion !== undefined
+                && currentVisibleDisclosure === matchingPending.aiDisclosureVersion
+                && visibleAfterReconcile === matchingPending.aiDisclosureVersion
+              ) {
+                submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+                key = matchingPending.idempotencyKey
+              } else if (
+                matchingPending.requiresReconcileBeforeReplay
+                && matchingPending.aiDisclosureVersion === undefined
+              ) {
+                submittedAiDisclosureVersion = undefined
+                key = matchingPending.idempotencyKey
+              } else {
+                disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+                showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+                return
+              }
+            } else {
+              // R2 P1-01: NEVER rotate Idempotency-Key when AI is disabled after an unknown-outcome create:
+              // keep exact original K1 + original disclosure snapshot so delayed K1 commits deduplicate cleanly.
+              submittedAiDisclosureVersion = matchingPending.aiDisclosureVersion
+              key = matchingPending.idempotencyKey
+            }
+          }
+        } else {
+          disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+          showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+          return
+        }
+      } else {
+        pendingUnknownCreateRef.current = null
+        key = intent.current.for({
+          toMerchant: reqToMerchant,
+          ...input,
+          aiDisclosureVersion: submittedAiDisclosureVersion,
+          files: filesKey,
+        })
+      }
+
       const ticket = reqToMerchant && reqOrderId
         ? await createConversation(
             {
@@ -165,7 +362,9 @@ export default function SupportNewPage() {
           )
         : await createTicket(input, files, key)
       if (!ownsSubmit()) return
+      pendingUnknownCreateRef.current = null
       intent.current.reset()
+      setConflictTicketNo(null)
       showToast(reqToMerchant ? '已发送给店铺，店铺会尽快回复' : '工单已提交，平台客服会尽快处理', 'success')
       navigate(`/support/${ticket.ticketNo}`, {
         replace: true,
@@ -175,11 +374,46 @@ export default function SupportNewPage() {
       if (!ownsSubmit()) return
       const existing = existingConversation(err)
       if (existing) {
+        if (matchingPending) {
+          // R2 P1-02 + R3 P1-03: server only returns 409 existingConversation when K1 did NOT match the existing ticket;
+          // latch `existing` as a confirmed non-owner conflict so later GET checks never misattribute it as sent.
+          matchingPending.requiresReconcileBeforeReplay = true
+          if (!matchingPending.confirmedConflictTicketNos?.includes(existing)) {
+            matchingPending.confirmedConflictTicketNos = [
+              ...(matchingPending.confirmedConflictTicketNos ?? []),
+              existing,
+            ]
+          }
+          setConflictTicketNo(existing)
+          showToast('该订单已有其他进行中的售后会话，请先核对已有会话内容，当前草稿已为你保留', 'info')
+          return
+        }
+        pendingUnknownCreateRef.current = null
+        intent.current.reset()
         navigate(`/support/${existing}`, {
           replace: true,
           state: forwardedReturnStateRef.current,
         })
         return
+      }
+      if (reqToMerchant && reqOrderId != null && (matchingPending || isUnknownSubmissionOutcome(err))) {
+        // R2 P1-01: preserve original K1 & disclosure snapshot across non-fatal retry errors (e.g. 429).
+        pendingUnknownCreateRef.current = {
+          visitGen: reqVisitGen,
+          orderId: reqOrderId,
+          category,
+          body: input.body,
+          filesSig,
+          attachmentCount: files.length,
+          aiDisclosureVersion: matchingPending ? matchingPending.aiDisclosureVersion : submittedAiDisclosureVersion,
+          idempotencyKey: matchingPending ? matchingPending.idempotencyKey : key!,
+          requiresReconcileBeforeReplay: Boolean(matchingPending && !isUnknownSubmissionOutcome(err)),
+          ...(matchingPending?.confirmedConflictTicketNos
+            ? { confirmedConflictTicketNos: matchingPending.confirmedConflictTicketNos }
+            : {}),
+        }
+      } else {
+        pendingUnknownCreateRef.current = null
       }
       showToast(getApiErrorMessage(err, '提交失败，请稍后重试'), 'error')
     } finally {
@@ -208,7 +442,24 @@ export default function SupportNewPage() {
           aiEnabled={activeOrderCtx.aiEnabled}
           aiDisclosureVersion={activeOrderCtx.aiDisclosureVersion}
           serviceHoursText={activeOrderCtx.serviceHoursText}
+          bannerRef={disclosureBannerRef}
         />
+      )}
+      {conflictTicketNo && (
+        <div
+          role="status"
+          data-testid="support-existing-conversation-notice"
+          className="rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] px-3.5 py-2.5 text-xs text-[var(--color-text)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>该订单已有其他进行中的售后会话，当前草稿已保留，未自动覆盖。</span>
+          <Link
+            to={`/support/${conflictTicketNo}`}
+            state={forwardedReturnState}
+            className="font-semibold text-[var(--color-primary)] underline underline-offset-2 shrink-0"
+          >
+            查看已有会话（{conflictTicketNo}）
+          </Link>
+        </div>
       )}
       {isMerchant && (
         <fieldset className="flex flex-col gap-2">

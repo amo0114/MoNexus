@@ -7,7 +7,6 @@ import express from 'express'
 import cors from 'cors'
 import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
-import cookieParser from 'cookie-parser'
 import { config } from './config/index.js'
 import { classifyClientIp, routeGroupOf } from './lib/clientIp.js'
 import { initErrorReporter } from './lib/errorReporter.js'
@@ -119,7 +118,6 @@ app.use(cors({
   origin: config.frontendOrigin,
   credentials: true,
 }))
-app.use(cookieParser())
 
 const paymentWebhookLimiter = rateLimit({
   windowMs: 60 * 1000,

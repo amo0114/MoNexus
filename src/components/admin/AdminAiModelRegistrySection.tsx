@@ -8,11 +8,13 @@ import {
   updateAdminAiModelRegistry,
   verifyAdminAiModelRegistry,
   type AdminAiDiscoveryReport,
+  type AdminAiModelProbeError,
   type AdminAiModelRegistryItem,
   type AdminAiModelRegistryListResponse,
   type AdminAiModelResolution,
   type AdminAiSettings,
   type AiModelCapabilityDeficit,
+  type AiModelProbeErrorCategory,
   type AiModelRegistryStatus,
   type AiModelSourceKind,
   type AiProtocol,
@@ -21,6 +23,7 @@ import {
 import { getApiErrorMessage } from '../../api/error'
 import { useAppStore } from '../../stores/appStore'
 import { formatDateTime as formatBusinessDateTime } from '../../utils/datetime'
+import { inferProbeErrorCategoryFromCode, PROBE_ERROR_CATEGORY_LABELS } from './aiProbeErrorLabels'
 
 type Props = {
   runtimeSettings: AdminAiSettings
@@ -103,13 +106,36 @@ const DISCOVERY_STATUS_LABELS: Record<AdminAiDiscoveryReport['status'], { label:
 const PROBE_ERROR_LABELS: Record<string, string> = {
   hard_disabled: '已开启 AI_OUTBOUND_HARD_DISABLED 硬熔断，探针未发出。',
   timeout: '探针请求超时，请检查上游响应速度。',
-  rate_limited: '上游触发限流（429），请稍后重试。',
-  unauthorized: 'API Key 无效或无权访问该模型。',
-  model_unavailable: '上游返回模型不存在或无权访问（403/404）。',
-  bad_request: '上游拒绝当前协议或结构化输出参数组合（400）。',
+  rate_limited: '上游触发限流，请稍后重试。',
+  unauthorized: '鉴权失败：API Key 无效、已过期或无权认证，请检查并更换密钥。',
+  insufficient_balance: '余额/额度不足：上游账户欠费或配额已用尽，请检查服务商账单与余额。',
+  model_unavailable: '模型不可用：上游返回模型不存在或当前密钥无权访问该模型。',
+  invalid_parameters: '参数或协议不兼容：上游拒绝当前协议、结构化输出或推理参数组合，请调整配置后重试。',
+  bad_request: '上游拒绝当前探针请求，请检查协议、地址、模型 ID 或参数组合。',
   refused: '上游模型拒绝响应探针请求。',
   output_unparseable: '上游返回内容不符合严格结构化 JSON 约束，请检查结构化输出模式或模型能力。',
-  unavailable: '上游服务暂不可达或返回错误，无法完成结构化生成。',
+  unavailable: '上游服务暂不可达或返回服务端错误，无法完成结构化生成。',
+}
+
+const PROBE_ERROR_SHORT_LABELS: Record<string, string> = {
+  unauthorized: '鉴权失败',
+  insufficient_balance: '余额/额度不足',
+  invalid_parameters: '参数/协议不兼容',
+  bad_request: '请求参数异常',
+  model_unavailable: '模型不可用',
+  rate_limited: '上游限流',
+  timeout: '请求超时',
+  output_unparseable: '输出格式不符',
+  refused: '模型拒答',
+  unavailable: '服务不可达',
+  hard_disabled: '硬熔断',
+}
+
+function inferProbeErrorCategory(
+  probeError: AdminAiModelProbeError | null | undefined,
+  code: string | null | undefined,
+): AiModelProbeErrorCategory | null {
+  return probeError?.category ?? inferProbeErrorCategoryFromCode(code)
 }
 
 function formatTokens(value: number | null | undefined): string {
@@ -1054,44 +1080,79 @@ export default function AdminAiModelRegistrySection({
       )}
 
       {/* Probe verify feedback banner */}
-      {verifyFeedback && (
-        <div
-          role="status"
-          data-testid="admin-ai-probe-feedback"
-          className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${
-            verifyFeedback.ok
-              ? 'border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-text)]'
-              : 'border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)]'
-          }`}
-        >
-          <p className="font-semibold">
-            {verifyFeedback.ok
-              ? verifyFeedback.promoted
-                ? `验证通过并已启用（耗时 ${verifyFeedback.latencyMs} ms）`
-                : `健康检查通过（耗时 ${verifyFeedback.latencyMs} ms）`
-              : verifyFeedback.item.status === 'enabled' && !verifyFeedback.item.pendingCapabilities
-                ? `健康检查失败（${verifyFeedback.probeErrorCode ?? 'unavailable'}，耗时 ${verifyFeedback.latencyMs} ms）`
-                : `探针验证失败（${verifyFeedback.probeErrorCode ?? 'unavailable'}，耗时 ${verifyFeedback.latencyMs} ms）`}
-          </p>
-          {!verifyFeedback.ok && (
-            <p>
-              {PROBE_ERROR_LABELS[verifyFeedback.probeErrorCode ?? ''] ?? '上游未通过结构化生成验证。'}
-              {verifyFeedback.item.status === 'enabled'
-                ? '原已启用快照仍保持不变，请及时排查上游渠道或执行显式停用。'
-                : verifyFeedback.item.status === 'disabled'
-                  ? '记录仍保持「已停用」，未开放客服能力。'
-                  : '记录仍保持「待验证」，未开放客服能力。'}
-            </p>
-          )}
-          {(verifyFeedback.downgradedCsPaidPurchaseMode || verifyFeedback.downgradedCsTrialMode) && (
-            <p>
-              因能力变更，已自动关闭商业新开通/试用入口（付费开通：
-              {verifyFeedback.downgradedCsPaidPurchaseMode?.to ?? '未变'}，试用：
-              {verifyFeedback.downgradedCsTrialMode?.to ?? '未变'}）。
-            </p>
-          )}
-        </div>
-      )}
+      {verifyFeedback && (() => {
+        const probeErr = verifyFeedback.probeError ?? null
+        const errCode = probeErr?.code ?? verifyFeedback.probeErrorCode ?? 'unavailable'
+        const errCategory = !verifyFeedback.ok ? inferProbeErrorCategory(probeErr, errCode) : null
+        const httpStatus = probeErr?.httpStatus ?? null
+        const hasUpstreamDetail = Boolean(probeErr?.upstreamCode || probeErr?.upstreamSummary)
+        return (
+          <div
+            role="status"
+            data-testid="admin-ai-probe-feedback"
+            className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${
+              verifyFeedback.ok
+                ? 'border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-text)]'
+                : 'border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+              <span>
+                {verifyFeedback.ok
+                  ? verifyFeedback.promoted
+                    ? `验证通过并已启用（耗时 ${verifyFeedback.latencyMs} ms）`
+                    : `健康检查通过（耗时 ${verifyFeedback.latencyMs} ms）`
+                  : verifyFeedback.item.status === 'enabled' && !verifyFeedback.item.pendingCapabilities
+                    ? `健康检查失败（${errCode}，耗时 ${verifyFeedback.latencyMs} ms）`
+                    : `探针验证失败（${errCode}，耗时 ${verifyFeedback.latencyMs} ms）`}
+              </span>
+              {!verifyFeedback.ok && errCategory && (
+                <span
+                  data-testid="admin-ai-probe-error-category"
+                  className="inline-flex items-center rounded border border-[var(--color-danger-border)] px-1.5 py-0.5 text-[11px] font-medium"
+                >
+                  {PROBE_ERROR_CATEGORY_LABELS[errCategory]}
+                </span>
+              )}
+              {!verifyFeedback.ok && httpStatus !== null && (
+                <span
+                  data-testid="admin-ai-probe-http-status"
+                  className="inline-flex items-center rounded border border-[var(--color-danger-border)] px-1.5 py-0.5 font-mono text-[11px] font-medium"
+                >
+                  HTTP {httpStatus}
+                </span>
+              )}
+            </div>
+            {!verifyFeedback.ok && (
+              <p>
+                {PROBE_ERROR_LABELS[errCode] ?? '上游未通过结构化生成验证。'}
+                {verifyFeedback.item.status === 'enabled'
+                  ? '原已启用快照仍保持不变，请及时排查上游渠道或执行显式停用。'
+                  : verifyFeedback.item.status === 'disabled'
+                    ? '记录仍保持「已停用」，未开放客服能力。'
+                    : '记录仍保持「待验证」，未开放客服能力。'}
+              </p>
+            )}
+            {!verifyFeedback.ok && hasUpstreamDetail && (
+              <p
+                data-testid="admin-ai-probe-upstream-detail"
+                className="font-mono text-[11px] break-words opacity-90"
+              >
+                上游返回（已脱敏）：
+                {probeErr?.upstreamCode ? `[${probeErr.upstreamCode}] ` : ''}
+                {probeErr?.upstreamSummary ?? ''}
+              </p>
+            )}
+            {(verifyFeedback.downgradedCsPaidPurchaseMode || verifyFeedback.downgradedCsTrialMode) && (
+              <p>
+                因能力变更，已自动关闭商业新开通/试用入口（付费开通：
+                {verifyFeedback.downgradedCsPaidPurchaseMode?.to ?? '未变'}，试用：
+                {verifyFeedback.downgradedCsTrialMode?.to ?? '未变'}）。
+              </p>
+            )}
+          </div>
+        )
+      })()}
 
       {actionError && (
         <p role="alert" className="text-xs text-[var(--color-danger)]">
@@ -1666,7 +1727,9 @@ export default function AdminAiModelRegistrySection({
                       <div>核验时间：{formatDateTime(item.verifiedAt)}</div>
                       <div>
                         探针：{item.probeStatus}
-                        {item.probeErrorCode ? ` (${item.probeErrorCode})` : ''}
+                        {item.probeErrorCode
+                          ? ` · ${PROBE_ERROR_SHORT_LABELS[item.probeErrorCode] ?? item.probeErrorCode} (${item.probeErrorCode})`
+                          : ''}
                       </div>
                     </td>
                     <td className="py-2.5 align-top">

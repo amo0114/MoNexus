@@ -5,6 +5,7 @@ import request from 'supertest'
 import { config } from '../config/index.js'
 import { prisma } from '../lib/prisma.js'
 import { api, authHeader, createTestUser, loginAs } from './helpers.js'
+import { expectOpenApiRequest, expectStrictOpenApiResponse } from './openapiContract.js'
 import { decryptAiApiKey, encryptAiApiKey } from '../lib/ai/credentialsCrypto.js'
 import { getAiRuntimeConfig } from '../lib/ai/runtimeConfig.js'
 import { isAiFeatureEnabled, runAiGeneration } from '../lib/ai/generation.js'
@@ -173,7 +174,11 @@ describe('admin AI settings', () => {
     expect((await test().expect(200)).body).toMatchObject({ ok: true, testedVersion: 1 })
     expect(probe).toHaveBeenCalledWith(KEY, 'gpt-6-luna', 'https://api.openai.com/v1')
     probe.mockRejectedValueOnce(new LlmError('bad_request', 401))
-    expect((await test()).body.code).toBe('unauthorized')
+    expect((await test()).body).toMatchObject({ ok: false, code: 'unauthorized', httpStatus: 401, category: 'auth' })
+    probe.mockRejectedValueOnce(new LlmError('bad_request', 402))
+    expect((await test()).body).toMatchObject({ ok: false, code: 'insufficient_balance', httpStatus: 402, category: 'balance' })
+    probe.mockRejectedValueOnce(new LlmError('bad_request', 422))
+    expect((await test()).body).toMatchObject({ ok: false, code: 'invalid_parameters', httpStatus: 422, category: 'parameters' })
     probe.mockRejectedValueOnce(new Error(KEY + ' upstream failure with sensitive body'))
     const failure = await test().expect(200)
     expect(failure.body).toMatchObject({ ok: false, code: 'unavailable' })
@@ -181,7 +186,7 @@ describe('admin AI settings', () => {
     expect(await prisma.aiGeneration.count()).toBe(0)
     expect(JSON.stringify(await prisma.adminLog.findMany())).not.toContain(KEY)
     await api.post('/api/admin/ai/test').set(authHeader(token)).send({ expectedVersion: 0 }).expect(409)
-    expect(probe).toHaveBeenCalledTimes(3)
+    expect(probe).toHaveBeenCalledTimes(5)
   })
 
   it('authenticates ciphertext and uses random nonces', () => {
@@ -223,5 +228,86 @@ describe('admin AI settings', () => {
     for (let i = 0; i < 5; i++) await request(app).post('/').set('x-test-actor', '1').expect(204)
     await request(app).post('/').set('x-test-actor', '1').expect(429)
     await request(app).post('/').set('x-test-actor', '2').expect(204)
+  })
+
+  it('classifies real OpenAI 429 insufficient_quota and Anthropic 400 credit-low connection probes as insufficient_balance with strict OpenAPI conformance (R1 P1/P2)', async () => {
+    // 1. OpenAI connection probe returning HTTP 429 insufficient_quota -> insufficient_balance (not rate_limited)
+    await save({ apiKey: KEY, protocol: 'openai_responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna' }).expect(200)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'insufficient_quota',
+            type: 'insufficient_quota',
+            message: `You exceeded your current quota for ${KEY}`,
+          },
+        }),
+        { status: 429, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const req1 = { expectedVersion: 1 }
+    expectOpenApiRequest(req1, 'POST', '/api/admin/ai/test')
+    const res1 = await api.post('/api/admin/ai/test').set(authHeader(token)).send(req1).expect(200)
+    expectStrictOpenApiResponse(res1, 'POST', '/api/admin/ai/test')
+    expect(res1.body).toMatchObject({
+      ok: false,
+      code: 'insufficient_balance',
+      category: 'balance',
+      httpStatus: 429,
+      testedVersion: 1,
+    })
+    expect(JSON.stringify(res1.body)).not.toContain(KEY)
+    expect(JSON.stringify(res1.body)).not.toContain('You exceeded')
+
+    // 2. Anthropic connection probe returning HTTP 400 credit balance too low -> insufficient_balance (not bad_request)
+    await save({
+      expectedVersion: 1,
+      apiKey: ROTATED,
+      protocol: 'anthropic_messages',
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-sonnet-4-5',
+    }).expect(200)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: `Your credit balance is too low to access the Anthropic API (${ROTATED})`,
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const req2 = { expectedVersion: 2 }
+    expectOpenApiRequest(req2, 'POST', '/api/admin/ai/test')
+    const res2 = await api.post('/api/admin/ai/test').set(authHeader(token)).send(req2).expect(200)
+    expectStrictOpenApiResponse(res2, 'POST', '/api/admin/ai/test')
+    expect(res2.body).toMatchObject({
+      ok: false,
+      code: 'insufficient_balance',
+      category: 'balance',
+      httpStatus: 400,
+      testedVersion: 2,
+    })
+    expect(JSON.stringify(res2.body)).not.toContain(ROTATED)
+    expect(JSON.stringify(res2.body)).not.toContain('credit balance is too low')
+
+    // 3. R2 P2-02: HTTP 200 payload missing target model must report model_unavailable with httpStatus: null (never synthetic 404)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ object: 'model' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const res3 = await api.post('/api/admin/ai/test').set(authHeader(token)).send({ expectedVersion: 2 }).expect(200)
+    expectStrictOpenApiResponse(res3, 'POST', '/api/admin/ai/test')
+    expect(res3.body).toMatchObject({
+      ok: false,
+      code: 'model_unavailable',
+      category: 'model',
+      httpStatus: null,
+      testedVersion: 2,
+    })
   })
 })
