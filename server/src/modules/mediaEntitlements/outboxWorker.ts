@@ -300,13 +300,15 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
 
     const isPolicySync = item.eventType === 'policy_sync' || item.eventType === 'provision_and_sync'
     let observedRenameGeneration = 0
+    let observedPendingRename = false
     let alreadyPrepared = false
     if (isPolicySync) {
       const preSnap = await prisma.mediaPass.findUnique({
         where: { id: item.passId },
-        select: { renameGeneration: true, principalPreparedAt: true },
+        select: { renameGeneration: true, pendingRenameUsername: true, principalPreparedAt: true },
       })
       observedRenameGeneration = preSnap?.renameGeneration ?? 0
+      observedPendingRename = Boolean(preSnap?.pendingRenameUsername)
       alreadyPrepared = preSnap?.principalPreparedAt != null
     }
 
@@ -437,17 +439,36 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
       }
     }
 
-    // Authoritative preflight checkpoint & superseding gate BEFORE calling `/internal/policy/apply`:
-    // 1. Durably persist `principalPreparedAt` as soon as `/execute` succeeds so any subsequent
+    // Authoritative preflight lease-ownership, checkpoint & superseding gate BEFORE calling `/internal/policy/apply`:
+    // 1. Verify this worker STILL owns the pending, unexpired outbox lease BEFORE writing
+    //    `principalPreparedAt`/`embyUsername` or dispatching `/internal/policy/apply` (R3 P1-3).
+    // 2. Durably persist `principalPreparedAt` as soon as `/execute` succeeds so any subsequent
     //    lost `/policy/apply` response can supersede cleanly without blocking newer bans.
-    // 2. Never dispatch an obsolete policy (especially `allowed=true` after a ban or newer policy!).
+    // 3. Never dispatch an obsolete policy (especially `allowed=true` after a ban or newer policy!).
     if (isPolicySync) {
       const payloadUserId = Number(payload.userId ?? 0)
-      const superseded = await prisma.$transaction(async tx => {
+      const preflight = await prisma.$transaction(async tx => {
         if (payloadUserId > 0) {
           await lockUserGovernanceInTx(tx, payloadUserId)
         }
         await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${item.passId} FOR UPDATE`
+        await tx.$queryRaw`SELECT "id" FROM "MediaEntitlementOutbox" WHERE "id" = ${item.id} FOR UPDATE`
+        const checkpointAt = new Date()
+        const liveOutbox = await tx.mediaEntitlementOutbox.findUnique({
+          where: { id: item.id },
+          select: { status: true, leaseToken: true, leaseUntil: true },
+        })
+        if (
+          !liveOutbox ||
+          liveOutbox.status !== 'pending' ||
+          !item.leaseToken ||
+          liveOutbox.leaseToken !== item.leaseToken ||
+          !liveOutbox.leaseUntil ||
+          liveOutbox.leaseUntil.getTime() <= checkpointAt.getTime()
+        ) {
+          return 'lost_lease' as const
+        }
+
         const currentPass = await tx.mediaPass.findUnique({
           where: { id: item.passId },
           select: {
@@ -460,10 +481,11 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
             principalPreparedAt: true,
           },
         })
-        if (!currentPass) return false
-        const checkpointAt = new Date()
+        if (!currentPass) return 'lost_lease' as const
+
         const canWriteUsername =
           Boolean(provisionedUsername) &&
+          !observedPendingRename &&
           !currentPass.pendingRenameUsername &&
           currentPass.renameGeneration === observedRenameGeneration &&
           provisionedUsername !== currentPass.embyUsername
@@ -480,26 +502,35 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         const govBanned = (await accountStatus(currentPass.userId, tx)) === 'banned'
         const isStaleVersion = currentPass.policyVersion > item.policyVersion
         const isStaleAllowOnBan = Boolean(payload.allowed) && govBanned
-        if (!isStaleVersion && !isStaleAllowOnBan) return false
+        if (isStaleVersion || isStaleAllowOnBan) {
+          await tx.mediaEntitlementOutbox.update({
+            where: { id: item.id },
+            data: {
+              status: 'delivered',
+              leaseToken: null,
+              leaseUntil: null,
+              lastError: 'SUPERSEDED_BY_NEWER_POLICY',
+              deliveredAt: checkpointAt,
+            },
+          })
+          await tx.mediaEntitlementOutbox.updateMany({
+            where: { passId: currentPass.id, eventType: 'policy_sync', status: 'pending' },
+            data: { nextAttemptAt: checkpointAt },
+          })
+          return 'superseded' as const
+        }
 
-        const upd = await tx.mediaEntitlementOutbox.updateMany({
-          where: { id: item.id, leaseToken: item.leaseToken },
-          data: {
-            status: 'delivered',
-            leaseToken: null,
-            leaseUntil: null,
-            lastError: 'SUPERSEDED_BY_NEWER_POLICY',
-            deliveredAt: checkpointAt,
-          },
+        // Refresh lease window while confirmed owner before starting `/internal/policy/apply`.
+        await tx.mediaEntitlementOutbox.update({
+          where: { id: item.id },
+          data: { leaseUntil: new Date(checkpointAt.getTime() + LEASE_MS) },
         })
-        if (upd.count !== 1) return true
-        await tx.mediaEntitlementOutbox.updateMany({
-          where: { passId: currentPass.id, eventType: 'policy_sync', status: 'pending' },
-          data: { nextAttemptAt: checkpointAt },
-        })
-        return true
+        return 'proceed' as const
       })
-      if (superseded) {
+      if (preflight === 'lost_lease') {
+        return
+      }
+      if (preflight === 'superseded') {
         notifyMediaEntitlementWorkers()
         return
       }
@@ -608,10 +639,13 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         const pass = await tx.mediaPass.findUnique({ where: { id: item.passId } })
         if (!pass) return
 
-        // Fence every username write against the renameGeneration observed BEFORE the remote call
-        // so a delayed pre-rename reply can NEVER overwrite a completed rename!
+        // Fence every username write against BOTH the pre-call snapshot (`observedPendingRename`,
+        // `observedRenameGeneration`) and final state so a same-generation rename completing
+        // mid-flight can NEVER be overwritten by a delayed pre-rename reply!
         const canWriteUsername =
-          !pass.pendingRenameUsername && pass.renameGeneration === observedRenameGeneration
+          !observedPendingRename &&
+          !pass.pendingRenameUsername &&
+          pass.renameGeneration === observedRenameGeneration
         const remoteUsername =
           provisionedUsername ??
           (typeof reply.embyUsername === 'string' && reply.embyUsername.trim() ? reply.embyUsername.trim() : null)

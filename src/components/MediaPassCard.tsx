@@ -62,14 +62,17 @@ export default function MediaPassCard() {
 
   const provState = data.pass.provisioningState ?? 'ready'
   const isReady = provState === 'ready'
+  const isAllowed = Boolean(data.pass.allowed)
   const badge =
-    provState === 'awaiting_username'
-      ? { text: '待设置 Emby 用户名', tone: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' }
-      : provState === 'provisioning' || provState === 'retrying'
-        ? { text: '开通准备中', tone: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' }
-        : provState === 'needs_manual'
-          ? { text: '开通异常（处理中）', tone: 'bg-rose-500/15 text-rose-600 dark:text-rose-400' }
-          : STATE_LABELS[data.pass.lifecycleState] ?? STATE_LABELS.inactive
+    !isAllowed
+      ? STATE_LABELS[data.pass.lifecycleState] ?? STATE_LABELS.inactive
+      : provState === 'awaiting_username'
+        ? { text: '待设置 Emby 用户名', tone: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' }
+        : provState === 'provisioning' || provState === 'retrying'
+          ? { text: '开通准备中', tone: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' }
+          : provState === 'needs_manual'
+            ? { text: '开通异常（处理中）', tone: 'bg-rose-500/15 text-rose-600 dark:text-rose-400' }
+            : STATE_LABELS[data.pass.lifecycleState] ?? STATE_LABELS.inactive
   const displayUsername = data.principal.embyUsername ?? data.pass.embyUsername ?? null
   const passOffer = data.shopOffers.find(o => o.sku?.startsWith('media_pass_')) ?? data.shopOffers[0]
   const quotaOffer = data.shopOffers.find(o => o.sku?.startsWith('media_quota_'))
@@ -182,6 +185,8 @@ export default function MediaPassCard() {
                   <span>{displayUsername}</span>
                   <Copy className="w-3 h-3 shrink-0" />
                 </button>
+              ) : !isAllowed ? (
+                <span className="text-[var(--color-text-muted)]">通行证已到期，请续费后使用</span>
               ) : provState === 'awaiting_username' ? (
                 <span className="text-amber-600 dark:text-amber-400">请在 TG 机器人选择用户名</span>
               ) : provState === 'needs_manual' ? (

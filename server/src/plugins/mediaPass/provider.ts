@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import type { FulfillmentProvider } from '../../extension-contracts/fulfillment.js'
 import { lockUserGovernanceInTx } from '../../lib/accountGovernanceHooks.js'
@@ -27,17 +28,69 @@ import { MEDIA_PASS_PROVIDER_ID, resolveMediaSku, type MediaSkuSpec } from '../.
 import { hasOutstandingPaidMediaOrder } from '../../modules/mediaEntitlements/tgBindGift.js'
 import { mediaPassAdapter } from './adapter.js'
 
-function isRecoverableExpiredAwaitingPass(
-  pass: { lifecycleState: string; provisioningState: string; expiresAt: Date | null },
+/**
+ * Determine whether an expired/inactive unready MediaPass can be recovered via a base-pass
+ * (`pass_days`) checkout without bypassing active provisioning or `needs_manual` gates:
+ * - Expired unprovisioned welcome pass (`awaiting_username`)
+ * - Expired/refunded pass whose Emby principal was already durably prepared (`principalPreparedAt != null`)
+ *   and has NO outstanding (`pending`/`failed`) `provision_and_sync` or `policy_sync` outbox events.
+ * Renewal still enters `provisioning` until enabled `policy_sync` strictly confirms readiness!
+ */
+async function isRecoverableExpiredPass(
+  db: typeof prisma | Prisma.TransactionClient,
+  pass: {
+    id: number
+    lifecycleState: string
+    provisioningState: string
+    principalPreparedAt: Date | null
+    expiresAt: Date | null
+  },
   spec: MediaSkuSpec,
   now: Date,
-): boolean {
-  return (
-    spec.kind === 'pass_days' &&
-    pass.provisioningState === 'awaiting_username' &&
-    (!pass.expiresAt || pass.expiresAt.getTime() <= now.getTime()) &&
-    !['purging', 'purged'].includes(pass.lifecycleState)
-  )
+): Promise<boolean> {
+  if (spec.kind !== 'pass_days') return false
+  if (pass.expiresAt && pass.expiresAt.getTime() > now.getTime()) return false
+  if (['purging', 'purged'].includes(pass.lifecycleState)) return false
+  if (pass.provisioningState === 'awaiting_username') return true
+  if (
+    (pass.provisioningState === 'provisioning' || pass.provisioningState === 'retrying') &&
+    pass.principalPreparedAt !== null
+  ) {
+    const activeProvisionOrSync = await db.mediaEntitlementOutbox.findFirst({
+      where: {
+        passId: pass.id,
+        eventType: { in: ['provision_and_sync', 'policy_sync'] },
+        status: { in: ['pending', 'failed'] },
+      },
+      select: { id: true },
+    })
+    return activeProvisionOrSync === null
+  }
+  return false
+}
+
+async function reopenDeferredGiftEligibilityInTx(
+  tx: Prisma.TransactionClient,
+  userId: number,
+  excludeOrderId: number,
+): Promise<void> {
+  await lockUserGovernanceInTx(tx, userId)
+  if (await hasOutstandingPaidMediaOrder(tx, userId, excludeOrderId)) return
+  await tx.mediaGiftEligibilityCheck.updateMany({
+    where: {
+      userId,
+      OR: [
+        { status: 'cooldown', lastError: 'PAID_ORDER_IN_PROGRESS' },
+        { status: 'pending' },
+      ],
+    },
+    data: {
+      status: 'pending',
+      nextAttemptAt: new Date(),
+      lastError: null,
+      generation: { increment: 1 },
+    },
+  })
 }
 
 export function createMediaPassProvider(): FulfillmentProvider {
@@ -66,6 +119,7 @@ export function createMediaPassProvider(): FulfillmentProvider {
             id: true,
             lifecycleState: true,
             provisioningState: true,
+            principalPreparedAt: true,
             readyAt: true,
             expiresAt: true,
             effectiveQuotaBytes: true,
@@ -75,7 +129,7 @@ export function createMediaPassProvider(): FulfillmentProvider {
           return { unpurchasableReason: '您的媒体空间正在清理锁定中，请稍后再试或联系管理员' }
         }
         const now = new Date()
-        if (pass && pass.provisioningState !== 'ready' && !isRecoverableExpiredAwaitingPass(pass, spec, now)) {
+        if (pass && pass.provisioningState !== 'ready' && !(await isRecoverableExpiredPass(prisma, pass, spec, now))) {
           return {
             unpurchasableReason:
               pass.provisioningState === 'awaiting_username'
@@ -136,13 +190,20 @@ export function createMediaPassProvider(): FulfillmentProvider {
 
         const pass = await tx.mediaPass.findUnique({
           where: { userId: args.userId },
-          select: { id: true, lifecycleState: true, provisioningState: true, readyAt: true, expiresAt: true },
+          select: {
+            id: true,
+            lifecycleState: true,
+            provisioningState: true,
+            principalPreparedAt: true,
+            readyAt: true,
+            expiresAt: true,
+          },
         })
         const now = new Date()
         if (pass?.lifecycleState === 'purging') {
           throw conflict('您的媒体空间正在清理锁定中，暂无法下单')
         }
-        if (pass && pass.provisioningState !== 'ready' && !isRecoverableExpiredAwaitingPass(pass, spec, now)) {
+        if (pass && pass.provisioningState !== 'ready' && !(await isRecoverableExpiredPass(tx, pass, spec, now))) {
           throw conflict(
             pass.provisioningState === 'awaiting_username'
               ? '请先在 Telegram 完成 Emby 用户名设置后再下单'
@@ -180,14 +241,21 @@ export function createMediaPassProvider(): FulfillmentProvider {
         const pass = existingPass
           ? await tx.mediaPass.findUnique({
               where: { id: existingPass.id },
-              select: { id: true, lifecycleState: true, provisioningState: true, readyAt: true, expiresAt: true },
+              select: {
+                id: true,
+                lifecycleState: true,
+                provisioningState: true,
+                principalPreparedAt: true,
+                readyAt: true,
+                expiresAt: true,
+              },
             })
           : null
 
         if (pass?.lifecycleState === 'purging') {
           throw conflict('您的媒体空间正在清理锁定中，暂无法下单')
         }
-        if (pass && pass.provisioningState !== 'ready' && !isRecoverableExpiredAwaitingPass(pass, spec, now)) {
+        if (pass && pass.provisioningState !== 'ready' && !(await isRecoverableExpiredPass(tx, pass, spec, now))) {
           throw conflict(
             pass.provisioningState === 'awaiting_username'
               ? '请先在 Telegram 完成 Emby 用户名设置后再下单'
@@ -298,22 +366,20 @@ export function createMediaPassProvider(): FulfillmentProvider {
         }
       }
       // If a first-time paid order was refunded before granting a pass, immediately release any
-      // gift eligibility check that was deferred due to PAID_ORDER_IN_PROGRESS.
+      // gift eligibility check that was deferred due to PAID_ORDER_IN_PROGRESS under governance lock.
       const orderOwnerId = job?.order.userId
-      if (orderOwnerId && !(await hasOutstandingPaidMediaOrder(tx, orderOwnerId, orderId))) {
-        await tx.mediaGiftEligibilityCheck.updateMany({
-          where: {
-            userId: orderOwnerId,
-            status: 'cooldown',
-            lastError: 'PAID_ORDER_IN_PROGRESS',
-          },
-          data: {
-            status: 'pending',
-            nextAttemptAt: new Date(),
-            lastError: null,
-            generation: { increment: 1 },
-          },
-        })
+      if (orderOwnerId) {
+        await reopenDeferredGiftEligibilityInTx(tx, orderOwnerId, orderId)
+      }
+    },
+
+    async onUndeliveredRefundInTx(tx, orderId) {
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { userId: true },
+      })
+      if (order) {
+        await reopenDeferredGiftEligibilityInTx(tx, order.userId, orderId)
       }
     },
 

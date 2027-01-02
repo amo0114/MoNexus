@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { MediaGiftEligibilityCheck } from '@prisma/client'
 import { config } from '../../config/index.js'
+import { lockUserGovernanceInTx } from '../../lib/accountGovernanceHooks.js'
 import { logger } from '../../lib/logger.js'
 import { createPgRowLeaseWorker, type PgRowLeaseWorkerHandle } from '../../lib/pgRowLeaseWorker.js'
 import { prisma } from '../../lib/prisma.js'
@@ -29,9 +30,14 @@ async function claimNextEligibilityCheck(): Promise<MediaGiftEligibilityCheck | 
   if (!config.mediaPass.enabled) return null
   return prisma.$transaction(async tx => {
     const now = new Date()
+    // Claim both normal `pending` rows AND due `PAID_ORDER_IN_PROGRESS` cooldown rows so a
+    // deferred eligibility check is NEVER stranded if a wakeup or refund hook races.
     const rows = await tx.$queryRaw<Array<{ id: number }>>`
       SELECT "id" FROM "MediaGiftEligibilityCheck"
-      WHERE "status" = 'pending'
+      WHERE (
+        "status" = 'pending'
+        OR ("status" = 'cooldown' AND "lastError" = 'PAID_ORDER_IN_PROGRESS')
+      )
         AND "nextAttemptAt" <= ${now}
         AND ("leaseUntil" IS NULL OR "leaseUntil" <= ${now})
       ORDER BY "nextAttemptAt" ASC, "id" ASC
@@ -42,10 +48,11 @@ async function claimNextEligibilityCheck(): Promise<MediaGiftEligibilityCheck | 
     const id = rows[0].id
     const leaseToken = randomUUID()
     const current = await tx.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { id } })
-    const nextAttempts = current.attempts + 1
+    const nextAttempts = current.status === 'cooldown' ? 1 : current.attempts + 1
     return tx.mediaGiftEligibilityCheck.update({
       where: { id },
       data: {
+        status: 'pending',
         attempts: nextAttempts,
         leaseToken,
         leaseUntil: new Date(now.getTime() + LEASE_MS),
@@ -134,13 +141,31 @@ async function processEligibilityCheck(item: MediaGiftEligibilityCheck): Promise
       return
     }
 
-    if (await hasOutstandingPaidMediaOrder(prisma, userId)) {
-      await finalizeFencedCheck(item, {
-        status: 'cooldown',
-        nextAttemptAt: new Date(now.getTime() + PAID_ORDER_COOLDOWN_MS),
-        lastError: 'PAID_ORDER_IN_PROGRESS',
-        checkedAt: now,
+    // Serialize outstanding paid-order recheck + cooldown finalization under `lockUserGovernanceInTx`
+    // so a concurrent order refund can NEVER race between the check and writing `cooldown`!
+    const deferredForPaidOrder = await prisma.$transaction(async tx => {
+      await lockUserGovernanceInTx(tx, userId)
+      if (!(await hasOutstandingPaidMediaOrder(tx, userId))) {
+        return false
+      }
+      await tx.mediaGiftEligibilityCheck.updateMany({
+        where: {
+          id: item.id,
+          generation: item.generation,
+          leaseToken: item.leaseToken,
+        },
+        data: {
+          status: 'cooldown',
+          nextAttemptAt: new Date(now.getTime() + PAID_ORDER_COOLDOWN_MS),
+          lastError: 'PAID_ORDER_IN_PROGRESS',
+          checkedAt: now,
+          leaseToken: null,
+          leaseUntil: null,
+        },
       })
+      return true
+    })
+    if (deferredForPaidOrder) {
       return
     }
 

@@ -582,7 +582,7 @@ async function reconcilePendingRenameFromCore(
   const liveName = typeof status.embyUsername === 'string' && status.embyUsername.trim()
     ? status.embyUsername.trim()
     : null
-  if (!status.provisioned || !liveName || status.liveSynced === false) return null
+  if (!status.provisioned || !liveName || status.liveSynced !== true) return null
 
   await prisma.$transaction(async tx => {
     await lockUserGovernanceInTx(tx, userId)
@@ -597,6 +597,7 @@ async function reconcilePendingRenameFromCore(
         embyUsername: liveName,
         pendingRenameUsername: null,
         pendingRenameStartedAt: null,
+        renameGeneration: locked.renameGeneration + 1,
       },
     })
   })
@@ -816,6 +817,7 @@ export async function setOrRenameEmbyUsername(input: {
             embyUsername: actualName,
             pendingRenameUsername: null,
             pendingRenameStartedAt: null,
+            renameGeneration: renameGeneration + 1,
           },
         })
       })

@@ -1076,7 +1076,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         return {
           status: 200,
           body: live
-            ? { provisioned: true, embyUsername: live, appliedPolicyVersion: 2, desiredPolicyVersion: 2 }
+            ? { provisioned: true, liveSynced: true, embyUsername: live, appliedPolicyVersion: 2, desiredPolicyVersion: 2 }
             : { provisioned: false },
         }
       }
@@ -1980,9 +1980,12 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
   })
 
   it('covers Round-2 P0/P1/P2 fixes: initial password auth, lost-apply ban race, atomic per-pass leases, skipped digest retry, rename fencing, paid-vs-gift lock, expired welcome recovery, paid needs_manual recovery, terminal alert dedup, and cross-column username race', async () => {
-    let applyMode: 'ok' | 'drop_after_ban' | 'skipped_missing_digest' | 'skipped_wrong_digest' | 'delay_rename_race' | 'fail_500' = 'ok'
+    let applyMode: 'ok' | 'drop_after_ban' | 'skipped_missing_digest' | 'skipped_wrong_digest' | 'delay_rename_race' | 'same_gen_rename_race' | 'fail_500' = 'ok'
     let banTargetUserId = -1
     let renameRaceUserId = -1
+    let sameGenRenameUserId = -1
+    let loseLeaseExecUserId = -1
+    let failPaidWithoutEffectUserId = -1
     let paidManualFixed = false
     const liveNames = new Map<number, string>()
     let adminId = 0
@@ -2022,6 +2025,18 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         const desired = typeof body.desiredEmbyUsername === 'string' && body.desiredEmbyUsername
           ? body.desiredEmbyUsername
           : `mn_${uid}`
+        if (uid === failPaidWithoutEffectUserId) {
+          return {
+            status: 200,
+            body: { kind: 'failed_without_effect', code: 'REMOTE_REJECTED', reference: `fail:${body.operationKey}` },
+          }
+        }
+        if (uid === loseLeaseExecUserId) {
+          await prisma.mediaEntitlementOutbox.updateMany({
+            where: { pass: { userId: uid }, eventType: 'provision_and_sync', status: 'pending' },
+            data: { leaseToken: 'stolen-by-other-worker' },
+          })
+        }
         if (String(body.operationKey ?? '').startsWith('MN-media_pass-') && !paidManualFixed) {
           return {
             status: 200,
@@ -2114,6 +2129,26 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
             },
           }
         }
+        if (applyMode === 'same_gen_rename_race' && uid === sameGenRenameUserId) {
+          applyMode = 'ok'
+          // Simulate rename completing WITHOUT incrementing renameGeneration (same generation as pre-call snapshot)
+          await prisma.mediaPass.update({
+            where: { userId: uid },
+            data: { embyUsername: 'completed_same_gen', pendingRenameUsername: null, pendingRenameStartedAt: null },
+          })
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              skipped: false,
+              embyUsername: 'old_same_gen',
+              appliedPolicyVersion: ver,
+              desiredPolicyVersion: ver,
+              appliedPolicyDigest: String(body.policyDigest ?? ''),
+              observedDisabled: !body.allowed,
+            },
+          }
+        }
         if (applyMode === 'fail_500') {
           return { status: 500, body: { code: 'CORE_DOWN' } }
         }
@@ -2193,13 +2228,14 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(usedInit.status).toBe(200)
       expect(usedInit.body).toMatchObject({ ok: false, code: 'INITIAL_PASSWORD_ALREADY_ISSUED' })
 
-      // B) P0-3: Lost `/internal/policy/apply` response after mid-flight ban ->
+      // B) P0-3 + R3 P2-3: Lost `/internal/policy/apply` response after mid-flight ban ->
+      //    seed active grant so the initial apply genuinely sends `allowed: true` (v2),
       //    provision_and_sync already persisted principalPreparedAt, catch handler supersedes it with ZERO backoff,
       //    and newer ban policy_sync executes IMMEDIATELY on the very next step!
       const uLostBan = await prisma.user.create({
         data: { email: `r2-lostban-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
       })
-      await prisma.mediaPass.create({
+      const lostBanPass = await prisma.mediaPass.create({
         data: {
           userId: uLostBan.id,
           lifecycleState: 'active',
@@ -2209,6 +2245,22 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
           lastGrantSequence: 1,
         },
       })
+      await prisma.mediaEntitlementGrant.create({
+        data: {
+          passId: lostBanPass.id,
+          operationKey: `tg_bind_gift:u${uLostBan.id}`,
+          kind: 'pass_days',
+          skuSnapshot: 'media_pass_30d',
+          durationDays: 30,
+          quotaBytes: 0n,
+          effectiveAt: new Date(),
+          startsAt: new Date(),
+          endsAt: new Date(Date.now() + 30 * DAY_MS),
+          grantSequence: 1,
+          status: 'active',
+          source: 'tg_bind_gift',
+        },
+      })
       await prisma.mediaEntitlementOutbox.updateMany({ where: { status: 'pending' }, data: { status: 'delivered' } })
       await setOrRenameEmbyUsername({ userId: uLostBan.id, mode: 'custom', username: 'lost_ban_u' })
       banTargetUserId = uLostBan.id
@@ -2216,6 +2268,10 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       stubCore.calls.length = 0
       expect(await runMediaEntitlementOutboxOnce()).toBe(true)
       applyMode = 'ok'
+      const firstAppliedForLostBan = stubCore.calls.find(
+        c => c.path === '/internal/policy/apply' && Number(c.body.userId) === uLostBan.id,
+      )
+      expect(firstAppliedForLostBan?.body).toMatchObject({ allowed: true, policyVersion: 2 })
       const lostProvOutbox = await prisma.mediaEntitlementOutbox.findFirstOrThrow({
         where: { pass: { userId: uLostBan.id }, eventType: 'provision_and_sync' },
       })
@@ -2226,6 +2282,51 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(await runMediaEntitlementOutboxOnce()).toBe(true)
       const banApply = stubCore.calls.filter(c => c.path === '/internal/policy/apply' && Number(c.body.userId) === uLostBan.id).at(-1)
       expect(banApply?.body).toMatchObject({ allowed: false, accountBanned: true, policyVersion: 3 })
+
+      // B2) R3 P1-3: Lost outbox lease during `/execute` MUST abort preflight with ZERO
+      //     `principalPreparedAt` write and ZERO `/internal/policy/apply` dispatch!
+      const uLostLease = await prisma.user.create({
+        data: { email: `r3-lostlease-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      const lostLeasePass = await prisma.mediaPass.create({
+        data: {
+          userId: uLostLease.id,
+          lifecycleState: 'active',
+          provisioningState: 'provisioning',
+          expiresAt: new Date(Date.now() + 30 * DAY_MS),
+          policyVersion: 1,
+          lastGrantSequence: 1,
+        },
+      })
+      await prisma.mediaEntitlementOutbox.create({
+        data: {
+          eventId: `lost-lease-${Date.now()}`,
+          passId: lostLeasePass.id,
+          policyVersion: 1,
+          eventType: 'provision_and_sync',
+          payload: {
+            serviceNamespace: config.mediaPass.namespace,
+            userId: uLostLease.id,
+            operationKey: `tg_bind_gift:u${uLostLease.id}:g1`,
+            sku: 'media_pass_30d',
+            allowed: true,
+            accountBanned: false,
+            lifecycleState: 'active',
+            expiresAt: lostLeasePass.expiresAt!.toISOString(),
+            graceUntil: null,
+            baseQuotaBytes: BASE_QUOTA.toString(),
+            effectiveQuotaBytes: BASE_QUOTA.toString(),
+            purgeGeneration: 0,
+          },
+        },
+      })
+      loseLeaseExecUserId = uLostLease.id
+      stubCore.calls.length = 0
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      loseLeaseExecUserId = -1
+      expect(stubCore.calls.map(c => c.path)).toEqual(['/internal/fulfillment/execute'])
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: lostLeasePass.id } })).principalPreparedAt).toBeNull()
+      await prisma.mediaEntitlementOutbox.updateMany({ where: { passId: lostLeasePass.id }, data: { status: 'delivered', leaseUntil: null } })
 
       // C) P1-1: Atomic per-pass lease serialization across two concurrent PG connections!
       const uConc = await prisma.user.create({
@@ -2358,6 +2459,52 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       applyMode = 'delay_rename_race'
       expect(await runMediaEntitlementOutboxOnce()).toBe(true)
       expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: passRenRace.id } })).embyUsername).toBe('brand_new_name')
+
+      // E2) R3 P1-2: Same-generation rename completing while policy_sync was snapshotted with pendingRenameUsername
+      //     MUST NEVER be overwritten by a delayed pre-rename reply!
+      const uSameGen = await prisma.user.create({
+        data: { email: `r3-samegen-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      const passSameGen = await prisma.mediaPass.create({
+        data: {
+          userId: uSameGen.id,
+          lifecycleState: 'active',
+          provisioningState: 'ready',
+          embyUsername: 'old_same_gen',
+          pendingRenameUsername: 'completed_same_gen',
+          pendingRenameStartedAt: new Date(),
+          renameGeneration: 1,
+          principalPreparedAt: new Date(),
+          readyAt: new Date(),
+          expiresAt: new Date(Date.now() + 30 * DAY_MS),
+          policyVersion: 2,
+          lastGrantSequence: 1,
+        },
+      })
+      await prisma.mediaEntitlementOutbox.create({
+        data: {
+          eventId: `same-gen-${Date.now()}`,
+          passId: passSameGen.id,
+          policyVersion: 2,
+          eventType: 'policy_sync',
+          payload: {
+            serviceNamespace: config.mediaPass.namespace,
+            userId: uSameGen.id,
+            allowed: true,
+            accountBanned: false,
+            lifecycleState: 'active',
+            expiresAt: passSameGen.expiresAt!.toISOString(),
+            graceUntil: null,
+            baseQuotaBytes: BASE_QUOTA.toString(),
+            effectiveQuotaBytes: BASE_QUOTA.toString(),
+            purgeGeneration: 0,
+          },
+        },
+      })
+      sameGenRenameUserId = uSameGen.id
+      applyMode = 'same_gen_rename_race'
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: passSameGen.id } })).embyUsername).toBe('completed_same_gen')
 
       // F) P2-2: After early warning (`adminAlertedAt`), retry exhaustion STILL emits a distinct terminal manual alert!
       const uTerm = await prisma.user.create({
@@ -2596,6 +2743,116 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       expect(recoveredPassReady.provisioningState).toBe('ready')
       expect(recoveredPassReady.expiresAt!.getTime()).toBeGreaterThan(Date.now())
       expect(await prisma.mediaTgBindGiftClaim.findUnique({ where: { userId: uExpWelcome.id } })).not.toBeNull()
+
+      // I) R3 P1-5: Automatic failed_without_effect refund re-opens deferred `PAID_ORDER_IN_PROGRESS` eligibility
+      //    AND due `PAID_ORDER_IN_PROGRESS` cooldown rows are directly claimable by the eligibility worker!
+      const uAutoRef = await prisma.user.create({
+        data: {
+          email: `r3-autoref-${Date.now()}@example.com`,
+          password: 'hash',
+          status: 'active',
+          emailVerified: new Date(),
+          pointAccount: { create: { balance: 1000, frozenBalance: 0, generalBalance: 1000, checkinBalance: 0 } },
+        },
+      })
+      await prisma.chatBinding.create({ data: { platform: 'telegram', platformId: '92000052', userId: uAutoRef.id } })
+      const subOrderRef = await prisma.order.create({
+        data: { userId: uAutoRef.id, productId: mediaProduct.id, price: 100, status: 'closed', externalFulfillmentProvider: 'faka_bridge' },
+      })
+      await prisma.deliveryRecord.create({
+        data: { orderId: subOrderRef.id, userId: uAutoRef.id, productId: mediaProduct.id, content: 'ok', expiresAt: new Date(Date.now() + 20 * DAY_MS) },
+      })
+      const failPaidOrd = await createOrder(uAutoRef.id, mediaProduct.id, { offerId: baseOffer.id, idempotencyKey: randomUUID() })
+      const failPaidJob = await prisma.fulfillmentJob.findUniqueOrThrow({ where: { orderId: failPaidOrd.orderId } })
+      await prisma.mediaGiftEligibilityCheck.create({
+        data: { userId: uAutoRef.id, status: 'pending', trigger: 'tg_bind', nextAttemptAt: new Date(Date.now() - 1000) },
+      })
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect((await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uAutoRef.id } })).lastError).toBe('PAID_ORDER_IN_PROGRESS')
+
+      // Automatic failed_without_effect refund invokes onUndeliveredRefundInTx -> reopens eligibility immediately!
+      failPaidWithoutEffectUserId = uAutoRef.id
+      expect(await processFulfillmentJob(failPaidJob.id)).toBe('refunded')
+      failPaidWithoutEffectUserId = -1
+      const reopenedCheck = await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uAutoRef.id } })
+      expect(reopenedCheck.status).toBe('pending')
+      // Even if forced back to a due PAID_ORDER_IN_PROGRESS cooldown, claimNextEligibilityCheck STILL claims it!
+      await prisma.mediaGiftEligibilityCheck.update({
+        where: { userId: uAutoRef.id },
+        data: { status: 'cooldown', lastError: 'PAID_ORDER_IN_PROGRESS', nextAttemptAt: new Date(Date.now() - 1000) },
+      })
+      expect(await runMediaGiftEligibilityCheckOnce()).toBe(true)
+      expect((await prisma.mediaGiftEligibilityCheck.findUniqueOrThrow({ where: { userId: uAutoRef.id } })).status).toBe('granted')
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { userId: uAutoRef.id } })).provisioningState).toBe('awaiting_username')
+
+      // J) R3 P1-6: Expired pass whose principal was durably prepared (`provisioning`, 0 pending outbox)
+      //    can recover cleanly via paid base-pass checkout and reach `ready`!
+      const uExpPrep = await prisma.user.create({
+        data: {
+          email: `r3-expprep-${Date.now()}@example.com`,
+          password: 'hash',
+          status: 'active',
+          emailVerified: new Date(),
+          pointAccount: { create: { balance: 1000, frozenBalance: 0, generalBalance: 1000, checkinBalance: 0 } },
+        },
+      })
+      const expPrepPass = await prisma.mediaPass.create({
+        data: {
+          userId: uExpPrep.id,
+          lifecycleState: 'grace_expired',
+          provisioningState: 'provisioning',
+          principalPreparedAt: new Date(Date.now() - 5 * DAY_MS),
+          embyUsername: 'prepared_then_expired',
+          expiresAt: new Date(Date.now() - 1 * DAY_MS),
+          policyVersion: 2,
+          lastGrantSequence: 1,
+        },
+      })
+      const recPrepOrd = await createOrder(uExpPrep.id, mediaProduct.id, { offerId: baseOffer.id, idempotencyKey: randomUUID() })
+      const recPrepJob = await prisma.fulfillmentJob.findUniqueOrThrow({ where: { orderId: recPrepOrd.orderId } })
+      expect(await processFulfillmentJob(recPrepJob.id)).toBe('delivered')
+      await prisma.mediaEntitlementOutbox.updateMany({ where: { passId: { not: expPrepPass.id }, status: 'pending' }, data: { status: 'delivered' } })
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: expPrepPass.id } })).provisioningState).toBe('ready')
+
+      // K) R3 P1-7: Reconciliation repairs a stranded `provisioning` pass whose remote status is
+      //    `provisioned: false` AND omits `desiredEmbyUsername` for canonical `mn_<uid>` names!
+      const uStranded = await prisma.user.create({
+        data: { email: `r3-stranded-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      const strandedPass = await prisma.mediaPass.create({
+        data: {
+          userId: uStranded.id,
+          lifecycleState: 'active',
+          provisioningState: 'provisioning',
+          embyUsername: `mn_${uStranded.id}`,
+          expiresAt: new Date(Date.now() + 20 * DAY_MS),
+          policyVersion: 1,
+          lastGrantSequence: 1,
+        },
+      })
+      await prisma.mediaEntitlementGrant.create({
+        data: {
+          passId: strandedPass.id,
+          operationKey: `stranded-g-${uStranded.id}`,
+          kind: 'pass_days',
+          skuSnapshot: 'media_pass_30d',
+          durationDays: 30,
+          quotaBytes: 0n,
+          effectiveAt: new Date(),
+          startsAt: new Date(),
+          endsAt: new Date(Date.now() + 20 * DAY_MS),
+          grantSequence: 1,
+          status: 'active',
+          source: 'order',
+        },
+      })
+      await prisma.mediaEntitlementOutbox.updateMany({ where: { status: 'pending' }, data: { status: 'delivered' } })
+      await reconcileMediaPasses({ userId: uStranded.id, redriveFailedOutbox: false, syncRemoteVersions: true })
+      const repairedOutbox = await prisma.mediaEntitlementOutbox.findFirstOrThrow({
+        where: { passId: strandedPass.id, eventType: 'provision_and_sync', status: 'pending' },
+      })
+      expect((repairedOutbox.payload as Record<string, unknown>).desiredEmbyUsername).toBeUndefined()
     } finally {
       await stubCore.close()
     }
