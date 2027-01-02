@@ -5,6 +5,10 @@ import { badRequest, conflict, forbidden, notFound, HttpError } from '../../lib/
 import { getMailer } from '../../lib/mailer/index.js'
 import { renderMail } from '../../lib/mailer/templates/render.js'
 import { config } from '../../config/index.js'
+import {
+  notifyMediaGiftEligibilityWorker,
+  scheduleMediaGiftEligibilityCheckInTx,
+} from '../../lib/mediaGiftEligibilityHook.js'
 import { consumeChatBindRequest, consumeChatBindConfirm } from './abusePolicy.js'
 
 /**
@@ -232,7 +236,7 @@ export async function confirmBind(params: {
     | { kind: 'platform_taken' }
     | { kind: 'user_taken' }
     | { kind: 'consumed' }
-    | { kind: 'ok'; payload: Record<string, unknown> }
+    | { kind: 'ok'; scheduledMediaGift: boolean; payload: Record<string, unknown> }
 
   const outcome = await prisma.$transaction(async (tx): Promise<Outcome> => {
     const locked = await tx.$queryRaw<Array<{ id: number }>>`
@@ -302,8 +306,17 @@ export async function confirmBind(params: {
       ? byPlatform
       : await tx.chatBinding.create({ data: { platform, platformId, userId: row.userId } })
 
+    const scheduledMediaGift =
+      platform === 'telegram' && config.mediaPass.enabled
+        ? await scheduleMediaGiftEligibilityCheckInTx(tx, {
+            userId: row.userId,
+            trigger: 'tg_bind',
+          })
+        : false
+
     return {
       kind: 'ok',
+      scheduledMediaGift,
       payload: {
         userId: row.userId,
         nickname: targetUser.nickname ?? null,
@@ -319,6 +332,9 @@ export async function confirmBind(params: {
   const isTg = platform === 'telegram'
   switch (outcome.kind) {
     case 'ok':
+      if (outcome.scheduledMediaGift) {
+        notifyMediaGiftEligibilityWorker()
+      }
       return outcome.payload
     case 'no_challenge':
       throw notFound(isTg ? '请先在机器人私聊中输入绑定邮箱获取验证码' : '请先在群里发送 /绑定 <邮箱> 获取验证码')

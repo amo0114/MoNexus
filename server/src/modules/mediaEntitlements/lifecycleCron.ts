@@ -5,7 +5,9 @@ import { lockUserGovernanceInTx } from '../../lib/accountGovernanceHooks.js'
 import { acquireCronLeaseWithHeartbeat, type CronLeaseHandle } from '../../lib/cronLease.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
+import { publishWorkerWakeup } from '../../lib/workerWakeup.js'
 import { accountStatus } from '../accountGovernance/status.js'
+import { processFulfillmentJob } from '../fulfillment/jobProvider.js'
 import { callMediaCore } from './coreClient.js'
 import {
   computeEntitlementsFromGrants,
@@ -13,6 +15,7 @@ import {
   recalculateAndEnqueuePolicyInTx,
 } from './ledger.js'
 import { notifyMediaEntitlementWorkers } from './outboxWorker.js'
+import { MEDIA_PASS_PROVIDER_ID } from './skuPolicy.js'
 
 const SCAN_INTERVAL_MS = 60_000
 const BATCH_LIMIT = 50
@@ -275,6 +278,7 @@ export async function runMediaLifecycleSweep(now = new Date()): Promise<{
           SELECT mp."id", mp."userId", mp."graceUntil"
           FROM "MediaPass" mp
           WHERE mp."lifecycleState" IN ('grace_expired', 'pending_purge')
+            AND mp."provisioningState" <> 'awaiting_username'
             AND mp."graceUntil" IS NOT NULL
             AND mp."graceUntil" <= ${now}
             AND NOT EXISTS (
@@ -291,6 +295,7 @@ export async function runMediaLifecycleSweep(now = new Date()): Promise<{
           SELECT mp."id", mp."userId", mp."graceUntil"
           FROM "MediaPass" mp
           WHERE mp."lifecycleState" IN ('grace_expired', 'pending_purge')
+            AND mp."provisioningState" <> 'awaiting_username'
             AND mp."graceUntil" IS NOT NULL
             AND mp."graceUntil" <= ${now}
             AND NOT EXISTS (
@@ -397,6 +402,7 @@ export async function runMediaLifecycleSweep(now = new Date()): Promise<{
         LIMIT 1
       ) latest ON TRUE
       WHERE mp."policyVersion" > 0
+        AND mp."provisioningState" <> 'awaiting_username'
     )
     SELECT "id", "userId"
     FROM eval
@@ -440,29 +446,295 @@ export async function reconcileMediaPasses(options: {
   userId?: number
   redriveFailedOutbox?: boolean
   syncRemoteVersions?: boolean
+  recoverPaidFulfillmentJobs?: boolean
+  paidJobCursor?: number
   now?: Date
-}): Promise<{ reconciledUsers: number; redrivenOutbox: number }> {
+}): Promise<{
+  reconciledUsers: number
+  redrivenOutbox: number
+  recoveredPaidJobs: number
+  remainingPaidJobs: number
+  nextPaidJobCursor: number | null
+}> {
   const now = options.now ?? new Date()
   let redrivenOutbox = 0
   let reconciledUsers = 0
+  let recoveredPaidJobs = 0
+  let remainingPaidJobs = 0
+  let nextPaidJobCursor: number | null = null
 
   if (options.redriveFailedOutbox) {
     const where: Prisma.MediaEntitlementOutboxWhereInput = { status: 'failed' }
     if (options.userId) {
       where.pass = { userId: options.userId }
     }
-    const res = await prisma.mediaEntitlementOutbox.updateMany({
+    const failedRows = await prisma.mediaEntitlementOutbox.findMany({
       where,
-      data: {
-        status: 'pending',
-        attempts: 0,
-        leaseToken: null,
-        leaseUntil: null,
-        nextAttemptAt: now,
-        lastError: null,
+      select: {
+        id: true,
+        passId: true,
+        eventType: true,
+        lastError: true,
+        payload: true,
+        pass: { select: { userId: true } },
       },
+      orderBy: { id: 'asc' },
     })
-    redrivenOutbox = res.count
+    if (config.mediaPass.enabled) {
+      for (const row of failedRows) {
+        if (row.eventType !== 'provision_and_sync') continue
+        const p = (row.payload ?? {}) as Record<string, unknown>
+        const opKey = typeof p.operationKey === 'string' ? p.operationKey.trim() : ''
+        if (!opKey) continue
+        try {
+          await callMediaCore('/internal/fulfillment/recover', { operationKey: opKey })
+        } catch (err) {
+          logger.warn({ err, outboxId: row.id, opKey }, 'media-core manual operation recovery call failed')
+        }
+      }
+    }
+
+    // Lock every failed outbox row under canonical `governance -> MediaPass -> Outbox` order
+    // and recheck live row status & provisioningGeneration BEFORE mutating `MediaPass` or
+    // redriving, so concurrent redrives can NEVER double-increment `provisioningGeneration`
+    // or revive superseded generation rows.
+    for (const row of failedRows) {
+      await prisma.$transaction(async tx => {
+        await lockUserGovernanceInTx(tx, row.pass.userId)
+        await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${row.passId} FOR UPDATE`
+        await tx.$queryRaw`SELECT "id" FROM "MediaEntitlementOutbox" WHERE "id" = ${row.id} FOR UPDATE`
+        const liveRow = await tx.mediaEntitlementOutbox.findUnique({
+          where: { id: row.id },
+          select: { status: true, eventType: true, lastError: true, payload: true },
+        })
+        if (!liveRow || liveRow.status !== 'failed') return
+        const lockedPass = await tx.mediaPass.findUnique({ where: { id: row.passId } })
+        if (!lockedPass) return
+
+        const livePayload = (liveRow.payload ?? {}) as Record<string, unknown>
+        const payloadProvGen =
+          typeof livePayload.provisioningGeneration === 'number'
+            ? livePayload.provisioningGeneration
+            : null
+        const isProvisionRow = liveRow.eventType === 'provision_and_sync'
+        const isCollision =
+          isProvisionRow && liveRow.lastError === 'RECONCILE_USERNAME_COLLISION'
+
+        if (isProvisionRow && payloadProvGen !== null && payloadProvGen < lockedPass.provisioningGeneration) {
+          await tx.mediaEntitlementOutbox.update({
+            where: { id: row.id },
+            data: {
+              status: 'delivered',
+              leaseToken: null,
+              leaseUntil: null,
+              lastError: 'SUPERSEDED_BY_NEWER_PROVISION_GENERATION',
+              deliveredAt: now,
+            },
+          })
+          return
+        }
+
+        if (isCollision) {
+          if (lockedPass.principalPreparedAt !== null) {
+            await tx.mediaEntitlementOutbox.update({
+              where: { id: row.id },
+              data: {
+                status: 'delivered',
+                leaseToken: null,
+                leaseUntil: null,
+                lastError: 'PRINCIPAL_ALREADY_PREPARED',
+                deliveredAt: now,
+              },
+            })
+            return
+          }
+          const nextProvGen = lockedPass.provisioningGeneration + 1
+          const nextOpKey = `reconcile_provision:u${lockedPass.userId}:g${nextProvGen}`
+          await tx.mediaPass.update({
+            where: { id: lockedPass.id },
+            data: {
+              provisioningGeneration: nextProvGen,
+              ...(lockedPass.provisioningState === 'needs_manual'
+                ? {
+                    provisioningState: 'retrying',
+                    provisioningErrorCode: null,
+                    adminAlertedAt: null,
+                    terminalAlertedAt: null,
+                  }
+                : {}),
+            },
+          })
+          await tx.mediaEntitlementOutbox.update({
+            where: { id: row.id },
+            data: {
+              status: 'pending',
+              attempts: 0,
+              leaseToken: null,
+              leaseUntil: null,
+              nextAttemptAt: now,
+              lastError: null,
+              payload: {
+                ...livePayload,
+                operationKey: nextOpKey,
+                provisioningGeneration: nextProvGen,
+                isReconcileRepair: true,
+              } as Prisma.InputJsonValue,
+            },
+          })
+          redrivenOutbox += 1
+          return
+        }
+
+        if (lockedPass.provisioningState === 'needs_manual') {
+          await tx.mediaPass.update({
+            where: { id: lockedPass.id },
+            data: {
+              provisioningState: 'retrying',
+              provisioningErrorCode: null,
+              adminAlertedAt: null,
+              terminalAlertedAt: null,
+            },
+          })
+        }
+        await tx.mediaEntitlementOutbox.update({
+          where: { id: row.id },
+          data: {
+            status: 'pending',
+            attempts: 0,
+            leaseToken: null,
+            leaseUntil: null,
+            nextAttemptAt: now,
+            lastError: null,
+          },
+        })
+        redrivenOutbox += 1
+      })
+    }
+  }
+
+  // P1-6 + R4 P2-2: Cursor-paginated audited recovery for eligible non-cancelled paid FulfillmentJobs
+  // stuck in `needs_reconcile`, with accurate total remaining count and continuation cursor.
+  if (options.recoverPaidFulfillmentJobs !== false && config.mediaPass.enabled) {
+    const PAID_PAGE_SIZE = 100
+    const MAX_PAID_PAGES = 20
+    let paidCursorId =
+      typeof options.paidJobCursor === 'number' && Number.isSafeInteger(options.paidJobCursor) && options.paidJobCursor > 0
+        ? options.paidJobCursor
+        : 0
+    let hitPageCap = false
+
+    for (let page = 0; page < MAX_PAID_PAGES; page += 1) {
+      const candidateJobs = await prisma.fulfillmentJob.findMany({
+        where: {
+          id: { gt: paidCursorId },
+          providerId: MEDIA_PASS_PROVIDER_ID,
+          status: 'needs_reconcile',
+          cancelRequested: false,
+          order: {
+            status: { in: ['pending', 'processing'] },
+            ...(options.userId ? { userId: options.userId } : {}),
+          },
+        },
+        select: { id: true, orderId: true, operationKey: true },
+        orderBy: { id: 'asc' },
+        take: PAID_PAGE_SIZE,
+      })
+      if (candidateJobs.length === 0) break
+
+      for (const cand of candidateJobs) {
+        paidCursorId = cand.id
+        const recoveryLease = randomUUID()
+        const claimedForRecovery = await prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${cand.orderId} FOR UPDATE`
+          await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "id" = ${cand.id} FOR UPDATE`
+          const order = await tx.order.findUnique({ where: { id: cand.orderId }, select: { status: true } })
+          const job = await tx.fulfillmentJob.findUnique({ where: { id: cand.id } })
+          const t = new Date()
+          if (
+            !order ||
+            (order.status !== 'pending' && order.status !== 'processing') ||
+            !job ||
+            job.status !== 'needs_reconcile' ||
+            job.cancelRequested ||
+            (job.leaseUntil && job.leaseUntil > t)
+          ) {
+            return false
+          }
+          await tx.fulfillmentJob.update({
+            where: { id: job.id },
+            data: {
+              leaseToken: recoveryLease,
+              leaseUntil: new Date(t.getTime() + 60_000),
+            },
+          })
+          return true
+        })
+        if (!claimedForRecovery) continue
+
+        let recoveredRemote = false
+        try {
+          const recReply = await callMediaCore<{ ok?: boolean; recovered?: boolean }>(
+            '/internal/fulfillment/recover',
+            {
+              operationKey: cand.operationKey,
+              driveNow: true,
+            },
+          )
+          recoveredRemote = recReply.recovered === true
+        } catch (err) {
+          logger.warn({ err, jobId: cand.id, operationKey: cand.operationKey }, 'paid media fulfillment recovery failed')
+        } finally {
+          await prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${cand.orderId} FOR UPDATE`
+            await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "id" = ${cand.id} FOR UPDATE`
+            await tx.fulfillmentJob.updateMany({
+              where: { id: cand.id, leaseToken: recoveryLease },
+              data: {
+                leaseToken: null,
+                leaseUntil: null,
+                nextAttemptAt: new Date(),
+              },
+            })
+          })
+        }
+
+        if (recoveredRemote) {
+          recoveredPaidJobs += 1
+          try {
+            await processFulfillmentJob(cand.id)
+          } catch (err) {
+            logger.warn({ err, jobId: cand.id }, 'immediate follow-up query after paid media recovery failed')
+          }
+        }
+      }
+      if (candidateJobs.length < PAID_PAGE_SIZE) break
+      if (page === MAX_PAID_PAGES - 1) {
+        hitPageCap = true
+      }
+    }
+
+    const baseRemainingWhere: Prisma.FulfillmentJobWhereInput = {
+      providerId: MEDIA_PASS_PROVIDER_ID,
+      status: 'needs_reconcile',
+      cancelRequested: false,
+      order: {
+        status: { in: ['pending', 'processing'] },
+        ...(options.userId ? { userId: options.userId } : {}),
+      },
+    }
+    // Count ALL remaining eligible jobs (including leased/skipped/unrecovered rows, not just id > cursor).
+    remainingPaidJobs = await prisma.fulfillmentJob.count({ where: baseRemainingWhere })
+    if (hitPageCap) {
+      const moreBeyondCursor = await prisma.fulfillmentJob.findFirst({
+        where: { ...baseRemainingWhere, id: { gt: paidCursorId } },
+        select: { id: true },
+      })
+      nextPaidJobCursor = moreBeyondCursor ? paidCursorId : null
+    }
+
+    if (recoveredPaidJobs > 0) {
+      publishWorkerWakeup('fulfillment')
+    }
   }
 
   let cursorId = 0
@@ -471,12 +743,30 @@ export async function reconcileMediaPasses(options: {
       ? cursorId === 0
         ? await prisma.mediaPass.findMany({
             where: { userId: options.userId },
-            select: { id: true, userId: true, serviceNamespace: true },
+            select: {
+              id: true,
+              userId: true,
+              serviceNamespace: true,
+              renameGeneration: true,
+              pendingRenameUsername: true,
+              provisioningGeneration: true,
+              provisioningState: true,
+              expiresAt: true,
+            },
           })
         : []
       : await prisma.mediaPass.findMany({
           where: { id: { gt: cursorId } },
-          select: { id: true, userId: true, serviceNamespace: true },
+          select: {
+            id: true,
+            userId: true,
+            serviceNamespace: true,
+            renameGeneration: true,
+            pendingRenameUsername: true,
+            provisioningGeneration: true,
+            provisioningState: true,
+            expiresAt: true,
+          },
           orderBy: { id: 'asc' },
           take: 200,
         })
@@ -485,17 +775,32 @@ export async function reconcileMediaPasses(options: {
     for (const p of targetPasses) {
       cursorId = p.id
       let versionFloor: number | undefined
+      let remoteStatus: {
+        provisioned: boolean
+        embyUsername: string | null
+      } | null = null
       if (options.syncRemoteVersions && config.mediaPass.enabled) {
         try {
           const remote = await callMediaCore<{
-            provisioned?: boolean
+            provisioned?: unknown
+            embyUsername?: string | null
             appliedPolicyVersion?: number
             desiredPolicyVersion?: number
           }>('/internal/principal/status', {
             serviceNamespace: p.serviceNamespace,
             userId: p.userId,
           })
-          if (remote.provisioned) {
+          // Require explicit boolean `provisioned` (malformed response is NEVER treated as absent!)
+          if (typeof remote.provisioned === 'boolean') {
+            remoteStatus = {
+              provisioned: remote.provisioned,
+              embyUsername:
+                typeof remote.embyUsername === 'string' && remote.embyUsername.trim()
+                  ? remote.embyUsername.trim()
+                  : null,
+            }
+          }
+          if (remote.provisioned === true) {
             const remoteMax = Math.max(
               Number(remote.appliedPolicyVersion ?? 0),
               Number(remote.desiredPolicyVersion ?? 0),
@@ -509,18 +814,128 @@ export async function reconcileMediaPasses(options: {
         }
       }
 
-      const updated = await prisma.$transaction(tx =>
-        forceReconcileMediaPassInTx(tx, p.userId, 'admin_reconcile', now, versionFloor),
-      )
+      const updated = await prisma.$transaction(async tx => {
+        await lockUserGovernanceInTx(tx, p.userId)
+        await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${p.id} FOR UPDATE`
+        const locked = await tx.mediaPass.findUnique({ where: { id: p.id } })
+        if (!locked) return null
+
+        if (remoteStatus?.provisioned === true) {
+          const canWriteUsername =
+            Boolean(remoteStatus.embyUsername) &&
+            !p.pendingRenameUsername &&
+            !locked.pendingRenameUsername &&
+            locked.renameGeneration === p.renameGeneration &&
+            remoteStatus.embyUsername !== locked.embyUsername
+          if (locked.principalPreparedAt == null || canWriteUsername) {
+            await tx.mediaPass.update({
+              where: { id: locked.id },
+              data: {
+                principalPreparedAt: locked.principalPreparedAt ?? now,
+                ...(canWriteUsername ? { embyUsername: remoteStatus.embyUsername } : {}),
+              },
+            })
+          }
+        } else if (
+          remoteStatus?.provisioned === false &&
+          locked.provisioningGeneration === p.provisioningGeneration &&
+          locked.provisioningState === p.provisioningState &&
+          locked.expiresAt &&
+          locked.expiresAt.getTime() > now.getTime() &&
+          !['purging', 'purged'].includes(locked.lifecycleState) &&
+          (locked.provisioningState === 'ready' ||
+            locked.provisioningState === 'provisioning' ||
+            locked.provisioningState === 'retrying')
+        ) {
+          // R4 P1-4: A pending `provision_and_sync` is ONLY executable if `principalPreparedAt IS NULL`
+          // AND its `provisioningGeneration` (when present) matches the current pass generation!
+          // If `principalPreparedAt` was set despite remote `provisioned: false` (e.g. core restore/loss),
+          // invalidate the stale checkpoint, supersede obsolete pending provision rows, and enqueue a fresh generation!
+          let hasExecutableProvision = false
+          if (locked.provisioningState !== 'ready' && locked.principalPreparedAt === null) {
+            const pendingProvisions = await tx.mediaEntitlementOutbox.findMany({
+              where: {
+                passId: locked.id,
+                eventType: 'provision_and_sync',
+                status: 'pending',
+              },
+              select: { id: true, payload: true },
+            })
+            hasExecutableProvision = pendingProvisions.some(row => {
+              const pObj = (row.payload ?? {}) as Record<string, unknown>
+              const g = typeof pObj.provisioningGeneration === 'number' ? pObj.provisioningGeneration : null
+              return g === null || g === locked.provisioningGeneration
+            })
+          }
+
+          if (!hasExecutableProvision) {
+            // Post-cutover self-heal for falsely-`ready` OR stranded/stale-checkpoint unready passes lacking a core principal.
+            // Omit canonical `mn_*` default names so media-core creates the default account cleanly!
+            const nextProvGen = locked.provisioningGeneration + 1
+            const customDesired =
+              locked.embyUsername && !/^mn_/i.test(locked.embyUsername.trim())
+                ? locked.embyUsername.trim()
+                : undefined
+            await tx.mediaEntitlementOutbox.updateMany({
+              where: {
+                passId: locked.id,
+                eventType: 'provision_and_sync',
+                status: 'pending',
+              },
+              data: {
+                status: 'delivered',
+                leaseToken: null,
+                leaseUntil: null,
+                lastError: 'SUPERSEDED_BY_RECONCILE_PROVISION',
+                deliveredAt: now,
+              },
+            })
+            const healedPass = await tx.mediaPass.update({
+              where: { id: locked.id },
+              data: {
+                provisioningState: 'provisioning',
+                provisioningGeneration: nextProvGen,
+                principalPreparedAt: null,
+                readyAt: null,
+                provisioningStartedAt: now,
+                provisioningErrorCode: null,
+                adminAlertedAt: null,
+                terminalAlertedAt: null,
+              },
+            })
+            const { pass: reEnqueued } = await recalculateAndEnqueuePolicyInTx(
+              tx,
+              healedPass,
+              'admin_reconcile_provision',
+              now,
+              undefined,
+              versionFloor,
+              {
+                eventType: 'provision_and_sync',
+                extraPayload: {
+                  operationKey: `reconcile_provision:u${locked.userId}:g${nextProvGen}`,
+                  sku: 'media_pass_30d',
+                  ...(customDesired ? { desiredEmbyUsername: customDesired } : {}),
+                  provisioningGeneration: nextProvGen,
+                  isReconcileRepair: true,
+                },
+              },
+            )
+            return reEnqueued
+          }
+        }
+
+        return forceReconcileMediaPassInTx(tx, p.userId, 'admin_reconcile', now, versionFloor)
+      })
       if (updated) reconciledUsers += 1
     }
     if (options.userId || targetPasses.length < 200) break
   }
 
-  if (reconciledUsers > 0 || redrivenOutbox > 0) {
+  if (reconciledUsers > 0 || redrivenOutbox > 0 || recoveredPaidJobs > 0) {
     notifyMediaEntitlementWorkers()
   }
-  return { reconciledUsers, redrivenOutbox }
+  return { reconciledUsers, redrivenOutbox, recoveredPaidJobs, remainingPaidJobs, nextPaidJobCursor }
 }
 
 async function tick() {

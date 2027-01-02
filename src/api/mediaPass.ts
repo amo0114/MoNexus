@@ -24,6 +24,10 @@ export interface MediaMeResponse {
   pass: {
     hasPass: boolean
     lifecycleState: string
+    provisioningState?: string
+    embyUsername?: string | null
+    readyAt?: string | null
+    provisioningErrorCode?: string | null
     allowed: boolean
     expiresAt: string | null
     graceUntil: string | null
