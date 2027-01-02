@@ -10,10 +10,12 @@ import {
   commitWelcomePassAwaitingUsername,
   evaluateActiveSubscriptionEligibility,
   hasExistingPassOrGrants,
+  hasOutstandingPaidMediaOrder,
 } from './tgBindGift.js'
 
 const LEASE_MS = 30_000
 const CONFIRMED_INELIGIBLE_COOLDOWN_MS = 5 * 60 * 1000
+const PAID_ORDER_COOLDOWN_MS = 60_000
 const TRANSIENT_BACKOFF_MS = [15_000, 30_000, 60_000, 120_000, 300_000]
 const MAX_TRANSIENT_ATTEMPTS = 5
 
@@ -132,6 +134,16 @@ async function processEligibilityCheck(item: MediaGiftEligibilityCheck): Promise
       return
     }
 
+    if (await hasOutstandingPaidMediaOrder(prisma, userId)) {
+      await finalizeFencedCheck(item, {
+        status: 'cooldown',
+        nextAttemptAt: new Date(now.getTime() + PAID_ORDER_COOLDOWN_MS),
+        lastError: 'PAID_ORDER_IN_PROGRESS',
+        checkedAt: now,
+      })
+      return
+    }
+
     const evaluation = await evaluateActiveSubscriptionEligibility(userId, now, {
       bypassSnapshotCache: item.trigger === 'faka_delivery',
     })
@@ -148,7 +160,7 @@ async function processEligibilityCheck(item: MediaGiftEligibilityCheck): Promise
         },
         now,
       })
-      if (!granted.granted && granted.reason !== 'generation_stale') {
+      if (!granted.granted && granted.reason !== 'generation_stale' && granted.reason !== 'paid_order_in_progress') {
         const nextStatus =
           granted.reason === 'already_claimed_user'
             ? 'skipped_user_claimed'

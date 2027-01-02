@@ -23,52 +23,148 @@ function retryDelayMs(attempts: number): number {
 
 async function claimNextOutbox(): Promise<MediaEntitlementOutbox | null> {
   if (!config.mediaPass.enabled) return null
-  return prisma.$transaction(async tx => {
-    const now = new Date()
-    const rows = await tx.$queryRaw<Array<{ id: number }>>`
-      SELECT o."id" FROM "MediaEntitlementOutbox" o
-      WHERE o."status" = 'pending'
-        AND o."nextAttemptAt" <= ${now}
-        AND (o."leaseUntil" IS NULL OR o."leaseUntil" <= ${now})
-        AND NOT EXISTS (
-          SELECT 1 FROM "MediaEntitlementOutbox" active
-          WHERE active."passId" = o."passId"
-            AND active."status" = 'pending'
-            AND active."leaseUntil" > ${now}
-            AND active."id" <> o."id"
-        )
-        AND NOT (
-          o."eventType" = 'policy_sync'
-          AND EXISTS (
-            SELECT 1 FROM "MediaEntitlementOutbox" p
-            WHERE p."passId" = o."passId"
-              AND p."eventType" = 'provision_and_sync'
-              AND p."status" = 'pending'
-              AND p."id" < o."id"
+  const excludedPassIds: number[] = []
+  for (let round = 0; round < 5; round += 1) {
+    const attempt = await prisma.$transaction(async tx => {
+      const now = new Date()
+      // Atomically serialize per-pass leases by locking the MediaPass row FIRST
+      // (`FOR UPDATE OF mp SKIP LOCKED`, canonical order MediaPass -> Outbox), then
+      // re-verifying active leases under that exclusive pass lock.
+      const passRows = excludedPassIds.length > 0
+        ? await tx.$queryRaw<Array<{ passId: number }>>`
+            SELECT o."passId"
+            FROM "MediaEntitlementOutbox" o
+            JOIN "MediaPass" mp ON mp."id" = o."passId"
+            WHERE o."status" = 'pending'
+              AND o."nextAttemptAt" <= ${now}
+              AND (o."leaseUntil" IS NULL OR o."leaseUntil" <= ${now})
+              AND NOT (o."passId" = ANY(${excludedPassIds}::int[]))
+              AND NOT EXISTS (
+                SELECT 1 FROM "MediaEntitlementOutbox" active
+                WHERE active."passId" = o."passId"
+                  AND active."status" = 'pending'
+                  AND active."leaseUntil" > ${now}
+                  AND active."id" <> o."id"
+              )
+              AND NOT (
+                o."eventType" = 'policy_sync'
+                AND mp."principalPreparedAt" IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM "MediaEntitlementOutbox" p
+                  WHERE p."passId" = o."passId"
+                    AND p."eventType" = 'provision_and_sync'
+                    AND p."status" = 'pending'
+                    AND p."id" < o."id"
+                )
+              )
+            ORDER BY
+              (COALESCE((o."payload"->>'accountBanned')::boolean, FALSE)) DESC,
+              o."nextAttemptAt" ASC,
+              o."id" ASC
+            LIMIT 1
+            FOR UPDATE OF mp SKIP LOCKED
+          `
+        : await tx.$queryRaw<Array<{ passId: number }>>`
+            SELECT o."passId"
+            FROM "MediaEntitlementOutbox" o
+            JOIN "MediaPass" mp ON mp."id" = o."passId"
+            WHERE o."status" = 'pending'
+              AND o."nextAttemptAt" <= ${now}
+              AND (o."leaseUntil" IS NULL OR o."leaseUntil" <= ${now})
+              AND NOT EXISTS (
+                SELECT 1 FROM "MediaEntitlementOutbox" active
+                WHERE active."passId" = o."passId"
+                  AND active."status" = 'pending'
+                  AND active."leaseUntil" > ${now}
+                  AND active."id" <> o."id"
+              )
+              AND NOT (
+                o."eventType" = 'policy_sync'
+                AND mp."principalPreparedAt" IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM "MediaEntitlementOutbox" p
+                  WHERE p."passId" = o."passId"
+                    AND p."eventType" = 'provision_and_sync'
+                    AND p."status" = 'pending'
+                    AND p."id" < o."id"
+                )
+              )
+            ORDER BY
+              (COALESCE((o."payload"->>'accountBanned')::boolean, FALSE)) DESC,
+              o."nextAttemptAt" ASC,
+              o."id" ASC
+            LIMIT 1
+            FOR UPDATE OF mp SKIP LOCKED
+          `
+      if (passRows.length === 0) return { kind: 'empty' as const }
+      const passId = passRows[0].passId
+
+      const activeLease = await tx.$queryRaw<Array<{ id: number }>>`
+        SELECT "id" FROM "MediaEntitlementOutbox"
+        WHERE "passId" = ${passId}
+          AND "status" = 'pending'
+          AND "leaseUntil" > ${now}
+        LIMIT 1
+        FOR UPDATE
+      `
+      if (activeLease.length > 0) {
+        return { kind: 'skip_pass' as const, passId }
+      }
+
+      const passRow = await tx.mediaPass.findUnique({
+        where: { id: passId },
+        select: { principalPreparedAt: true },
+      })
+      const blockPolicyBehindProvision = passRow?.principalPreparedAt == null
+
+      const rows = await tx.$queryRaw<Array<{ id: number }>>`
+        SELECT o."id"
+        FROM "MediaEntitlementOutbox" o
+        WHERE o."passId" = ${passId}
+          AND o."status" = 'pending'
+          AND o."nextAttemptAt" <= ${now}
+          AND (o."leaseUntil" IS NULL OR o."leaseUntil" <= ${now})
+          AND NOT (
+            o."eventType" = 'policy_sync'
+            AND ${blockPolicyBehindProvision}
+            AND EXISTS (
+              SELECT 1 FROM "MediaEntitlementOutbox" p
+              WHERE p."passId" = o."passId"
+                AND p."eventType" = 'provision_and_sync'
+                AND p."status" = 'pending'
+                AND p."id" < o."id"
+            )
           )
-        )
-      ORDER BY
-        (COALESCE((o."payload"->>'accountBanned')::boolean, FALSE)) DESC,
-        o."nextAttemptAt" ASC,
-        o."id" ASC
-      LIMIT 1
-      FOR UPDATE SKIP LOCKED
-    `
-    if (rows.length === 0) return null
-    const id = rows[0].id
-    const leaseToken = randomUUID()
-    const current = await tx.mediaEntitlementOutbox.findUniqueOrThrow({ where: { id } })
-    const nextAttempts = current.attempts + 1
-    return tx.mediaEntitlementOutbox.update({
-      where: { id },
-      data: {
-        attempts: nextAttempts,
-        leaseToken,
-        leaseUntil: new Date(now.getTime() + LEASE_MS),
-        nextAttemptAt: new Date(now.getTime() + retryDelayMs(nextAttempts)),
-      },
+        ORDER BY
+          (COALESCE((o."payload"->>'accountBanned')::boolean, FALSE)) DESC,
+          o."nextAttemptAt" ASC,
+          o."id" ASC
+        LIMIT 1
+        FOR UPDATE
+      `
+      if (rows.length === 0) {
+        return { kind: 'skip_pass' as const, passId }
+      }
+      const id = rows[0].id
+      const leaseToken = randomUUID()
+      const current = await tx.mediaEntitlementOutbox.findUniqueOrThrow({ where: { id } })
+      const nextAttempts = current.attempts + 1
+      const claimed = await tx.mediaEntitlementOutbox.update({
+        where: { id },
+        data: {
+          attempts: nextAttempts,
+          leaseToken,
+          leaseUntil: new Date(now.getTime() + LEASE_MS),
+          nextAttemptAt: new Date(now.getTime() + retryDelayMs(nextAttempts)),
+        },
+      })
+      return { kind: 'claimed' as const, item: claimed }
     })
-  })
+    if (attempt.kind === 'claimed') return attempt.item
+    if (attempt.kind === 'empty') return null
+    excludedPassIds.push(attempt.passId)
+  }
+  return null
 }
 
 async function enqueueDeduplicatedNotificationInTx(
@@ -118,7 +214,14 @@ async function handleManualIntervention(
     await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${item.passId} FOR UPDATE`
     const pass = await tx.mediaPass.findUnique({
       where: { id: item.passId },
-      select: { id: true, serviceNamespace: true, policyVersion: true, provisioningState: true, adminAlertedAt: true },
+      select: {
+        id: true,
+        serviceNamespace: true,
+        policyVersion: true,
+        provisioningState: true,
+        adminAlertedAt: true,
+        terminalAlertedAt: true,
+      },
     })
     const outboxUpd = await tx.mediaEntitlementOutbox.updateMany({
       where: { id: item.id, leaseToken: item.leaseToken },
@@ -137,22 +240,25 @@ async function handleManualIntervention(
         provisioningState: 'needs_manual',
         provisioningErrorCode: safeCode,
         adminAlertedAt: pass.adminAlertedAt ?? now,
+        terminalAlertedAt: pass.terminalAlertedAt ?? now,
       },
     })
-    await enqueueDeduplicatedNotificationInTx(tx, {
-      eventId: `media-manual:${pass.id}:${item.policyVersion}:${safeCode}`,
-      passId: pass.id,
-      policyVersion: pass.policyVersion,
-      eventType: 'provision_failed',
-      payload: {
-        serviceNamespace: pass.serviceNamespace,
-        userId,
-        code: safeCode,
-        stage: stage ?? 'unknown',
-        attempts: item.attempts,
-        needsManual: true,
-      },
-    })
+    if (!pass.terminalAlertedAt) {
+      await enqueueDeduplicatedNotificationInTx(tx, {
+        eventId: `media-manual:${pass.id}:${item.policyVersion}:${safeCode}`,
+        passId: pass.id,
+        policyVersion: pass.policyVersion,
+        eventType: 'provision_failed',
+        payload: {
+          serviceNamespace: pass.serviceNamespace,
+          userId,
+          code: safeCode,
+          stage: stage ?? 'unknown',
+          attempts: item.attempts,
+          needsManual: true,
+        },
+      })
+    }
   })
   notifyMediaEntitlementWorkers()
 }
@@ -192,8 +298,21 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
       return
     }
 
+    const isPolicySync = item.eventType === 'policy_sync' || item.eventType === 'provision_and_sync'
+    let observedRenameGeneration = 0
+    let alreadyPrepared = false
+    if (isPolicySync) {
+      const preSnap = await prisma.mediaPass.findUnique({
+        where: { id: item.passId },
+        select: { renameGeneration: true, principalPreparedAt: true },
+      })
+      observedRenameGeneration = preSnap?.renameGeneration ?? 0
+      alreadyPrepared = preSnap?.principalPreparedAt != null
+    }
+
     let provisionedUsername: string | null = null
-    if (item.eventType === 'provision_and_sync') {
+    let justPreparedPrincipal = false
+    if (item.eventType === 'provision_and_sync' && !alreadyPrepared) {
       const operationKey = typeof payload.operationKey === 'string' ? payload.operationKey.trim() : ''
       const sku = typeof payload.sku === 'string' && payload.sku.trim() ? payload.sku.trim() : 'media_pass_30d'
       const userId = Number(payload.userId ?? 0)
@@ -312,15 +431,16 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         )
       }
 
+      justPreparedPrincipal = true
       if (typeof execReply.embyUsername === 'string' && execReply.embyUsername.trim()) {
         provisionedUsername = execReply.embyUsername.trim()
       }
     }
 
-    const isPolicySync = item.eventType === 'policy_sync' || item.eventType === 'provision_and_sync'
-
-    // Authoritative preflight superseding gate BEFORE calling `/internal/policy/apply`:
-    // Never dispatch an obsolete policy (especially `allowed=true` after a ban or newer policy!).
+    // Authoritative preflight checkpoint & superseding gate BEFORE calling `/internal/policy/apply`:
+    // 1. Durably persist `principalPreparedAt` as soon as `/execute` succeeds so any subsequent
+    //    lost `/policy/apply` response can supersede cleanly without blocking newer bans.
+    // 2. Never dispatch an obsolete policy (especially `allowed=true` after a ban or newer policy!).
     if (isPolicySync) {
       const payloadUserId = Number(payload.userId ?? 0)
       const superseded = await prisma.$transaction(async tx => {
@@ -330,15 +450,38 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${item.passId} FOR UPDATE`
         const currentPass = await tx.mediaPass.findUnique({
           where: { id: item.passId },
-          select: { id: true, userId: true, policyVersion: true, embyUsername: true, pendingRenameUsername: true },
+          select: {
+            id: true,
+            userId: true,
+            policyVersion: true,
+            embyUsername: true,
+            pendingRenameUsername: true,
+            renameGeneration: true,
+            principalPreparedAt: true,
+          },
         })
         if (!currentPass) return false
+        const checkpointAt = new Date()
+        const canWriteUsername =
+          Boolean(provisionedUsername) &&
+          !currentPass.pendingRenameUsername &&
+          currentPass.renameGeneration === observedRenameGeneration &&
+          provisionedUsername !== currentPass.embyUsername
+        if (justPreparedPrincipal && (currentPass.principalPreparedAt == null || canWriteUsername)) {
+          await tx.mediaPass.update({
+            where: { id: currentPass.id },
+            data: {
+              principalPreparedAt: currentPass.principalPreparedAt ?? checkpointAt,
+              ...(canWriteUsername ? { embyUsername: provisionedUsername } : {}),
+            },
+          })
+        }
+
         const govBanned = (await accountStatus(currentPass.userId, tx)) === 'banned'
         const isStaleVersion = currentPass.policyVersion > item.policyVersion
         const isStaleAllowOnBan = Boolean(payload.allowed) && govBanned
         if (!isStaleVersion && !isStaleAllowOnBan) return false
 
-        const doneAt = new Date()
         const upd = await tx.mediaEntitlementOutbox.updateMany({
           where: { id: item.id, leaseToken: item.leaseToken },
           data: {
@@ -346,19 +489,13 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
             leaseToken: null,
             leaseUntil: null,
             lastError: 'SUPERSEDED_BY_NEWER_POLICY',
-            deliveredAt: doneAt,
+            deliveredAt: checkpointAt,
           },
         })
         if (upd.count !== 1) return true
-        if (provisionedUsername && !currentPass.pendingRenameUsername && provisionedUsername !== currentPass.embyUsername) {
-          await tx.mediaPass.update({
-            where: { id: currentPass.id },
-            data: { embyUsername: provisionedUsername },
-          })
-        }
         await tx.mediaEntitlementOutbox.updateMany({
           where: { passId: currentPass.id, eventType: 'policy_sync', status: 'pending' },
-          data: { nextAttemptAt: doneAt },
+          data: { nextAttemptAt: checkpointAt },
         })
         return true
       })
@@ -410,9 +547,10 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
     }
 
     if (isPolicySync) {
+      const payloadUserId = Number(payload.userId ?? 0)
       const remoteApplied = Number(reply.appliedPolicyVersion ?? -1)
       const remoteDesired = Number(reply.desiredPolicyVersion ?? remoteApplied)
-      const remoteDigest = typeof reply.appliedPolicyDigest === 'string' ? reply.appliedPolicyDigest : ''
+      const remoteDigest = typeof reply.appliedPolicyDigest === 'string' ? reply.appliedPolicyDigest.trim() : ''
       if (reply.skipped) {
         if (remoteDesired > item.policyVersion) {
           const currentPass = await prisma.mediaPass.findUnique({
@@ -428,22 +566,14 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
                 remoteDesiredVersion: remoteDesired,
                 remoteAppliedVersion: remoteApplied,
               },
-              'media-core policyVersion ahead of MoNexus (possible backup restore drift); marking outbox failed for reconciliation',
+              'media-core policyVersion ahead of MoNexus (possible backup restore drift); routing to manual intervention',
             )
-            await prisma.mediaEntitlementOutbox.updateMany({
-              where: { id: item.id, leaseToken: item.leaseToken },
-              data: {
-                status: 'failed',
-                leaseToken: null,
-                leaseUntil: null,
-                lastError: 'POLICY_VERSION_BEHIND_REMOTE',
-              },
-            })
+            await handleManualIntervention(item, payloadUserId, 'POLICY_VERSION_BEHIND_REMOTE', 'policy_sync')
             return
           }
         } else if (remoteApplied < item.policyVersion) {
           throw new MediaCoreTransportError('POLICY_NOT_APPLIED', '媒体服务跳过未应用的策略版本')
-        } else if (remoteApplied === item.policyVersion && expectedDigest && remoteDigest !== expectedDigest) {
+        } else if (remoteApplied === item.policyVersion && expectedDigest && remoteDigest.length > 0 && remoteDigest !== expectedDigest) {
           logger.error(
             {
               outboxId: item.id,
@@ -452,24 +582,16 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
               expectedDigest,
               remoteDigest,
             },
-            'media-core same policyVersion has divergent policy digest (backup restore drift); marking outbox failed',
+            'media-core same policyVersion has divergent policy digest (backup restore drift); routing to manual intervention',
           )
-          await prisma.mediaEntitlementOutbox.updateMany({
-            where: { id: item.id, leaseToken: item.leaseToken },
-            data: {
-              status: 'failed',
-              leaseToken: null,
-              leaseUntil: null,
-              lastError: 'POLICY_DIGEST_MISMATCH_REMOTE',
-            },
-          })
+          await handleManualIntervention(item, payloadUserId, 'POLICY_DIGEST_MISMATCH_REMOTE', 'policy_sync')
           return
         }
       } else {
         if (remoteApplied < item.policyVersion) {
           throw new MediaCoreTransportError('POLICY_VERSION_MISMATCH', '媒体服务回执策略版本低于预期')
         }
-        if (remoteApplied === item.policyVersion && expectedDigest && remoteDigest && remoteDigest !== expectedDigest) {
+        if (remoteApplied === item.policyVersion && expectedDigest && remoteDigest.length > 0 && remoteDigest !== expectedDigest) {
           throw new MediaCoreTransportError('POLICY_DIGEST_MISMATCH_REMOTE', '媒体服务策略摘要与预期不一致')
         }
       }
@@ -478,7 +600,6 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
       // in strict canonical lock order: governance -> MediaPass -> Outbox!
       const doneAt = new Date()
       let shouldWakeWorkers = false
-      const payloadUserId = Number(payload.userId ?? 0)
       await prisma.$transaction(async tx => {
         if (payloadUserId > 0) {
           await lockUserGovernanceInTx(tx, payloadUserId)
@@ -487,10 +608,16 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         const pass = await tx.mediaPass.findUnique({ where: { id: item.passId } })
         if (!pass) return
 
-        const effectiveUsername =
+        // Fence every username write against the renameGeneration observed BEFORE the remote call
+        // so a delayed pre-rename reply can NEVER overwrite a completed rename!
+        const canWriteUsername =
+          !pass.pendingRenameUsername && pass.renameGeneration === observedRenameGeneration
+        const remoteUsername =
           provisionedUsername ??
-          (typeof reply.embyUsername === 'string' && reply.embyUsername.trim() ? reply.embyUsername.trim() : null) ??
-          pass.embyUsername
+          (typeof reply.embyUsername === 'string' && reply.embyUsername.trim() ? reply.embyUsername.trim() : null)
+        const effectiveUsername = canWriteUsername ? (remoteUsername ?? pass.embyUsername) : pass.embyUsername
+        const shouldPersistUsername =
+          canWriteUsername && Boolean(remoteUsername) && remoteUsername !== pass.embyUsername
 
         const nextAppliedVersion = Math.max(pass.lastAppliedPolicyVersion, remoteApplied)
         const govBanned = (await accountStatus(pass.userId, tx)) === 'banned'
@@ -499,7 +626,7 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         // Strict readiness contract (P1-2):
         // When delivering the authoritative current allowed policy for an unready pass,
         // require matching policyVersion, non-empty matching digest, AND explicit boolean
-        // `observedDisabled === false`. If incomplete, throw BEFORE marking delivered so it retries!
+        // `observedDisabled === false`. Absent digest (even on skipped:true) retries cleanly!
         const requiresReadiness =
           !isSupersededInFlight &&
           (pass.provisioningState === 'provisioning' || pass.provisioningState === 'retrying') &&
@@ -542,10 +669,13 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
             data: { nextAttemptAt: doneAt },
           })
           shouldWakeWorkers = true
-          if (effectiveUsername && !pass.pendingRenameUsername && effectiveUsername !== pass.embyUsername) {
+          if (shouldPersistUsername || nextAppliedVersion !== pass.lastAppliedPolicyVersion) {
             await tx.mediaPass.update({
               where: { id: pass.id },
-              data: { embyUsername: effectiveUsername, lastAppliedPolicyVersion: nextAppliedVersion },
+              data: {
+                lastAppliedPolicyVersion: nextAppliedVersion,
+                ...(shouldPersistUsername ? { embyUsername: remoteUsername } : {}),
+              },
             })
           }
           return
@@ -556,10 +686,11 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
             where: { id: pass.id },
             data: {
               provisioningState: 'ready',
+              principalPreparedAt: pass.principalPreparedAt ?? doneAt,
               readyAt: pass.readyAt ?? doneAt,
               lastAppliedPolicyVersion: nextAppliedVersion,
               provisioningErrorCode: null,
-              ...(effectiveUsername && !pass.pendingRenameUsername ? { embyUsername: effectiveUsername } : {}),
+              ...(shouldPersistUsername ? { embyUsername: remoteUsername } : {}),
             },
           })
 
@@ -587,15 +718,12 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
             })
             if (createdReady) shouldWakeWorkers = true
           }
-        } else if (
-          nextAppliedVersion !== pass.lastAppliedPolicyVersion ||
-          (effectiveUsername && !pass.pendingRenameUsername && effectiveUsername !== pass.embyUsername)
-        ) {
+        } else if (nextAppliedVersion !== pass.lastAppliedPolicyVersion || shouldPersistUsername) {
           await tx.mediaPass.update({
             where: { id: pass.id },
             data: {
               lastAppliedPolicyVersion: nextAppliedVersion,
-              ...(effectiveUsername && !pass.pendingRenameUsername ? { embyUsername: effectiveUsername } : {}),
+              ...(shouldPersistUsername ? { embyUsername: remoteUsername } : {}),
             },
           })
         }
@@ -648,11 +776,49 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
           serviceNamespace: true,
           policyVersion: true,
           provisioningState: true,
+          principalPreparedAt: true,
           provisioningStartedAt: true,
+          effectiveQuotaBytes: true,
+          expiresAt: true,
           delayNotifiedAt: true,
           adminAlertedAt: true,
+          terminalAlertedAt: true,
         },
       })
+
+      // P0-3: Handle supersession in the error transaction as well!
+      // When a ban or newer policy committed before a lost `/policy/apply` response, and either
+      // this is a `policy_sync` OR `provision_and_sync` already durably prepared the principal,
+      // immediately supersede the obsolete event and expedite the newer restrictive policy!
+      const isPolicyOrPreparedProvision =
+        item.eventType === 'policy_sync' ||
+        (item.eventType === 'provision_and_sync' && pass?.principalPreparedAt != null)
+      const govBannedInErr = pass ? (await accountStatus(pass.userId, tx)) === 'banned' : false
+      const supersededInErr = Boolean(
+        pass &&
+          isPolicyOrPreparedProvision &&
+          (pass.policyVersion > item.policyVersion || (Boolean(payload.allowed) && govBannedInErr)),
+      )
+
+      if (supersededInErr && pass) {
+        const supUpd = await tx.mediaEntitlementOutbox.updateMany({
+          where: { id: item.id, leaseToken: item.leaseToken },
+          data: {
+            status: 'delivered',
+            leaseToken: null,
+            leaseUntil: null,
+            lastError: 'SUPERSEDED_BY_NEWER_POLICY',
+            deliveredAt: now,
+          },
+        })
+        if (supUpd.count !== 1) return
+        await tx.mediaEntitlementOutbox.updateMany({
+          where: { passId: pass.id, eventType: 'policy_sync', status: 'pending' },
+          data: { nextAttemptAt: now },
+        })
+        enqueuedAlert = true
+        return
+      }
 
       const updated = await tx.mediaEntitlementOutbox.updateMany({
         where: { id: item.id, leaseToken: item.leaseToken },
@@ -676,8 +842,11 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         const startedMs = pass.provisioningStartedAt?.getTime() ?? item.createdAt.getTime()
         const ageMs = Math.max(0, now.getTime() - startedMs)
         const nextState = exhausted ? 'needs_manual' : 'retrying'
-        const shouldWarnAdmin =
-          !pass.adminAlertedAt && (exhausted || item.attempts >= 3 || ageMs >= ADMIN_WARN_AGE_MS)
+        // P2-2: Deduplicate early warnings (`adminAlertedAt`) separately from terminal
+        // manual-intervention escalation (`terminalAlertedAt`) so exhaustion ALWAYS alerts!
+        const shouldWarnEarly =
+          !exhausted && !pass.adminAlertedAt && (item.attempts >= 3 || ageMs >= ADMIN_WARN_AGE_MS)
+        const shouldAlertTerminal = exhausted && !pass.terminalAlertedAt
         const shouldNotifyDelay =
           !pass.delayNotifiedAt && !exhausted && ageMs >= USER_DELAY_AGE_MS
 
@@ -686,18 +855,19 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
           data: {
             provisioningState: nextState,
             provisioningErrorCode: safeError,
-            ...(shouldWarnAdmin ? { adminAlertedAt: now } : {}),
+            ...(shouldWarnEarly ? { adminAlertedAt: now } : {}),
+            ...(shouldAlertTerminal ? { terminalAlertedAt: now, adminAlertedAt: pass.adminAlertedAt ?? now } : {}),
             ...(shouldNotifyDelay ? { delayNotifiedAt: now } : {}),
           },
         })
 
-        if (shouldWarnAdmin) {
+        if (shouldWarnEarly) {
           logger.error(
-            { passId: pass.id, userId: pass.userId, attempts: item.attempts, ageMs, code: safeError, exhausted },
+            { passId: pass.id, userId: pass.userId, attempts: item.attempts, ageMs, code: safeError, exhausted: false },
             'media pass provisioning delayed or failing; alerting administrator early',
           )
           const created = await enqueueDeduplicatedNotificationInTx(tx, {
-            eventId: `media-alert:${pass.id}:${pass.policyVersion}`,
+            eventId: `media-warn:${pass.id}:${pass.policyVersion}`,
             passId: pass.id,
             policyVersion: pass.policyVersion,
             eventType: 'provision_failed',
@@ -707,7 +877,29 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
               code: safeError,
               stage: item.eventType,
               attempts: item.attempts,
-              needsManual: exhausted,
+              needsManual: false,
+            },
+          })
+          if (created) enqueuedAlert = true
+        }
+
+        if (shouldAlertTerminal) {
+          logger.error(
+            { passId: pass.id, userId: pass.userId, attempts: item.attempts, ageMs, code: safeError, exhausted: true },
+            'media pass provisioning exhausted retries; escalating to manual intervention',
+          )
+          const created = await enqueueDeduplicatedNotificationInTx(tx, {
+            eventId: `media-manual:${pass.id}:${pass.policyVersion}:${safeError}`,
+            passId: pass.id,
+            policyVersion: pass.policyVersion,
+            eventType: 'provision_failed',
+            payload: {
+              serviceNamespace: pass.serviceNamespace,
+              userId: pass.userId,
+              code: safeError,
+              stage: item.eventType,
+              attempts: item.attempts,
+              needsManual: true,
             },
           })
           if (created) enqueuedAlert = true
@@ -728,6 +920,8 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
                 serviceNamespace: pass.serviceNamespace,
                 userId: pass.userId,
                 telegramId: tg.platformId,
+                effectiveQuotaBytes: pass.effectiveQuotaBytes.toString(),
+                expiresAt: pass.expiresAt ? pass.expiresAt.toISOString() : null,
               },
             })
             if (created) enqueuedAlert = true
@@ -779,4 +973,9 @@ export async function runMediaEntitlementOutboxOnce(): Promise<boolean> {
   if (!claimed) return false
   await deliverOutboxItem(claimed)
   return true
+}
+
+/** Test-only claim primitive for multi-connection PostgreSQL concurrency verification. */
+export async function claimNextMediaOutboxForTest(): Promise<MediaEntitlementOutbox | null> {
+  return claimNextOutbox()
 }

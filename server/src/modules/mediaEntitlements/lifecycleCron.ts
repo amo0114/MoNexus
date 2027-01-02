@@ -5,7 +5,9 @@ import { lockUserGovernanceInTx } from '../../lib/accountGovernanceHooks.js'
 import { acquireCronLeaseWithHeartbeat, type CronLeaseHandle } from '../../lib/cronLease.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
+import { publishWorkerWakeup } from '../../lib/workerWakeup.js'
 import { accountStatus } from '../accountGovernance/status.js'
+import { processFulfillmentJob } from '../fulfillment/jobProvider.js'
 import { callMediaCore } from './coreClient.js'
 import {
   computeEntitlementsFromGrants,
@@ -13,6 +15,7 @@ import {
   recalculateAndEnqueuePolicyInTx,
 } from './ledger.js'
 import { notifyMediaEntitlementWorkers } from './outboxWorker.js'
+import { MEDIA_PASS_PROVIDER_ID } from './skuPolicy.js'
 
 const SCAN_INTERVAL_MS = 60_000
 const BATCH_LIMIT = 50
@@ -443,11 +446,13 @@ export async function reconcileMediaPasses(options: {
   userId?: number
   redriveFailedOutbox?: boolean
   syncRemoteVersions?: boolean
+  recoverPaidFulfillmentJobs?: boolean
   now?: Date
-}): Promise<{ reconciledUsers: number; redrivenOutbox: number }> {
+}): Promise<{ reconciledUsers: number; redrivenOutbox: number; recoveredPaidJobs: number }> {
   const now = options.now ?? new Date()
   let redrivenOutbox = 0
   let reconciledUsers = 0
+  let recoveredPaidJobs = 0
 
   if (options.redriveFailedOutbox) {
     const where: Prisma.MediaEntitlementOutboxWhereInput = { status: 'failed' }
@@ -480,6 +485,7 @@ export async function reconcileMediaPasses(options: {
             provisioningState: 'retrying',
             provisioningErrorCode: null,
             adminAlertedAt: null,
+            terminalAlertedAt: null,
           },
         })
       }
@@ -498,18 +504,120 @@ export async function reconcileMediaPasses(options: {
     redrivenOutbox = res.count
   }
 
+  // P1-6: Audited recovery for eligible non-cancelled paid FulfillmentJobs stuck in `needs_reconcile`
+  // after underlying media-core manual conflicts are remediated (Order -> FulfillmentJob lock order).
+  if (options.recoverPaidFulfillmentJobs !== false && config.mediaPass.enabled) {
+    const candidateJobs = await prisma.fulfillmentJob.findMany({
+      where: {
+        providerId: MEDIA_PASS_PROVIDER_ID,
+        status: 'needs_reconcile',
+        cancelRequested: false,
+        order: {
+          status: { in: ['pending', 'processing'] },
+          ...(options.userId ? { userId: options.userId } : {}),
+        },
+      },
+      select: { id: true, orderId: true, operationKey: true },
+      orderBy: { id: 'asc' },
+      take: 100,
+    })
+
+    for (const cand of candidateJobs) {
+      const recoveryLease = randomUUID()
+      const claimedForRecovery = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${cand.orderId} FOR UPDATE`
+        await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "id" = ${cand.id} FOR UPDATE`
+        const order = await tx.order.findUnique({ where: { id: cand.orderId }, select: { status: true } })
+        const job = await tx.fulfillmentJob.findUnique({ where: { id: cand.id } })
+        const t = new Date()
+        if (
+          !order ||
+          (order.status !== 'pending' && order.status !== 'processing') ||
+          !job ||
+          job.status !== 'needs_reconcile' ||
+          job.cancelRequested ||
+          (job.leaseUntil && job.leaseUntil > t)
+        ) {
+          return false
+        }
+        await tx.fulfillmentJob.update({
+          where: { id: job.id },
+          data: {
+            leaseToken: recoveryLease,
+            leaseUntil: new Date(t.getTime() + 60_000),
+          },
+        })
+        return true
+      })
+      if (!claimedForRecovery) continue
+
+      let recoveredRemote = false
+      try {
+        const recReply = await callMediaCore<{ ok?: boolean; recovered?: boolean }>(
+          '/internal/fulfillment/recover',
+          {
+            operationKey: cand.operationKey,
+            driveNow: true,
+          },
+        )
+        recoveredRemote = recReply.recovered === true
+      } catch (err) {
+        logger.warn({ err, jobId: cand.id, operationKey: cand.operationKey }, 'paid media fulfillment recovery failed')
+      } finally {
+        await prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${cand.orderId} FOR UPDATE`
+          await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "id" = ${cand.id} FOR UPDATE`
+          await tx.fulfillmentJob.updateMany({
+            where: { id: cand.id, leaseToken: recoveryLease },
+            data: {
+              leaseToken: null,
+              leaseUntil: null,
+              nextAttemptAt: new Date(),
+            },
+          })
+        })
+      }
+
+      if (recoveredRemote) {
+        recoveredPaidJobs += 1
+        try {
+          await processFulfillmentJob(cand.id)
+        } catch (err) {
+          logger.warn({ err, jobId: cand.id }, 'immediate follow-up query after paid media recovery failed')
+        }
+      }
+    }
+    if (recoveredPaidJobs > 0) {
+      publishWorkerWakeup('fulfillment')
+    }
+  }
+
   let cursorId = 0
   while (true) {
     const targetPasses = options.userId
       ? cursorId === 0
         ? await prisma.mediaPass.findMany({
             where: { userId: options.userId },
-            select: { id: true, userId: true, serviceNamespace: true },
+            select: {
+              id: true,
+              userId: true,
+              serviceNamespace: true,
+              renameGeneration: true,
+              provisioningState: true,
+              expiresAt: true,
+            },
           })
         : []
       : await prisma.mediaPass.findMany({
           where: { id: { gt: cursorId } },
-          select: { id: true, userId: true, serviceNamespace: true },
+          select: {
+            id: true,
+            userId: true,
+            serviceNamespace: true,
+            renameGeneration: true,
+            provisioningState: true,
+            expiresAt: true,
+          },
           orderBy: { id: 'asc' },
           take: 200,
         })
@@ -518,16 +626,28 @@ export async function reconcileMediaPasses(options: {
     for (const p of targetPasses) {
       cursorId = p.id
       let versionFloor: number | undefined
+      let remoteStatus: {
+        provisioned: boolean
+        embyUsername: string | null
+      } | null = null
       if (options.syncRemoteVersions && config.mediaPass.enabled) {
         try {
           const remote = await callMediaCore<{
             provisioned?: boolean
+            embyUsername?: string | null
             appliedPolicyVersion?: number
             desiredPolicyVersion?: number
           }>('/internal/principal/status', {
             serviceNamespace: p.serviceNamespace,
             userId: p.userId,
           })
+          remoteStatus = {
+            provisioned: remote.provisioned === true,
+            embyUsername:
+              typeof remote.embyUsername === 'string' && remote.embyUsername.trim()
+                ? remote.embyUsername.trim()
+                : null,
+          }
           if (remote.provisioned) {
             const remoteMax = Math.max(
               Number(remote.appliedPolicyVersion ?? 0),
@@ -542,18 +662,78 @@ export async function reconcileMediaPasses(options: {
         }
       }
 
-      const updated = await prisma.$transaction(tx =>
-        forceReconcileMediaPassInTx(tx, p.userId, 'admin_reconcile', now, versionFloor),
-      )
+      const updated = await prisma.$transaction(async tx => {
+        await lockUserGovernanceInTx(tx, p.userId)
+        await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${p.id} FOR UPDATE`
+        const locked = await tx.mediaPass.findUnique({ where: { id: p.id } })
+        if (!locked) return null
+
+        if (remoteStatus?.provisioned) {
+          const canWriteUsername =
+            Boolean(remoteStatus.embyUsername) &&
+            !locked.pendingRenameUsername &&
+            locked.renameGeneration === p.renameGeneration &&
+            remoteStatus.embyUsername !== locked.embyUsername
+          if (locked.principalPreparedAt == null || canWriteUsername) {
+            await tx.mediaPass.update({
+              where: { id: locked.id },
+              data: {
+                principalPreparedAt: locked.principalPreparedAt ?? now,
+                ...(canWriteUsername ? { embyUsername: remoteStatus.embyUsername } : {}),
+              },
+            })
+          }
+        } else if (
+          remoteStatus &&
+          !remoteStatus.provisioned &&
+          locked.provisioningState === 'ready' &&
+          locked.expiresAt &&
+          locked.expiresAt.getTime() > now.getTime()
+        ) {
+          // Post-cutover self-heal for any active pass falsely defaulted to `ready` without a core principal.
+          const nextProvGen = locked.provisioningGeneration + 1
+          const healedPass = await tx.mediaPass.update({
+            where: { id: locked.id },
+            data: {
+              provisioningState: 'provisioning',
+              provisioningGeneration: nextProvGen,
+              principalPreparedAt: null,
+              readyAt: null,
+              provisioningStartedAt: now,
+              provisioningErrorCode: null,
+            },
+          })
+          const { pass: reEnqueued } = await recalculateAndEnqueuePolicyInTx(
+            tx,
+            healedPass,
+            'admin_reconcile_provision',
+            now,
+            undefined,
+            versionFloor,
+            {
+              eventType: 'provision_and_sync',
+              extraPayload: {
+                operationKey: `reconcile_provision:u${locked.userId}:g${nextProvGen}`,
+                sku: 'media_pass_30d',
+                ...(locked.embyUsername ? { desiredEmbyUsername: locked.embyUsername } : {}),
+                provisioningGeneration: nextProvGen,
+              },
+            },
+          )
+          return reEnqueued
+        }
+
+        return forceReconcileMediaPassInTx(tx, p.userId, 'admin_reconcile', now, versionFloor)
+      })
       if (updated) reconciledUsers += 1
     }
     if (options.userId || targetPasses.length < 200) break
   }
 
-  if (reconciledUsers > 0 || redrivenOutbox > 0) {
+  if (reconciledUsers > 0 || redrivenOutbox > 0 || recoveredPaidJobs > 0) {
     notifyMediaEntitlementWorkers()
   }
-  return { reconciledUsers, redrivenOutbox }
+  return { reconciledUsers, redrivenOutbox, recoveredPaidJobs }
 }
 
 async function tick() {

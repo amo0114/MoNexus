@@ -14,11 +14,34 @@ WHERE EXISTS (
       AND o."status" = 'pending'
 );
 
--- Stamp `readyAt` on already-provisioned pre-V2 passes that have an active/historical grant and no pending provision.
+-- Classify any failed V1 provisioning rows (with no delivered/pending provision) as `needs_manual`.
+UPDATE "MediaPass" mp
+SET
+    "provisioningState" = 'needs_manual',
+    "provisioningStartedAt" = COALESCE(mp."provisioningStartedAt", NOW()),
+    "provisioningErrorCode" = COALESCE(mp."provisioningErrorCode", 'V1_PROVISION_FAILED')
+WHERE mp."provisioningState" = 'ready'
+  AND EXISTS (
+    SELECT 1 FROM "MediaEntitlementOutbox" o
+    WHERE o."passId" = mp."id"
+      AND o."eventType" = 'provision_and_sync'
+      AND o."status" = 'failed'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM "MediaEntitlementOutbox" o2
+    WHERE o2."passId" = mp."id"
+      AND o2."eventType" = 'provision_and_sync'
+      AND o2."status" IN ('pending', 'delivered')
+  );
+
+-- Stamp `readyAt` and `principalPreparedAt` on already-provisioned pre-V2 passes that have
+-- an active/historical grant and no pending/failed provision.
 UPDATE "MediaPass"
-SET "readyAt" = "updatedAt"
+SET
+    "readyAt" = COALESCE("readyAt", "updatedAt"),
+    "principalPreparedAt" = COALESCE("principalPreparedAt", "updatedAt")
 WHERE "provisioningState" = 'ready'
-  AND "readyAt" IS NULL
+  AND ("readyAt" IS NULL OR "principalPreparedAt" IS NULL)
   AND ("expiresAt" IS NOT NULL OR "lastGrantSequence" > 0);
 
 ALTER TABLE "MediaPass" VALIDATE CONSTRAINT "MediaPass_provisioningState_chk";

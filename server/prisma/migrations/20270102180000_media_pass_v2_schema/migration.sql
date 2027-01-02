@@ -45,12 +45,14 @@ ALTER TABLE "MediaPass"
     ADD COLUMN "pendingRenameStartedAt" TIMESTAMPTZ(3),
     ADD COLUMN "renameGeneration" INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN "provisioningGeneration" INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN "principalPreparedAt" TIMESTAMPTZ(3),
     ADD COLUMN "readyAt" TIMESTAMPTZ(3),
     ADD COLUMN "lastAppliedPolicyVersion" INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN "provisioningErrorCode" VARCHAR(64),
     ADD COLUMN "provisioningStartedAt" TIMESTAMPTZ(3),
     ADD COLUMN "delayNotifiedAt" TIMESTAMPTZ(3),
-    ADD COLUMN "adminAlertedAt" TIMESTAMPTZ(3);
+    ADD COLUMN "adminAlertedAt" TIMESTAMPTZ(3),
+    ADD COLUMN "terminalAlertedAt" TIMESTAMPTZ(3);
 
 ALTER TABLE "MediaPass" ADD CONSTRAINT "MediaPass_provisioningState_chk"
     CHECK ("provisioningState" IN ('awaiting_username', 'provisioning', 'retrying', 'ready', 'needs_manual')) NOT VALID;

@@ -318,16 +318,21 @@ export async function grantMediaEntitlementInTx(
   const shouldEnterProvisioning =
     pass.lastGrantSequence === 0 || pass.provisioningState !== 'ready'
   const nextProvisioningState = shouldEnterProvisioning ? 'provisioning' : 'ready'
+  const nextPrincipalPreparedAt = pass.principalPreparedAt ?? now
 
   await tx.mediaPass.update({
     where: { id: pass.id },
     data: {
       lastGrantSequence: seq,
+      principalPreparedAt: nextPrincipalPreparedAt,
       ...(shouldEnterProvisioning
         ? {
             provisioningState: 'provisioning',
             provisioningStartedAt: pass.provisioningStartedAt ?? now,
             provisioningErrorCode: null,
+            delayNotifiedAt: null,
+            adminAlertedAt: null,
+            terminalAlertedAt: null,
           }
         : {}),
     },
@@ -354,7 +359,12 @@ export async function grantMediaEntitlementInTx(
 
   const { pass: updated } = await recalculateAndEnqueuePolicyInTx(
     tx,
-    { ...pass, lastGrantSequence: seq, provisioningState: nextProvisioningState },
+    {
+      ...pass,
+      lastGrantSequence: seq,
+      provisioningState: nextProvisioningState,
+      principalPreparedAt: nextPrincipalPreparedAt,
+    },
     spec.kind === 'quota' ? 'quota_granted' : pass.expiresAt ? 'renewed' : 'activated',
     now,
     // Fresh pass renewal clears stale manual grace extension so new grace tracks new expiresAt.
@@ -465,6 +475,7 @@ export async function grantLegacyPassInTx(
       baseQuotaBytes,
       lastGrantSequence: seq,
       provisioningState: 'ready',
+      principalPreparedAt: pass.principalPreparedAt ?? now,
       readyAt: pass.readyAt ?? now,
       provisioningErrorCode: null,
     },

@@ -519,6 +519,86 @@ router.post('/password/reset', async (req, res, next) => {
   }
 })
 
+router.post('/password/initial', async (req, res, next) => {
+  try {
+    if (!config.mediaPass.enabled) {
+      throw new HttpError(503, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务暂未配置')
+    }
+    const body = req.body as Record<string, unknown>
+    const platformId = parseTelegramIdentity(body)
+    const eventId = typeof body.eventId === 'string' ? body.eventId.trim() : ''
+    if (!eventId || eventId.length > 128) {
+      throw badRequest('eventId 必填且长度不超过 128')
+    }
+    const binding = await botService.resolveBindingByPlatformId('telegram', platformId)
+    if (!binding) {
+      throw forbidden('当前 Telegram 未绑定该 MoNexus 账号')
+    }
+    const userId = binding.userId
+    if (await isAccountBanned(userId)) {
+      throw forbidden('账号已被封禁，无法领取初始 Emby 密码')
+    }
+    const pass = await prisma.mediaPass.findUnique({ where: { userId } })
+    const now = new Date()
+    if (
+      !pass ||
+      !pass.expiresAt ||
+      pass.expiresAt.getTime() <= now.getTime() ||
+      ['purging', 'purged'].includes(pass.lifecycleState)
+    ) {
+      throw conflict('仅有效的媒体通行证可领取初始 Emby 密码')
+    }
+    if (pass.provisioningState !== 'ready') {
+      throw conflict('媒体账号尚未完成首次开通，暂无法领取初始密码')
+    }
+    await checkTgPasswordResetRateLimit(userId)
+    try {
+      const reply = await callMediaCore<{
+        ok?: boolean
+        code?: string
+        embyUsername?: string | null
+        password?: string
+        sessionsRevoked?: boolean
+      }>('/internal/password/initial', {
+        serviceNamespace: pass.serviceNamespace,
+        userId,
+        telegramId: platformId,
+        eventId,
+      })
+      if (reply.ok === false && reply.code === 'INITIAL_PASSWORD_ALREADY_ISSUED') {
+        res.json({
+          ok: false,
+          code: 'INITIAL_PASSWORD_ALREADY_ISSUED',
+          embyUsername: typeof reply.embyUsername === 'string' ? reply.embyUsername : pass.embyUsername,
+        })
+        return
+      }
+      if (reply.ok !== true || typeof reply.password !== 'string' || !reply.password) {
+        throw new HttpError(502, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务生成初始密码失败，请稍后重试')
+      }
+      res.json({
+        ok: true,
+        embyUsername: typeof reply.embyUsername === 'string' ? reply.embyUsername : pass.embyUsername,
+        password: reply.password,
+        sessionsRevoked: reply.sessionsRevoked !== false,
+      })
+    } catch (err) {
+      if (err instanceof MediaCoreTransportError) {
+        if (err.code === 'RATE_LIMITED') {
+          throw new HttpError(429, 'RATE_LIMITED', '领取 Emby 密码过于频繁，请稍后再试')
+        }
+        if (err.code === 'PROTECTED_PRINCIPAL') {
+          throw forbidden('该受保护账号不支持通过机器人领取密码')
+        }
+        throw new HttpError(502, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务生成初始密码失败，请稍后重试')
+      }
+      throw err
+    }
+  } catch (err) {
+    next(err)
+  }
+})
+
 router.post('/admin/defer-purge', async (req, res, next) => {
   try {
     const body = req.body as Record<string, unknown>

@@ -16,7 +16,7 @@ import { callMediaCore, MediaCoreTransportError } from './coreClient.js'
 import { generateAutoEmbyUsername, validateCustomEmbyUsername } from './embyUsernamePolicy.js'
 import { ensureAndLockMediaPassInTx, recalculateAndEnqueuePolicyInTx } from './ledger.js'
 import { publishWorkerWakeup } from '../../lib/workerWakeup.js'
-import { DAY_MS } from './skuPolicy.js'
+import { DAY_MS, MEDIA_PASS_PROVIDER_ID } from './skuPolicy.js'
 
 export const TG_BIND_GIFT_SKU = 'media_pass_30d'
 export const TG_BIND_GIFT_DURATION_DAYS = 30
@@ -25,6 +25,7 @@ const TG_ID_RE = /^[1-9][0-9]{4,19}$/
 const XBOARD_PROBE_BUDGET_MS = 3_000
 const MAX_AUTO_USERNAME_ATTEMPTS = 12
 const STALE_PENDING_RENAME_MS = 15_000
+const PAID_ORDER_COOLDOWN_MS = 60_000
 
 class GenerationStaleAbort extends Error {
   constructor() {
@@ -55,6 +56,7 @@ export type TgBindGiftOutcome =
         | 'already_claimed_user'
         | 'already_claimed_tg'
         | 'already_has_pass'
+        | 'paid_order_in_progress'
         | 'not_eligible'
         | 'transient_unavailable'
         | 'binding_mismatch'
@@ -82,6 +84,28 @@ export async function hasExistingPassOrGrants(
     select: { id: true },
   })
   return anyGrant !== null
+}
+
+/**
+ * Checks whether `userId` has an in-flight (non-terminal) paid `media_pass` FulfillmentJob.
+ * Used under `lockUserGovernanceInTx` to serialize first-time paid checkout with welcome-gift
+ * onboarding and prevent duplicate concurrent first-provisioning orders.
+ */
+export async function hasOutstandingPaidMediaOrder(
+  db: typeof prisma | Prisma.TransactionClient,
+  userId: number,
+  excludeOrderId?: number,
+): Promise<boolean> {
+  const job = await db.fulfillmentJob.findFirst({
+    where: {
+      providerId: MEDIA_PASS_PROVIDER_ID,
+      status: { in: ['pending', 'needs_reconcile'] },
+      ...(excludeOrderId !== undefined ? { orderId: { not: excludeOrderId } } : {}),
+      order: { userId },
+    },
+    select: { id: true },
+  })
+  return job !== null
 }
 
 /**
@@ -324,6 +348,27 @@ export async function commitWelcomePassAwaitingUsername(input: {
         return { granted: false, reason: 'already_has_pass' }
       }
 
+      if (await hasOutstandingPaidMediaOrder(tx, userId)) {
+        if (eligibilityFence) {
+          await tx.mediaGiftEligibilityCheck.updateMany({
+            where: {
+              id: eligibilityFence.checkId,
+              generation: eligibilityFence.generation,
+              leaseToken: eligibilityFence.leaseToken,
+            },
+            data: {
+              status: 'cooldown',
+              nextAttemptAt: new Date(now.getTime() + PAID_ORDER_COOLDOWN_MS),
+              leaseToken: null,
+              leaseUntil: null,
+              checkedAt: now,
+              lastError: 'PAID_ORDER_IN_PROGRESS',
+            },
+          })
+        }
+        return { granted: false, reason: 'paid_order_in_progress' }
+      }
+
       const pass = await ensureAndLockMediaPassInTx(tx, userId)
       if (
         pass.lastGrantSequence > 0 ||
@@ -486,6 +531,20 @@ async function checkUsernameAvailableInCore(
   }
 }
 
+/**
+ * Acquire a PostgreSQL transaction-scoped advisory lock on a normalized lowercase
+ * Emby username (strict DAG order: governance -> MediaPass -> embyUsername) so concurrent
+ * onboarding (`embyUsername`) and live rename (`pendingRenameUsername`) reservations on the
+ * same candidate across different columns can NEVER both succeed!
+ */
+async function lockNormalizedEmbyUsernameInTx(
+  tx: Prisma.TransactionClient,
+  username: string,
+): Promise<void> {
+  const key = `media-emby-username:${username.trim().toLowerCase()}`
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`
+}
+
 async function isUsernameTakenInPg(
   tx: Prisma.TransactionClient,
   username: string,
@@ -509,9 +568,10 @@ async function isUsernameTakenInPg(
 async function reconcilePendingRenameFromCore(
   userId: number,
   serviceNamespace: string,
-  expectedRenameGeneration?: number,
+  expectedRenameGeneration: number,
+  options: { requireNotPending?: boolean } = {},
 ): Promise<string | null> {
-  const status = await callMediaCore<{ provisioned?: boolean; embyUsername?: string | null }>(
+  const status = await callMediaCore<{ provisioned?: boolean; liveSynced?: boolean; embyUsername?: string | null }>(
     '/internal/principal/status',
     {
       serviceNamespace,
@@ -522,14 +582,15 @@ async function reconcilePendingRenameFromCore(
   const liveName = typeof status.embyUsername === 'string' && status.embyUsername.trim()
     ? status.embyUsername.trim()
     : null
-  if (!status.provisioned || !liveName) return null
+  if (!status.provisioned || !liveName || status.liveSynced === false) return null
 
   await prisma.$transaction(async tx => {
     await lockUserGovernanceInTx(tx, userId)
     await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "userId" = ${userId} FOR UPDATE`
     const locked = await tx.mediaPass.findUnique({ where: { userId } })
     if (!locked) return
-    if (expectedRenameGeneration !== undefined && locked.renameGeneration !== expectedRenameGeneration) return
+    if (locked.renameGeneration !== expectedRenameGeneration) return
+    if (options.requireNotPending && locked.pendingRenameUsername) return
     await tx.mediaPass.update({
       where: { id: locked.id },
       data: {
@@ -689,6 +750,7 @@ export async function setOrRenameEmbyUsername(input: {
       if (locked.embyUsername && locked.embyUsername.toLowerCase() === desired.toLowerCase()) {
         return { kind: 'unchanged' as const, currentUsername: locked.embyUsername }
       }
+      await lockNormalizedEmbyUsernameInTx(tx, desired)
       if (await isUsernameTakenInPg(tx, desired, userId)) {
         throw conflict('该 Emby 用户名已被其他用户占用，请换一个')
       }
@@ -781,7 +843,9 @@ export async function setOrRenameEmbyUsername(input: {
           })
         })
         if (err.code === 'RENAME_STATE_MISMATCH') {
-          await reconcilePendingRenameFromCore(userId, passSnapshot.serviceNamespace).catch(recErr => {
+          await reconcilePendingRenameFromCore(userId, passSnapshot.serviceNamespace, renameGeneration, {
+            requireNotPending: true,
+          }).catch(recErr => {
             logger.warn({ err: recErr, userId }, 'failed to sync username after RENAME_STATE_MISMATCH')
           })
           throw conflict('用户名状态已变化，已同步最新名称，请重试')
@@ -850,6 +914,7 @@ async function reserveUsernameAndEnqueueProvision(
         }
         throw conflict('账号当前已在开通处理中，请勿重复提交')
       }
+      await lockNormalizedEmbyUsernameInTx(tx, desiredUsername)
       if (await isUsernameTakenInPg(tx, desiredUsername, userId)) {
         if (autoGenerated) {
           throw new Prisma.PrismaClientKnownRequestError('Auto username collision', {
@@ -876,6 +941,7 @@ async function reserveUsernameAndEnqueueProvision(
           provisioningErrorCode: null,
           delayNotifiedAt: null,
           adminAlertedAt: null,
+          terminalAlertedAt: null,
         },
       })
 
@@ -935,6 +1001,7 @@ export async function rotateAutoUsernameAndOutboxAtomically(input: {
         if (!pass || pass.userId !== userId || pass.provisioningState === 'ready') {
           return { kind: 'stale' as const }
         }
+        await lockNormalizedEmbyUsernameInTx(tx, candidate)
         if (await isUsernameTakenInPg(tx, candidate, userId)) {
           return { kind: 'retry' as const }
         }
