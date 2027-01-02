@@ -470,7 +470,15 @@ export async function reconcileMediaPasses(options: {
     }
     const failedRows = await prisma.mediaEntitlementOutbox.findMany({
       where,
-      select: { id: true, passId: true, eventType: true, lastError: true, payload: true },
+      select: {
+        id: true,
+        passId: true,
+        eventType: true,
+        lastError: true,
+        payload: true,
+        pass: { select: { userId: true } },
+      },
+      orderBy: { id: 'asc' },
     })
     if (config.mediaPass.enabled) {
       for (const row of failedRows) {
@@ -485,40 +493,111 @@ export async function reconcileMediaPasses(options: {
         }
       }
     }
-    const failedPassIds = Array.from(new Set(failedRows.map(r => r.passId)))
-    const collisionRows = failedRows.filter(
-      r => r.eventType === 'provision_and_sync' && r.lastError === 'RECONCILE_USERNAME_COLLISION',
-    )
-    const collisionRowIds = new Set(collisionRows.map(r => r.id))
-    let redrivenCollisionCount = 0
-    for (const crow of collisionRows) {
-      const pObj = (crow.payload ?? {}) as Record<string, unknown>
-      const uid = Number(pObj.userId ?? 0)
+
+    // Lock every failed outbox row under canonical `governance -> MediaPass -> Outbox` order
+    // and recheck live row status & provisioningGeneration BEFORE mutating `MediaPass` or
+    // redriving, so concurrent redrives can NEVER double-increment `provisioningGeneration`
+    // or revive superseded generation rows.
+    for (const row of failedRows) {
       await prisma.$transaction(async tx => {
-        if (uid > 0) {
-          await lockUserGovernanceInTx(tx, uid)
-        }
-        await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${crow.passId} FOR UPDATE`
-        const lockedPass = await tx.mediaPass.findUnique({ where: { id: crow.passId } })
-        if (!lockedPass) return
-        const nextProvGen = lockedPass.provisioningGeneration + 1
-        const nextOpKey = `reconcile_provision:u${lockedPass.userId}:g${nextProvGen}`
-        await tx.mediaPass.update({
-          where: { id: lockedPass.id },
-          data: {
-            provisioningGeneration: nextProvGen,
-            ...(lockedPass.provisioningState === 'needs_manual'
-              ? {
-                  provisioningState: 'retrying',
-                  provisioningErrorCode: null,
-                  adminAlertedAt: null,
-                  terminalAlertedAt: null,
-                }
-              : {}),
-          },
+        await lockUserGovernanceInTx(tx, row.pass.userId)
+        await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${row.passId} FOR UPDATE`
+        await tx.$queryRaw`SELECT "id" FROM "MediaEntitlementOutbox" WHERE "id" = ${row.id} FOR UPDATE`
+        const liveRow = await tx.mediaEntitlementOutbox.findUnique({
+          where: { id: row.id },
+          select: { status: true, eventType: true, lastError: true, payload: true },
         })
-        const upd = await tx.mediaEntitlementOutbox.updateMany({
-          where: { id: crow.id, status: 'failed' },
+        if (!liveRow || liveRow.status !== 'failed') return
+        const lockedPass = await tx.mediaPass.findUnique({ where: { id: row.passId } })
+        if (!lockedPass) return
+
+        const livePayload = (liveRow.payload ?? {}) as Record<string, unknown>
+        const payloadProvGen =
+          typeof livePayload.provisioningGeneration === 'number'
+            ? livePayload.provisioningGeneration
+            : null
+        const isProvisionRow = liveRow.eventType === 'provision_and_sync'
+        const isCollision =
+          isProvisionRow && liveRow.lastError === 'RECONCILE_USERNAME_COLLISION'
+
+        if (isProvisionRow && payloadProvGen !== null && payloadProvGen < lockedPass.provisioningGeneration) {
+          await tx.mediaEntitlementOutbox.update({
+            where: { id: row.id },
+            data: {
+              status: 'delivered',
+              leaseToken: null,
+              leaseUntil: null,
+              lastError: 'SUPERSEDED_BY_NEWER_PROVISION_GENERATION',
+              deliveredAt: now,
+            },
+          })
+          return
+        }
+
+        if (isCollision) {
+          if (lockedPass.principalPreparedAt !== null) {
+            await tx.mediaEntitlementOutbox.update({
+              where: { id: row.id },
+              data: {
+                status: 'delivered',
+                leaseToken: null,
+                leaseUntil: null,
+                lastError: 'PRINCIPAL_ALREADY_PREPARED',
+                deliveredAt: now,
+              },
+            })
+            return
+          }
+          const nextProvGen = lockedPass.provisioningGeneration + 1
+          const nextOpKey = `reconcile_provision:u${lockedPass.userId}:g${nextProvGen}`
+          await tx.mediaPass.update({
+            where: { id: lockedPass.id },
+            data: {
+              provisioningGeneration: nextProvGen,
+              ...(lockedPass.provisioningState === 'needs_manual'
+                ? {
+                    provisioningState: 'retrying',
+                    provisioningErrorCode: null,
+                    adminAlertedAt: null,
+                    terminalAlertedAt: null,
+                  }
+                : {}),
+            },
+          })
+          await tx.mediaEntitlementOutbox.update({
+            where: { id: row.id },
+            data: {
+              status: 'pending',
+              attempts: 0,
+              leaseToken: null,
+              leaseUntil: null,
+              nextAttemptAt: now,
+              lastError: null,
+              payload: {
+                ...livePayload,
+                operationKey: nextOpKey,
+                provisioningGeneration: nextProvGen,
+                isReconcileRepair: true,
+              } as Prisma.InputJsonValue,
+            },
+          })
+          redrivenOutbox += 1
+          return
+        }
+
+        if (lockedPass.provisioningState === 'needs_manual') {
+          await tx.mediaPass.update({
+            where: { id: lockedPass.id },
+            data: {
+              provisioningState: 'retrying',
+              provisioningErrorCode: null,
+              adminAlertedAt: null,
+              terminalAlertedAt: null,
+            },
+          })
+        }
+        await tx.mediaEntitlementOutbox.update({
+          where: { id: row.id },
           data: {
             status: 'pending',
             attempts: 0,
@@ -526,46 +605,11 @@ export async function reconcileMediaPasses(options: {
             leaseUntil: null,
             nextAttemptAt: now,
             lastError: null,
-            payload: {
-              ...pObj,
-              operationKey: nextOpKey,
-              provisioningGeneration: nextProvGen,
-              isReconcileRepair: true,
-            } as Prisma.InputJsonValue,
           },
         })
-        redrivenCollisionCount += upd.count
+        redrivenOutbox += 1
       })
     }
-
-    const res = await prisma.$transaction(async tx => {
-      if (failedPassIds.length > 0) {
-        await tx.mediaPass.updateMany({
-          where: { id: { in: failedPassIds }, provisioningState: 'needs_manual' },
-          data: {
-            provisioningState: 'retrying',
-            provisioningErrorCode: null,
-            adminAlertedAt: null,
-            terminalAlertedAt: null,
-          },
-        })
-      }
-      return tx.mediaEntitlementOutbox.updateMany({
-        where: {
-          ...where,
-          ...(collisionRowIds.size > 0 ? { id: { notIn: Array.from(collisionRowIds) } } : {}),
-        },
-        data: {
-          status: 'pending',
-          attempts: 0,
-          leaseToken: null,
-          leaseUntil: null,
-          nextAttemptAt: now,
-          lastError: null,
-        },
-      })
-    })
-    redrivenOutbox = res.count + redrivenCollisionCount
   }
 
   // P1-6 + R4 P2-2: Cursor-paginated audited recovery for eligible non-cancelled paid FulfillmentJobs
