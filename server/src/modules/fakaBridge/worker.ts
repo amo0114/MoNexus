@@ -1,6 +1,10 @@
 import { withFakaTask, withFakaTaskInBatch, withActiveFaka } from '../../lib/runtimeSettings/fakaBridge.js'
 import { fakaBridgeConfig, fakaMountedInTx } from '../../lib/runtimeSettings/fakaBridge.js'
 import { grantForOrderInTx } from '../trafficReset/benefits.js'
+import {
+  notifyMediaGiftEligibilityWorker,
+  scheduleMediaGiftCheckIfTelegramBoundInTx,
+} from '../../lib/mediaGiftEligibilityHook.js'
 import { randomUUID } from 'node:crypto'
 import { config } from '../../config/index.js'
 import { logger } from '../../lib/logger.js'
@@ -583,6 +587,7 @@ async function finalizeProvisionSuccess(
   paidResult?: PaidResetResult
 ): Promise<ProcessOutcome> {
   const delivery = deliveryPayload(tradeNo, claimed.emailSnapshot, subscription)
+  let scheduledMediaGift = false
   try {
     const applied = await prisma.$transaction(async tx => {
       // Order → Task lock order
@@ -670,10 +675,21 @@ async function finalizeProvisionSuccess(
         ...(remoteExpiredAt || claimed.protocolVersion === 2 ? { expiresAtOverride: remoteExpiredAt } : {}),
         captureReason: `Xboard 开通成功扣款: #${claimed.orderId}`,
       })
-      if (deliveredOrder) await grantForOrderInTx(tx, deliveredOrder.id)
+      if (deliveredOrder) {
+        await grantForOrderInTx(tx, deliveredOrder.id)
+        if (config.mediaPass.enabled) {
+          const scheduled = await scheduleMediaGiftCheckIfTelegramBoundInTx(
+            tx,
+            deliveredOrder.userId,
+            deliveredOrder.id,
+          )
+          if (scheduled) scheduledMediaGift = true
+        }
+      }
       return true
     })
     if (!applied) return 'skipped'
+    if (scheduledMediaGift) notifyMediaGiftEligibilityWorker()
   } catch (err) {
     logger.error({ err, taskId: claimed.id }, 'FakaBridge success result write failed')
     fakaProvisionTotal.inc({ outcome: 'retry_scheduled' })

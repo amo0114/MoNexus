@@ -199,8 +199,10 @@ async function applyObservation(claimed: Claimed, result: Awaited<ReturnType<typ
           internalNote: code,
           releaseReason: `外部开通失败退款: #${order.id} (${code})`,
         })
+        await getFulfillmentProvider(job.providerId)?.onUndeliveredRefundInTx?.(tx, job.orderId)
         return 'refunded'
       }
+      await getFulfillmentProvider(job.providerId)?.onUndeliveredRefundInTx?.(tx, job.orderId)
       return order.status === 'refunded' ? 'refunded' : 'failure_recorded'
     }
 
@@ -217,7 +219,8 @@ async function applyObservation(claimed: Claimed, result: Awaited<ReturnType<typ
       && (observation.kind !== 'processing'
         || now.getTime() - job.remoteAcceptedAt.getTime() >= HTTP_ACCEPTED_PROCESSING_LIMIT_MS)
     const attemptLimitReached = job.remoteAcceptedAt === null && !newlyAccepted && attempts >= job.maxAttempts
-    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attemptLimitReached || acceptedNeedsReview
+    const immediateReconcile = observation.kind === 'unknown' && observation.needsReconcile === true
+    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attemptLimitReached || acceptedNeedsReview || immediateReconcile
     const cooldown = configurationUnavailable || (exhausted && http)
       ? RECONCILE_COOLDOWN_MS
       : observation.kind === 'processing' ? observation.retryAfterMs : undefined
@@ -247,6 +250,12 @@ export async function processFulfillmentJob(jobId: number): Promise<string> {
       await getFulfillmentProvider(claimed.providerId)?.afterOrderDelivered?.(claimed.orderId)
     } catch (err) {
       logger.warn({ err, jobId: claimed.id, orderId: claimed.orderId }, 'afterOrderDelivered hook failed')
+    }
+  } else if (outcome === 'refunded' || outcome === 'failure_recorded') {
+    try {
+      await getFulfillmentProvider(claimed.providerId)?.afterOrderRefunded?.(claimed.orderId)
+    } catch (err) {
+      logger.warn({ err, jobId: claimed.id, orderId: claimed.orderId }, 'afterOrderRefunded hook failed')
     }
   }
   recordLifecycle('fulfillment', result === LOCAL_CONFIG_UNAVAILABLE ? 'config_unavailable' : outcome)

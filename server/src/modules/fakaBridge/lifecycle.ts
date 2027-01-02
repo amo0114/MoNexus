@@ -1,6 +1,10 @@
 import { withFakaTask, withFakaTaskInBatch } from '../../lib/runtimeSettings/fakaBridge.js'
 import { fakaBridgeConfig, fakaMountedInTx, requireFakaMountedInTx } from '../../lib/runtimeSettings/fakaBridge.js'
 import { grantForOrderInTx } from '../trafficReset/benefits.js'
+import {
+  notifyMediaGiftEligibilityWorker,
+  scheduleMediaGiftCheckIfTelegramBoundInTx,
+} from '../../lib/mediaGiftEligibilityHook.js'
 /**
  * FakaBridge refund + revoke + reconcile hooks.
  * Keep side-effects out of order state machine transactions where possible;
@@ -1356,8 +1360,9 @@ async function tryDeliverPendingOrder(
     panelUrl: fakaBridgeConfig().panelUrl || 'https://v.uuwu.de',
     subscription,
   })
+  let scheduledMediaGift = false
   try {
-    return await prisma.$transaction(async tx => {
+    const committed = await prisma.$transaction(async tx => {
       // Keep the global Order → Task lock order.  This is also the result
       // write's linearization point after an out-of-transaction status probe.
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`
@@ -1401,8 +1406,18 @@ async function tryDeliverPendingOrder(
       // The task CAS above must not commit without the delivery it stands for.
       if (!deliveredOrder) throw new Error('FakaBridge reconcile deliver: order no longer deliverable')
       await grantForOrderInTx(tx, deliveredOrder.id)
+      if (config.mediaPass.enabled) {
+        const scheduled = await scheduleMediaGiftCheckIfTelegramBoundInTx(
+          tx,
+          deliveredOrder.userId,
+          deliveredOrder.id,
+        )
+        if (scheduled) scheduledMediaGift = true
+      }
       return true
     })
+    if (committed && scheduledMediaGift) notifyMediaGiftEligibilityWorker()
+    return committed
   } catch (err) {
     logger.warn({ err, orderId }, 'FakaBridge reconcile deliver failed')
     return false

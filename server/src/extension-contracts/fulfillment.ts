@@ -100,6 +100,12 @@ export interface FulfillmentProvider {
    * remote cancellation; never assume a timeout means nothing happened.
    */
   onOrderRefundedInTx(tx: Tx, orderId: number): Promise<void>
+  /**
+   * Optional hook invoked inside the terminal failed_without_effect / cancelled_before_effect
+   * observation transaction (after any automatic undelivered refund) so providers can release
+   * first-provisioning reservations or reopen deferred eligibility checks.
+   */
+  onUndeliveredRefundInTx?(tx: Tx, orderId: number): Promise<void>
   /** After the refund commits: kick any remote cancellation queued above. */
   afterOrderRefunded?(orderId: number): Promise<void>
   /** Return the reason a closed order cannot be refunded, or null if safe. Local evidence only. */
@@ -174,7 +180,7 @@ export type RemoteObservation =
       evidence?: Record<string, unknown>
     }
   | { kind: 'processing'; retryAfterMs?: number }
-  | { kind: 'unknown'; code: string }
+  | { kind: 'unknown'; code: string; needsReconcile?: boolean }
   | { kind: 'not_found' }
   /** The provider guarantees the effect neither happened nor can happen later. */
   | { kind: 'failed_without_effect'; code: string; evidence?: Record<string, unknown> }

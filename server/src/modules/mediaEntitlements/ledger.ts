@@ -232,6 +232,13 @@ export async function recalculateAndEnqueuePolicyInTx(
   }
 
   const outboxEventType = outboxOptions?.eventType ?? 'policy_sync'
+  // If the pass has not yet started first-time provisioning (`awaiting_username`),
+  // no Emby principal exists in media-core yet; keep PG authoritative without
+  // enqueuing a `policy_sync` that would 404 PRINCIPAL_NOT_FOUND.
+  if (outboxEventType === 'policy_sync' && updated.provisioningState === 'awaiting_username') {
+    return { pass: updated, payload }
+  }
+
   const outboxPayload = outboxOptions?.extraPayload
     ? { ...payload, ...outboxOptions.extraPayload }
     : payload
@@ -308,9 +315,27 @@ export async function grantMediaEntitlementInTx(
     endsAt = new Date(now.getTime() + spec.durationDays * DAY_MS)
   }
 
+  const shouldEnterProvisioning =
+    pass.lastGrantSequence === 0 || pass.provisioningState !== 'ready'
+  const nextProvisioningState = shouldEnterProvisioning ? 'provisioning' : 'ready'
+  const nextPrincipalPreparedAt = pass.principalPreparedAt ?? now
+
   await tx.mediaPass.update({
     where: { id: pass.id },
-    data: { lastGrantSequence: seq },
+    data: {
+      lastGrantSequence: seq,
+      principalPreparedAt: nextPrincipalPreparedAt,
+      ...(shouldEnterProvisioning
+        ? {
+            provisioningState: 'provisioning',
+            provisioningStartedAt: pass.provisioningStartedAt ?? now,
+            provisioningErrorCode: null,
+            delayNotifiedAt: null,
+            adminAlertedAt: null,
+            terminalAlertedAt: null,
+          }
+        : {}),
+    },
   })
 
   const grant = await tx.mediaEntitlementGrant.create({
@@ -334,7 +359,12 @@ export async function grantMediaEntitlementInTx(
 
   const { pass: updated } = await recalculateAndEnqueuePolicyInTx(
     tx,
-    { ...pass, lastGrantSequence: seq },
+    {
+      ...pass,
+      lastGrantSequence: seq,
+      provisioningState: nextProvisioningState,
+      principalPreparedAt: nextPrincipalPreparedAt,
+    },
     spec.kind === 'quota' ? 'quota_granted' : pass.expiresAt ? 'renewed' : 'activated',
     now,
     // Fresh pass renewal clears stale manual grace extension so new grace tracks new expiresAt.
@@ -441,7 +471,14 @@ export async function grantLegacyPassInTx(
 
   await tx.mediaPass.update({
     where: { id: pass.id },
-    data: { baseQuotaBytes, lastGrantSequence: seq },
+    data: {
+      baseQuotaBytes,
+      lastGrantSequence: seq,
+      provisioningState: 'ready',
+      principalPreparedAt: pass.principalPreparedAt ?? now,
+      readyAt: pass.readyAt ?? now,
+      provisioningErrorCode: null,
+    },
   })
 
   const grant = await tx.mediaEntitlementGrant.create({

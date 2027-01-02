@@ -1,6 +1,9 @@
+import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import type { FulfillmentProvider } from '../../extension-contracts/fulfillment.js'
+import { lockUserGovernanceInTx } from '../../lib/accountGovernanceHooks.js'
 import { badRequest, conflict } from '../../lib/httpError.js'
+import { notifyMediaGiftEligibilityWorker } from '../../lib/mediaGiftEligibilityHook.js'
 import { prisma } from '../../lib/prisma.js'
 import { createJobFulfillmentProvider } from '../../modules/fulfillment/jobProvider.js'
 import {
@@ -8,6 +11,10 @@ import {
   grantMediaEntitlementInTx,
   revokeMediaGrantForOrderInTx,
 } from '../../modules/mediaEntitlements/ledger.js'
+import {
+  startMediaGiftEligibilityWorker,
+  stopMediaGiftEligibilityWorker,
+} from '../../modules/mediaEntitlements/giftEligibilityWorker.js'
 import {
   startMediaLifecycleCron,
   stopMediaLifecycleCron,
@@ -17,8 +24,74 @@ import {
   startMediaEntitlementOutboxWorker,
   stopMediaEntitlementOutboxWorker,
 } from '../../modules/mediaEntitlements/outboxWorker.js'
-import { MEDIA_PASS_PROVIDER_ID, resolveMediaSku } from '../../modules/mediaEntitlements/skuPolicy.js'
+import { MEDIA_PASS_PROVIDER_ID, resolveMediaSku, type MediaSkuSpec } from '../../modules/mediaEntitlements/skuPolicy.js'
+import { hasOutstandingPaidMediaOrder } from '../../modules/mediaEntitlements/tgBindGift.js'
 import { mediaPassAdapter } from './adapter.js'
+
+/**
+ * Determine whether an expired/inactive unready MediaPass can be recovered via a base-pass
+ * (`pass_days`) checkout without bypassing active provisioning or `needs_manual` gates:
+ * - Expired unprovisioned welcome pass (`awaiting_username`)
+ * - Expired/refunded pass whose Emby principal was already durably prepared (`principalPreparedAt != null`)
+ *   and has NO outstanding (`pending`/`failed`) `provision_and_sync` or `policy_sync` outbox events.
+ * Renewal still enters `provisioning` until enabled `policy_sync` strictly confirms readiness!
+ */
+async function isRecoverableExpiredPass(
+  db: typeof prisma | Prisma.TransactionClient,
+  pass: {
+    id: number
+    lifecycleState: string
+    provisioningState: string
+    principalPreparedAt: Date | null
+    expiresAt: Date | null
+  },
+  spec: MediaSkuSpec,
+  now: Date,
+): Promise<boolean> {
+  if (spec.kind !== 'pass_days') return false
+  if (pass.expiresAt && pass.expiresAt.getTime() > now.getTime()) return false
+  if (['purging', 'purged'].includes(pass.lifecycleState)) return false
+  if (pass.provisioningState === 'awaiting_username') return true
+  if (
+    (pass.provisioningState === 'provisioning' || pass.provisioningState === 'retrying') &&
+    pass.principalPreparedAt !== null
+  ) {
+    const activeProvisionOrSync = await db.mediaEntitlementOutbox.findFirst({
+      where: {
+        passId: pass.id,
+        eventType: { in: ['provision_and_sync', 'policy_sync'] },
+        status: { in: ['pending', 'failed'] },
+      },
+      select: { id: true },
+    })
+    return activeProvisionOrSync === null
+  }
+  return false
+}
+
+async function reopenDeferredGiftEligibilityInTx(
+  tx: Prisma.TransactionClient,
+  userId: number,
+  excludeOrderId: number,
+): Promise<void> {
+  await lockUserGovernanceInTx(tx, userId)
+  if (await hasOutstandingPaidMediaOrder(tx, userId, excludeOrderId)) return
+  await tx.mediaGiftEligibilityCheck.updateMany({
+    where: {
+      userId,
+      OR: [
+        { status: 'cooldown', lastError: 'PAID_ORDER_IN_PROGRESS' },
+        { status: 'pending' },
+      ],
+    },
+    data: {
+      status: 'pending',
+      nextAttemptAt: new Date(),
+      lastError: null,
+      generation: { increment: 1 },
+    },
+  })
+}
 
 export function createMediaPassProvider(): FulfillmentProvider {
   const base = createJobFulfillmentProvider(mediaPassAdapter)
@@ -42,28 +115,34 @@ export function createMediaPassProvider(): FulfillmentProvider {
         }
         const pass = await prisma.mediaPass.findUnique({
           where: { userId },
-          select: { id: true, lifecycleState: true, expiresAt: true, effectiveQuotaBytes: true },
+          select: {
+            id: true,
+            lifecycleState: true,
+            provisioningState: true,
+            principalPreparedAt: true,
+            readyAt: true,
+            expiresAt: true,
+            effectiveQuotaBytes: true,
+          },
         })
         if (pass?.lifecycleState === 'purging') {
           return { unpurchasableReason: '您的媒体空间正在清理锁定中，请稍后再试或联系管理员' }
         }
         const now = new Date()
+        if (pass && pass.provisioningState !== 'ready' && !(await isRecoverableExpiredPass(prisma, pass, spec, now))) {
+          return {
+            unpurchasableReason:
+              pass.provisioningState === 'awaiting_username'
+                ? '媒体账号尚未完成首次用户名设置，请先在 Telegram 完成设置后再下单'
+                : '媒体账号正在首次开通处理中或待核验，请完成初始化后再下单',
+          }
+        }
+        if ((!pass || !pass.readyAt) && await hasOutstandingPaidMediaOrder(prisma, userId)) {
+          return { unpurchasableReason: '您已有一笔媒体通行证开通订单正在处理中，请稍候完成后再下单' }
+        }
         const passActive = Boolean(pass?.expiresAt && pass.expiresAt.getTime() > now.getTime())
         if (spec.kind === 'quota' && !passActive) {
           return { unpurchasableReason: '请先开通或续费有效的媒体通行证，再购买云盘扩容包' }
-        }
-        if (spec.kind === 'quota' && pass) {
-          const pendingProvision = await prisma.mediaEntitlementOutbox.findFirst({
-            where: {
-              passId: pass.id,
-              eventType: 'provision_and_sync',
-              status: { in: ['pending', 'failed'] },
-            },
-            select: { id: true },
-          })
-          if (pendingProvision) {
-            return { unpurchasableReason: '媒体账号正在首次初始化中，请稍候数秒后再购买云盘扩容包' }
-          }
         }
         return {
           fields: {
@@ -111,32 +190,87 @@ export function createMediaPassProvider(): FulfillmentProvider {
 
         const pass = await tx.mediaPass.findUnique({
           where: { userId: args.userId },
-          select: { id: true, lifecycleState: true, expiresAt: true },
+          select: {
+            id: true,
+            lifecycleState: true,
+            provisioningState: true,
+            principalPreparedAt: true,
+            readyAt: true,
+            expiresAt: true,
+          },
         })
+        const now = new Date()
         if (pass?.lifecycleState === 'purging') {
           throw conflict('您的媒体空间正在清理锁定中，暂无法下单')
         }
+        if (pass && pass.provisioningState !== 'ready' && !(await isRecoverableExpiredPass(tx, pass, spec, now))) {
+          throw conflict(
+            pass.provisioningState === 'awaiting_username'
+              ? '请先在 Telegram 完成 Emby 用户名设置后再下单'
+              : '媒体账号尚未完成首次开通初始化，请稍候完成后再下单',
+          )
+        }
         if (spec.kind === 'quota') {
-          const now = new Date()
           if (!pass?.expiresAt || pass.expiresAt.getTime() <= now.getTime()) {
             throw conflict('购买扩容包需要先持有有效的媒体通行证')
-          }
-          const pendingProvision = await tx.mediaEntitlementOutbox.findFirst({
-            where: {
-              passId: pass.id,
-              eventType: 'provision_and_sync',
-              status: { in: ['pending', 'failed'] },
-            },
-            select: { id: true },
-          })
-          if (pendingProvision) {
-            throw conflict('媒体账号正在首次初始化中，请稍候数秒后再购买云盘扩容包')
           }
         }
         return target
       },
 
-      createTaskInTx: baseCheckout.createTaskInTx,
+      async createTaskInTx(tx, args) {
+        const target = args.target as { sku: string; input: Record<string, unknown> }
+        const spec = resolveMediaSku(target.sku)
+        if (!spec) throw badRequest('媒体商品 SKU 配置无效')
+        const userId = Number(target.input?.monexusUserId)
+        if (!Number.isInteger(userId) || userId <= 0) {
+          throw conflict('媒体商品下单缺少有效用户归属')
+        }
+        const now = new Date()
+
+        // Lock order: PointAccount (already held by checkout) -> Governance -> MediaPass -> Offer -> FulfillmentJob.
+        // Serializes first-time paid checkout cleanly against concurrent TG welcome-gift grants!
+        await lockUserGovernanceInTx(tx, userId)
+        const existingPass = await tx.mediaPass.findUnique({
+          where: { userId },
+          select: { id: true },
+        })
+        if (existingPass) {
+          await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${existingPass.id} FOR UPDATE`
+        }
+        const pass = existingPass
+          ? await tx.mediaPass.findUnique({
+              where: { id: existingPass.id },
+              select: {
+                id: true,
+                lifecycleState: true,
+                provisioningState: true,
+                principalPreparedAt: true,
+                readyAt: true,
+                expiresAt: true,
+              },
+            })
+          : null
+
+        if (pass?.lifecycleState === 'purging') {
+          throw conflict('您的媒体空间正在清理锁定中，暂无法下单')
+        }
+        if (pass && pass.provisioningState !== 'ready' && !(await isRecoverableExpiredPass(tx, pass, spec, now))) {
+          throw conflict(
+            pass.provisioningState === 'awaiting_username'
+              ? '请先在 Telegram 完成 Emby 用户名设置后再下单'
+              : '媒体账号尚未完成首次开通初始化，请稍候完成后再下单',
+          )
+        }
+        if ((!pass || !pass.readyAt) && await hasOutstandingPaidMediaOrder(tx, userId, args.orderId)) {
+          throw conflict('已有媒体通行证首次开通订单正在处理中，请稍候完成后再下单')
+        }
+        if (spec.kind === 'quota' && (!pass?.expiresAt || pass.expiresAt.getTime() <= now.getTime())) {
+          throw conflict('购买扩容包需要先持有有效的媒体通行证')
+        }
+
+        return baseCheckout.createTaskInTx(tx, args)
+      },
     },
 
     async prepareDeliveryInTx(tx, { orderId, operationKey, sku, inputSnapshot, evidence }) {
@@ -155,6 +289,22 @@ export function createMediaPassProvider(): FulfillmentProvider {
         operationKey,
         sku,
       })
+      // Populate initial Emby username ONLY when PostgreSQL has no established or renamed
+      // username yet (never let a delayed paid fulfillment evidence overwrite a completed rename!).
+      const embyUsername = typeof evidence.embyUsername === 'string' && evidence.embyUsername.trim()
+        ? evidence.embyUsername.trim()
+        : undefined
+      if (
+        embyUsername &&
+        !res.pass.embyUsername &&
+        !res.pass.pendingRenameUsername &&
+        res.pass.renameGeneration === 0
+      ) {
+        await tx.mediaPass.update({
+          where: { id: res.pass.id },
+          data: { embyUsername },
+        })
+      }
       return { expiresAtOverride: res.expiresAtOverride }
     },
 
@@ -215,20 +365,39 @@ export function createMediaPassProvider(): FulfillmentProvider {
           })
         }
       }
+      // If a first-time paid order was refunded before granting a pass, immediately release any
+      // gift eligibility check that was deferred due to PAID_ORDER_IN_PROGRESS under governance lock.
+      const orderOwnerId = job?.order.userId
+      if (orderOwnerId) {
+        await reopenDeferredGiftEligibilityInTx(tx, orderOwnerId, orderId)
+      }
+    },
+
+    async onUndeliveredRefundInTx(tx, orderId) {
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { userId: true },
+      })
+      if (order) {
+        await reopenDeferredGiftEligibilityInTx(tx, order.userId, orderId)
+      }
     },
 
     async afterOrderRefunded(orderId) {
       await base.afterOrderRefunded?.(orderId)
       notifyMediaEntitlementWorkers()
+      notifyMediaGiftEligibilityWorker()
     },
 
     startBackgroundJobs() {
       startMediaEntitlementOutboxWorker()
+      startMediaGiftEligibilityWorker()
       startMediaLifecycleCron()
     },
 
     async stopBackgroundJobs() {
       stopMediaLifecycleCron()
+      await stopMediaGiftEligibilityWorker()
       await stopMediaEntitlementOutboxWorker()
     },
   }

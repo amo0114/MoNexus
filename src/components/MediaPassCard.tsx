@@ -60,7 +60,20 @@ export default function MediaPassCard() {
     return null
   }
 
-  const badge = STATE_LABELS[data.pass.lifecycleState] ?? STATE_LABELS.inactive
+  const provState = data.pass.provisioningState ?? 'ready'
+  const isReady = provState === 'ready'
+  const isAllowed = Boolean(data.pass.allowed)
+  const badge =
+    !isAllowed
+      ? STATE_LABELS[data.pass.lifecycleState] ?? STATE_LABELS.inactive
+      : provState === 'awaiting_username'
+        ? { text: '待设置 Emby 用户名', tone: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' }
+        : provState === 'provisioning' || provState === 'retrying'
+          ? { text: '开通准备中', tone: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' }
+          : provState === 'needs_manual'
+            ? { text: '开通异常（处理中）', tone: 'bg-rose-500/15 text-rose-600 dark:text-rose-400' }
+            : STATE_LABELS[data.pass.lifecycleState] ?? STATE_LABELS.inactive
+  const displayUsername = data.principal.embyUsername ?? data.pass.embyUsername ?? null
   const passOffer = data.shopOffers.find(o => o.sku?.startsWith('media_pass_')) ?? data.shopOffers[0]
   const quotaOffer = data.shopOffers.find(o => o.sku?.startsWith('media_quota_'))
   const usedNum = Number(data.principal.usedBytes ?? '0')
@@ -163,17 +176,25 @@ export default function MediaPassCard() {
             </div>
             <div className="rounded-lg bg-[var(--color-background)] px-3 py-2 flex items-center justify-between gap-2">
               <span className="text-[var(--color-text-muted)] shrink-0">Emby 账号</span>
-              {data.principal.embyUsername ? (
+              {displayUsername ? (
                 <button
                   type="button"
-                  onClick={() => copyText(data.principal.embyUsername!, 'Emby 用户名')}
+                  onClick={() => copyText(displayUsername, 'Emby 用户名')}
                   className="inline-flex items-center gap-1 font-mono font-bold text-[var(--color-text)] hover:text-[var(--color-primary)] cursor-pointer"
                 >
-                  <span>{data.principal.embyUsername}</span>
+                  <span>{displayUsername}</span>
                   <Copy className="w-3 h-3 shrink-0" />
                 </button>
+              ) : !isAllowed ? (
+                <span className="text-[var(--color-text-muted)]">通行证已到期，请续费后使用</span>
+              ) : provState === 'awaiting_username' ? (
+                <span className="text-amber-600 dark:text-amber-400">请在 TG 机器人选择用户名</span>
+              ) : provState === 'needs_manual' ? (
+                <span className="text-rose-600 dark:text-rose-400">开通异常，管理员处理中</span>
+              ) : isReady ? (
+                <span className="text-[var(--color-text-muted)]">暂时无法获取服务状态</span>
               ) : (
-                <span className="text-[var(--color-text-muted)]">同步准备中</span>
+                <span className="text-[var(--color-text-muted)]">开通准备中</span>
               )}
             </div>
             <div className="rounded-lg bg-[var(--color-background)] px-3 py-2 flex items-center justify-between gap-2">
@@ -223,7 +244,7 @@ export default function MediaPassCard() {
           )}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            {data.pass.allowed && (
+            {data.pass.allowed && isReady && (
               <button
                 type="button"
                 onClick={() => (pwOpen ? closePasswordForm() : setPwOpen(true))}
@@ -243,7 +264,7 @@ export default function MediaPassCard() {
                 续费通行证
               </button>
             )}
-            {data.pass.allowed && quotaOffer && (
+            {data.pass.allowed && isReady && quotaOffer && (
               <button
                 type="button"
                 onClick={() => navigate(`/product/${quotaOffer.productId}?offerId=${quotaOffer.offerId}`)}
