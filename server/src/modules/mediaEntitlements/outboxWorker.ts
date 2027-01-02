@@ -21,11 +21,21 @@ async function claimNextOutbox(): Promise<MediaEntitlementOutbox | null> {
   return prisma.$transaction(async tx => {
     const now = new Date()
     const rows = await tx.$queryRaw<Array<{ id: number }>>`
-      SELECT "id" FROM "MediaEntitlementOutbox"
-      WHERE "status" = 'pending'
-        AND "nextAttemptAt" <= ${now}
-        AND ("leaseUntil" IS NULL OR "leaseUntil" <= ${now})
-      ORDER BY "nextAttemptAt" ASC, "id" ASC
+      SELECT o."id" FROM "MediaEntitlementOutbox" o
+      WHERE o."status" = 'pending'
+        AND o."nextAttemptAt" <= ${now}
+        AND (o."leaseUntil" IS NULL OR o."leaseUntil" <= ${now})
+        AND NOT (
+          o."eventType" = 'policy_sync'
+          AND EXISTS (
+            SELECT 1 FROM "MediaEntitlementOutbox" p
+            WHERE p."passId" = o."passId"
+              AND p."eventType" = 'provision_and_sync'
+              AND p."status" = 'pending'
+              AND p."id" < o."id"
+          )
+        )
+      ORDER BY o."nextAttemptAt" ASC, o."id" ASC
       LIMIT 1
       FOR UPDATE SKIP LOCKED
     `
@@ -117,16 +127,23 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
         select: { policyVersion: true },
       })
       if (currentPass && currentPass.policyVersion > item.policyVersion) {
-        await prisma.mediaEntitlementOutbox.updateMany({
-          where: { id: item.id, leaseToken: item.leaseToken },
-          data: {
-            status: 'delivered',
-            leaseToken: null,
-            leaseUntil: null,
-            lastError: null,
-            deliveredAt: new Date(),
-          },
-        })
+        const doneAt = new Date()
+        await prisma.$transaction([
+          prisma.mediaEntitlementOutbox.updateMany({
+            where: { id: item.id, leaseToken: item.leaseToken },
+            data: {
+              status: 'delivered',
+              leaseToken: null,
+              leaseUntil: null,
+              lastError: null,
+              deliveredAt: doneAt,
+            },
+          }),
+          prisma.mediaEntitlementOutbox.updateMany({
+            where: { passId: item.passId, eventType: 'policy_sync', status: 'pending' },
+            data: { nextAttemptAt: doneAt },
+          }),
+        ])
         notifyMediaEntitlementWorkers()
         return
       }

@@ -4585,10 +4585,10 @@ model MediaPass {
   createdAt             DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
 
-  user             User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
-  grants           MediaEntitlementGrant[]
-  outbox           MediaEntitlementOutbox[]
-  tgBindGiftClaims MediaTgBindGiftClaim[]
+  user            User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  grants          MediaEntitlementGrant[]
+  outbox          MediaEntitlementOutbox[]
+  tgBindGiftClaim MediaTgBindGiftClaim?
 
   @@index([lifecycleState, expiresAt])
   @@index([lifecycleState, nextQuotaExpiryAt])
@@ -4653,7 +4653,7 @@ model MediaTgBindGiftClaim {
   id               Int      @id @default(autoincrement())
   userId           Int      @unique
   telegramId       String   @unique @db.VarChar(32)
-  passId           Int
+  passId           Int      @unique
   grantId          Int      @unique
   operationKey     String   @unique
   qualifyingSource String   @db.VarChar(32) // xboard_live | local_order
@@ -4662,6 +4662,4 @@ model MediaTgBindGiftClaim {
   user  User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
   pass  MediaPass             @relation(fields: [passId], references: [id], onDelete: Restrict)
   grant MediaEntitlementGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
-
-  @@index([passId])
 }

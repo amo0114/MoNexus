@@ -156,7 +156,11 @@ router.post('/bind/confirm', async (req, res, next) => {
     const boundUserId = Number(result.userId)
     if (Number.isInteger(boundUserId) && boundUserId > 0) {
       try {
-        const gift = await maybeGrantTgBindWelcomePass({ userId: boundUserId, telegramId: platformId })
+        const gift = await maybeGrantTgBindWelcomePass({
+          userId: boundUserId,
+          telegramId: platformId,
+          trigger: 'bind_confirm',
+        })
         if (gift.granted) {
           const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
           welcomeGift = {
@@ -274,21 +278,29 @@ router.post('/entitlements', async (req, res, next) => {
     const userId = binding.userId
     const bindingId = binding.id
     const banned = await isAccountBanned(userId)
+    const skipWelcomeGift = body.skipWelcomeGift === true
+    const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
     let welcomeGift: {
       granted: true
       durationDays: number
       quotaBytes: string
       expiresAt: string
+      webMediaUrl: string
     } | null = null
-    if (!banned) {
+    if (!banned && !skipWelcomeGift) {
       try {
-        const gift = await maybeGrantTgBindWelcomePass({ userId, telegramId: platformId })
+        const gift = await maybeGrantTgBindWelcomePass({
+          userId,
+          telegramId: platformId,
+          trigger: 'entitlements',
+        })
         if (gift.granted) {
           welcomeGift = {
             granted: true,
             durationDays: gift.durationDays,
             quotaBytes: gift.quotaBytes,
             expiresAt: gift.expiresAt,
+            webMediaUrl: `${baseWeb}/profile?tab=assets`,
           }
         }
       } catch (giftErr) {
@@ -336,7 +348,6 @@ router.post('/entitlements', async (req, res, next) => {
       pass?.lifecycleState !== 'purging' &&
       pass?.lifecycleState !== 'purged'
 
-    const baseWeb = config.frontendOrigin.replace(/\/+$/, '')
     res.json({
       bound: true,
       banned,

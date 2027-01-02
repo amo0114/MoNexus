@@ -25,6 +25,8 @@ import { prepareSignedJsonV2, signProtocolV2, verifyProtocolV2 } from '../lib/si
 import { renderChatBindOtp } from '../lib/mailer/templates/kinds/chatBindOtp.js'
 import { buildBotSignPayload } from '../modules/chatbot/service.js'
 import { clearAccountQueryCachesForTests } from '../modules/xboardAccounts/bridgeQueries.js'
+import { clearTgBindGiftNegativeCacheForTests } from '../modules/mediaEntitlements/tgBindGift.js'
+import { createMediaPassProvider } from '../plugins/mediaPass/provider.js'
 
 const TG_SECRET = 'tg-media-test-secret-0123456789abcdef0123456789abcdef'
 const QQ_SECRET = 'qq-legacy-test-secret-0123456789abcdef0123456789abcdef'
@@ -228,6 +230,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
 
   beforeEach(() => {
     clearAccountQueryCachesForTests()
+    clearTgBindGiftNegativeCacheForTests()
     __setRedisForTests(new InMemoryAtomicRedis())
     ;(config as unknown as Record<string, unknown>).abuseHashKey = Buffer.alloc(32, 9)
     ;(config as unknown as Record<string, unknown>).chatBot = {
@@ -257,6 +260,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
     ;(config as unknown as Record<string, unknown>).xboardAccounts = origXboardAccounts
     ;(config as unknown as Record<string, unknown>).abuseHashKey = origAbuseHashKey
     clearAccountQueryCachesForTests()
+    clearTgBindGiftNegativeCacheForTests()
     __resetRedisForTests()
   })
 
@@ -1255,8 +1259,40 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         granted: true,
         durationDays: 30,
         quotaBytes: BASE_QUOTA.toString(),
+        webMediaUrl: expect.stringContaining('/profile?tab=assets'),
       })
       expect(ent1.body.pass).toMatchObject({ lifecycleState: 'active', allowed: true })
+
+      // P2 #5: While provision_and_sync is still pending, quota add-on checkout preview is blocked cleanly
+      const quotaOffer = await prisma.offer.create({
+        data: {
+          productId: product.id,
+          name: '扩容 +500GB',
+          price: 50,
+          status: 'active',
+          deliveryMode: 'instant_inventory',
+          externalIntegration: MEDIA_PASS_PROVIDER_ID,
+          externalSku: 'media_quota_500g_30d',
+          validityDays: 30,
+        },
+      })
+      const mediaProvider = createMediaPassProvider()
+      const previewBlocked = await mediaProvider.checkout!.preview!({
+        userId: uAlreadyBound.id,
+        offer: {
+          id: quotaOffer.id,
+          productId: product.id,
+          name: quotaOffer.name,
+          price: quotaOffer.price,
+          deliveryMode: quotaOffer.deliveryMode,
+          externalIntegration: quotaOffer.externalIntegration,
+          externalSku: quotaOffer.externalSku,
+          validityDays: quotaOffer.validityDays,
+        } as never,
+        extensionInput: {},
+        purchaseForm: [],
+      })
+      expect(previewBlocked.unpurchasableReason).toContain('首次初始化中')
 
       const claimFallback = await prisma.mediaTgBindGiftClaim.findUniqueOrThrow({ where: { userId: uAlreadyBound.id } })
       expect(claimFallback.qualifyingSource).toBe('local_order')
@@ -1337,7 +1373,23 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         expiresAt: null,
       })
 
-      // Drain both outbox rows (v1 provision_and_sync, then v2 policy_sync)
+      // P1 #1: Even if v1 `provision_and_sync` is backed off while v2 `policy_sync` is due NOW,
+      // the worker barrier MUST NOT claim v2 before v1!
+      await prisma.mediaEntitlementOutbox.updateMany({
+        where: { pass: { userId: uBannedRace.id }, eventType: 'provision_and_sync' },
+        data: { nextAttemptAt: new Date(Date.now() + 60_000) },
+      })
+      expect(await runMediaEntitlementOutboxOnce()).toBe(false)
+
+      // Once v1 becomes due, v1 provisions Emby (disabled), skips stale v1 policy, and resets v2 nextAttemptAt -> v2 runs next!
+      await prisma.mediaEntitlementOutbox.updateMany({
+        where: { pass: { userId: uBannedRace.id }, eventType: 'provision_and_sync' },
+        data: { nextAttemptAt: new Date(Date.now() - 1000) },
+      })
+      await prisma.mediaEntitlementOutbox.updateMany({
+        where: { pass: { userId: uBannedRace.id }, eventType: 'policy_sync' },
+        data: { nextAttemptAt: new Date(Date.now() + 60_000) },
+      })
       expect(await runMediaEntitlementOutboxOnce()).toBe(true)
       expect(await runMediaEntitlementOutboxOnce()).toBe(true)
 
@@ -1350,6 +1402,64 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         accountBanned: true,
         policyVersion: 2,
       })
+
+      // 8) P1 #2: Blocked Xboard link, revoked FakaBridgeTask, and skipWelcomeGift are excluded cleanly
+      const uBlockedLink = await prisma.user.create({
+        data: { email: `blocked-link-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      const blockedOrder = await createSubOrder(uBlockedLink.id, new Date(Date.now() + 20 * DAY_MS))
+      await prisma.xboardAccountLink.create({
+        data: {
+          userId: uBlockedLink.id,
+          instanceId,
+          xboardUserId: '10099',
+          currentEmail: uBlockedLink.email,
+          emailSnapshot: uBlockedLink.email,
+          sourceOrderId: blockedOrder.id,
+          sourceExternalOrderNo: `ORD-${blockedOrder.id}`,
+          status: 'blocked',
+          blockReason: 'ownership_conflict',
+        },
+      })
+      const resBlocked = await bindUserViaOtp(uBlockedLink.id, '91000007', '789012')
+      expect(resBlocked.status).toBe(200)
+      expect(resBlocked.body.welcomeGift).toBeUndefined()
+
+      const uRevokedTask = await prisma.user.create({
+        data: { email: `revoked-task-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      const revokedOrder = await createSubOrder(uRevokedTask.id, new Date(Date.now() + 20 * DAY_MS))
+      await prisma.fakaBridgeTask.create({
+        data: {
+          orderId: revokedOrder.id,
+          status: 'succeeded',
+          requestOrderNo: `MN-${revokedOrder.id}`,
+          emailSnapshot: uRevokedTask.email,
+          skuSnapshot: 'chicken_30d',
+          revokeStatus: 'succeeded',
+          revokedAt: new Date(),
+        },
+      })
+      const resRevoked = await bindUserViaOtp(uRevokedTask.id, '91000008', '890123')
+      expect(resRevoked.status).toBe(200)
+      expect(resRevoked.body.welcomeGift).toBeUndefined()
+
+      // skipWelcomeGift=true on /entitlements skips auto-grant even for an eligible user
+      const uSkip = await prisma.user.create({
+        data: { email: `skip-gift-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      await createSubOrder(uSkip.id, new Date(Date.now() + 20 * DAY_MS))
+      await prisma.chatBinding.create({
+        data: { platform: 'telegram', platformId: '91000009', userId: uSkip.id },
+      })
+      const entSkipped = await sendBotV2('/api/bot/v2/media/entitlements', {
+        platform: 'telegram',
+        platformId: '91000009',
+        skipWelcomeGift: true,
+      })
+      expect(entSkipped.status).toBe(200)
+      expect(entSkipped.body.welcomeGift).toBeUndefined()
+      expect(await prisma.mediaPass.findUnique({ where: { userId: uSkip.id } })).toBeNull()
     } finally {
       await stubCore.close()
       await new Promise<void>(resolve => stubFaka.close(() => resolve()))
