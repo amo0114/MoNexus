@@ -155,24 +155,44 @@ router.post('/bind/confirm', async (req, res, next) => {
     const boundUserId = Number(result.userId)
     let eligibilityChecking = false
     let awaitingUsername = false
+    let passQuotaBytes: string | null = null
+    let passExpiresAt: string | null = null
     if (Number.isInteger(boundUserId) && boundUserId > 0 && config.mediaPass.enabled) {
-      const [check, pass] = await Promise.all([
+      const now = new Date()
+      const [check, pass, banned] = await Promise.all([
         prisma.mediaGiftEligibilityCheck.findUnique({
           where: { userId: boundUserId },
           select: { status: true },
         }),
         prisma.mediaPass.findUnique({
           where: { userId: boundUserId },
-          select: { provisioningState: true },
+          select: {
+            provisioningState: true,
+            lifecycleState: true,
+            expiresAt: true,
+            effectiveQuotaBytes: true,
+          },
         }),
+        isAccountBanned(boundUserId),
       ])
-      awaitingUsername = pass?.provisioningState === 'awaiting_username'
-      eligibilityChecking = !pass && check?.status === 'pending'
+      const passAllowed =
+        !banned &&
+        Boolean(pass?.expiresAt && pass.expiresAt.getTime() > now.getTime()) &&
+        pass?.lifecycleState !== 'purging' &&
+        pass?.lifecycleState !== 'purged'
+      awaitingUsername = passAllowed && pass?.provisioningState === 'awaiting_username'
+      eligibilityChecking = !banned && !pass && check?.status === 'pending'
+      if (awaitingUsername && pass) {
+        passQuotaBytes = pass.effectiveQuotaBytes.toString()
+        passExpiresAt = pass.expiresAt ? pass.expiresAt.toISOString() : null
+      }
     }
     res.json({
       ...result,
       eligibilityChecking,
       awaitingUsername,
+      passQuotaBytes,
+      passExpiresAt,
     })
   } catch (err) {
     next(err)
@@ -454,6 +474,34 @@ async function checkTgPasswordResetRateLimit(userId: number): Promise<void> {
   tgPwResetMemBuckets.set(userId, stamps)
 }
 
+async function revalidateBindingAndPassBeforeCredentialRelease(
+  platformId: string,
+  expectedBindingId: number,
+  expectedUserId: number,
+): Promise<void> {
+  const liveBinding = await botService.resolveBindingByPlatformId('telegram', platformId)
+  if (!liveBinding || liveBinding.id !== expectedBindingId || liveBinding.userId !== expectedUserId) {
+    throw forbidden('绑定状态已变更，已取消凭据下发')
+  }
+  if (await isAccountBanned(expectedUserId)) {
+    throw forbidden('账号已被封禁，已取消凭据下发')
+  }
+  const livePass = await prisma.mediaPass.findUnique({
+    where: { userId: expectedUserId },
+    select: { expiresAt: true, lifecycleState: true, provisioningState: true },
+  })
+  const now = new Date()
+  if (
+    !livePass ||
+    !livePass.expiresAt ||
+    livePass.expiresAt.getTime() <= now.getTime() ||
+    ['purging', 'purged'].includes(livePass.lifecycleState) ||
+    livePass.provisioningState !== 'ready'
+  ) {
+    throw conflict('媒体通行证状态已变化，已取消凭据下发')
+  }
+}
+
 router.post('/password/reset', async (req, res, next) => {
   try {
     if (!config.mediaPass.enabled) {
@@ -465,7 +513,11 @@ router.post('/password/reset', async (req, res, next) => {
     if (!binding) {
       throw forbidden('请先绑定你的 MoNexus 账号')
     }
+    if (body.expectedBindingId !== undefined && Number(body.expectedBindingId) !== binding.id) {
+      throw forbidden('绑定状态已变更，请刷新后重试')
+    }
     const userId = binding.userId
+    const bindingId = binding.id
     if (await isAccountBanned(userId)) {
       throw forbidden('账号已被封禁，无法重置 Emby 密码')
     }
@@ -496,6 +548,9 @@ router.post('/password/reset', async (req, res, next) => {
       if (reply.ok !== true || typeof reply.password !== 'string' || !reply.password) {
         throw new HttpError(502, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务生成密码失败，请稍后重试')
       }
+      // R4 P1-1: Revalidate exact bindingId, userId, non-banned & active/ready pass AFTER RPC
+      // so a concurrent unbind/rebind during the remote call can NEVER leak the generated password!
+      await revalidateBindingAndPassBeforeCredentialRelease(platformId, bindingId, userId)
       res.json({
         ok: true,
         embyUsername: typeof reply.embyUsername === 'string' ? reply.embyUsername : pass.embyUsername,
@@ -534,7 +589,11 @@ router.post('/password/initial', async (req, res, next) => {
     if (!binding) {
       throw forbidden('当前 Telegram 未绑定该 MoNexus 账号')
     }
+    if (body.expectedBindingId !== undefined && Number(body.expectedBindingId) !== binding.id) {
+      throw forbidden('绑定状态已变更，已取消初始密码领取')
+    }
     const userId = binding.userId
+    const bindingId = binding.id
     if (await isAccountBanned(userId)) {
       throw forbidden('账号已被封禁，无法领取初始 Emby 密码')
     }
@@ -576,6 +635,8 @@ router.post('/password/initial', async (req, res, next) => {
       if (reply.ok !== true || typeof reply.password !== 'string' || !reply.password) {
         throw new HttpError(502, 'MEDIA_SERVICE_UNAVAILABLE', '媒体服务生成初始密码失败，请稍后重试')
       }
+      // R4 P1-1: Revalidate exact bindingId, userId, non-banned & active/ready pass AFTER RPC!
+      await revalidateBindingAndPassBeforeCredentialRelease(platformId, bindingId, userId)
       res.json({
         ok: true,
         embyUsername: typeof reply.embyUsername === 'string' ? reply.embyUsername : pass.embyUsername,

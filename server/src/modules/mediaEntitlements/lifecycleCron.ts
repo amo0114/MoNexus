@@ -447,13 +447,21 @@ export async function reconcileMediaPasses(options: {
   redriveFailedOutbox?: boolean
   syncRemoteVersions?: boolean
   recoverPaidFulfillmentJobs?: boolean
+  paidJobCursor?: number
   now?: Date
-}): Promise<{ reconciledUsers: number; redrivenOutbox: number; recoveredPaidJobs: number; remainingPaidJobs: number }> {
+}): Promise<{
+  reconciledUsers: number
+  redrivenOutbox: number
+  recoveredPaidJobs: number
+  remainingPaidJobs: number
+  nextPaidJobCursor: number | null
+}> {
   const now = options.now ?? new Date()
   let redrivenOutbox = 0
   let reconciledUsers = 0
   let recoveredPaidJobs = 0
   let remainingPaidJobs = 0
+  let nextPaidJobCursor: number | null = null
 
   if (options.redriveFailedOutbox) {
     const where: Prisma.MediaEntitlementOutboxWhereInput = { status: 'failed' }
@@ -505,12 +513,16 @@ export async function reconcileMediaPasses(options: {
     redrivenOutbox = res.count
   }
 
-  // P1-6 + R3 P2-1: Cursor-paginated audited recovery for eligible non-cancelled paid FulfillmentJobs
-  // stuck in `needs_reconcile` after underlying media-core manual conflicts are remediated.
+  // P1-6 + R4 P2-2: Cursor-paginated audited recovery for eligible non-cancelled paid FulfillmentJobs
+  // stuck in `needs_reconcile`, with accurate total remaining count and continuation cursor.
   if (options.recoverPaidFulfillmentJobs !== false && config.mediaPass.enabled) {
     const PAID_PAGE_SIZE = 100
     const MAX_PAID_PAGES = 20
-    let paidCursorId = 0
+    let paidCursorId =
+      typeof options.paidJobCursor === 'number' && Number.isSafeInteger(options.paidJobCursor) && options.paidJobCursor > 0
+        ? options.paidJobCursor
+        : 0
+    let hitPageCap = false
 
     for (let page = 0; page < MAX_PAID_PAGES; page += 1) {
       const candidateJobs = await prisma.fulfillmentJob.findMany({
@@ -597,20 +609,29 @@ export async function reconcileMediaPasses(options: {
         }
       }
       if (candidateJobs.length < PAID_PAGE_SIZE) break
+      if (page === MAX_PAID_PAGES - 1) {
+        hitPageCap = true
+      }
     }
 
-    remainingPaidJobs = await prisma.fulfillmentJob.count({
-      where: {
-        id: { gt: paidCursorId },
-        providerId: MEDIA_PASS_PROVIDER_ID,
-        status: 'needs_reconcile',
-        cancelRequested: false,
-        order: {
-          status: { in: ['pending', 'processing'] },
-          ...(options.userId ? { userId: options.userId } : {}),
-        },
+    const baseRemainingWhere: Prisma.FulfillmentJobWhereInput = {
+      providerId: MEDIA_PASS_PROVIDER_ID,
+      status: 'needs_reconcile',
+      cancelRequested: false,
+      order: {
+        status: { in: ['pending', 'processing'] },
+        ...(options.userId ? { userId: options.userId } : {}),
       },
-    })
+    }
+    // Count ALL remaining eligible jobs (including leased/skipped/unrecovered rows, not just id > cursor).
+    remainingPaidJobs = await prisma.fulfillmentJob.count({ where: baseRemainingWhere })
+    if (hitPageCap) {
+      const moreBeyondCursor = await prisma.fulfillmentJob.findFirst({
+        where: { ...baseRemainingWhere, id: { gt: paidCursorId } },
+        select: { id: true },
+      })
+      nextPaidJobCursor = moreBeyondCursor ? paidCursorId : null
+    }
 
     if (recoveredPaidJobs > 0) {
       publishWorkerWakeup('fulfillment')
@@ -727,26 +748,49 @@ export async function reconcileMediaPasses(options: {
             locked.provisioningState === 'provisioning' ||
             locked.provisioningState === 'retrying')
         ) {
-          const hasExecutableProvision =
-            locked.provisioningState === 'ready'
-              ? false
-              : (await tx.mediaEntitlementOutbox.findFirst({
-                  where: {
-                    passId: locked.id,
-                    eventType: 'provision_and_sync',
-                    status: 'pending',
-                  },
-                  select: { id: true },
-                })) !== null
+          // R4 P1-4: A pending `provision_and_sync` is ONLY executable if `principalPreparedAt IS NULL`
+          // AND its `provisioningGeneration` (when present) matches the current pass generation!
+          // If `principalPreparedAt` was set despite remote `provisioned: false` (e.g. core restore/loss),
+          // invalidate the stale checkpoint, supersede obsolete pending provision rows, and enqueue a fresh generation!
+          let hasExecutableProvision = false
+          if (locked.provisioningState !== 'ready' && locked.principalPreparedAt === null) {
+            const pendingProvisions = await tx.mediaEntitlementOutbox.findMany({
+              where: {
+                passId: locked.id,
+                eventType: 'provision_and_sync',
+                status: 'pending',
+              },
+              select: { id: true, payload: true },
+            })
+            hasExecutableProvision = pendingProvisions.some(row => {
+              const pObj = (row.payload ?? {}) as Record<string, unknown>
+              const g = typeof pObj.provisioningGeneration === 'number' ? pObj.provisioningGeneration : null
+              return g === null || g === locked.provisioningGeneration
+            })
+          }
 
           if (!hasExecutableProvision) {
-            // Post-cutover self-heal for falsely-`ready` OR stranded unready passes lacking a core principal.
+            // Post-cutover self-heal for falsely-`ready` OR stranded/stale-checkpoint unready passes lacking a core principal.
             // Omit canonical `mn_*` default names so media-core creates the default account cleanly!
             const nextProvGen = locked.provisioningGeneration + 1
             const customDesired =
               locked.embyUsername && !/^mn_/i.test(locked.embyUsername.trim())
                 ? locked.embyUsername.trim()
                 : undefined
+            await tx.mediaEntitlementOutbox.updateMany({
+              where: {
+                passId: locked.id,
+                eventType: 'provision_and_sync',
+                status: 'pending',
+              },
+              data: {
+                status: 'delivered',
+                leaseToken: null,
+                leaseUntil: null,
+                lastError: 'SUPERSEDED_BY_RECONCILE_PROVISION',
+                deliveredAt: now,
+              },
+            })
             const healedPass = await tx.mediaPass.update({
               where: { id: locked.id },
               data: {
@@ -791,7 +835,7 @@ export async function reconcileMediaPasses(options: {
   if (reconciledUsers > 0 || redrivenOutbox > 0 || recoveredPaidJobs > 0) {
     notifyMediaEntitlementWorkers()
   }
-  return { reconciledUsers, redrivenOutbox, recoveredPaidJobs, remainingPaidJobs }
+  return { reconciledUsers, redrivenOutbox, recoveredPaidJobs, remainingPaidJobs, nextPaidJobCursor }
 }
 
 async function tick() {

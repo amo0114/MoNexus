@@ -1986,6 +1986,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
     let sameGenRenameUserId = -1
     let loseLeaseExecUserId = -1
     let failPaidWithoutEffectUserId = -1
+    let unbindDuringPasswordRpcUid = -1
     let paidManualFixed = false
     const liveNames = new Map<number, string>()
     let adminId = 0
@@ -2012,12 +2013,25 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       }
       if (path === '/internal/password/initial') {
         const uid = Number(body.userId ?? 0)
+        if (uid === unbindDuringPasswordRpcUid) {
+          await prisma.chatBinding.deleteMany({ where: { platform: 'telegram', userId: uid } })
+        }
         if (String(body.eventId) === 'ev-already-used') {
           return { status: 200, body: { ok: false, code: 'INITIAL_PASSWORD_ALREADY_ISSUED', embyUsername: liveNames.get(uid) ?? `mn_${uid}` } }
         }
         return {
           status: 200,
           body: { ok: true, embyUsername: liveNames.get(uid) ?? `mn_${uid}`, password: 'InitPw!77889', sessionsRevoked: true },
+        }
+      }
+      if (path === '/internal/password/reset') {
+        const uid = Number(body.userId ?? 0)
+        if (uid === unbindDuringPasswordRpcUid) {
+          await prisma.chatBinding.deleteMany({ where: { platform: 'telegram', userId: uid } })
+        }
+        return {
+          status: 200,
+          body: { ok: true, embyUsername: liveNames.get(uid) ?? `mn_${uid}`, password: 'ResetPw!88990', sessionsRevoked: true },
         }
       }
       if (path === '/internal/fulfillment/execute') {
@@ -2227,6 +2241,25 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       })
       expect(usedInit.status).toBe(200)
       expect(usedInit.body).toMatchObject({ ok: false, code: 'INITIAL_PASSWORD_ALREADY_ISSUED' })
+
+      // R4 P1-1: Unbind occurring DURING the media-core RPC MUST suppress credential release (403, no password)!
+      unbindDuringPasswordRpcUid = uInit.id
+      const unbindInitial = await sendBotV2('/api/bot/v2/media/password/initial', {
+        platform: 'telegram',
+        platformId: '92000001',
+        eventId: 'ev-init-race',
+      })
+      expect(unbindInitial.status).toBe(403)
+      expect(unbindInitial.body.password).toBeUndefined()
+
+      await prisma.chatBinding.create({ data: { platform: 'telegram', platformId: '92000001', userId: uInit.id } })
+      const unbindReset = await sendBotV2('/api/bot/v2/media/password/reset', {
+        platform: 'telegram',
+        platformId: '92000001',
+      })
+      unbindDuringPasswordRpcUid = -1
+      expect(unbindReset.status).toBe(403)
+      expect(unbindReset.body.password).toBeUndefined()
 
       // B) P0-3 + R3 P2-3: Lost `/internal/policy/apply` response after mid-flight ban ->
       //    seed active grant so the initial apply genuinely sends `allowed: true` (v2),
@@ -2853,6 +2886,121 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         where: { passId: strandedPass.id, eventType: 'provision_and_sync', status: 'pending' },
       })
       expect((repairedOutbox.payload as Record<string, unknown>).desiredEmbyUsername).toBeUndefined()
+
+      // L) R4 P1-4: Active `retrying` pass with STALE `principalPreparedAt != null` AND a pending
+      //    `provision_and_sync` event while core explicitly reports `provisioned: false` ->
+      //    reconcile MUST invalidate `principalPreparedAt`, supersede old event, enqueue fresh gen+opKey,
+      //    and outbox execution MUST call `/internal/fulfillment/execute` and reach `ready`!
+      const uStalePrep = await prisma.user.create({
+        data: { email: `r4-staleprep-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      const stalePrepPass = await prisma.mediaPass.create({
+        data: {
+          userId: uStalePrep.id,
+          lifecycleState: 'active',
+          provisioningState: 'retrying',
+          provisioningGeneration: 1,
+          principalPreparedAt: new Date(Date.now() - 60_000),
+          embyUsername: 'recovered_custom',
+          expiresAt: new Date(Date.now() + 20 * DAY_MS),
+          policyVersion: 2,
+          lastGrantSequence: 1,
+        },
+      })
+      await prisma.mediaEntitlementGrant.create({
+        data: {
+          passId: stalePrepPass.id,
+          operationKey: `stale-prep-g-${uStalePrep.id}`,
+          kind: 'pass_days',
+          skuSnapshot: 'media_pass_30d',
+          durationDays: 30,
+          quotaBytes: 0n,
+          effectiveAt: new Date(),
+          startsAt: new Date(),
+          endsAt: new Date(Date.now() + 20 * DAY_MS),
+          grantSequence: 1,
+          status: 'active',
+          source: 'tg_bind_gift',
+        },
+      })
+      await prisma.mediaEntitlementOutbox.updateMany({ where: { status: 'pending' }, data: { status: 'delivered' } })
+      const oldStaleProv = await prisma.mediaEntitlementOutbox.create({
+        data: {
+          eventId: `stale-prep-prov-${Date.now()}`,
+          passId: stalePrepPass.id,
+          policyVersion: 2,
+          eventType: 'provision_and_sync',
+          payload: {
+            serviceNamespace: config.mediaPass.namespace,
+            userId: uStalePrep.id,
+            operationKey: `tg_bind_gift:u${uStalePrep.id}:g1`,
+            sku: 'media_pass_30d',
+            desiredEmbyUsername: 'recovered_custom',
+            provisioningGeneration: 1,
+            allowed: true,
+            accountBanned: false,
+          },
+        },
+      })
+      await reconcileMediaPasses({ userId: uStalePrep.id, redriveFailedOutbox: false, syncRemoteVersions: true })
+      const refreshedStalePass = await prisma.mediaPass.findUniqueOrThrow({ where: { id: stalePrepPass.id } })
+      expect(refreshedStalePass.principalPreparedAt).toBeNull()
+      expect(refreshedStalePass.provisioningGeneration).toBe(2)
+      expect((await prisma.mediaEntitlementOutbox.findUniqueOrThrow({ where: { id: oldStaleProv.id } })).status).toBe('delivered')
+      stubCore.calls.length = 0
+      expect(await runMediaEntitlementOutboxOnce()).toBe(true)
+      expect(stubCore.calls.map(c => c.path)).toEqual(['/internal/fulfillment/execute', '/internal/policy/apply'])
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: stalePrepPass.id } })).provisioningState).toBe('ready')
+
+      // M) R4 P2-2: Unresolved leased paid job is accurately counted in `remainingPaidJobs` (NOT 0)!
+      const leasedPaidOrder = await prisma.order.create({
+        data: { userId: uStalePrep.id, productId: mediaProduct.id, offerId: baseOffer.id, price: 200, status: 'pending', externalFulfillmentProvider: MEDIA_PASS_PROVIDER_ID },
+      })
+      await prisma.fulfillmentJob.create({
+        data: {
+          orderId: leasedPaidOrder.id,
+          providerId: MEDIA_PASS_PROVIDER_ID,
+          operationKey: `MN-media_pass-${leasedPaidOrder.id}`,
+          skuSnapshot: 'media_pass_30d',
+          status: 'needs_reconcile',
+          leaseToken: 'active-lease',
+          leaseUntil: new Date(Date.now() + 60_000),
+        },
+      })
+      const leasedRec = await reconcileMediaPasses({ userId: uStalePrep.id, redriveFailedOutbox: false, syncRemoteVersions: false })
+      expect(leasedRec.recoveredPaidJobs).toBe(0)
+      expect(leasedRec.remainingPaidJobs).toBe(1)
+
+      // N) R4 P2-3: /bind/confirm on an expired `awaiting_username` pass returns `awaitingUsername: false`!
+      const uExpBind = await prisma.user.create({
+        data: { email: `r4-expbind-${Date.now()}@example.com`, password: 'hash', status: 'active', emailVerified: new Date() },
+      })
+      await prisma.mediaPass.create({
+        data: {
+          userId: uExpBind.id,
+          lifecycleState: 'grace_expired',
+          provisioningState: 'awaiting_username',
+          expiresAt: new Date(Date.now() - 2 * DAY_MS),
+          policyVersion: 1,
+          lastGrantSequence: 1,
+        },
+      })
+      await prisma.chatBindCode.create({
+        data: {
+          codeHash: createHash('sha256').update('778899', 'utf8').digest('hex'),
+          platform: 'telegram',
+          platformId: '92000099',
+          userId: uExpBind.id,
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+      })
+      const expBindRes = await sendBotV2('/api/bot/v2/media/bind/confirm', {
+        platform: 'telegram',
+        platformId: '92000099',
+        code: '778899',
+      })
+      expect(expBindRes.status).toBe(200)
+      expect(expBindRes.body.awaitingUsername).toBe(false)
     } finally {
       await stubCore.close()
     }

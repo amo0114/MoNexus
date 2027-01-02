@@ -299,22 +299,38 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
     }
 
     const isPolicySync = item.eventType === 'policy_sync' || item.eventType === 'provision_and_sync'
+    const payloadProvGen =
+      typeof payload.provisioningGeneration === 'number' && Number.isInteger(payload.provisioningGeneration) && payload.provisioningGeneration > 0
+        ? payload.provisioningGeneration
+        : null
     let observedRenameGeneration = 0
     let observedPendingRename = false
     let alreadyPrepared = false
+    let staleProvisionGeneration = false
     if (isPolicySync) {
       const preSnap = await prisma.mediaPass.findUnique({
         where: { id: item.passId },
-        select: { renameGeneration: true, pendingRenameUsername: true, principalPreparedAt: true },
+        select: {
+          renameGeneration: true,
+          pendingRenameUsername: true,
+          principalPreparedAt: true,
+          provisioningGeneration: true,
+        },
       })
       observedRenameGeneration = preSnap?.renameGeneration ?? 0
       observedPendingRename = Boolean(preSnap?.pendingRenameUsername)
       alreadyPrepared = preSnap?.principalPreparedAt != null
+      staleProvisionGeneration = Boolean(
+        item.eventType === 'provision_and_sync' &&
+          payloadProvGen !== null &&
+          preSnap &&
+          preSnap.provisioningGeneration > payloadProvGen,
+      )
     }
 
     let provisionedUsername: string | null = null
     let justPreparedPrincipal = false
-    if (item.eventType === 'provision_and_sync' && !alreadyPrepared) {
+    if (item.eventType === 'provision_and_sync' && !alreadyPrepared && !staleProvisionGeneration) {
       const operationKey = typeof payload.operationKey === 'string' ? payload.operationKey.trim() : ''
       const sku = typeof payload.sku === 'string' && payload.sku.trim() ? payload.sku.trim() : 'media_pass_30d'
       const userId = Number(payload.userId ?? 0)
@@ -478,10 +494,30 @@ async function deliverOutboxItem(item: MediaEntitlementOutbox): Promise<void> {
             embyUsername: true,
             pendingRenameUsername: true,
             renameGeneration: true,
+            provisioningGeneration: true,
             principalPreparedAt: true,
           },
         })
         if (!currentPass) return 'lost_lease' as const
+
+        // Fence obsolete provisioning events against a newer provisioningGeneration (e.g. reconcile repair).
+        if (
+          item.eventType === 'provision_and_sync' &&
+          payloadProvGen !== null &&
+          currentPass.provisioningGeneration > payloadProvGen
+        ) {
+          await tx.mediaEntitlementOutbox.update({
+            where: { id: item.id },
+            data: {
+              status: 'delivered',
+              leaseToken: null,
+              leaseUntil: null,
+              lastError: 'SUPERSEDED_BY_NEWER_PROVISION_GENERATION',
+              deliveredAt: checkpointAt,
+            },
+          })
+          return 'superseded' as const
+        }
 
         const canWriteUsername =
           Boolean(provisionedUsername) &&

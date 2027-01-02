@@ -487,11 +487,16 @@ router.post('/admin/reconcile', requireAdmin, requireMfaIfAdmin, async (req, res
     }
     const redriveFailedOutbox = body.redriveFailedOutbox !== false
     const syncRemoteVersions = body.syncRemoteVersions !== false
+    const paidJobCursor = body.paidJobCursor !== undefined ? Number(body.paidJobCursor) : undefined
+    if (paidJobCursor !== undefined && (!Number.isSafeInteger(paidJobCursor) || paidJobCursor < 0)) {
+      throw badRequest('paidJobCursor 无效')
+    }
 
     const summary = await reconcileMediaPasses({
       userId: targetUserId,
       redriveFailedOutbox,
       syncRemoteVersions,
+      paidJobCursor,
     })
     await prisma.$transaction(tx =>
       writeGovernanceAudit(tx, actorId, 'media.reconcile.executed', 'user', targetUserId ?? null, {
