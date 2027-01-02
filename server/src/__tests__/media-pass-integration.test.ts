@@ -2283,7 +2283,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         platform: 'telegram',
         platformId: '92000001',
         mode: 'custom',
-        username: 'hijack_name',
+        username: 'other_account_name',
         expectedBindingId: rebindInit.id, // old deleted bindingId!
         expectedAction: 'onboard',
       })
@@ -2292,7 +2292,7 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
         platform: 'telegram',
         platformId: '92000001',
         mode: 'custom',
-        username: 'hijack_name',
+        username: 'other_account_name',
         expectedAction: 'onboard',
       })
       expect(wrongActionSet.status).toBe(409)
@@ -3048,6 +3048,25 @@ describe('PostgreSQL + Express media-pass & bot v2 integration (hardened R2)', (
       const recCollAfter = await prisma.mediaPass.findUniqueOrThrow({ where: { id: recCollPass.id } })
       expect(recCollAfter.provisioningState).toBe('needs_manual')
       expect(recCollAfter.provisioningErrorCode).toBe('RECONCILE_USERNAME_COLLISION')
+
+      // After operator resolves the conflict in Emby, redriving MUST mint a fresh provisioningGeneration
+      // & fresh operationKey (never replaying media-core's cached terminal failed_without_effect) -> `ready`!
+      const prevGen = recCollAfter.provisioningGeneration
+      await prisma.mediaEntitlementOutbox.updateMany({ where: { passId: recCollPass.id, eventType: 'provision_failed' }, data: { status: 'delivered' } })
+      const recRedrive = await reconcileMediaPasses({ userId: uRecColl.id, redriveFailedOutbox: true, syncRemoteVersions: false })
+      expect(recRedrive.redrivenOutbox).toBe(1)
+      const redrivenCollPass = await prisma.mediaPass.findUniqueOrThrow({ where: { id: recCollPass.id } })
+      expect(redrivenCollPass.provisioningGeneration).toBe(prevGen + 1)
+      expect(redrivenCollPass.provisioningState).toBe('retrying')
+      const redrivenProvRow = await prisma.mediaEntitlementOutbox.findFirstOrThrow({
+        where: { passId: recCollPass.id, eventType: 'provision_and_sync', status: 'pending' },
+      })
+      expect((redrivenProvRow.payload as Record<string, unknown>).operationKey).toBe(
+        `reconcile_provision:u${uRecColl.id}:g${prevGen + 1}`,
+      )
+      await prisma.mediaEntitlementOutbox.updateMany({ where: { passId: { not: recCollPass.id }, status: 'pending' }, data: { status: 'delivered' } })
+      while (await runMediaEntitlementOutboxOnce()) { /* drain redriven provision + reconcile policy_sync */ }
+      expect((await prisma.mediaPass.findUniqueOrThrow({ where: { id: recCollPass.id } })).provisioningState).toBe('ready')
 
       // M) R4 P2-2: Unresolved leased paid job is accurately counted in `remainingPaidJobs` (NOT 0)!
       const leasedPaidOrder = await prisma.order.create({

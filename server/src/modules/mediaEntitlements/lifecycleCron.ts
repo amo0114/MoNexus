@@ -470,7 +470,7 @@ export async function reconcileMediaPasses(options: {
     }
     const failedRows = await prisma.mediaEntitlementOutbox.findMany({
       where,
-      select: { id: true, passId: true, eventType: true, payload: true },
+      select: { id: true, passId: true, eventType: true, lastError: true, payload: true },
     })
     if (config.mediaPass.enabled) {
       for (const row of failedRows) {
@@ -486,6 +486,58 @@ export async function reconcileMediaPasses(options: {
       }
     }
     const failedPassIds = Array.from(new Set(failedRows.map(r => r.passId)))
+    const collisionRows = failedRows.filter(
+      r => r.eventType === 'provision_and_sync' && r.lastError === 'RECONCILE_USERNAME_COLLISION',
+    )
+    const collisionRowIds = new Set(collisionRows.map(r => r.id))
+    let redrivenCollisionCount = 0
+    for (const crow of collisionRows) {
+      const pObj = (crow.payload ?? {}) as Record<string, unknown>
+      const uid = Number(pObj.userId ?? 0)
+      await prisma.$transaction(async tx => {
+        if (uid > 0) {
+          await lockUserGovernanceInTx(tx, uid)
+        }
+        await tx.$queryRaw`SELECT "id" FROM "MediaPass" WHERE "id" = ${crow.passId} FOR UPDATE`
+        const lockedPass = await tx.mediaPass.findUnique({ where: { id: crow.passId } })
+        if (!lockedPass) return
+        const nextProvGen = lockedPass.provisioningGeneration + 1
+        const nextOpKey = `reconcile_provision:u${lockedPass.userId}:g${nextProvGen}`
+        await tx.mediaPass.update({
+          where: { id: lockedPass.id },
+          data: {
+            provisioningGeneration: nextProvGen,
+            ...(lockedPass.provisioningState === 'needs_manual'
+              ? {
+                  provisioningState: 'retrying',
+                  provisioningErrorCode: null,
+                  adminAlertedAt: null,
+                  terminalAlertedAt: null,
+                }
+              : {}),
+          },
+        })
+        const upd = await tx.mediaEntitlementOutbox.updateMany({
+          where: { id: crow.id, status: 'failed' },
+          data: {
+            status: 'pending',
+            attempts: 0,
+            leaseToken: null,
+            leaseUntil: null,
+            nextAttemptAt: now,
+            lastError: null,
+            payload: {
+              ...pObj,
+              operationKey: nextOpKey,
+              provisioningGeneration: nextProvGen,
+              isReconcileRepair: true,
+            } as Prisma.InputJsonValue,
+          },
+        })
+        redrivenCollisionCount += upd.count
+      })
+    }
+
     const res = await prisma.$transaction(async tx => {
       if (failedPassIds.length > 0) {
         await tx.mediaPass.updateMany({
@@ -499,7 +551,10 @@ export async function reconcileMediaPasses(options: {
         })
       }
       return tx.mediaEntitlementOutbox.updateMany({
-        where,
+        where: {
+          ...where,
+          ...(collisionRowIds.size > 0 ? { id: { notIn: Array.from(collisionRowIds) } } : {}),
+        },
         data: {
           status: 'pending',
           attempts: 0,
@@ -510,7 +565,7 @@ export async function reconcileMediaPasses(options: {
         },
       })
     })
-    redrivenOutbox = res.count
+    redrivenOutbox = res.count + redrivenCollisionCount
   }
 
   // P1-6 + R4 P2-2: Cursor-paginated audited recovery for eligible non-cancelled paid FulfillmentJobs
